@@ -44,6 +44,12 @@ fn a_cfg_predicate_is_read_under_the_lane_s_tables_and_any_other_name_is_refused
         ("target_has_atomic = \"128\"", (false, true)),
         ("any(miri, target_arch = \"x86_64\")", (true, false)),
         ("all(target_pointer_width = \"64\", r#test,)", (true, true)),
+        ("any(test, kani)", (true, true)),
+        ("all(miri, feature = \"wide\")", (false, false)),
+        (
+            "all(target_arch = \"x86_64\", any(test, feature = \"wide\"))",
+            (true, false),
+        ),
     ];
     for (predicate, expected) in held {
         assert_eq!(
@@ -54,9 +60,14 @@ fn a_cfg_predicate_is_read_under_the_lane_s_tables_and_any_other_name_is_refused
     }
     let refused = [
         (
-            "any(test, kani)",
+            "all(test, kani)",
             "ValueError",
-            "cfg(any(test, kani)) names kani, which the workspace lane's build declares no value for",
+            "cfg(all(test, kani)) names kani, which the workspace lane's build declares no value for",
+        ),
+        (
+            "any(miri, kani, feature = \"wide\")",
+            "ValueError",
+            "cfg(any(miri, kani, feature = \"wide\")) names kani, which the workspace lane's build declares no value for",
         ),
         (
             "feature  =  \"wide\"",
@@ -945,4 +956,64 @@ fn two_declarations_of_a_module_that_one_build_compiles_are_two_scopes_of_one_te
         let compiled = both(|arch| root.lane_compiles(test, arch, false));
         assert_eq!(compiled, (true, true), "{test}");
     }
+}
+
+/// The answers of the listing's gate and of the admission's gate for one run of attributes
+/// in the workspace lane's build on each architecture: the listing's fault and the
+/// admission's undecided run both read `None`.
+fn weighed_by_both(run: &str) -> [(Option<bool>, Option<bool>); 2] {
+    use super::lane::{Build, Mode};
+
+    Arch::LANE.map(|arch| {
+        let listed = attributes_hold(run, arch);
+        if let Err(fault) = &listed {
+            assert!(unweighed(fault), "{run}: {fault}");
+        }
+        let mode = Mode::Plain;
+        let admitted = Build { arch, mode }.compiles("kept-threads", run);
+        (listed.ok(), admitted)
+    })
+}
+
+/// The listing's gate and the admission's gate weigh one run of attributes alike. A direct
+/// `cfg` is found on the tokens of the run, so the text of one inside a quoted value or a
+/// comment opens no predicate and a parenthesis inside a value closes none. A predicate is
+/// read with each comment blank and each value kept. A part that decides a predicate
+/// decides it for both, whatever an option with no value would add, and a predicate such
+/// an option leaves open is no answer of either. The gate of the `child` module in the
+/// library of `kept-threads`, which names a feature behind `test`, holds for both, and the
+/// listing reader compiles that module on each architecture.
+#[test]
+fn the_listing_and_the_admission_weigh_a_direct_cfg_alike() {
+    let alike = |run: &str, x86_64: Option<bool>, aarch64: Option<bool>| {
+        let expected = [(x86_64, x86_64), (aarch64, aarch64)];
+        assert_eq!(weighed_by_both(run), expected, "{run}");
+    };
+    let held = Some(true);
+    alike("#[cfg(any(test, feature = \"child\"))]\n", held, held);
+    alike("#[cfg(all(test, /* a note ) */ unix))]\n", held, held);
+    alike("#[cfg(all(test, // a note )\n    unix))]\n", held, held);
+    let quoted = "#[cfg(any(test, target_os = \"#[cfg(any())]\"))]\n";
+    alike(quoted, held, held);
+    alike("#[cfg(not(target_os = \")\"))]\n#[test]\n", held, held);
+    alike(
+        "# [ cfg ( not ( test ) ) ]\n#[test]\n",
+        Some(false),
+        Some(false),
+    );
+    let open = "#[cfg(all(target_arch = \"x86_64\", feature = \"wide\"))]\n";
+    alike(open, None, Some(false));
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directory = top.join("crates/kept-threads/src");
+    let source = directory.join("lib.rs");
+    let library = std::fs::read_to_string(&source).expect("the library of kept-threads");
+    let header = library.find("pub mod child;").expect("its child module");
+    let gate = library[..header]
+        .rfind("#[cfg(")
+        .expect("the module's gate");
+    assert!(library[gate..header].contains("feature = \"child\""));
+    alike(&library[gate..header], held, held);
+    let root = LaneRoot::new(&library, &directory, &source);
+    let compiled = both(|arch| root.lane_compiles("child", arch, true));
+    assert_eq!(compiled, (true, true));
 }

@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::{cfg_formula, cfg_truth, module_scopes, spliced};
+use crate::control_text::{cfg_formula, cfg_truth, cfg_weigh, module_scopes, spliced};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::rust_text::{Lexeme, lexemes};
@@ -74,17 +74,23 @@ fn lane_values(name: &str, arch: &str) -> BTreeSet<&'static str> {
 
 fn cfg_holds(predicate: &str, arch: &str) -> Result<bool, Fault> {
     let formula = cfg_formula(predicate).map_err(|refusal| Fault::Value(refusal.to_string()))?;
-    cfg_truth(&formula, |name, value| match value {
+    let known = |name: &str, value: Option<&str>| match value {
         None => LANE_OPTIONS
             .iter()
             .find(|(held, _)| *held == name)
-            .map(|(_, set)| *set)
-            .ok_or_else(|| Fault::Value(unvalued(predicate, name))),
-        Some(value) if name == "target_arch" => Ok(value == arch),
+            .map(|(_, set)| *set),
+        Some(value) if name == "target_arch" => Some(value == arch),
         Some(value) if LANE_VALUES.iter().any(|(held, _)| *held == name) => {
-            Ok(lane_values(name, arch).contains(value))
+            Some(lane_values(name, arch).contains(value))
         }
-        Some(_) => Err(Fault::Value(unvalued(predicate, name))),
+        Some(_) => None,
+    };
+    // A part that decides the predicate decides it, whatever an option with no value adds.
+    if let Some(held) = cfg_weigh(&formula, known) {
+        return Ok(held);
+    }
+    cfg_truth(&formula, |name, value| {
+        known(name, value).ok_or_else(|| Fault::Value(unvalued(predicate, name)))
     })
 }
 
@@ -93,7 +99,7 @@ fn unvalued(predicate: &str, name: &str) -> String {
 }
 
 static CFG_ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 static CFG_CALL: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?:\A|[^\p{{L}}\p{{N}}_])cfg{SPACE}*\(")));
 
@@ -107,21 +113,27 @@ static MASKED_PATH: LazyLock<Regex> =
 
 /// `attributes_hold` evaluates each `cfg` attribute of `attributes` on a host of `arch`; another
 /// attribute that names `target_arch` or applies a `cfg`, as a `cfg_attr` can, is a fault, since its
-/// condition falls outside direct `cfg` evaluation. The search for a `cfg` attribute's opening and
-/// the search for such an attribute both read each
+/// condition falls outside direct `cfg` evaluation. A `cfg` attribute's opening is found on the
+/// masked code, where each comment and each literal is blank, and its predicate runs to its
+/// closing parenthesis there; the predicate is weighed as written, with each comment blank. The
+/// search for another attribute reads each comment and each
 /// direct `path` attribute, `#[path = "<file>"]`, as blank, since its literal names a file; the
 /// search includes the same text inside another attribute's literal.
 fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
     // The masked code keeps byte offsets, so a span of `masked` is the same span of `searched`.
     let masked = crate::rust_text::code(attributes);
-    let mut searched = attributes.to_owned();
+    let (live, _) = views(attributes);
+    let mut searched = live.clone();
     for found in MASKED_PATH.find_iter(&masked) {
         let blank = crate::rust_text::blank(found.as_str());
         searched.replace_range(found.range(), &blank);
     }
     let (mut held, mut rest, mut at) = (true, String::new(), 0);
-    for opened in CFG_ATTRIBUTE.find_iter(&searched) {
-        let bytes = attributes.as_bytes();
+    for opened in CFG_ATTRIBUTE.find_iter(&masked) {
+        if opened.start() < at {
+            continue;
+        }
+        let bytes = masked.as_bytes();
         let (mut depth, mut end) = (1, opened.end());
         while depth > 0 && end < bytes.len() {
             depth += match bytes[end] {
@@ -131,8 +143,14 @@ fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
             };
             end += 1;
         }
-        let inside = &attributes[opened.end()..end.saturating_sub(1).max(opened.end())];
-        held = cfg_holds(inside, arch)? && held;
+        // The predicate ends ahead of the last byte read: its closing parenthesis, or the
+        // text's last byte where the parenthesis never closes.
+        let close = end.saturating_sub(1).max(opened.end());
+        let close = (opened.end()..=close)
+            .rev()
+            .find(|&at| live.is_char_boundary(at))
+            .unwrap_or(opened.end());
+        held = cfg_holds(&live[opened.end()..close], arch)? && held;
         rest.push_str(&searched[at..opened.start()]);
         at = end;
     }
@@ -1358,6 +1376,13 @@ fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
             "#[path = \"#[cfg(any())].rs\"]\n#[cfg(target_arch = \"x86_64\")]\n",
             (true, false),
         ),
+        (
+            "#[cfg(any(test, target_os = \"#[cfg(test)\"))] precfg()",
+            (true, true),
+        ),
+        ("#[cfg(all(test, /* a note ) */ unix))]\n", (true, true)),
+        ("#[cfg(not(target_os = \")\"))]\n#[test]\n", (true, true)),
+        ("# [ cfg ( not ( test ) ) ]\n#[test]\n", (false, false)),
     ] {
         let held = (
             attributes_hold(text, "x86_64"),
@@ -1718,6 +1743,12 @@ fn a_cfg_predicate_is_read_under_the_workspace_lanes_build() {
         ("any()", (false, false)),
         ("all(test, target_arch = \"x86_64\")", (true, false)),
         ("any(miri, target_arch = \"x86_64\")", (true, false)),
+        ("any(test, kani)", (true, true)),
+        ("all(miri, feature = \"wide\")", (false, false)),
+        (
+            "all(target_arch = \"x86_64\", any(test, feature = \"wide\"))",
+            (true, false),
+        ),
         (
             "all(test, any(miri, not(target_arch = \"aarch64\")),)",
             (true, false),
@@ -1731,6 +1762,8 @@ fn a_cfg_predicate_is_read_under_the_workspace_lanes_build() {
     }
     for predicate in [
         "kani",
+        "all(test, kani)",
+        "any(miri, kani)",
         "feature = \"wide\"",
         "all(test",
         "not(test, miri)",

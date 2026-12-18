@@ -27,6 +27,7 @@ use crate::control_text::{
 };
 use crate::json::Value;
 use crate::python;
+use crate::rust_text::Lexeme;
 use crate::text::{Text, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
@@ -116,25 +117,31 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
 }
 
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
-/// the lane's test build on a host of `arch`.
+/// the lane's test build on a host of `arch`. A predicate holds or fails where its parts
+/// decide it, whatever an option the tables hold no value for would add: `any(test, kani)`
+/// holds, and `all(miri, feature = "wide")` does not.
 ///
 /// # Errors
 ///
 /// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
-/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`.
+/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`
+/// of a predicate that the options with a value leave undecided.
 pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     let formula = weighed(predicate)?;
+    let known = move |name: &str, value: Option<&str>| match value {
+        None => LANE_OPTIONS
+            .iter()
+            .find(|(option, _)| *option == name)
+            .map(|&(_, held)| held),
+        Some(value) if name == "target_arch" => Some(value == arch.name()),
+        Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
+    };
+    if let Some(held) = cfg_weigh(&formula, known) {
+        return Ok(held);
+    }
     cfg_truth(&formula, |name, value| {
-        let held = match value {
-            None => LANE_OPTIONS
-                .iter()
-                .find(|(option, _)| *option == name)
-                .map(|&(_, held)| held),
-            Some(value) if name == "target_arch" => Some(value == arch.name()),
-            Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
-        };
-        held.ok_or_else(|| {
+        known(name, value).ok_or_else(|| {
             Fault::new(
                 UNWEIGHED,
                 format!(
@@ -145,8 +152,10 @@ pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     })
 }
 
+/// The opening of a direct `cfg` attribute in masked code, inner or outer, through the
+/// parenthesis that opens its predicate. Blanks may stand between its tokens.
 static CFG_ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 
 /// `cfg` and its `(`; the search holds the match to a word edge ahead of `cfg`.
 static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{SPACE}*\(")));
@@ -155,43 +164,63 @@ static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{S
 static MASKED_PATH: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
 
-/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. Each
-/// `#[cfg(` or `#![cfg(` opens a predicate that runs to its closing parenthesis, and every
-/// predicate goes to [`cfg_holds`] for evaluation.
+/// `text` with each comment blank and each literal as written: the text a build weighs. A
+/// byte offset of the answer is the same offset of `text`.
+fn commentless(text: &str) -> String {
+    let mut live = text.to_owned();
+    for (kind, start, end) in crate::rust_text::lexemes(text) {
+        if matches!(kind, Lexeme::Comment | Lexeme::Unclosed) {
+            live.replace_range(start..end, &crate::rust_text::blank(&text[start..end]));
+        }
+    }
+    live
+}
+
+/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. A direct
+/// `cfg` attribute is found on the masked code of `attributes`, where each comment and each
+/// literal is blank: its `#`, an inner attribute's `!`, its `[`, the word and the parenthesis
+/// that opens its predicate, with blanks between them. The text of an attribute inside a
+/// literal or a comment so opens no predicate. The predicate runs to its closing parenthesis
+/// in masked code, so a parenthesis inside a quoted value closes nothing, and it goes to
+/// [`cfg_holds`] as the source writes it, with each comment blank and each value kept.
 ///
 /// # Errors
 ///
 /// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
 /// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
-/// of `attributes` joined by one space. Both searches, the one for a `cfg` attribute's opening
-/// and the one of the text outside those attributes, read each direct `path` attribute,
-/// `#[path = "<file>"]`, as blank, since its literal names a file and gates nothing; a
-/// predicate is weighed on the text as written. The attribute counts where it
-/// stands in the masked code of `attributes`, so the same text inside another attribute's
-/// literal is searched.
+/// of `attributes` joined by one space. That search reads each comment and each direct `path`
+/// attribute, `#[path = "<file>"]`, as blank, since its literal names a file and gates
+/// nothing; the same text inside another attribute's literal is searched.
 pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+    let named = attributes.contains("cfg");
+    if !named && !attributes.contains("target_arch") {
+        return Ok(true);
+    }
     let mut held = true;
     let mut rest = String::new();
     let mut at = 0;
-    // Every `MASKED_PATH` match holds the word `path`, so the masking runs for a text that holds
-    // it. A blanked span keeps its length in bytes, so an offset of `attributes` is the same
-    // offset of `searched`.
-    let mut searched = std::borrow::Cow::Borrowed(attributes);
+    // A blanked span keeps its length in bytes, so an offset of `attributes` is the same
+    // offset of `masked`, of `live` and of `searched`.
+    let masked = crate::rust_text::code(attributes);
+    let live = commentless(attributes);
+    let mut searched = std::borrow::Cow::Borrowed(live.as_str());
+    // Every `MASKED_PATH` match holds the word `path`.
     if attributes.contains("path") {
-        let masked = crate::rust_text::code(attributes);
         for found in MASKED_PATH.find_iter(&masked) {
             let blank = crate::rust_text::blank(&attributes[found.range()]);
             searched.to_mut().replace_range(found.range(), &blank);
         }
     }
-    // Both patterns hold the word `cfg`, so a text without it is read by neither.
-    let named = attributes.contains("cfg");
-    let found = named.then(|| CFG_ATTRIBUTE.find_iter(&searched));
+    let found = named.then(|| CFG_ATTRIBUTE.find_iter(&masked));
     for opened in found.into_iter().flatten() {
+        // An opening inside an earlier predicate is no attribute of the run.
+        if opened.start() < at {
+            continue;
+        }
         let mut depth = 1_usize;
         let (mut last, mut end) = (opened.end(), opened.end());
-        for (offset, c) in attributes[opened.end()..].char_indices() {
+        for (offset, c) in masked[opened.end()..].char_indices() {
             if depth == 0 {
                 break;
             }
@@ -205,9 +234,8 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         }
         // The predicate ends ahead of the last character read: its closing parenthesis, or the
         // text's last character where the parenthesis never closes.
-        held = cfg_holds(&attributes[opened.end()..last], arch)? && held;
-        // A `cfg(` inside an earlier predicate starts ahead of `at` and adds nothing here.
-        rest.push_str(searched.get(at..opened.start()).unwrap_or(""));
+        held = cfg_holds(&live[opened.end()..last], arch)? && held;
+        rest.push_str(&searched[at..opened.start()]);
         at = end;
     }
     rest.push_str(&searched[at..]);
@@ -435,7 +463,9 @@ impl Build {
     /// run of outer attributes
     /// or the inner attributes of a scope as the source writes them, or `None` where the run
     /// holds a condition the build's tables give no answer for. Each direct attribute is
-    /// weighed alone. A direct `cfg` attribute holds where its predicate does: an option the
+    /// weighed alone. A direct `cfg` attribute holds where its predicate does: the predicate
+    /// is read as the source writes it, with each comment blank and each value kept, and an
+    /// option the
     /// tables hold no value for leaves the predicate undecided unless the rest decides it, as
     /// `any(miri, feature = "wide")` holds under Miri. An attribute that is no `cfg` and holds the tokens
     /// of one, as a `cfg_attr` that applies a `cfg`, is undecided, since the reader expands
@@ -447,6 +477,7 @@ impl Build {
             return Some(true);
         }
         let masked = crate::rust_text::code(attributes);
+        let live = commentless(attributes);
         let mut undecided = false;
         let mut at = 0;
         let mut outside = String::new();
@@ -467,7 +498,7 @@ impl Build {
             let whole = closed.filter(|&close| GATE_CLOSE.is_match(&inside[close..]));
             let predicate = whole.map(|close| {
                 let start = direct.start() + opened.end();
-                &attributes[start..start + close]
+                &live[start..start + close]
             });
             let formula = predicate.and_then(|predicate| cfg_formula(predicate).ok());
             match formula.and_then(|formula| cfg_weigh(&formula, |n, v| self.held(krate, n, v))) {
