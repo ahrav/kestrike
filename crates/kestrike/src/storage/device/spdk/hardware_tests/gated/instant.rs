@@ -47,7 +47,8 @@ The gated start and its owner also read:
                              word of a crash's instant, since it then judges a state's reading and takes no pass
                              on such a word; a crash exercise's check runs with the word unset, or under control;
                              a crash exercise's cycle is judged by its own case gated::crash::check, which reads
-                             a crash's word under either arm
+                             no instant's word and takes each start's instant from its cell-armed.<ordinal>
+                             record, under either arm
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a

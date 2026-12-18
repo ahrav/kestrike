@@ -93,7 +93,8 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 /// stand as the verdict of an event check. So the check refuses the word under the event arm. A crash
 /// exercise's check runs with the instant's word unset, or under the control arm, where the case reads no
 /// instant's word and prints the cell's verdict. A crash exercise's cycle is judged by its own case
-/// `gated::crash::check`, which reads a crash's word under either arm.
+/// `gated::crash::check`, which reads no instant's word and takes each start's instant from its
+/// `cell-armed.<ordinal>` record, under either arm.
 ///
 /// # Errors
 ///
@@ -111,7 +112,8 @@ pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
 pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and a check \
     under the event arm judges a state's reading: it takes no pass on such a word; unset the word for a \
     crash exercise's check, or run it under control; a crash exercise's cycle is judged by its own case \
-    gated::crash::check, which reads a crash's word under either arm";
+    gated::crash::check, which reads no instant's word and takes each start's instant from its \
+    cell-armed.<ordinal> record, under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
 /// on the network-disk kind.
