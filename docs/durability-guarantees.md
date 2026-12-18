@@ -333,8 +333,9 @@ the charge to the projected membership unit count (an upper bound for sequences)
 sum above capacity. A later replay may keep the omitted entries, so this check can refuse a fill the allocator
 could place; it does not refuse removals or invalidations. The refused fill is no loss: it was
 never acknowledged, nothing of it is recorded or published, and its claims return. The omitted units stay charged
-until a store step of the tenure reads a record that names a checkpoint and suffixes of that tenure alone, so a
-tenure that publishes no checkpoint of its own keeps the bound until it ends. The bound rests on
+until, with no checkpoint slot still held from the tenure's start, a store step or suffix opening updates the
+log from a record naming that tenure's checkpoint and no foreign suffix, so a tenure that publishes no
+checkpoint of its own keeps the bound until it ends. The bound rests on
 ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure of a volume runs one unit capacity. It charges
 the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
