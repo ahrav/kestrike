@@ -1326,3 +1326,189 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(reopened.halt(), None, "{resumed:?}");
 }
+
+/// The rollback of release 1's color A that the reopen cases send, under an authorization of no end.
+fn first_rollback() -> Command {
+    Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: release(1, NEW),
+    }
+}
+
+/// Every view the reopened gate ticks on lists shard 2 under its first owner, and the replaced gate as it stood
+/// ahead of the takeover reads no halt on the first of them. The halt behind the copy is the carried one.
+#[test]
+fn a_copy_of_the_replaced_gate_s_rollback_leaves_the_carried_halt_on_views_that_show_no_takeover() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let first = tick(&mut replaced, &mut world, vec![first_rollback()]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    let mut untaken = replaced.clone();
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.records.get_mut(&shard(2)).unwrap().owner = host(2);
+    world.later(1);
+    let clean = tick(&mut untaken, &mut world.clone(), vec![first_rollback()]);
+    assert_eq!(clean.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (clean.state == State::Halted, untaken.halt()),
+        (false, None),
+        "the view shows no takeover to the gate that holds the first owner: {clean:?}"
+    );
+    let mut reopened = Gate::succeeding(bounds(), &replaced);
+    reopened.rebuild([], [], [], None, 0).unwrap();
+    let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
+    assert_eq!(
+        (read(&copy), copy.decisions, copy.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the reopened gate keeps the carried halt under the copy and installs nothing"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::Takeover));
+    world.later(1);
+    let behind = tick(&mut reopened, &mut world, Vec::new());
+    assert_eq!((read(&behind), behind.admitted.len()), (TAKEOVER, 0));
+}
+
+fn unreleased_ids(gate: &Gate) -> Vec<ExitOperation> {
+    gate.unreleased().map(|action| action.id).collect()
+}
+
+#[test]
+fn a_log_replayed_behind_the_install_of_another_release_id_restores_its_verified_row_unreleased() {
+    let mut world = solo();
+    world.records.remove(&shard(1));
+    world.records.remove(&shard(5));
+    let row = logged(&world, 7, 3);
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([row], [], [], None, world.now_us), Ok(()));
+    assert_eq!(unreleased_ids(&gate), [row.id]);
+    world.later(20);
+    world.complete(&row);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(unreleased_ids(&gate), [], "the tick verifies the row");
+    let repeated = gate.rebuild([row], [], [], None, world.now_us);
+    assert_eq!(
+        (repeated, unreleased_ids(&gate), gate.rebuilt()),
+        (Ok(()), Vec::new(), true),
+        "the gate accounts the row, so the same log repeats it and it stays verified"
+    );
+    world.later(1);
+    let started = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]);
+    assert_eq!(
+        (started.decisions, started.admitted.len()),
+        (vec![Decision::Accepted], 0)
+    );
+    assert_eq!(unreleased_ids(&gate), []);
+    let replayed = gate.rebuild([row], [], [], None, world.now_us);
+    assert_eq!(
+        (replayed, unreleased_ids(&gate), gate.rebuilt()),
+        (Ok(()), vec![row.id], true),
+        "the install of release 2 dropped the row, so the same log restores it unreleased"
+    );
+    world.later(1);
+    let behind = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(unreleased_ids(&gate), [], "{behind:?}");
+}
+
+#[test]
+fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_refused() {
+    let mut world = solo();
+    let row = logged(&world, 7, 1);
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([row], [], [], None, world.now_us), Ok(()));
+    world.later(20);
+    world.complete(&row);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(unreleased_ids(&gate), [], "the tick verifies the row");
+    let repeated = gate.rebuild([row], [], [], None, world.now_us);
+    assert_eq!((repeated, gate.rebuilt()), (Ok(()), true));
+    world.later(1);
+    let started = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]);
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    assert_eq!(admitted_pairs(&started), [(1, 1)]);
+    let restart = started.admitted[0].id;
+    let replayed = gate.rebuild([row], [], [], None, world.now_us);
+    assert_eq!(
+        (replayed, unreleased_ids(&gate), gate.rebuilt()),
+        (
+            Err(RebuildError::Predecessor(shard(1))),
+            vec![restart],
+            false
+        ),
+        "the dropped row reads as a new row of shard 1 at another tenure than release 2's restart"
+    );
+}
+
+/// A `Resume` ends the carried halt and the carried release with it. The same `Rollback` behind it is an install,
+/// also where a kept baseline's takeover has halted the gate again ahead of it.
+#[test]
+fn a_resume_ends_the_carried_release_and_the_same_rollback_installs_behind_it() {
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let rows = [
+        ("no halt behind the resume", false),
+        ("a takeover latched behind the resume", true),
+    ];
+    for (name, halted_again) in rows {
+        let mut world = solo();
+        let mut replaced = gate();
+        let first = tick(&mut replaced, &mut world, vec![first_rollback()]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&alarmed), standing, "{name}");
+        world.inputs.store_alarm = false;
+        let mut reopened = Gate::succeeding(bounds(), &replaced);
+        reopened.rebuild([], [], [], None, 0).unwrap();
+        world.later(1);
+        let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
+        assert_eq!(
+            (read(&copy), copy.decisions, copy.admitted.len()),
+            (standing, vec![Decision::Accepted], 0),
+            "{name}: the copy installs nothing and leaves the carried halt"
+        );
+        world.later(1);
+        let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (read(&resumed), resumed.decisions, resumed.admitted.len()),
+            (
+                (State::Idle, Some(Reason::NoWave)),
+                vec![Decision::Accepted],
+                0
+            ),
+            "{name}: the resume ends the carried halt on a gate that holds no wave"
+        );
+        assert_eq!(reopened.halt(), None, "{name}");
+        if halted_again {
+            world.later(1);
+            world.omitted.push(shard(2));
+            tick(&mut reopened, &mut world, Vec::new());
+            world.later(1);
+            take(&mut world, 2);
+            world.omitted.clear();
+            let listed = tick(&mut reopened, &mut world, Vec::new());
+            assert_eq!(read(&listed), TAKEOVER, "{name}");
+        }
+        world.later(1);
+        let installed = tick(&mut reopened, &mut world, vec![first_rollback()]);
+        assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(reopened.halt(), None, "{name}: {installed:?}");
+        let releases: Vec<Option<u64>> = (installed.admitted.iter())
+            .map(|action| action.release())
+            .collect();
+        assert_eq!(
+            (admitted_pairs(&installed), releases),
+            (vec![(1, 1)], vec![Some(1)]),
+            "{name}: the installed wave admits its release's first restart"
+        );
+    }
+}
