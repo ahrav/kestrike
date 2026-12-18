@@ -3,10 +3,28 @@
 //! the selection's tests in a scratch copy through the tool `reproduce-test`.
 //!
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
-//! and its build directory beside it. A mutant run ends as a mismatch only at a selected test
+//! and its build directory beside it. A rerun builds a mutated copy as the lane builds the
+//! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
+//! and the lane's values of the dev profile. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
+//!
+//! Limits: the image that runs `row` derives the workspace lane's receipt from the run's
+//! evidence by the code compiled into it, the verifier's derivation and the selection judge,
+//! over the judged commit's inventory, registry and catalog. A row is judged at a commit
+//! whose sources of that derivation are the image's: the tools crate's sources under
+//! `crates/kestrike-tools/src/verify_receipts/` and `crates/kestrike-tools/src/selector/`,
+//! with the modules of the crate that they call, by which the judged commit's own build
+//! lists and judges the lane's run and, for a stored run, saved the lane's receipt; and
+//! `scripts/rust-lane.sh`, which writes the evidence files that the derivation reads. The
+//! commit the image was built from is one such commit. At a commit where they conflict in a
+//! way that the standing checks detect (an evidence file that the derivation does not read
+//! as the lane's, a listing or a run that the image's selection judge refuses, a saved
+//! receipt that differs from the derived one) `row` ends at exit 2, writes no receipt and
+//! credits nothing. That exit is the tool's refusal, and no verdict on the row or on the
+//! evidence. The arm compares no list of sources, so an exit 0 does not show that every
+//! such source is equal.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -18,7 +36,7 @@ use super::evidence::read_once;
 use super::fault::Fault;
 use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
-use super::row::{Arm, Run, Verdict};
+use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
@@ -26,12 +44,13 @@ use crate::json::{self, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::expected::unframed;
+use crate::red_green::expected::{heads, opening, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::selector::{self, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::newlines;
-use crate::tools::weaken_orderings::scalars;
+use crate::tools::cargo_config::{LIMIT, merged};
+use crate::tools::weaken_orderings::{TERM, scalars};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -51,6 +70,11 @@ const JOBS: (&str, &str) = ("CARGO_BUILD_JOBS", "2");
 /// The count of test threads that the hosted workflow gives each of its jobs, under which the
 /// lane's bounds are measured.
 const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
+/// Cargo's setting, beside [`TERM`], under which it prints the header of each test target in
+/// its concise form, the executable's path: the lane judges its own listing and run by those
+/// headers and the test names under them, which a caller's verbose or quiet Cargo words
+/// otherwise or leaves out.
+const CONCISE: (&str, &str) = ("CARGO_TERM_VERBOSE", "false");
 /// The pins of the lane that are values: the toolchains' names, the native install's two
 /// versions, to which the lane's script holds the install, and the two commits it records.
 /// The hosted workflow states them, so the recipe gives the lane the judged commit's own.
@@ -79,10 +103,27 @@ const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"]
 /// interactive runs the file `BASH_ENV` names ahead of its script's first line, as the lane's
 /// script is run, and an interactive `sh` the file `ENV` names. No child of the arm inherits
 /// them: such a file can export each variable the arm took out or set, a step file among them.
-const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
+/// The command takes them out of its own Git calls' environment as well, by this list.
+pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The names by which Cargo takes the directory of a build's artifacts and the directory of
+/// its intermediate units, where it also keeps the build's lock and the test executables a
+/// rerun starts. Cargo places the second in the first only where neither this name nor a
+/// `build.build-dir` of a configuration file gives it another place.
+const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
+/// The names of the toolchain's home and of Cargo's, each with the directory of the caller's
+/// home directory that holds it where the name is unset or empty. They name places of the
+/// caller's host.
+const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
+/// The values of the dev profile that the lane's script exports for the builds of the
+/// `workspace` job.
+const PROFILE: [(&str, &str); 3] = [
+    ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+    ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG", "line-tables-only"),
+];
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
@@ -94,6 +135,9 @@ const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// target by which it finds that library's test executable among a build's artifacts: a
 /// library of another crate type alone, an `rlib` or a `proc-macro` say, is none it reruns.
 const LIBRARY: &str = "lib";
+/// The kinds of a Cargo target that are a library's. Cargo builds the unit tests of a library
+/// of each kind, which a lane's run reports under the library's own name.
+const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -109,8 +153,10 @@ enum Ended {
 /// What the arm makes of the supervisor's outcome for a child.
 #[derive(Debug, PartialEq, Eq)]
 enum Held {
-    /// The child ran and is gone: it exited, or a signal stopped it and its leader was seen to
-    /// be gone behind the stop.
+    /// The child's leader ran and is gone: it exited, or a signal stopped it and it was seen
+    /// to be gone behind the stop. The arm reads the leader's end alone: this says nothing of
+    /// another member of the leader's group, one that the stop's signal did not reach among
+    /// them.
     Ended(Ended),
     /// No child ran: the spawn failed, or the supervisor refused the run ahead of it.
     Unstarted(String),
@@ -162,7 +208,8 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
-/// `environ` and the temporary directory `tmp` beside the worktree, made for the caller alone,
+/// `environ` and the temporary directory `tmp` beside the worktree, made for the caller alone
+/// or standing as such a directory from an earlier child of the copy, by [`Scratch::made`],
 /// its streams in the files
 /// `<name>.stdout` and `<name>.stderr` beside the worktree, and stops its group at a signal
 /// recorded for this process, one recorded ahead of its start among them. The temporary
@@ -326,46 +373,81 @@ fn run_directory(artifacts: &Path) -> Result<OsString, Fault> {
     Ok(run.file_name())
 }
 
-/// `stream` is the bytes of the stream `stream` of the one attempt in the run directory `run`
+/// `stream` is the text of the stream `stream` of the one attempt in the run directory `run`
 /// under `artifacts`, read as the reproducer's own reader takes it, by the stream's name,
 /// through the verifier's bounded reader, by its name below `artifacts` with no link followed,
-/// the run directory's own name among the names that are no link.
+/// the run directory's own name among the names that are no link. Each line break of the text
+/// is one line feed, by [`newlines`]: a carriage return with its line feed and a lone carriage
+/// return alike. [`failed`] reads its outcome lines and [`stored`] searches the test's own
+/// lines in this one parting, and of one read of the standard output, by [`Attempt::read`], so a line of the harness is the same line to both.
 ///
 /// # Errors
 ///
 /// The stream is no regular file, stands behind a link, or holds more than [`STREAM_LIMIT`]
-/// bytes or more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
+/// bytes or, in that parting, more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
 /// reads, and the run leaves no receipt.
-fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<Vec<u8>, Fault> {
+fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> {
     let name = Path::new(run).join(format!("attempt-1.{stream}"));
     let output = read_once(artifacts, &name, STREAM_LIMIT)?;
+    let output = newlines(String::from_utf8_lossy(&output).into_owned());
     let most = LINE_BOUNDS.0;
-    if output.iter().filter(|byte| **byte == b'\n').count() > most {
+    if output.bytes().filter(|byte| *byte == b'\n').count() > most {
         let name = name.display();
         return Err(refusal(format!("{name}: it holds more than {most} lines")));
     }
     Ok(output)
 }
 
-/// `failed` holds a failed attempt under `artifacts` to the selected test: the attempt's
+/// The one attempt of a rerun as the arm reads it: the artifacts directory, the name of its
+/// one run directory and the attempt's standard output, each read once. The two checks of a
+/// failed attempt, [`failed`] and [`stored`], take this one reading, so a file that changes
+/// between them gives them no two outputs to judge.
+struct Attempt<'a> {
+    artifacts: &'a Path,
+    run: OsString,
+    output: String,
+}
+
+impl<'a> Attempt<'a> {
+    /// `read` resolves the one run directory under `artifacts` and reads the attempt's
+    /// standard output there.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`run_directory`] and of [`stream`].
+    fn read(artifacts: &'a Path) -> Result<Self, Fault> {
+        let run = run_directory(artifacts)?;
+        let output = stream(artifacts, &run, STREAMS[0])?;
+        Ok(Self {
+            artifacts,
+            run,
+            output,
+        })
+    }
+}
+
+/// `failed` holds a failed attempt, as `attempt` read it, to the selected test: the attempt's
 /// standard output, read by the parser of test outcomes by which the reproducer reads a
 /// passed attempt, reports `test` as failed once, no other test as failed, and `test` as
-/// passed in no line. The reproducer's exit states a failed attempt by the failed count of
+/// passed in no line, under one summary line that counts one failed test, and `test` as
+/// ignored in no line: a test reported as ignored did not run. The reproducer's exit states a failed attempt by the failed count of
 /// the output's one summary line, whichever test failed, and holds the exact id for a passed
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
+/// The names and the count are two readings of one output, which can disagree: a count of two
+/// beside one name leaves a failure that no line names.
 ///
 /// # Errors
 ///
-/// The refusals of [`run_directory`] and of [`stream`]; an output of more lines than the first
+/// An output of more lines than the first
 /// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
-/// output that reports another test as failed, or `test` as failed not once or as passed. The
+/// output that reports another test as failed, or `test` as failed not once, as passed or as
+/// ignored, or
+/// that holds another count of summary lines than one or another failed count than one. The
 /// refusal names the selected test and what the output reports, and the run leaves no
 /// receipt.
-fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
-    let run = run_directory(artifacts)?;
-    let output = stream(artifacts, &run, STREAMS[0])?;
-    let output = Text::from(newlines(String::from_utf8_lossy(&output).into_owned()));
+fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
+    let output = Text::from(attempt.output.as_str());
     let most = LINE_BOUNDS.0;
     if output.line_ranges().count() > most {
         return Err(refusal(format!(
@@ -383,8 +465,19 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
         names.map(String::as_str).collect::<Vec<_>>()
     };
     let (failures, passes) = (named(Summary::failed_names), named(Summary::ok));
-    if failures == [test] && !passes.contains(&test) {
+    let ignored = named(Summary::ignored_names).contains(&test);
+    let alone = failures == [test] && !passes.contains(&test) && !ignored;
+    let lines: usize = parsed.iter().map(|(_, counts)| counts.lines()).sum();
+    let counted = parsed.iter().map(|(_, counts)| counts.failed().to_string());
+    let counted: Vec<String> = counted.collect();
+    if alone && lines == 1 && counted == ["1"] {
         return Ok(());
+    }
+    if alone {
+        return Err(refusal(format!(
+            "the rerun of {test} ended as a failed attempt whose output counts {} failed tests in {lines} summary lines, beside the one test it names as failed: the count and the names do not agree, so the failure is not shown to be the selected test's alone",
+            counted.join(" and ")
+        )));
     }
     let listed = |names: &[&str]| match names {
         [] => "no test".to_owned(),
@@ -393,41 +486,87 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
         }
         names => names.join(", "),
     };
+    let skipped = match ignored {
+        true => format!(", and {test} as ignored"),
+        false => String::new(),
+    };
     Err(refusal(format!(
-        "the rerun of {test} ended as a failed attempt whose output reports {} as failed and {} as passed: the selected test is not the one test that failed, so the failure is not shown to be its own",
+        "the rerun of {test} ended as a failed attempt whose output reports {} as failed and {} as passed{skipped}: the selected test is not the one test that failed, so the failure is not shown to be its own",
         listed(&failures),
         listed(&passes)
     )))
 }
 
-/// `stored` is the line of a failed test's stored output, in the one run directory under
-/// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, as
+/// `beside` is each test other than `test` that `output`, a stream of an attempt,
+/// reports as passed, failed or ignored, by the parser of test outcomes that [`failed`] reads
+/// the attempt's standard output with; an output that parser refuses names none.
+fn beside(output: &str, test: &str) -> Vec<String> {
+    let parsed = parse_summaries(&Text::from(output)).unwrap_or_default();
+    let names = parsed.iter().flat_map(|(_, counts)| {
+        [counts.ok(), counts.failed_names(), counts.ignored_names()].concat()
+    });
+    names.filter(|name| name != test).collect()
+}
+
+/// `own` is `output`, a stream of an attempt that reports the tests `others` beside `test`,
+/// with each line emptied that is not shown to be the selected test's. Where the stream holds
+/// the header that libtest writes ahead of the captured output of `test`, the lines kept are
+/// those from that header up to the header of one of `others` or the stream's end. Where it
+/// holds none, as on the standard error and in the output of a harness that captures nothing,
+/// every line is kept but the outcome line of one of `others`; a line that such a test itself
+/// prints is then still kept. Both forms are the reproducer's own, by which [`unframed`]
+/// reads the same lines.
+fn own(output: &str, test: &str, others: &[String]) -> String {
+    let heads = |line: &str, test: &str| heads(line.as_bytes(), test.as_bytes());
+    let headed = output.split('\n').any(|line| heads(line, test));
+    let mut inside = !headed;
+    let lines = output.split('\n').map(|line| {
+        if headed {
+            let left = others.iter().any(|other| heads(line, other));
+            inside = (inside || heads(line, test)) && !left;
+        }
+        let reports = |other: &String| opening(line.as_bytes(), other.as_bytes()).is_some();
+        if inside && !others.iter().any(reports) {
+            line
+        } else {
+            ""
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// `stored` is the line of a failed test's stored output, as `attempt` read it, that holds `expect` outside the lines the harness prints around a failure, as
 /// the detail publishes it: with the worktree's own path cut from it and the white space at
 /// its ends. A line that holds the text only through what the detail leaves out is none, and
 /// so is one that holds it only across the place of that cut, where the parts beside the
 /// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
 /// detail that names a rejection holds the row's text as the test printed it. `None` where no
-/// such line holds the text. Each stream of the attempt is read by [`stream`]: through the
+/// such line holds the text. Where the attempt reports the selected test alone, every line of
+/// each stream is searched; where a stream read so far reports another test beside it, by
+/// [`beside`], the lines
+/// of [`own`] alone are. The standard output is the one that `attempt` holds, the reading
+/// that [`failed`] judged, and the standard error is read by [`stream`] only where the
+/// standard output holds no such line: through the
 /// verifier's bounded reader, by its name with no link followed and no wait for a writer.
 /// Those three hold for the arm's own reads alone: ahead of the arm, the reproducer has read
 /// the attempt's standard output whole, by its path.
 ///
 /// # Errors
 ///
-/// The refusals of [`run_directory`] and of [`stream`]; or the line that holds the row's text
-/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds, and the
+/// The refusal of [`stream`] for the standard error; the line that holds the row's text
+/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds; or, in
+/// an attempt that reports another test, the text stands in a stream outside the lines of
+/// [`own`] alone, where it is not shown to be the selected test's. The
 /// run leaves no receipt.
 fn stored(
-    artifacts: &Path,
+    attempt: &Attempt<'_>,
     tree: &Path,
     test: &str,
     expect: &str,
 ) -> Result<Option<String>, Fault> {
-    let run = run_directory(artifacts)?;
     let longest = LINE_BOUNDS.1;
-    for name in STREAMS {
-        let output = stream(artifacts, &run, name)?;
-        let kept = unframed(&output, &Text::from(test), name);
+    let found = |output: &str, name: &str| {
+        let kept = unframed(output.as_bytes(), &Text::from(test), name);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
                 .any(|part| part == expect.as_bytes())
@@ -442,13 +581,30 @@ fn stored(
             (stands && line.contains(expect)).then(|| line.to_owned())
         };
         let lines = kept.as_bytes().split(|byte| *byte == b'\n');
-        match lines.filter(holds).find_map(published) {
+        lines.filter(holds).find_map(published)
+    };
+    let mut others = Vec::new();
+    for name in STREAMS {
+        let errors = match name == STREAMS[0] {
+            true => None,
+            false => Some(stream(attempt.artifacts, &attempt.run, name)?),
+        };
+        let output = errors.as_deref().unwrap_or(&attempt.output);
+        others.extend(beside(output, test));
+        let own = (!others.is_empty()).then(|| own(output, test, &others));
+        match found(own.as_deref().unwrap_or(output), name) {
             Some(line) if line.len() > longest => {
                 return Err(refusal(format!(
                     "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
                 )));
             }
             Some(line) => return Ok(Some(line)),
+            None if own.is_some() && found(output, name).is_some() => {
+                return Err(refusal(format!(
+                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own lines, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
+                    others.join(", ")
+                )));
+            }
             None => {}
         }
     }
@@ -456,33 +612,103 @@ fn stored(
 }
 
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
-/// without [`STEP_FILES`], without [`STARTUP_FILES`] and without [`LOCKFILE_PATH`], by which a
-/// caller gives Cargo a lock file outside the copy: a child's Cargo resolves under `--locked`
-/// from the lock file of the copy it runs in, the judged commit's own, as the tool's plant
-/// runner has its builds resolve from their tree's.
-fn inherited(environ: &Environ) -> Environ {
+/// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], the variable
+/// by which a caller gives Cargo a lock file outside the copy, which the tool's plant
+/// runner takes out of its builds' environment alike; and without the caller's directory of a
+/// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
+/// Cargo would compile the copy, and start its test executables, outside the copy. The
+/// function takes those variables out and reads no Cargo configuration file. The lane's
+/// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
+/// that names a lock file; the command's own two children hold both names again,
+/// set to their copy's places by [`children`]. A home of
+/// [`HOMES`] that the caller names by a relative path is joined behind the directory this
+/// process runs in, the caller's: a child starts in its copy's worktree, where the path as
+/// written would name a place inside the copy and not the caller's install.
+///
+/// # Errors
+///
+/// The caller names a home by a relative path and the working directory cannot be read.
+fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     let mut inherited = environ.clone();
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
-    for name in names.chain([&LOCKFILE_PATH]) {
+    for name in names.chain([&LOCKFILE_PATH, &BUILD_DIRECTORIES[1]]) {
         environ::remove(&mut inherited, name);
     }
-    inherited
+    for (name, _) in HOMES {
+        let relative = |home: &&OsString| !home.is_empty() && Path::new(home).is_relative();
+        if let Some(home) = environ::get(environ, name).filter(relative) {
+            let here = std::env::current_dir().map_err(|error| {
+                refusal(format!(
+                    "{name} is a relative path, and the working directory it starts from cannot be read: {error}"
+                ))
+            })?;
+            environ::set(&mut inherited, name, here.join(home).into());
+        }
+    }
+    Ok(inherited)
+}
+
+/// `unlocked` refuses a lane's run in the worktree `tree` where the Cargo configuration in
+/// effect there under `environ` names a lock file, and where it cannot be read. The table is
+/// the one that `cargo config get` gives for the directory, read by the tool's bounded reader
+/// of the merged configuration under the toolchain that `environ` holds as `STABLE`, the
+/// lane's own Cargo: the files of the directories above the worktree and of the Cargo home.
+/// The lane's steps hold no lock file's path in their environment, by [`inherited`], and are
+/// given none: a path set there would reach every Cargo that the steps and their tests
+/// start. So a `resolver.lockfile-path` of a configuration file is the one way left by which
+/// the lane would resolve from another lock file than the judged commit's, and the run ends
+/// ahead of the lane's first step.
+///
+/// # Errors
+///
+/// Cargo's configuration cannot be read, by a refusal of [`merged`], or its `resolver` table
+/// names a lock file or is no table.
+fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
+    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
+    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
+        refusal(format!(
+            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no lock file outside the copy is ruled out: {unread}"
+        ))
+    })?;
+    let named = match config.get("resolver") {
+        None => false,
+        Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),
+        Some(_) => true,
+    };
+    match named {
+        false => Ok(()),
+        true => Err(refusal(
+            "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as resolver.lockfile-path, and the lane resolves from the judged commit's own; take that entry out of the configuration of the Cargo home or of the directory above the temporary directory that holds it".to_owned(),
+        )),
+    }
 }
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
-/// arm inherits, by [`inherited`], with a build directory beside the copy's worktree and
-/// without the caller's run names and evidence.
-fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
-    let mut environ = inherited(run.environ);
-    environ::set(
-        &mut environ,
-        "CARGO_TARGET_DIR",
-        copy.beside("target").into(),
-    );
+/// arm inherits of `caller`, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
+/// beside the copy's worktree, [`LOCKFILE_PATH`] naming the lock file of the copy's worktree,
+/// the one beside the workspace's manifest and no nested workspace's, the lane's compiler and profile, by [`built`] over `workflow`, the judged
+/// commit's, and
+/// without the caller's run names and evidence. The two children that hold it, the reading
+/// of the package's targets and the reproducer, so resolve under `--locked` from the lock
+/// file of their copy, over a lock file that a Cargo configuration file names. The
+/// reproducer hands its environment to the test executable: a selected test that starts
+/// Cargo on another workspace has that Cargo resolve from the copy's lock file as well, and
+/// fails under `--locked`.
+///
+/// # Errors
+///
+/// The refusals of [`inherited`] and of [`built`].
+fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Environ, Fault> {
+    let mut environ = inherited(caller)?;
+    for name in BUILD_DIRECTORIES {
+        environ::set(&mut environ, name, copy.beside("target").into());
+    }
+    environ::set(&mut environ, LOCKFILE_PATH, copy.tree().join(LOCK).into());
+    built(&mut environ, workflow)?;
     for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
-    environ
+    Ok(environ)
 }
 
 /// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
@@ -492,10 +718,11 @@ fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed.
+/// what it printed; and the refusals of [`workflow`] and of [`children`].
 fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
-    let status = match child(copy, "metadata", &argv, &children(run, copy))? {
+    let environ = children(run.environ, &workflow(run)?, copy)?;
+    let status = match child(copy, "metadata", &argv, &environ)? {
         Ended::Signal(signal) => {
             let reading = "the reading of the package's targets";
             return Ok(Err(format!("signal {signal} stopped {reading}")));
@@ -517,13 +744,11 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
     parsed.map(Ok).map_err(|error| unlisted(&error))
 }
 
-/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
-/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
-/// target it takes: [`LIBRARY`] where the package holds a library of that kind, and the name
-/// of an integration test of the package. The reproducer reads every other name as an
-/// integration test's, so the test target of a binary, an example or a bench is none it can
-/// rerun.
-fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+/// `targets` is each target of `package` that Cargo tests, by `listing`, Cargo's metadata of
+/// the judged commit's packages, as its name and its kinds, and `None` for a package the
+/// metadata lacks. A target that the metadata states with `test` as `false` has no test
+/// executable, so a lane's run reports nothing of it, and it is left out.
+fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>> {
     let held = |value: &Value, name: &str| match value {
         Value::Object(members) => members.get(name).cloned(),
         _ => None,
@@ -538,32 +763,113 @@ fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> 
     };
     let packages = listed(held(listing, "packages"));
     let own = |listed: &&Value| named(listed).as_deref() == Some(package);
-    let Some(found) = packages.iter().find(own) else {
-        return Some(format!(
-            "cargo metadata lists no package {package} of the judged commit"
-        ));
-    };
     let kinds = |target: &Value| {
         let kinds = held(target, "kind");
         let kinds = texts(kinds.as_ref()).unwrap_or_default();
         kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
-    let targets = listed(held(found, "targets"));
+    let targets = listed(held(packages.iter().find(own)?, "targets"));
+    let tested = |target: &&Value| held(target, "test") != Some(Value::Bool(false));
+    let targets = targets.iter().filter(tested);
+    Some(
+        targets
+            .filter_map(|target| Some((named(target)?, kinds(target))))
+            .collect(),
+    )
+}
+
+/// `borne` is the name under which a lane's run reports the outcomes of the judge's `target`
+/// of `package`, by `listing`, Cargo's metadata of the judged commit's packages: the name of
+/// the target's test executable, which is the target's own name with `_` for each `-`. A
+/// judge's [`LIBRARY`] is the package's library target, of any kind of [`LIBRARIES`], under
+/// that library's own name, and every other word the package's target of that literal name,
+/// as Cargo takes a target.
+///
+/// # Errors
+///
+/// The judged commit's package holds no such target that Cargo tests, where the refusal names what it holds;
+/// or the judge names, as another target than the library, the library's own name: a run
+/// names a target by its executable alone and does not tell the two apart; or the target the
+/// judge names is one of two or more tested targets of the package whose executables bear
+/// one name, a library beside a binary or an integration test of its name among them: the
+/// run holds their outcomes as one target's, so a name that passed in one would credit a
+/// row of the other.
+fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
+    let unborne = |why: String| {
+        refusal(format!(
+            "the lane's run names no one target for the judge's {package} {target}: {why}"
+        ))
+    };
+    let Some(targets) = targets(listing, package) else {
+        let why = format!("cargo metadata lists no package {package} of the judged commit");
+        return Err(unborne(why));
+    };
+    let library = |(_, kinds): &&(String, Vec<String>)| {
+        kinds.iter().any(|kind| LIBRARIES.contains(&kind.as_str()))
+    };
+    let library = targets.iter().find(library);
+    let library = library.map(|(name, _)| name.replace('-', "_"));
+    let own = target.replace('-', "_");
+    let found = match target {
+        LIBRARY => library,
+        _ if library.as_ref() == Some(&own) => {
+            let why = "a run tells no target of the library's own name from the library, which a judge names as lib";
+            return Err(unborne(why.to_owned()));
+        }
+        _ => targets
+            .iter()
+            .any(|(name, _)| name == target)
+            .then_some(own),
+    };
+    let bears = |own: &String| {
+        let same = targets
+            .iter()
+            .filter(|(name, _)| name.replace('-', "_") == *own);
+        same.count() > 1
+    };
+    if let Some(own) = found.as_ref().filter(|own| bears(own)) {
+        return Err(unborne(format!(
+            "the package holds more than one tested target whose executable bears the name {own}, and a run holds their outcomes as one target's; a target that the manifest states with test = false runs no executable and is not counted"
+        )));
+    }
+    found.ok_or_else(|| {
+        let held = targets.iter();
+        let held = held.map(|(name, kinds)| format!("{name} ({})", kinds.join(", ")));
+        let held = held.collect::<Vec<_>>().join(", ");
+        unborne(format!(
+            "the package holds no such target at the judged commit; it holds {held}"
+        ))
+    })
+}
+
+/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
+/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
+/// target it takes: [`LIBRARY`] where the package holds a library of that kind, and the name
+/// of an integration test of the package. The reproducer reads every other name as an
+/// integration test's, so the test target of a binary, an example or a bench is none it can
+/// rerun.
+fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+    let Some(targets) = targets(listing, package) else {
+        return Some(format!(
+            "cargo metadata lists no package {package} of the judged commit"
+        ));
+    };
     let taken = "the mutant run reruns a test of a package's library, as the target lib, or of one of its integration tests";
     if target == LIBRARY {
         let library = |kind: &String| kind == LIBRARY;
-        let held = targets
-            .iter()
-            .any(|target| kinds(target).iter().any(library));
+        let held = targets.iter().any(|(_, kinds)| kinds.iter().any(library));
         return (!held).then(|| {
             format!(
                 "the package {package} holds no library of the kind lib, by which the reproducer finds a library's tests: {taken}"
             )
         });
     }
-    let same = |listed: &&Value| named(listed).as_deref() == Some(target);
-    let found: Vec<Vec<String>> = targets.iter().filter(same).map(kinds).collect();
-    if found.iter().flatten().any(|kind| kind == "test") {
+    let same = targets.iter().filter(|(name, _)| name == target);
+    let found: Vec<&Vec<String>> = same.map(|(_, kinds)| kinds).collect();
+    if found
+        .iter()
+        .any(|kinds| kinds.iter().any(|kind| kind == "test"))
+    {
         return None;
     }
     Some(match found.first() {
@@ -650,8 +956,9 @@ fn step(
     Ok(match ended {
         Ended::Exit(NOT_REPRODUCED) => Step::Passed,
         Ended::Exit(REPRODUCED) => {
-            failed(&artifacts, test)?;
-            match stored(&artifacts, &tree, test, run.mutant.expect)? {
+            let attempt = Attempt::read(&artifacts)?;
+            failed(&attempt, test)?;
+            match stored(&attempt, &tree, test, run.mutant.expect)? {
                 None => Step::Unrelated,
                 Some(line) => Step::Ended(Verdict {
                     outcome: Outcome::Mismatch,
@@ -673,17 +980,21 @@ fn step(
 }
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, with a build directory beside the copy's worktree and without the caller's
+/// the reproducer, with a build directory beside the copy's worktree, under the lane's
+/// compiler and profile, and without the caller's
 /// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
-/// reproducer's watchdog.
+/// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
+/// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
+/// rerun said. A rerun's child that changes tracked bytes or `HEAD` and restores them inside
+/// its own run is not detected.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
-/// judged commit in another file than the target, or its `HEAD` names another commit, before
-/// or after the rerun; the reproducer
+/// judged commit in another file than the target, or its `HEAD` names another commit, ahead
+/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -703,10 +1014,15 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         }
     };
     alone()?;
-    let environ = children(run, copy);
+    let environ = children(run.environ, &workflow(run)?, copy)?;
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
-        match step(run, copy, &environ, at, *selected)? {
+        // The copy is held to the judged commit and the mutant's one line behind each rerun
+        // that returned, ahead of any use of what the rerun said: a child that changed the
+        // copy for one test, where a later one puts it back, leaves no verdict.
+        let stepped = step(run, copy, &environ, at, *selected)?;
+        alone()?;
+        match stepped {
             Step::Passed => {}
             Step::Unrelated => {
                 unrelated.get_or_insert(selected.test);
@@ -717,7 +1033,6 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
             }
         }
     }
-    alone()?;
     match (ended, unrelated) {
         (Some(verdict), _) => Ok(verdict),
         (None, Some(test)) => Err(refusal(format!(
@@ -736,28 +1051,86 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     }
 }
 
-/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
-/// text of the hosted workflow at the judged commit, over what the caller's environment holds
-/// under the name. The workflow's `env` block is read by the reader the tool `weaken-orderings`
-/// takes its pins by.
+/// `workflow` is the text of the hosted workflow as the judged commit of `run` holds it.
 ///
 /// # Errors
 ///
-/// The workflow states a pin in no form that reader takes, bare or in matched quotes, or
+/// The judged commit holds no workflow of UTF-8 text.
+fn workflow(run: &Run<'_>) -> Result<String, Fault> {
+    let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
+    let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
+    String::from_utf8(workflow).map_err(|_| unstated())
+}
+
+/// `pin` is the value that `stated` holds for the pin `name`: the scalars of the `env` block
+/// of the hosted workflow at the judged commit, as the reader the tool `weaken-orderings`
+/// takes its pins by reads that block.
+///
+/// # Errors
+///
+/// The workflow states the pin in no form that reader takes, bare or in matched quotes, or
 /// states it empty: a lane under a caller's value would judge another toolchain or another
 /// install than the judged commit names.
+fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault> {
+    match stated.iter().find(|(held, _)| held == name) {
+        Some((_, value)) if !value.is_empty() => Ok(value),
+        _ => Err(refusal(format!(
+            "{} states no {name}, bare or in matched quotes, so the lane's recipe has no value for it",
+            block()
+        ))),
+    }
+}
+
+/// The words by which a refusal names the `env` block of the hosted workflow at the judged
+/// commit.
+fn block() -> String {
+    format!("the env block of {WORKFLOW} at the judged commit")
+}
+
+/// `entries` is the scalars of the `env` block of `workflow`, the text of the hosted workflow
+/// at the judged commit, as the reader the tool `weaken-orderings` takes its pins by reads
+/// that block.
+///
+/// # Errors
+///
+/// The workflow states a value of its `env` block bare where YAML reads the bare value as a
+/// number, a boolean or a null, which that reader refuses: the hosted workflow gives its jobs
+/// such a value by its type, so a lane under the text written could judge another toolchain
+/// or install than the hosted lane runs.
+fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
+    scalars(workflow).map_err(|reason| refusal(format!("{} {reason}", block())))
+}
+
+/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
+/// text of the hosted workflow at the judged commit, over what the caller's environment holds
+/// under the name, each by [`pin`].
+///
+/// # Errors
+///
+/// The refusal of [`entries`], and the refusal of [`pin`] for the first pin that the workflow
+/// does not state.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
-    let stated = scalars(workflow);
+    let stated = entries(workflow)?;
     for name in PINS {
-        let value = stated.iter().find(|(held, _)| held == name);
-        match value {
-            Some((_, value)) if !value.is_empty() => environ::set(environ, name, value.into()),
-            _ => {
-                return Err(refusal(format!(
-                    "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
-                )));
-            }
-        }
+        environ::set(environ, name, pin(&stated, name)?.into());
+    }
+    Ok(())
+}
+
+/// `built` sets in `environ` the compiler and the profile of the lane's builds, over what the
+/// caller's environment holds under their names: `RUSTUP_TOOLCHAIN` as the `STABLE` that
+/// `workflow` states, the text of the hosted workflow at the judged commit, the toolchain
+/// under which the lane's script starts Cargo, and each value of [`PROFILE`]. The toolchain
+/// binds a Cargo that rustup starts, as the lane's is.
+///
+/// # Errors
+///
+/// The refusal of [`entries`], and the refusal of [`pin`] for `STABLE`.
+fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
+    let stable = pin(&entries(workflow)?, "STABLE")?.to_owned();
+    environ::set(environ, "RUSTUP_TOOLCHAIN", stable.into());
+    for (name, value) in PROFILE {
+        environ::set(environ, name, value.into());
     }
     Ok(())
 }
@@ -776,21 +1149,43 @@ impl Arm for Workspace {
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
-    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
-    /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory. The
+    /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
+    /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
+    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration file that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
+    /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
-    /// caller's, since they name a host's own directories: the toolchain and Cargo homes and
-    /// `SPDK_PKG_CONFIG_PATH`. A step's status decides nothing: the
+    /// caller's, since they name a host's own directories: `SPDK_PKG_CONFIG_PATH`, and the
+    /// toolchain and Cargo homes, as [`inherited`] takes a home that the caller names and, for
+    /// a caller whose `HOME` is set, as `.rustup` and `.cargo` below that `HOME` for a home the
+    /// caller does not name. With `HOME` unset or empty, a home that the caller does not name
+    /// is the relative path `.rustup` or `.cargo`, which a child of the lane reads inside the
+    /// scratch copy's worktree: no toolchain stands there at the lane's start, and a rustup
+    /// that installs a missing toolchain installs the lane's pinned ones there.
+    /// A step's status decides one thing: a step that a signal ended,
+    /// by its status, is an interruption, whether or not this process recorded the signal.
+    /// Every other status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
-    /// behind the lane's steps.
+    /// behind the lane's steps, behind a step that a signal stopped as behind the last: an
+    /// interrupted run over a copy that departs from the commit is refused, and gives no
+    /// incomplete verdict.
+    ///
+    /// Limit: the copy is compared at its making and behind the lane's two steps, not between
+    /// them and not inside them. A change of a tracked file or of `HEAD` that stands at that
+    /// end is refused. A child of the lane (its script, a test of the suite, a process they
+    /// start) that changes tracked bytes or `HEAD` and restores them ahead of that
+    /// comparison, itself or through a later child, is not detected: the first step is one
+    /// child that runs the whole suite and the lane's later scripts, which the suite may
+    /// write. A later child of the lane can so have built or run on bytes other than the
+    /// commit's, the evidence that the receipt step reads can rest on such bytes, and the
+    /// receipt is written all the same.
     ///
     /// # Errors
     ///
     /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
-    /// form [`pinned`] takes, ahead of the lane's first step; the copy's directories cannot be
+    /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the refusals of [`unlocked`], ahead of the lane's first step; the copy's directories cannot be
     /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
     /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
@@ -799,12 +1194,12 @@ impl Arm for Workspace {
         copy: &Scratch<'_>,
         evidence: &Path,
     ) -> Result<Option<String>, Fault> {
-        let home = copy.made("home")?;
-        let mut environ = inherited(run.environ);
+        let home = copy.fresh("home")?;
+        let mut environ = inherited(run.environ)?;
         let stood = environ::get(run.environ, "HOME")
             .cloned()
             .unwrap_or_default();
-        for (name, below) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
+        for (name, below) in HOMES {
             if environ::get(run.environ, name).is_none_or(|home| home.is_empty()) {
                 environ::set(&mut environ, name, Path::new(&stood).join(below).into());
             }
@@ -813,20 +1208,35 @@ impl Arm for Workspace {
         environ::set(&mut environ, "EVIDENCE", evidence.into());
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::set(&mut environ, THREADS.0, THREADS.1.into());
-        let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
-        let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
-        pinned(
-            &mut environ,
-            &String::from_utf8(workflow).map_err(|_| unstated())?,
-        )?;
+        for (name, value) in TERM.into_iter().chain([CONCISE]) {
+            environ::set(&mut environ, name, value.into());
+        }
+        pinned(&mut environ, &workflow(run)?)?;
+        unlocked(&environ, &copy.tree())?;
+        let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
-            if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
-                return Ok(Some(format!("signal {signal} stopped the lane's run")));
+            let name = format!("lane-{at}");
+            // The supervisor gives the negated number of a signal that ended a step's leader,
+            // and a shell 128 and the number for a command that a signal ended. A step so
+            // ended is an interruption where this process recorded no signal as well; every
+            // other status stays with the evidence.
+            stopped = match child(copy, &name, &argv, &environ)? {
+                Ended::Signal(signal) => Some(format!("signal {signal} stopped the lane's run")),
+                Ended::Exit(status) if !(0..=128).contains(&status) => Some(format!(
+                    "a signal ended the lane's step {name}: status {status}"
+                )),
+                Ended::Exit(_) => None,
+            };
+            if stopped.is_some() {
+                break;
             }
         }
         copy.held()?;
         copy.entire()?;
+        if stopped.is_some() {
+            return Ok(stopped);
+        }
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
@@ -836,26 +1246,37 @@ impl Arm for Workspace {
         Ok(None)
     }
 
-    /// A record's test that no one required target of the declared inventory lists is
-    /// refused: the reproducer takes a test by its package and target. So are a selection with
-    /// no test and an expected text that is part of a selected test's id. For a selection of
-    /// exact tests the arm asks Cargo once, in a scratch copy of the judged commit, for the
-    /// package's targets, and refuses a target the reproducer does not take, by
-    /// [`unrerunnable`]: the judge's own words name the target, where a record's targets are
-    /// the inventory's.
-    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault> {
-        selected(run)?;
+    /// For a selection of exact tests the arm asks Cargo once, in a scratch copy of the judged
+    /// commit, for the package's targets, and returns the name under which a lane's run
+    /// reports the judge's target, by [`borne`]; a record's targets are the inventory's, and
+    /// its plan names none. Under `mutant` the plan also refuses what a mutant run cannot rest
+    /// on: a record's test that no one required target of the declared inventory lists, since
+    /// the reproducer takes a test by its package and target; a selection with
+    /// no test and an expected text that is part of a selected test's id; and, of exact tests,
+    /// a target the reproducer does not take, by [`unrerunnable`].
+    fn planned(
+        &self,
+        run: &Run<'_>,
+        mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        if mutant {
+            selected(run)?;
+        }
         let Selection::Exact {
             package, target, ..
         } = &run.judge.selection
         else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
-        match listed.map(|listing| unrerunnable(&listing, package, target)) {
-            Err(interrupted) => Ok(Some(interrupted)),
-            Ok(Some(reason)) => Err(refusal(reason)),
-            Ok(None) => Ok(None),
+        let listing = match listed {
+            Ok(listing) => listing,
+            Err(interrupted) => return Ok(Err(interrupted)),
+        };
+        let own = borne(&listing, package, target)?;
+        match unrerunnable(&listing, package, target).filter(|_| mutant) {
+            Some(reason) => Err(refusal(reason)),
+            None => Ok(Ok(Some(own))),
         }
     }
 

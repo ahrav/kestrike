@@ -3,6 +3,7 @@
 //! items, the option reader's abbreviations with the option `--ledger` in its table, and the
 //! rule's reads of a commit through a stand-in for Git.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -13,7 +14,7 @@ use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
 use super::pointer_items::{
-    Item, Items, LINKED, Registered, differing, record_items, rest_items, row_items,
+    Item, Items, LINKED, Registered, differing, property_items, record_items, rest_items, row_items,
 };
 use super::pointer_links::{
     JUDGE_FORM, Selection, assumed, check, judge, judge_of, linked, names_catalog,
@@ -24,6 +25,7 @@ use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
 use crate::args::Parsed;
+use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
@@ -271,6 +273,196 @@ fn a_row_s_assumed_records_are_read_in_one_form_and_compared_under_their_own_nam
     let formless = object(r#"{"assumptions": "verification/obligations.json, record a"}"#);
     let items = row_items(&side, &formless).unwrap();
     assert_eq!(items, vec![(LINKED.to_owned(), Item::Bytes(None))]);
+}
+
+/// The judge of a row that names the workspace record `r`, and the assumption that names the
+/// record `id`.
+const JUDGE_R: &str =
+    "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r";
+fn assumption(id: &str) -> String {
+    format!(r#""verification/obligations.json, record {id}""#)
+}
+
+/// The block of a case of a record that a row assumes is read from the `blocked` mapping as the
+/// lane validates it on the working tree's side: a mapping that is no object, or that names a
+/// case the declaration lacks, is the lane's own fault there and never a mapping that holds no
+/// block of the case, and a mapping the lane validates gives the case's gate.
+#[test]
+fn a_working_tree_s_blocked_mapping_that_the_lane_refuses_is_the_lane_s_fault_of_a_block() {
+    let scratch = Scratch::new("pointer-assumed-block");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let read = |blocked: &str| {
+        let declared = format!(
+            r#"{{"tests": ["good"], "cases": {{"good": {{"outcome": "ok"}}}}, "blocked": {blocked}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row)
+    };
+    let block = |items: Items| items.into_iter().next_back().map(|(_, block)| block);
+    let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
+    assert_eq!(read(r#"{"good": "a gate"}"#).map(block), Ok(Some(gate)));
+    assert_eq!(read("{}").map(block), Ok(Some(Item::Bytes(None))));
+    let refused = "the blocked mapping names an undeclared case or empty gate";
+    for blocked in ["[]", "null", r#""good""#, r#"{"other": "a gate"}"#] {
+        let fault = read(blocked).unwrap_err();
+        let said = (fault.class(), fault.reason().to_string());
+        assert_eq!(said, ("Crash", refused.to_owned()), "{blocked}");
+    }
+}
+
+/// `names` is the name of each item of `items`, in their order.
+fn names(items: &Items) -> Vec<&str> {
+    items.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A record that a row's assumptions name more than once is expanded once on a side, at its
+/// first place: its own item and, for a Quint record, the expected outcome and the block of
+/// each of its cases stand once, so a row's items grow with the records it assumes and not
+/// with the length of the member. The member is compared whole among the row's own members,
+/// so a row that names a record once and one that names it again still differ.
+#[test]
+fn a_record_that_a_row_assumes_more_than_once_is_expanded_once_a_side() {
+    let scratch = Scratch::new("pointer-assumed-again");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let declared = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}},
+ "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, declared).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+    let row = |assumptions: &[String]| {
+        let assumptions = assumptions.join(", ");
+        object(&format!(
+            r#"{{"judge": "{JUDGE_R}", "assumptions": [{assumptions}]}}"#
+        ))
+    };
+    let (q, a, caller) = (
+        assumption("q"),
+        assumption("a"),
+        r#""one caller""#.to_owned(),
+    );
+    let once = row(&[q.clone(), a.clone()]);
+    let again = row(&[q.clone(), a.clone(), caller, q.clone(), a, q]);
+    let items = row_items(&side, &again).unwrap();
+    let stated = [
+        LINKED,
+        r#"the assumed record "q""#,
+        "the expected outcome of the case good",
+        "the block of the case good",
+        r#"the assumed record "a""#,
+    ];
+    assert_eq!(names(&items), stated);
+    assert_eq!(row_items(&side, &once).unwrap(), items);
+    let (once, again) = (rest_items(&once), rest_items(&again));
+    assert_eq!(unread(&once, &again), Some("its assumptions"));
+}
+
+/// The expected outcome and the block of a case stand once among the items of a row's links on
+/// a side, at the first record that cites the case: the record the row's judge names, or the
+/// first record its assumptions name that does. Each record's own item stays, and it holds
+/// every place the record names the case at, so a change of either record, of the shared
+/// outcome or of the shared block is still the item that differs. A held property's items are
+/// counted apart from a row's: the cases of its record stand among them whatever a row of
+/// the same side held.
+#[test]
+fn a_case_that_several_records_of_a_row_cite_is_expanded_once_for_the_row_and_a_side() {
+    let scratch = Scratch::new("pointer-shared-case");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let environ = environ();
+    let sampled = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "strength": "sampled", "assumptions": [{}, {}]}}"#,
+        assumption("p"),
+        assumption("s")
+    ));
+    let direct = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job quint --record p",
+ "strength": "sampled", "assumptions": [{}]}}"#,
+        assumption("s")
+    ));
+    // The items of `row` on a side of its own, whose declaration gates the shared case by
+    // `gate`, pins `outcome` for it and whose catalog holds `more` in each Quint record.
+    let read = |row: &Object, gate: &str, outcome: &str, more: [&str; 2]| {
+        let declared = format!(
+            r#"{{"tests": ["shared", "first", "second"], "blocked": {{"shared": "{gate}"}},
+ "cases": {{"shared": {{"outcome": "{outcome}"}}, "first": {{"outcome": "ok"}},
+  "second": {{"outcome": "ok"}}}}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let catalog = format!(
+            r#"{{"records": [{{"id": "r", "job": "workspace"}},
+ {{"id": "p", "job": "quint", "tests": ["shared", "first"], "controls": []{}}},
+ {{"id": "s", "job": "quint", "tests": ["second"], "controls": [{{"test": "shared"}}]{}}}]}}"#,
+            more[0], more[1]
+        );
+        let catalog = json::parse(&catalog).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let items = row_items(&side, row).unwrap();
+        let property = object(
+            r#"{"intent": {"ref": "verification/obligations.json, record s"}, "target": "t"}"#,
+        );
+        let held = property_items(&side, &Value::Null, &property).unwrap();
+        let cited = |(name, _): &&(String, Item)| name.ends_with(" of the case shared");
+        assert_eq!(held.iter().filter(cited).count(), 2, "{held:?}");
+        items
+    };
+    let was = read(&sampled, "a gate", "ok", ["", ""]);
+    let cases = [
+        "the expected outcome of the case shared",
+        "the block of the case shared",
+        "the expected outcome of the case first",
+        "the block of the case first",
+    ];
+    let behind = [
+        r#"the assumed record "s""#,
+        "the expected outcome of the case second",
+        "the block of the case second",
+    ];
+    let stated = [
+        &[LINKED, r#"the assumed record "p""#],
+        &cases[..],
+        &behind[..],
+    ]
+    .concat();
+    assert_eq!(names(&was), stated);
+    let stated = [&[LINKED], &cases[..], &behind[..]].concat();
+    assert_eq!(names(&read(&direct, "a gate", "ok", ["", ""])), stated);
+    for (gate, outcome, more, named) in [
+        ("a gate", "ok", ["", ""], None),
+        ("another gate", "ok", ["", ""], Some(cases[1])),
+        ("a gate", "violation", ["", ""], Some(cases[0])),
+        (
+            "a gate",
+            "ok",
+            [r#", "reference": "a""#, ""],
+            Some(r#"the assumed record "p""#),
+        ),
+        (
+            "a gate",
+            "ok",
+            ["", r#", "reference": "a""#],
+            Some(behind[0]),
+        ),
+    ] {
+        let is = read(&sampled, gate, outcome, more);
+        assert_eq!(unread(&was, &is), named, "{gate} {outcome} {more:?}");
+    }
 }
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
@@ -564,7 +756,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let top = &scratch.0;
     let expected = top.join("verification/quint/expected.json");
     fs::create_dir_all(expected.parent().unwrap()).unwrap();
-    let cases = r#"{"cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
+    let cases = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
  "blocked": {"good": "a gate"}}"#;
     fs::write(&expected, cases).unwrap();
     let catalog = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "\ud800"],
@@ -574,7 +766,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let tree = Tree::new(top, &environ);
     let side = Registered::tree(tree.side, &catalog);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     let held = |name: &str| {
         items
             .iter()
@@ -596,7 +788,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let again = json::parse(again).unwrap();
     let side = Registered::tree(tree.side, &again);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
     // The working tree's side crashes on a case with no expected outcome whichever way it was
     // made: a side with no commit is the working tree's, with or without a catalog lent to it.
@@ -608,7 +800,14 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let unlent = Registered::at(tree.side);
     let lacked = r#"{"cases": {}}"#;
     fs::write(&expected, lacked).unwrap();
-    assert!(record_items(&unlent, Some("r"), LINKED, &mut Vec::new()).is_err());
+    let lacking = record_items(
+        &unlent,
+        Some("r"),
+        LINKED,
+        &mut HashSet::new(),
+        &mut Vec::new(),
+    );
+    assert!(lacking.is_err());
 }
 
 /// The cases the lane withholds from credit are read from the rule's own copy of the
@@ -753,6 +952,45 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     }
 }
 
+/// Each item of the list stands at the first item's indentation. A dash line that stands
+/// deeper than the item above it is a part of that item's text to a YAML reader and an item of
+/// its own to the chaos contract's reader, and one that stands less deep is no entry of the
+/// same sequence, so the list is refused by the sentence that names the line. A blank line and
+/// a comment are held to no indentation, and the items of another key are none of the list.
+/// The two project files of the tree read as the lists the chaos contract's reader gives.
+#[test]
+fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
+    for (text, line) in [
+        ("frozen_paths:\n  - a\n    - b\n", "    - b"),
+        ("frozen_paths:\n    - a\n  - b\n", "  - b"),
+        (
+            "frozen_paths:\n  - a\n\n      # deeper\n  - b\n   - c\n  - d\n",
+            "   - c",
+        ),
+    ] {
+        let stated = format!(
+            "its item line {line:?} stands at another indentation than the list's first item, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let parted = "scope:\n - x\nfrozen_paths:\n    - a\n\n# c\n        # deeper\n \n    - b\ntools:\n  - t\n";
+    assert_eq!(
+        frozen_paths(parted),
+        Ok(vec!["a".to_owned(), "b".to_owned()])
+    );
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
@@ -761,7 +999,15 @@ const LINE: &str = "verification/e/ledger.json";
 fn said(top: &Path, environ: &Environ, named: &[&str], base: &str) -> Result<Vec<String>, Fault> {
     let quint = Runner::new(Starts::own(top));
     let named: Vec<OsString> = named.iter().map(OsString::from).collect();
-    let pointed = judgment(top, environ, &Value::Null, &quint, &named, Some(base))?;
+    let pointed = judgment(
+        top,
+        environ,
+        &Value::Null,
+        &Value::Null,
+        &quint,
+        &named,
+        Some(base),
+    )?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }
@@ -941,7 +1187,16 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
             fs::write(listed.0.join("supervisor.case.2"), second).unwrap();
         }
         let named = [OsString::from("formal/ledger.json")];
-        let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            None,
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1016,7 +1271,7 @@ fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     pointed.refusals.iter().map(said).collect()
 }
@@ -1110,7 +1365,16 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
         given.extend(mode.map(|mode| (mode.into(), "1".into())));
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1162,7 +1426,16 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
         let _ = fs::remove_file(&log);
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         let said: Vec<String> = pointed.refusals.iter().map(said).collect();
         let at_base = |line: &String, path: &String| line.ends_with(&format!("{base}:{path}"));
@@ -1252,7 +1525,15 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     let said = || {
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &environ, &catalog, &quint, &named, Some(&base))?;
+        let pointed = judgment(
+            top,
+            &environ,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )?;
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         Ok::<_, Fault>(pointed.refusals.iter().map(said).collect::<Vec<_>>())
     };

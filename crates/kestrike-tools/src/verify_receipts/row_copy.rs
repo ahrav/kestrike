@@ -2,8 +2,10 @@
 //! outside the tree, its comparison with the entries the commit names, the one-line change of a
 //! row's mutant, and the removal.
 //!
-//! Invariants: a copy stands only where its `HEAD` is the judged commit and its files are the
-//! commit's. Its removal leaves neither the scratch directory nor an entry of the tree's
+//! Invariants: at its making, and at each comparison that a run makes of it, a copy stands
+//! only where its `HEAD` is the judged commit and its files are the commit's, but for the one
+//! line of a mutant. Between two comparisons the copy is its children's to write, and the
+//! limits below say what a comparison does not show. Its removal leaves neither the scratch directory nor an entry of the tree's
 //! worktree list behind, and a run that could not remove its copy ends as a refusal:
 //! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work, but
 //! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
@@ -21,13 +23,36 @@
 //! its own is outside it: a grandchild still running ten seconds behind its SIGTERM loses its
 //! supervisor and can outlive the copy. So is a process in another group of the child's own
 //! session: the run does not stop it, so it can outlive the session's leader and write in
-//! the copy while the copy is removed.
+//! the copy while the copy is removed. A member of the child's own group that this process
+//! may not signal is a third such process. The group's signal succeeds where the leader takes
+//! it, so the stop reports no fault and the arm reads the child as ended: the copy is not
+//! kept. Such a member can outlive the leader, run beside the run's later children, and write
+//! in the copy and in the lane's evidence beside it while the copy is compared and while it is
+//! removed. The supervisor asks that its caller may signal every member of the group, and
+//! that a caller whose child can change its user id arranges the stop of such members; the
+//! arm arranges none, and the copy's removal shows nothing of such a member. By the kernel's
+//! rule, a sender without the capability to signal any process reaches a process whose real
+//! user id or saved set-user-ID is the sender's real or effective user id: a member is out
+//! of reach once both of those ids are another user's, and a program that takes only an
+//! effective user id from its file keeps its caller's real user id and stays in reach.
+//!
+//! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
+//! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
+//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. A
+//! clean-tree run's copy is compared at its making and behind the lane's two steps, not
+//! between them and not inside them. A change of a tracked file or of `HEAD` that stands at
+//! that end is refused. A child of the lane (its script, a test of the suite, a process they
+//! start) that changes tracked bytes or `HEAD` and restores them ahead of that comparison,
+//! itself or through a later child, is not detected: the first step is one child that runs
+//! the whole suite and the lane's later scripts, which the suite may write. A later child of
+//! the lane can so have built or run on bytes other than the commit's, the evidence that the
+//! receipt step reads can rest on such bytes, and the receipt is written all the same.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use sha1::Sha1;
@@ -37,17 +62,24 @@ use super::fault::Fault;
 use super::pointer_sides::Tree;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
-use crate::ownership::foreign_toolchain_paths;
+use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
 use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
-/// space at its end, and a refusal that names the words where Git exits other than 0.
+/// space at its end, and a refusal that names the words where Git exits other than 0. Git is
+/// asked to quote each path it prints, whatever the configuration says of that: a status or
+/// an index probe then prints a name of any bytes, a tab or a byte that is no UTF-8 among
+/// them, as text.
 pub(super) fn git(top: &Path, environ: &Environ, words: &[&str]) -> Result<String, Fault> {
     let failed = || refusal(format!("git {} failed", words.join(" ")));
-    let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let quoted = ["-c", "core.quotePath=true"].into_iter();
+    let words: Vec<&OsStr> = quoted
+        .chain(words.iter().copied())
+        .map(OsStr::new)
+        .collect();
     let printed = git_read(top, environ, &words)?.ok_or_else(failed)?;
     let printed = String::from_utf8(printed).map_err(|_| failed())?;
     Ok(printed.trim_end().to_owned())
@@ -219,20 +251,42 @@ impl<'a> Scratch<'a> {
         self.scratch.join(name)
     }
 
-    /// `made` is the directory `name` beside the worktree, made where it does not stand, with
+    /// `fresh` makes the directory `name` beside the worktree, with
     /// no access for another user whatever the caller's umask gives a new directory: a home or
-    /// a temporary directory that a group can write is one a lane's own checks refuse.
+    /// a temporary directory that a group can write is one a lane's own checks refuse. It
+    /// takes no entry that stands at the name, so a lane's home is one the recipe made.
     ///
     /// # Errors
     ///
-    /// The directory cannot be made.
+    /// An entry stands at the name, or the directory cannot be made.
+    pub(super) fn fresh(&self, name: &str) -> Result<PathBuf, Fault> {
+        let path = self.beside(name);
+        let made = fs::DirBuilder::new().mode(0o700).create(&path);
+        made.map_err(|error| Fault::system(&path, &error))?;
+        Ok(path)
+    }
+
+    /// `made` is the directory `name` beside the worktree, made by [`Scratch::fresh`] where no
+    /// entry stands there. An entry that stands is taken only where it reads, with no link
+    /// followed, as a directory that the caller owns with no access for another user: a child
+    /// of the copy can leave a link or another entry at the name, which the next child would
+    /// take as its temporary directory.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be made, or the entry that stands at the name cannot be read or is
+    /// no such directory.
     pub(super) fn made(&self, name: &str) -> Result<PathBuf, Fault> {
         let path = self.beside(name);
-        match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                Err(Fault::system(&path, &error))
-            }
-            _ => Ok(path),
+        let found = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.fresh(name),
+            found => found.map_err(|error| Fault::system(&path, &error))?,
+        };
+        match found.is_dir() && found.uid() == real_uid() && found.mode() & 0o077 == 0 {
+            true => Ok(path),
+            false => Err(refusal(format!(
+                "the entry {name} of the scratch copy is no directory of the caller's alone: a child of the copy left it there, and no later child takes it"
+            ))),
         }
     }
 
@@ -263,12 +317,16 @@ impl<'a> Scratch<'a> {
     ///
     /// # Errors
     ///
-    /// A file of the copy is not held as the commit lists it, or cannot be compared.
+    /// A file of the copy is not held as the commit lists it, or cannot be compared, or the
+    /// commit lists an entry that the comparison does not read, a submodule's among them.
     pub(super) fn entire(&self) -> Result<(), Fault> {
         let tree = self.tree();
         match Tree::new(&tree, self.environ).at(&self.commit).departs()? {
             None => Ok(()),
-            Some(file) => Err(refusal(format!(
+            Some((file, Some(unread))) => Err(refusal(format!(
+                "the judged commit lists {file}, which {unread}: the command has not compared the entry with the scratch copy, behind a child's run in it"
+            ))),
+            Some((file, None)) => Err(refusal(format!(
                 "the scratch copy holds {file} otherwise than the judged commit lists it, behind a child's run in it"
             ))),
         }

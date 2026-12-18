@@ -317,23 +317,28 @@ fn thaw(
     })
 }
 
-/// `named_projects` lists each project file that the judge of a `credited` row of `ledger`
-/// names, other than the one beside the ledger, once and in the rows' order, with the ids of
-/// the `credited` rows whose judges name it. The command `row` reads the frozen paths of a
-/// row's mutant from the project file its judge names, so a credit of such a row rests on that
-/// file's list.
-fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
+/// `named_projects` lists each project file that the judge of a row of `ledger` names, other
+/// than the one beside the ledger, once and in the rows' order, with the ids of the `credited`
+/// rows whose judges name it, which are none for a file that rows of another status alone name.
+/// The command `row` reads the frozen paths of a row's mutant from the project file its judge
+/// names, for a row of any status, so the head's own rule reads that list of each such file. A
+/// credit of a row rests on that file's list, so the comparison with the base holds each file
+/// that a `credited` row names, by [`thawed`].
+pub(super) fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
     let (kind, beside) = (Kind::Verification, project_beside(ledger));
     let mut named: Vec<(&str, Vec<&str>)> = Vec::new();
     for (id, row) in entries(&ledger.doc, kind.member()) {
         let project = judge(row).and_then(|judge| judge.project);
-        let Some(project) = project.filter(|project| stands(kind, row) && *project != beside)
-        else {
+        let Some(project) = project.filter(|project| *project != beside) else {
             continue;
         };
-        match named.iter_mut().find(|(held, _)| *held == project) {
-            Some((_, rows)) => rows.push(id),
-            None => named.push((project, vec![id])),
+        let at = named.iter().position(|(held, _)| *held == project);
+        let at = at.unwrap_or_else(|| {
+            named.push((project, Vec::new()));
+            named.len() - 1
+        });
+        if stands(kind, row) {
+            named[at].1.push(id);
         }
     }
     named
@@ -342,8 +347,8 @@ fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
 /// `thawed` refuses a verification ledger whose rows read `credited` where the frozen paths of
 /// a project file are not held, by [`thaw`]: of the project file beside the ledger, for every
 /// such row, and of each project file that the judge of such a row names, by
-/// [`named_projects`], for the rows that name it. Each project file whose paths are not held is
-/// one refusal.
+/// [`named_projects`], for the rows that name it. A project file that no `credited` row names
+/// is held to no list of the base. Each project file whose paths are not held is one refusal.
 fn thawed(
     sides: (&Registered, &Registered),
     ledger: &Ledger,
@@ -361,6 +366,9 @@ fn thawed(
         refusals.push(refused(CHANGE, &ledger.path, &reason));
     }
     for (project, rows) in named_projects(ledger) {
+        if rows.is_empty() {
+            continue;
+        }
         if let Some(gap) = thaw(sides, project, &format!(" of {project}"))? {
             let reason = format!(
                 "{gap}, and these rows, whose judges name that project file, read credited: {}",

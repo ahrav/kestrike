@@ -253,11 +253,19 @@ impl Arm for Quint {
         Err(refusal(stored))
     }
 
-    /// The plan stands where one control of the row's record is the row's mutant, by
-    /// [`rejection`]. It reads the checkout's catalog and the runner's listing, no copy of the
+    /// Under `mutant` the plan stands where one control of the row's record is the row's
+    /// mutant, by [`rejection`]; a row of the lane names a record, so the plan returns no
+    /// target's name. It reads the checkout's catalog and the runner's listing, no copy of the
     /// judged commit, so no signal interrupts it.
-    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault> {
-        rejection(run).map(|_| None)
+    fn planned(
+        &self,
+        run: &Run<'_>,
+        mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        if mutant {
+            rejection(run)?;
+        }
+        Ok(Ok(None))
     }
 
     /// The verdict is a mismatch with [`rejection`]'s line: the live judgment credited the

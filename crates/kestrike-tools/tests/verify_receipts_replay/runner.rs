@@ -9,7 +9,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -308,13 +308,18 @@ pub(super) fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
 }
 
 /// `snapshot` reads every entry below `root` but the repository directory `.git` at its top.
+/// A name that is UTF-8 is the entry's key as it stands; a name that is not is held by its
+/// bytes in their escaped form, so that such an entry is one of the snapshot as every other.
 pub(super) fn snapshot(root: &Path) -> Tree {
     fn walk(root: &Path, at: &Path, tree: &mut Tree) {
         let below = |path: &Path| {
             let name = path
                 .strip_prefix(root)
                 .expect("an entry lies below the root");
-            name.to_str().expect("an entry's name is UTF-8").to_owned()
+            match name.to_str() {
+                Some(name) => name.to_owned(),
+                None => name.as_os_str().as_bytes().escape_ascii().to_string(),
+            }
         };
         let mut empty = true;
         for entry in fs::read_dir(at).expect("a scratch directory lists") {

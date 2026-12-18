@@ -34,20 +34,28 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
     native install that HEAD's workflow states. An exact test is held to an ok outcome in the\n\
     lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
-    target that scripts/test-inventory.json does not list for the package, or lists for another\n\
-    as well, is exit 2. The mutant run takes a test by its package and target, the library as\n\
-    lib or an integration test of the package, and no other kind of target.\n\
+    target that HEAD's package does not hold, or whose test executable's name a second tested\n\
+    target of the package bears, or that scripts/test-inventory.json does not list for the\n\
+    package, or lists for another as well, is exit 2. A run of exact tests, stored or live,\n\
+    reads HEAD's targets from Cargo in a scratch copy, so it needs a TMPDIR that the caller\n\
+    alone controls and cargo on the search path. The mutant run takes a test by its package\n\
+    and target, the library as lib or an integration test of the package, and no other kind\n\
+    of target.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
-    selection's tests through reproduce-test. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
+    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure. A run that row refuses behind its reading of the receipt's place leaves no file\n\
-    there, and a place that row refuses is left as it stood. Words that the tool's reader\n\
-    refuses ahead of row (an option of another command, an unknown option, an ambiguous\n\
-    prefix) touch no file, so a receipt of an earlier run stays. A run removes its scratch\n\
-    copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n\
+    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
+    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
+    ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
+    behind its reading of the receipt's place leaves no file there, and a place that row\n\
+    refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\
+    of another command, an unknown option, an ambiguous prefix) touch no file, so a receipt of\n\
+    an earlier run stays. A run removes its scratch copies; one that the system kills leaves\n\
+    verify-receipts-row-* under TMPDIR.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
     its runner wrote, and a join of shards as the run its shards name: the caller's\n\

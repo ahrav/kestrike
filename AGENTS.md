@@ -131,7 +131,10 @@ block device.
   validator's where its `intent.ref` does not name the catalog and its `check`
   has no lane's form; one that does either is refused. A verification ledger
   is read with the `project.yaml` beside
-  it, whose `frozen_paths` both of the list's readers must give alike. The
+  it, whose `frozen_paths` both of the list's readers must give alike, and
+  with each project file that a row's judge names with `--project`, whatever
+  the row's status: a named file whose list the rule cannot read is refused
+  as `ledger-project`, by the file's name. The
   comparison of frozen paths reads the `project.yaml` beside the ledger and
   each project file that the judge of a `credited` row names with
   `--project`. A row whose `assumptions` name a record the catalog lacks,
@@ -175,9 +178,16 @@ block device.
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. An exact test is held to an `ok`
   outcome in the lane's receipt and under the judge's own target in the
-  lane's run, the library's for `lib`: a name that passed in another target
-  credits no row, and a target that `scripts/test-inventory.json` does not
-  list for the package, or lists for another as well, is exit 2. The mutant
+  lane's run, which the command reads of the judged commit from Cargo's
+  metadata: `lib` is the package's library, whatever its name, and every
+  other word the package's target of that literal name. A name that passed
+  in another target credits no row, and a target that the judged commit's
+  package does not hold, or whose test executable's name a second tested
+  target of the package bears, or that `scripts/test-inventory.json` does
+  not list for the package, or lists for another as well, is exit 2. A run
+  of exact tests, stored or live, reads those targets in a scratch copy of
+  `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
+  from a clean tree does. The mutant
   run takes a test by its package and target, the library as `lib` or an
   integration test of the package: a target of another kind, a binary's
   among them, is exit 2 ahead of the lane's judgment. A run removes its
@@ -192,9 +202,10 @@ block device.
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
-  not Linux the hook prints the row's line and runs no reconcile, so run the
-  command on a Linux host before the push.
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
+  tools through the launcher, which builds on Linux alone: on a host without
+  `/proc`, macOS among them, the hook refuses the push, so run the command and
+  push on a Linux host.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
@@ -269,10 +280,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. On a host that is not Linux the hook
-  prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
-  host before the push.
+  without the hook, run them yourself. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run
+  `bash scripts/tool.sh model-links check` and the cases' command, and push, on
+  a Linux host.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
@@ -293,6 +304,14 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change under
+  `crates/kestrike-tools/tests/cell_start_scan/` or
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
+  `crates/kestrike/src/exact_child.rs`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on Linux on the pushed tips that need
+  them. Where the hook skips them, as on a host other than Linux, and the tip
+  holds the cases, run the command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run

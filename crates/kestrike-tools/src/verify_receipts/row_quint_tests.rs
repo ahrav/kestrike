@@ -23,6 +23,7 @@ use super::super::quint_cases::Runner;
 use super::super::quint_cases_tests::{case, listing, start, starts};
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as Worktree;
+use super::super::row_copy_tests::Temporary;
 use super::super::row_receipt::Outcome;
 use super::{Quint, rejection};
 use crate::environ::{self, Environ};
@@ -173,6 +174,7 @@ fn run<'a>(
             new,
             expect,
         },
+        reported: None,
     }
 }
 
@@ -307,7 +309,9 @@ const CONTROLS: &[Row] = &[
 /// Each row of the table ends as it states, by the plan and by the mutant's verdict alike: a
 /// plan that stands is a mismatch with the control's line and nothing said beside it, and a
 /// refused plan is the same refusal of the mutant's run, so no rejection stands where the plan
-/// refuses. A judge that selects exact tests names no record, so the arm refuses it. The
+/// refuses. The plan of a run that is asked for no mutant reads no control, so it stands for
+/// each row of the table. A judge that selects exact tests names no record, so the arm
+/// refuses it. The
 /// whole table reads one listing of the runner's cases and starts nothing else.
 #[test]
 fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
@@ -320,10 +324,11 @@ fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
         let run = run(&checkout, &environ, &judge, *mutant);
         let said = |fault: super::Fault| fault.reason().to_string();
         let line = rejection(&run).map_err(said);
-        let planned = Quint.planned(&run).map_err(said);
+        let planned = Quint.planned(&run, true).map_err(said);
+        let unasked = Quint.planned(&run, false).map_err(said);
         let judged = Quint.mutant(&run).map_err(said);
         let holds = match (ends, &line, &planned, &judged) {
-            (Ok(ends), Ok(line), Ok(None), Ok(verdict)) => {
+            (Ok(ends), Ok(line), Ok(Ok(None)), Ok(verdict)) => {
                 line == ends
                     && verdict.outcome == Outcome::Mismatch
                     && verdict.detail == *ends
@@ -334,9 +339,11 @@ fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
             }
             _ => false,
         };
-        if !holds {
+        if !holds || unasked != Ok(Ok(None)) {
             let judged = judged.map(|verdict| verdict.detail);
-            differing.push(format!("{shows}: {line:?}, {planned:?}, {judged:?}"));
+            differing.push(format!(
+                "{shows}: {line:?}, {planned:?}, {judged:?}, with no mutant asked {unasked:?}"
+            ));
         }
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
@@ -371,7 +378,8 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
     let head = commit(top, "a commit");
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
-    let scratch = Scratch(make_temp_dir("row-quint-tmp-", beside).expect("a directory beside it"));
+    let scratch =
+        Temporary(make_temp_dir("row-quint-tmp-", beside).expect("a directory beside it"));
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
@@ -417,9 +425,11 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
 /// credits the row, its detail the record's cases with their declared outcomes, each control
 /// behind the word `control`, and each record the row assumes. A case of the record with no `ok`
 /// outcome is a mismatch, behind the refusals the judgment passes over; a lane that timed out
-/// is an incomplete run, whose detail ends at the code; and a run that did not judge the
+/// is an incomplete run; and a run that did not judge the
 /// record, one with passed-over refusals alone and one with refusals under another record
 /// alone are tool failures, so no credit rests on a record the run refused or did not judge.
+/// The detail of an incomplete run and of a tool failure ends at the code, and the reason
+/// stands in what the run says beside it.
 /// A credited record with a case that the command's image does not list has no detail.
 #[test]
 fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
@@ -459,7 +469,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
     let own = judge(Selection::Record("m-model"));
     let own = run(&checkout, &environ, &own, mutant);
     let ends = |shows: &str, lane: Judged, assumed: &[&str], ends: (Outcome, &str, &str)| {
-        let ended = verdict(&own, &Quint, &lane, assumed);
+        let ended = verdict(&own, &Quint, &lane, assumed, false);
         let ended = ended.unwrap_or_else(|fault| panic!("{shows}: {}", fault.reason()));
         let ended = (ended.outcome, ended.detail.as_str(), ended.said.as_str());
         assert_eq!(ended, ends, "{shows}");
@@ -492,27 +502,27 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         &[],
         (Outcome::Incomplete, "m-model: quint timeout", stopped),
     );
-    let detail = "m-model: quint unjudged: the lane's run did not judge the record";
+    let unjudged = "the lane's run did not judge the record";
     ends(
         "tool failure: a record the run did not judge",
         lane(&["m-bare"], Vec::new()),
         &[],
-        (Outcome::Failure, detail, ""),
+        (Outcome::Failure, "m-model: quint unjudged", unjudged),
     );
-    let detail = format!("m-model: quint selection-refused: the lane's selection; {none}");
+    let said = format!("the lane's selection; {none}");
     ends(
         "tool failure: passed-over refusals alone",
         lane(&["m-model"], passed_over()),
         &[],
-        (Outcome::Failure, &detail, ""),
+        (Outcome::Failure, "m-model: quint selection-refused", &said),
     );
     let other = refused("missing-result", Some("m-bare"), missing);
-    let detail = format!("m-model: quint missing-result: {missing}; {none}");
+    let said = format!("{missing}; {none}");
     ends(
         "tool failure: a refusal under another record alone",
         lane(&["m-model"], vec![other]),
         &[],
-        (Outcome::Failure, &detail, ""),
+        (Outcome::Failure, "m-model: quint missing-result", &said),
     );
     let judge = self::judge(Selection::Record("m-unlisted"));
     let run = self::run(
@@ -521,7 +531,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         &judge,
         [MODEL, DROP[0], DROP[1], "Safe"],
     );
-    let unlisted = verdict(&run, &Quint, &lane(&["m-unlisted"], Vec::new()), &[]);
+    let unlisted = verdict(&run, &Quint, &lane(&["m-unlisted"], Vec::new()), &[], false);
     let reason = unlisted.err().expect("no detail").reason().to_string();
     assert!(
         reason.ends_with("\"m-mutant-gone\", which the Quint runner does not list"),
@@ -588,7 +598,7 @@ fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
     ];
     let run = run(&checkout, &environ, &judge, mutant);
     let said = |fault: super::Fault| fault.reason().to_string();
-    assert_eq!(Quint.planned(&run).map_err(said), Ok(None));
+    assert_eq!(Quint.planned(&run, true).map_err(said), Ok(Ok(None)));
     let ended = Quint.mutant(&run).map_err(said).expect("the control");
     let line = "control mutant-step-drops-reboot: ok unreached";
     assert_eq!(

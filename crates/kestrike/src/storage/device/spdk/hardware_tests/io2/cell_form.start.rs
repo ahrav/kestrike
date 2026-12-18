@@ -1,10 +1,21 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Two take the start commit's form of the cell's item: `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
 use std::path::Path;
 
 use super::super::cell::binding::Recorded;
-use super::super::cell::measure::{Steps, Tenures};
+use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::owner::Shape;
+use super::super::cell::record::Unjudged;
+
+/// The cell's guard of a judge run: `judge` runs only where `kept` says the samples file was published, and its lines stand where the reading of `clock` behind it lies inside `limit_us`. The start commit's cell takes what was kept as a `bool` and states the refusal's words itself.
+pub(super) fn guarded(
+    kept: bool,
+    judge: impl FnOnce() -> Result<Vec<String>, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_us: u64,
+) -> Result<Vec<String>, Unjudged> {
+    measure::guarded(kept, judge, clock, limit_us)
+}
 
 /// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` reads the numbers itself, from the open descriptor of that directory it is lent, and refuses a tenure it reads none for ahead of its bind, and one whose lock holds another directory directly behind it: over this cell that hold is the only one. The numbers handed here pin nothing: the tenure is held to the directory behind the descriptor that `stand::tenured` is lent, which stands open through its comparisons.
 pub(super) fn tenures<'t>(
