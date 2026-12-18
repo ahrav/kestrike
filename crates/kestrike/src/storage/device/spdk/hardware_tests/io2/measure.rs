@@ -1256,7 +1256,7 @@ const RELEASE_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
 /// The cell's answer of a release that found the state directory's owner lock held by another descriptor.
 pub(super) const RELEASE_BUSY: &str = "release: the owner lock: WouldBlock";
 
-/// [`released_in`] with `pause` as the wait between two asks of the release.
+/// [`released_in`] with `clock` as the clock's reading and `pause` as the wait between two asks of the release. The clock is read before each wait and again behind it, and the last busy answer is returned where either reading lies at or past `limit_us`, so each further ask starts inside the limit.
 pub(super) fn released_in_by(
     serial: &str,
     whole: Option<&Recorded>,
