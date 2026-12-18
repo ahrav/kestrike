@@ -1229,14 +1229,14 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on both matches and mismatches. Swapping two distinct words produces identical nonzero XOR differences at both positions; a piece containing both must still fail.
+/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on either result. Swapping distinct words yields two identical nonzero differences whose XOR is zero. Read as little-endian `u64` values, the first two word differences in `opposed` are 1 and `u64::MAX`, whose wrapping sum is zero. In both cases, `Pattern::matches` must reject a piece containing both words.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let longer = content(6, 3, 1, 72);
     let (bytes, behind) = longer.split_at(61);
     let mut objects = vec![bytes.to_vec()];
     for at in 0..bytes.len() {
-        for flip in [0x01, 0x80] {
+        for flip in [0x01, 0x80, 0xff] {
             let mut changed = bytes.to_vec();
             changed[at] ^= flip;
             objects.push(changed);
@@ -1246,6 +1246,10 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let mut swapped = bytes.to_vec();
     swapped[..16].rotate_left(8);
     objects.push(swapped);
+    let mut opposed = bytes.to_vec();
+    opposed[0] ^= 0x01;
+    opposed[8..16].iter_mut().for_each(|byte| *byte ^= 0xff);
+    objects.push(opposed);
     let sizes = [1, 3, 7, 8, 9, 13, 16, 24, 61];
     let cuts = |size: usize| (size..bytes.len()).step_by(size).chain([bytes.len()]);
     let mut splits: Vec<Vec<usize>> = sizes.map(|size| cuts(size).collect()).into();
@@ -1396,9 +1400,64 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let waited = filled.iter().map(|sample| sample.end_us - sample.start_us);
     let waited = waited.max().expect("a fill");
     assert!(waited <= BOUND, "the longest fill took {waited} polls");
-    assert!(spent <= LOAD_POLLS, "the load took {spent} polls");
+    let mut ends: Vec<_> = (filled.iter())
+        .map(|sample| (sample.key, sample.end_us))
+        .collect();
+    ends.sort_unstable();
+    let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
+    assert_eq!(overtaken, None, "a fill ended behind a later fill");
+    let needed = WRITES / u64::from(ROOM);
+    assert!(
+        (needed..=LOAD_POLLS).contains(&spent),
+        "the load took {spent} polls"
+    );
     load(Op::Get, Outcome::Hit);
     drop(counted);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in_start_order() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let wide = Shape {
+        concurrency: 8,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    let keys = [0u64, 2, 1, 3, 5];
+    for (id, &key) in keys.iter().enumerate() {
+        assert_eq!(ops.start(id as u64, request(Op::Fill, key)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len(), ended.len()), (4, 0), "{ended:?}");
+    control.hold(writes[0]);
+    control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
+    ops.step(&mut ended);
+    assert_eq!(ended, [(1, Outcome::Error)]);
+    control.release(writes[0]);
+    for _ in 0..256 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    let acked = |id| (id, Outcome::Acked);
+    let reported = [(1, Outcome::Error), acked(0), acked(2), acked(3), acked(4)];
+    assert_eq!(ended, reported);
+    let gets = keys.map(|key| ops.start(10 + key, request(Op::Get, key)));
+    assert_eq!(gets, [None, Some(Outcome::Miss), None, None, None]);
+    let hit = |key: u64| (10 + key, Outcome::Hit);
+    assert_eq!(drained(&mut ops, || {}), [hit(0), hit(1), hit(3), hit(5)]);
+    drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
 
