@@ -112,6 +112,9 @@ const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// target by which it finds that library's test executable among a build's artifacts: a
 /// library of another crate type alone, an `rlib` or a `proc-macro` say, is none it reruns.
 const LIBRARY: &str = "lib";
+/// The kinds of a Cargo target that are a library's. Cargo builds the unit tests of a library
+/// of each kind, which a lane's run reports under the library's own name.
+const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -560,13 +563,9 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
     parsed.map(Ok).map_err(|error| unlisted(&error))
 }
 
-/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
-/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
-/// target it takes: [`LIBRARY`] where the package holds a library of that kind, and the name
-/// of an integration test of the package. The reproducer reads every other name as an
-/// integration test's, so the test target of a binary, an example or a bench is none it can
-/// rerun.
-fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+/// `targets` is each target of `package` by `listing`, Cargo's metadata of the judged commit's
+/// packages, as its name and its kinds, and `None` for a package the metadata lacks.
+fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>> {
     let held = |value: &Value, name: &str| match value {
         Value::Object(members) => members.get(name).cloned(),
         _ => None,
@@ -581,32 +580,97 @@ fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> 
     };
     let packages = listed(held(listing, "packages"));
     let own = |listed: &&Value| named(listed).as_deref() == Some(package);
-    let Some(found) = packages.iter().find(own) else {
-        return Some(format!(
-            "cargo metadata lists no package {package} of the judged commit"
-        ));
-    };
     let kinds = |target: &Value| {
         let kinds = held(target, "kind");
         let kinds = texts(kinds.as_ref()).unwrap_or_default();
         kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
-    let targets = listed(held(found, "targets"));
+    let targets = listed(held(packages.iter().find(own)?, "targets"));
+    let targets = targets.iter();
+    Some(
+        targets
+            .filter_map(|target| Some((named(target)?, kinds(target))))
+            .collect(),
+    )
+}
+
+/// `borne` is the name under which a lane's run reports the outcomes of the judge's `target`
+/// of `package`, by `listing`, Cargo's metadata of the judged commit's packages: the name of
+/// the target's test executable, which is the target's own name with `_` for each `-`. A
+/// judge's [`LIBRARY`] is the package's library target, of any kind of [`LIBRARIES`], under
+/// that library's own name, and every other word the package's target of that literal name,
+/// as Cargo takes a target.
+///
+/// # Errors
+///
+/// The judged commit's package holds no such target, where the refusal names what it holds;
+/// or the judge names, as another target than the library, the library's own name: a run
+/// names a target by its executable alone and does not tell the two apart.
+fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
+    let unborne = |why: String| {
+        refusal(format!(
+            "the lane's run names no one target for the judge's {package} {target}: {why}"
+        ))
+    };
+    let Some(targets) = targets(listing, package) else {
+        let why = format!("cargo metadata lists no package {package} of the judged commit");
+        return Err(unborne(why));
+    };
+    let library = |(_, kinds): &&(String, Vec<String>)| {
+        kinds.iter().any(|kind| LIBRARIES.contains(&kind.as_str()))
+    };
+    let library = targets.iter().find(library);
+    let library = library.map(|(name, _)| name.replace('-', "_"));
+    let own = target.replace('-', "_");
+    let found = match target {
+        LIBRARY => library,
+        _ if library.as_ref() == Some(&own) => {
+            let why = "a run tells no target of the library's own name from the library, which a judge names as lib";
+            return Err(unborne(why.to_owned()));
+        }
+        _ => targets
+            .iter()
+            .any(|(name, _)| name == target)
+            .then_some(own),
+    };
+    found.ok_or_else(|| {
+        let held = targets.iter();
+        let held = held.map(|(name, kinds)| format!("{name} ({})", kinds.join(", ")));
+        let held = held.collect::<Vec<_>>().join(", ");
+        unborne(format!(
+            "the package holds no such target at the judged commit; it holds {held}"
+        ))
+    })
+}
+
+/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
+/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
+/// target it takes: [`LIBRARY`] where the package holds a library of that kind, and the name
+/// of an integration test of the package. The reproducer reads every other name as an
+/// integration test's, so the test target of a binary, an example or a bench is none it can
+/// rerun.
+fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+    let Some(targets) = targets(listing, package) else {
+        return Some(format!(
+            "cargo metadata lists no package {package} of the judged commit"
+        ));
+    };
     let taken = "the mutant run reruns a test of a package's library, as the target lib, or of one of its integration tests";
     if target == LIBRARY {
         let library = |kind: &String| kind == LIBRARY;
-        let held = targets
-            .iter()
-            .any(|target| kinds(target).iter().any(library));
+        let held = targets.iter().any(|(_, kinds)| kinds.iter().any(library));
         return (!held).then(|| {
             format!(
                 "the package {package} holds no library of the kind lib, by which the reproducer finds a library's tests: {taken}"
             )
         });
     }
-    let same = |listed: &&Value| named(listed).as_deref() == Some(target);
-    let found: Vec<Vec<String>> = targets.iter().filter(same).map(kinds).collect();
-    if found.iter().flatten().any(|kind| kind == "test") {
+    let same = targets.iter().filter(|(name, _)| name == target);
+    let found: Vec<&Vec<String>> = same.map(|(_, kinds)| kinds).collect();
+    if found
+        .iter()
+        .any(|kinds| kinds.iter().any(|kind| kind == "test"))
+    {
         return None;
     }
     Some(match found.first() {
@@ -912,26 +976,37 @@ impl Arm for Workspace {
         Ok(None)
     }
 
-    /// A record's test that no one required target of the declared inventory lists is
-    /// refused: the reproducer takes a test by its package and target. So are a selection with
-    /// no test and an expected text that is part of a selected test's id. For a selection of
-    /// exact tests the arm asks Cargo once, in a scratch copy of the judged commit, for the
-    /// package's targets, and refuses a target the reproducer does not take, by
-    /// [`unrerunnable`]: the judge's own words name the target, where a record's targets are
-    /// the inventory's.
-    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault> {
-        selected(run)?;
+    /// For a selection of exact tests the arm asks Cargo once, in a scratch copy of the judged
+    /// commit, for the package's targets, and returns the name under which a lane's run
+    /// reports the judge's target, by [`borne`]; a record's targets are the inventory's, and
+    /// its plan names none. Under `mutant` the plan also refuses what a mutant run cannot rest
+    /// on: a record's test that no one required target of the declared inventory lists, since
+    /// the reproducer takes a test by its package and target; a selection with
+    /// no test and an expected text that is part of a selected test's id; and, of exact tests,
+    /// a target the reproducer does not take, by [`unrerunnable`].
+    fn planned(
+        &self,
+        run: &Run<'_>,
+        mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        if mutant {
+            selected(run)?;
+        }
         let Selection::Exact {
             package, target, ..
         } = &run.judge.selection
         else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
-        match listed.map(|listing| unrerunnable(&listing, package, target)) {
-            Err(interrupted) => Ok(Some(interrupted)),
-            Ok(Some(reason)) => Err(refusal(reason)),
-            Ok(None) => Ok(None),
+        let listing = match listed {
+            Ok(listing) => listing,
+            Err(interrupted) => return Ok(Err(interrupted)),
+        };
+        let own = borne(&listing, package, target)?;
+        match unrerunnable(&listing, package, target).filter(|_| mutant) {
+            Some(reason) => Err(refusal(reason)),
+            None => Ok(Ok(Some(own))),
         }
     }
 

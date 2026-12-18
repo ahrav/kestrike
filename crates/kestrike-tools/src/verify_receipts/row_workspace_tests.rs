@@ -11,8 +11,8 @@ use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, built, child,
-    failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne, built,
+    child, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -726,4 +726,72 @@ fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_ta
         refused.starts_with("cargo metadata lists no package replay"),
         "{refused}"
     );
+}
+
+/// A lane's run reports a target's outcomes under the name of its test executable, the
+/// target's own name with `_` for each `-`. A judge's `lib` is the package's library target
+/// under that library's own name, of whatever library kind, a procedural macro among them,
+/// and whatever the package's name; every other word is the package's target of that literal
+/// name. A `lib` judge on a package that holds a binary alone, a word that spells an
+/// underscored target with a dash or a dashed one with an underscore, and a package Cargo
+/// does not list are refused with the package, the target and what the package holds; so is
+/// the library named by its own name, which a run does not tell from `lib`.
+#[test]
+fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay"},
+                {"kind": ["bin"], "name": "replay-tool"},
+                {"kind": ["test"], "name": "replay_it"}]},
+            {"name": "replay-aws", "targets": [
+                {"kind": ["lib"], "name": "aws_core"},
+                {"kind": ["test"], "name": "replay_aws"},
+                {"kind": ["test"], "name": "owner-cli"}]},
+            {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "tool", "targets": [{"kind": ["bin"], "name": "tool"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    for (package, target, own) in [
+        ("replay", "lib", "replay"),
+        ("replay", "replay_it", "replay_it"),
+        ("replay", "replay-tool", "replay_tool"),
+        ("replay-aws", "lib", "aws_core"),
+        ("replay-aws", "replay_aws", "replay_aws"),
+        ("replay-aws", "owner-cli", "owner_cli"),
+        ("macros", "lib", "macros"),
+        ("tool", "tool", "tool"),
+    ] {
+        let named = borne(&listing, package, target);
+        let named = named.map_err(|refused| refused.reason().to_string());
+        assert_eq!(named.as_deref(), Ok(own), "{package} {target}");
+    }
+    let lacks = "the package holds no such target at the judged commit; it holds ";
+    let apart = "a run tells no target of the library's own name from the library";
+    for (package, target, why) in [
+        ("tool", "lib", format!("{lacks}tool (bin)")),
+        (
+            "replay",
+            "replay-it",
+            format!("{lacks}replay (lib), replay-tool (bin), replay_it (test)"),
+        ),
+        ("replay", "replay_tool", lacks.to_owned()),
+        ("replay-aws", "owner_cli", lacks.to_owned()),
+        ("replay", "replay", apart.to_owned()),
+        ("replay-aws", "aws-core", apart.to_owned()),
+        (
+            "other",
+            "lib",
+            "cargo metadata lists no package other of the judged commit".to_owned(),
+        ),
+    ] {
+        let refused = borne(&listing, package, target).expect_err("no target of the commit");
+        let reason = refused.reason().to_string();
+        let names =
+            format!("the lane's run names no one target for the judge's {package} {target}: ");
+        assert!(
+            reason.starts_with(&names) && reason.contains(&why),
+            "{reason}"
+        );
+    }
 }

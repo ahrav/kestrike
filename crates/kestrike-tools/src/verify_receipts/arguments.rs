@@ -34,9 +34,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
     native install that HEAD's workflow states. An exact test is held to an ok outcome in the\n\
     lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
-    target that scripts/test-inventory.json does not list for the package, or lists for another\n\
-    as well, is exit 2. The mutant run takes a test by its package and target, the library as\n\
-    lib or an integration test of the package, and no other kind of target.\n\
+    target that HEAD's package does not hold, or that scripts/test-inventory.json does not list\n\
+    for the package, or lists for another as well, is exit 2. A run of exact tests, stored or\n\
+    live, reads HEAD's targets from Cargo in a scratch copy, so it needs a TMPDIR that the\n\
+    caller alone controls and cargo on the search path. The mutant run takes a test by its\n\
+    package and target, the library as lib or an integration test of the package, and no other\n\
+    kind of target.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\

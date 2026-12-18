@@ -117,6 +117,7 @@ const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
 const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
+const DASHED: &str = "e-names-a-target-with-a-dash";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
@@ -158,8 +159,9 @@ const PROJECTS: [(&str, &str); 4] = [
 /// names a directory of the target's name, and five whose mutant expects a text that no
 /// rejection may rest on: one with a control character, one that the copy's own path completes,
 /// one that is part of its test's id, one that opens with a space and one with the
-/// replacement character; one that selects a test of the package's binary; and one that
-/// selects, in the package's integration test, a test that its library alone holds.
+/// replacement character; one that selects a test of the package's binary; one that
+/// selects, in the package's integration test, a test that its library alone holds; and one
+/// that names that integration test with a `-` where its name holds a `_`.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -204,6 +206,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
         plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
             .replace("--target lib", "--target replay_it"),
+        plain(DASHED, tests(DASHED, "--test it::binds"))
+            .replace("--target lib", "--target replay-it"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -298,14 +302,18 @@ exec "$git" "$@"
 "#;
 
 /// The stand-in Cargo: its version, the one package of the working directory's tree with its
-/// three targets (a library, a binary and an integration test), and a
+/// three targets (a library with its doctests off, a binary and an integration test), and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
 /// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
 /// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
 /// fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
-/// that directory to its one receipt shows that no rerun was built. Started in a scratch copy
+/// that directory to its one receipt shows that no rerun was built. Three values of
+/// `ROW_STANDIN` give the package other targets: `binary-alone` a binary of the package's name
+/// and no library, `library-renamed` a library of another name beside an integration test of
+/// the package's name, and `dashed-target` the integration test under a name with a `-`.
+/// Started in a scratch copy
 /// with the name of a shell's start-up file or the path of a lock file in its environment, it
 /// leaves a file in the receipts' directory that says which.
 const CARGO: &str = r#"#!/bin/sh
@@ -319,7 +327,14 @@ esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
   metadata)
-    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [{"kind": ["lib"], "name": "replay"}, {"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}]}]}\n' "$PWD" ;;
+    library='{"kind": ["lib"], "name": "replay", "doctest": false}'
+    case "${ROW_STANDIN-}" in
+      binary-alone) targets='{"kind": ["bin"], "name": "replay"}' ;;
+      library-renamed) targets='{"kind": ["lib"], "name": "replay_core"}, {"kind": ["test"], "name": "replay"}' ;;
+      dashed-target) targets="$library, "'{"kind": ["test"], "name": "replay-it"}' ;;
+      *) targets="$library, "'{"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}' ;;
+    esac
+    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}]}\n' "$PWD" "$targets" ;;
   test)
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
@@ -1293,6 +1308,25 @@ const CASES: &[Case] = &[
         shows: "the selection: the library's tests are asked under the library's name, the package's, for the target lib",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: UNITS,
         said: "replay lib: workspace credited at {head}; unit::two ... ok; unit::one ... ok", ..GOOD },
+    Case { name: "a lib judge on a package that holds a binary alone",
+        shows: "RW1: exit 0 on a target the judged commit does not hold: the binary's test executable carries the package's name and passes the judge's tests in the lane's run, and Cargo's metadata of the judged commit lists no library of the package; exit 2",
+        row: UNITS, standin: "binary-alone",
+        said: "the lane's run names no one target for the judge's replay lib: the package holds no such target at the judged commit; it holds replay (bin)", ..REFUSED },
+    Case { name: "a library named otherwise than its package, beside an integration test of the package's name",
+        shows: "RW1: exit 0 on another target's outcomes: the judge's lib is the library under its own name, which the lane's run does not report, and the integration test that carries the package's name credits nothing; exit 2",
+        row: UNITS, standin: "library-renamed",
+        said: "scripts/test-inventory.json lists no target replay_core for the package replay", ..REFUSED },
+    Case { name: "a judge that names an underscored target with a dash",
+        shows: "RW1: exit 0 on a target the judged commit does not hold: Cargo takes a target by its literal name, and the package holds replay_it and no replay-it; exit 2",
+        committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: DASHED,
+        said: "the lane's run names no one target for the judge's replay replay-it: the package holds no such target at the judged commit; it holds replay (lib), replay-tool (bin), replay_it (test)", ..REFUSED },
+    Case { name: "a target whose literal name holds a dash",
+        shows: "the selection: a target that the judged commit holds under a name with a dash is asked under its executable's name, with _ for the dash, as the lane's run reports it; exit 0",
+        committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: DASHED, standin: "dashed-target",
+        said: "replay replay-it: workspace credited at {head}; it::binds ... ok", ..GOOD },
+    Case { name: "exact tests of a stored lane run under a temporary directory that another user can write",
+        shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names",
+        row: UNITS, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
 ];
 
 /// The table of the runs in a scratch copy: the lane's own recipe from a clean tree, and the
@@ -1431,7 +1465,7 @@ const SCRATCH: &[Case] = &[
         row: OF_BINARY, stored: false, standin: "trace",
         said: "the target replay-tool of the package replay is a bin target", ..UNJUDGED },
     Case { name: "exact tests of a binary with no mutant asked",
-        shows: "the selection: a live exact test is asked in the judge's own target, with Cargo asked nothing: the inventory lists no test target of the binary's name for the package, so the name's ok outcome in the library's target credits nothing; exit 2",
+        shows: "the selection: a live exact test is asked in the judge's own target: Cargo's metadata of the judged commit lists the binary, and the inventory lists no test target of the binary's name for the package, so the name's ok outcome in the library's target credits nothing; exit 2",
         row: OF_BINARY,
         said: "the lane's run names no one target for the judge's replay replay-tool: scripts/test-inventory.json lists no target replay_tool for the package replay", ..REFUSED },
     Case { name: "a checkout whose head moves during the lane's run",
@@ -1477,6 +1511,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names a build directory outside the copy",
         shows: "RW4: a file written outside the copy: Cargo keeps a build's intermediate units, the test executable among them, in its build directory, which the caller's variable would place outside the copy; the lane's child holds no such variable and a rerun's Cargo holds the copy's own",
         stored: false, standin: "build-directory", said: REJECTION, ..REJECTED },
+    Case { name: "a judge that names a target the package lacks, with no stored lane run",
+        shows: "the selection: the judge's target is read of the judged commit ahead of the lane's run, which takes the lane's whole time from a clean tree and would leave its trace; exit 2 with no receipt",
+        row: DASHED, stored: false, standin: "trace",
+        said: "the package holds no such target at the judged commit", ..REFUSED },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "RW4: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
