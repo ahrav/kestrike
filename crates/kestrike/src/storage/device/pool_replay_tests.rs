@@ -25,7 +25,7 @@ use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::pool::Held;
 use super::{Buffer, BufferArena, BufferConfig, NicHold, PoolKind, PoolSpec, RxPosted};
-use crate::itf::{self, Trace, fixtures, n};
+use crate::replay_trace::{self, Trace, fixtures, n};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/pool.qnt");
 const STATE: &str = "poolCase::pool::st";
@@ -104,7 +104,7 @@ struct Kept<'a> {
 ///
 /// `replay` panics if a field read by `n` is missing or has a non-integer value, or if `as_i64` returns `None` for a model `stack` entry. A `drop`, `lend`, `give`, `unlend`, `handoff`, `view`, `store`, `restore`, `detach`, `discard`, `complete` or `unpost` panics for a buffer number outside `0..=1`. `view` catches panics from `bytes_mut`; `replay` propagates other production-call panics.
 fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let Trace { states, .. } = itf::opened::<i64>(json, MODEL, "pool")?;
+    let Trace { states, .. } = replay_trace::opened::<i64>(json, MODEL, "pool")?;
     let pools = [PoolSpec {
         kind: KIND,
         count: 2,
@@ -607,7 +607,11 @@ fn edited(
     base: u64,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Vec<(String, String)>, String> {
-    replay(&itf::edited(fixture(name), edit), base, Driver::Faithful)
+    replay(
+        &replay_trace::edited(fixture(name), edit),
+        base,
+        Driver::Faithful,
+    )
 }
 
 #[test]

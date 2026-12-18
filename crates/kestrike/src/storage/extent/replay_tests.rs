@@ -24,7 +24,7 @@ use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, LOCATOR_LEN_LIMIT,
     LOCATOR_START_LIMIT, LocatorError, RunNode, space_words,
 };
-use crate::itf::{self, Trace, fixtures, n};
+use crate::replay_trace::{self, Trace, fixtures, n};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
 const STATE: &str = "extentCase::extent::st";
@@ -124,7 +124,7 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// `replay` propagates allocator panics, including assertion failures in `indexed_runs` and debug assertion failures on visit bounds in `reserve` and `release`. `replay` calls `indexed_runs` before each reservation and after each step.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let Trace { states, meta } = itf::opened::<u64>(json, MODEL, "extent")?;
+    let Trace { states, meta } = replay_trace::opened::<u64>(json, MODEL, "extent")?;
     // An empty recipe marks a trace of the model's own `step`.
     let seeded = meta["recipe"]
         .as_array()
@@ -416,7 +416,7 @@ fn edited(
     driver: Driver,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Vec<(String, String)>, String> {
-    replay(&itf::edited(fixture(name), edit), driver)
+    replay(&replay_trace::edited(fixture(name), edit), driver)
 }
 
 /// With the index empty, a reservation of one unit takes the first fit at unit 0 and indexes the remainder at unit 1; the return of unit 0 joins the two units into one indexed run.

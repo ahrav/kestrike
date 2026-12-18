@@ -44,8 +44,8 @@ use super::frame::{Header, Kind, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene};
-use crate::itf::{self, Trace, fixtures, n};
 use crate::oracle::BoundaryEvent;
+use crate::replay_trace::{self, Trace, fixtures, n};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
@@ -575,7 +575,7 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 ///
 /// `replay` propagates panics from scene helpers and production calls, including `Scene::fetch` when a read back fails to complete.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let Trace { states, meta } = itf::opened::<u64>(json, MODEL, "put")?;
+    let Trace { states, meta } = replay_trace::opened::<u64>(json, MODEL, "put")?;
     let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
     if !recipe.is_empty() && recipe.len() + 1 != states.len() {
         return Err("fixture recipe length".into());
@@ -860,8 +860,9 @@ fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_sta
 #[test]
 fn negative_control_an_altered_trace_fails_at_the_altered_state() {
     let json = fixture("successor");
-    let edited =
-        |edit: &dyn Fn(&mut Value)| replay(&itf::edited(json, edit), Driver::Faithful).unwrap_err();
+    let edited = |edit: &dyn Fn(&mut Value)| {
+        replay(&replay_trace::edited(json, edit), Driver::Faithful).unwrap_err()
+    };
     // successor: begin, prepare, data(0), data(1), invalidate at 5, sbegin at
     // 6, sterminal(true) at 7, terminal(1, true) at 8, terminal(0, true) at 9.
     assert_eq!(
@@ -939,7 +940,7 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
 fn negative_control_a_value_outside_the_models_fails_by_its_field() {
     // In `successor` state 9, `stage` is `ended`, `succ` is `published`, `published` is 2, and `ws` maps keys 0 and 1 to `written`.
     let edited = |edit: &dyn Fn(&mut Value)| {
-        let trace = itf::edited(fixture("successor"), |trace| {
+        let trace = replay_trace::edited(fixture("successor"), |trace| {
             edit(&mut trace["states"][9][STATE])
         });
         replay(&trace, Driver::Faithful)
@@ -1095,7 +1096,8 @@ fn negative_control_a_first_state_with_another_publication_fails_at_state_0() {
 #[test]
 fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
     let first = |edit: &dyn Fn(&mut Value)| {
-        let trace = itf::edited(fixture("published"), |trace| edit(&mut trace["states"][0]));
+        let trace =
+            replay_trace::edited(fixture("published"), |trace| edit(&mut trace["states"][0]));
         replay(&trace, Driver::Faithful)
     };
     let fields = [
@@ -1192,7 +1194,7 @@ fn negative_control_fewer_outstanding_commands_than_at_the_scene_s_start_fail_by
 #[test]
 fn negative_control_a_number_outside_the_model_fails_the_replay() {
     let edited = |name: &str, edit: &dyn Fn(&mut Value)| {
-        replay(&itf::edited(fixture(name), edit), Driver::Faithful)
+        replay(&replay_trace::edited(fixture(name), edit), Driver::Faithful)
     };
     for steps in [Some(u64::MAX.into()), Some(Value::Null), None] {
         let emptied = edited("step_a", &|trace| {
