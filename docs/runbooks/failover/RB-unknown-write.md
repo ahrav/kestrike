@@ -90,7 +90,7 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   item as well, whatever time the report states: that time is its writer's best-effort wall clock and does not
   order against the time of the operator's read, so only a record read issued behind the entry's read is known
   to follow the unknown reply that the entry shows. A record read issued before the unknown reply is no
-  evidence, and step 2 decodes the item saved last. Where a later item's `ver` is below an earlier saved item's
+  evidence. Step 2 decodes each saved item, and the item saved last decides the tenure. Where a later item's `ver` is below an earlier saved item's
   `ver`, or equals it over other bytes of `val`, or where step 2's decode of a later item names a lower
   generation, or a lower attempt count at the same generation, than an earlier item's decode, the table went
   back: keep every item, decide no tenure from
@@ -129,16 +129,19 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 ### Step 2: Read the shard record
 
 - **Effect:** READ-ONLY
-- **Precondition:** step 1 named the shard and saved its record's item.
+- **Precondition:** step 1 named the shard and saved the item of each read of its record.
 - **Target proof:** the item key is `shard#<shard>` (`storage/store/dynamo.rs`, `fn text`), the shard of
   step 1.
-- **Action:** decode the item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
+- **Action:** decode each item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
   states. The decode step reads `TBD - BLOCKS EXECUTION`.
-  Step 1 made the first read of the record, ahead of the report entry, so this step makes no first read: it
-  takes what the saved item names. A read this step repeats (Retry or reconcile) is the same strongly
-  consistent read, saved raw with its `ver` and the time of the read, and its item is decoded in place of the
-  earlier one, unless its `ver` or its decode shows that the table went back, as step 1's Action reads two
-  saved items.
+  Step 1 made every read of the record so far, the first ahead of the report entry and the last behind it, so
+  this step makes no first read. It decodes each saved item, not the last alone: step 1's comparison of
+  generation and attempt count needs the decode of the earlier item and of the later one. The item saved last
+  decides the tenure. An earlier item decides none; for the blocker, the decode of the first item chooses the
+  entry that step 1 reads. A read this step repeats (Retry or reconcile) is the same strongly
+  consistent read, saved raw with its `ver` and the time of the read, and its item is decoded and decides in
+  place of the item saved last, unless its `ver` or its decode shows that the table went back, as step 1's
+  Action reads two saved items.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
@@ -146,7 +149,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
   evidence.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the item's `ver`, the decoded `(g, owner, E)` and standby, and the read time.
+- **Evidence:** each item's `ver` and read time and, for each item that was decoded, its `(g, owner, E)` and
+  standby.
 
 ### Step 3: Decide what the write did
 
