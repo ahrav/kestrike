@@ -125,6 +125,10 @@ mod persisted_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;
+mod row_columns;
+#[cfg(test)]
+mod row_columns_tests;
+pub use row_columns::{PackedRows, RowFields, RowsMalformed, pack_rows, rows_floor, unpack_rows};
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;

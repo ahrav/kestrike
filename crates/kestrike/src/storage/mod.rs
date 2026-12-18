@@ -1280,7 +1280,8 @@ pub(crate) use recovery::suffix::SuffixRefusal;
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
     EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
+    MetadataOutcome, PackedRows, RowFields, RowsMalformed, Session, SessionRefusal, Slot,
+    TileRefusal, guarded_load, load_guard, pack_rows, rows_floor, unpack_rows,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, Labeled};
