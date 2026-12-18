@@ -20,7 +20,7 @@ const SOURCES: Sources<'_> = Sources {
     module_path: "quint/loss_check.py",
     module_blob: "47e32e7f68c9d1109f5c1d6a5da2e90470361a27",
     model_path: "quint/loss.qnt",
-    model_blob: "e053180de18c8f7d23685331719eb6c6ba670652",
+    model_blob: "5f3e877efa59bdb0665177218468ee5906710bfe",
 };
 
 const REFUSALS: &[(&str, i32)] = &[
@@ -198,7 +198,7 @@ fn loss_cli_requires_a_startable_cargo_stand_in_before_launch() {
 fn loss_cases_match_the_recorded_cli() {
     assert_eq!(
         replay(&tree(), DOCUMENT, compare_cases),
-        Ok(158 + REFUSALS.len())
+        Ok(159 + REFUSALS.len())
     );
 }
 
@@ -219,6 +219,6 @@ fn compare_cases(top: &Path, document: &str) -> usize {
             python_exception: (exit == 1).then_some("RuntimeError"),
         })
         .collect();
-    check_with("loss", 158, SOURCES, &refusals, document);
-    158 + refusals.len()
+    check_with("loss", 159, SOURCES, &refusals, document);
+    159 + refusals.len()
 }
