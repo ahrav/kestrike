@@ -251,9 +251,18 @@ enum Body {
 /// declaration, where a `)`, a `]` or a `}` that the header did not open closes what holds the
 /// declaration, as the input of a macro call, where the header of another named function stands
 /// outside every `(..)` and `[..]` ahead of a body, where a `,` outside every `(..)`, `[..]`
-/// and `<..>` stands ahead of a `where` clause, as behind a declaration of a macro's input that
-/// a comma ends, and where the text ends first. The end is the offset of that delimiter or
-/// keyword, or the length of the text.
+/// and `<..>` ends the declaration, as one of a macro's input that a comma ends, and where
+/// the text ends first. The end is the offset of that delimiter or keyword, or the length of
+/// the text.
+///
+/// Ahead of the word `where` a signature holds a comma inside its groups alone, so one outside
+/// them ends the declaration. Behind it a comma is the clause's own where a bound follows, a
+/// `:` outside those groups that is no half of a `::` and stands ahead of the next such comma
+/// and of the `{`, or where white space alone parts it from the `{`, which then opens the
+/// body. Every other comma behind `where` ends the declaration, and the end is that comma:
+/// the search does not take the block of what follows it for the body. The test is of the `:`
+/// alone, so an item of a macro's input whose header holds one outside its groups, as a trait
+/// with a supertrait, reads as a bound behind such a comma.
 ///
 /// Such an end shows a declaration with no body ([`Body::Ends`]) behind a header of plain
 /// tokens alone. Where a `$` stands ahead of it, as of a metavariable or of a repetition, whose
@@ -264,6 +273,12 @@ fn body_open(source: &str, code: &str, from: usize) -> Body {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
     let (mut named, mut clause, mut unresolved) = (false, false, false);
+    // The comma of the `where` clause that no bound stands behind yet.
+    let mut comma = None;
+    // Whether a body can open at `at`: behind such a comma, across white space alone.
+    let direct = |comma: Option<usize>, at: usize| {
+        comma.is_none_or(|comma| code[comma + 1..at].trim_start_matches(is_white).is_empty())
+    };
     let mut at = from;
     while let Some(&byte) = bytes.get(at) {
         match byte {
@@ -274,8 +289,20 @@ fn body_open(source: &str, code: &str, from: usize) -> Body {
             // Each `{` of the header is passed over with its block, so this one closes another.
             b'}' => break,
             b';' if groups == 0 => break,
-            // Ahead of a `where` clause a signature holds a comma inside its groups alone.
-            b',' if groups == 0 && angles == 0 && !clause => break,
+            // Ahead of a `where` clause a signature holds a comma inside its groups alone, and
+            // behind one that no bound follows a second comma is no comma of the clause.
+            b',' if groups == 0 && angles == 0 => {
+                if !clause || comma.is_some() {
+                    break;
+                }
+                comma = Some(at);
+            }
+            // A bound behind a comma of the clause; the `:` of a path's `::` is none.
+            b':' if groups == 0 && angles == 0 => {
+                if !code[..at].ends_with(':') && !code[at + 1..].starts_with(':') {
+                    comma = None;
+                }
+            }
             b'w' if groups == 0 && word_at(code, at, "where") => clause = true,
             // The header's own `fn` and name come first; a second names another function. The
             // mask blanks a literal up to its suffix and shows a lifetime whole, so the text
@@ -294,7 +321,8 @@ fn body_open(source: &str, code: &str, from: usize) -> Body {
                 at = closing(code, at).unwrap_or(code.len());
                 continue;
             }
-            b'{' => return Body::Opens(at),
+            b'{' if direct(comma, at) => return Body::Opens(at),
+            b'{' => break,
             _ => {}
         }
         at += 1;
@@ -302,7 +330,7 @@ fn body_open(source: &str, code: &str, from: usize) -> Body {
     if unresolved {
         Body::Unresolved
     } else {
-        Body::Ends(at)
+        Body::Ends(comma.unwrap_or(at))
     }
 }
 

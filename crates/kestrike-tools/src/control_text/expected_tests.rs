@@ -536,6 +536,26 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "above a declaration that a comma ends behind its `where` clause, ahead of a module with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t() where u8: Copy,\n    mod m {\n        #![should_panic(expected = \"other\")]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "above such a declaration, ahead of an `impl` whose header holds a `::` and a `:` inside its `<..>`, which make no bound",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t() where u8: Copy,\n    impl<T: Copy> a::B<T> {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "above such a declaration, ahead of a block whose head holds a `:` inside parentheses, which makes no bound",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t() where u8: Copy,\n    on(x: u8) {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "above such a declaration, ahead of a second comma with a bound behind it",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t() where u8: Copy,\n    a,\n    b: Copy {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
             "above a declaration that a macro's brace ends, ahead of a function with the word in an inner attribute",
             "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t()\n}\nfn other() {\n    #![should_panic]\n}\n",
             text("own"),
@@ -830,6 +850,11 @@ fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
             "a declaration that a `;` ends",
             "decl! {\n    #[test]\n    fn t();\n    fn other() {\n        panic!(\"neighbor\")\n    }\n}\n",
             "    #[test]\n    fn t()",
+        ),
+        (
+            "a declaration that a comma ends behind its `where` clause, ahead of a function under another text",
+            "decl! {\n    #[test]\n    fn t() where u8: Copy,\n    fn other() {\n        #![should_panic(expected = \"other\")]\n    }\n}\n",
+            "    #[test]\n    fn t() where u8: Copy",
         ),
         (
             "a declaration that a macro's brace ends",
