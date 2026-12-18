@@ -1898,8 +1898,11 @@ fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
 
 /// Every record of `shard`'s fill table, decoded against its next serial.
 fn fill_records(storage: &Storage<TestPlatform>, shard: ShardIndex) -> Vec<super::fill::Record> {
-    let table = storage.root_image.fills[shard.0].as_ref().unwrap();
-    // SAFETY: the root mapping is live and only atomics are read.
+    let table = storage
+        .fill_table(shard)
+        .expect("a live storage whose shard has a fill table");
+    // SAFETY: `fill_table` returned, so the storage is live and its root mapping is owned and initialized; the
+    // shared borrow of the storage keeps the mapping owned, and the unsafe block reads only atomics.
     let (states, control) = unsafe {
         (
             table.states.as_slice(&storage.root),
@@ -1913,6 +1916,17 @@ fn fill_records(storage: &Storage<TestPlatform>, shard: ShardIndex) -> Vec<super
             super::fill::decode(state.load(std::sync::atomic::Ordering::Acquire), next).unwrap()
         })
         .collect()
+}
+
+/// `fill_records` panics at its `fill_table` lookup before it borrows records from a drained storage's root
+/// mapping.
+#[test]
+fn the_fill_record_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
+    let storage = super::attempt_tests::drained(2);
+    assert_eq!(
+        super::attempt_tests::refusal(|| fill_records(&storage, ShardIndex(0))),
+        "a live storage whose shard has a fill table"
+    );
 }
 
 /// The retired allowance `T` equal to the largest object's charge

@@ -8348,7 +8348,7 @@ fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requi
             _ => Region::Payload,
         };
         let placed = (trip.kept, region(&sized.layout, trip.start));
-        assert_eq!(placed, (instant.keeps(), place), "{name}");
+        assert_eq!(placed, (name.ends_with("-write"), place), "{name}");
         let activation = trip.start == ROOT_UNITS * UNIT;
         assert_eq!(activation, instant == Instant::ActivationWrite, "{name}");
         let tenure = Header {
@@ -8479,7 +8479,7 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
     assert!(report.settled > 8 && report.held.is_none(), "{report:?}");
     assert_eq!(fact_of(dir, &report), Some(UNHELD));
     let (result, _) = checked(dir, None, &passing_cell());
-    assert_eq!(verdict(&result), (false, UNHELD));
+    assert_eq!(verdict(&result), (false, "check:held-unit"));
 }
 
 /// The open the cache gives behind each state whose hold stands in the cycle's first start, and whether
@@ -8571,29 +8571,120 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
     }
 }
 
-/// `kept_beside` states a kept hold of the piece at `start` as the last line of the writes record of `dir`
-/// and publishes the trip record of that hold: the piece's old image is what `medium` holds there, and its
-/// new image is another. A recorded tenure that a kill cut is so one whose hold stood when the kill came.
-fn kept_beside(dir: &Path, medium: &[u8], start: u64) -> Trip {
+/// `held_beside` states a hold of the `len` bytes at `start`, kept or landed, as the last line of the
+/// writes record of `dir`, and returns that hold's trip record with no digest yet.
+fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
     use std::io::Write as _;
     let of = hold::standing(dir).unwrap().expect("the writes record");
+    let status = (!kept).then(|| json!({ "kernel": len }));
     let held = json!({ "held": {
-        "instant": of.instant.name(), "kept": true, "start": start, "len": PIECE, "status": null,
+        "instant": of.instant.name(), "kept": kept, "start": start, "len": len, "status": status,
     } });
-    let trip = Trip {
-        of,
-        kept: true,
-        start,
-        len: PIECE as u32,
-        old: vec![sha256_of(&medium[start as usize..][..PIECE])],
-        new: vec![sha256_of(b"the held write's bytes")],
-    };
     let mut record = (std::fs::OpenOptions::new().append(true))
         .open(dir.join(WRITES))
         .unwrap();
     writeln!(record, "{held}").unwrap();
+    let (old, new) = (Vec::new(), Vec::new());
+    Trip {
+        of,
+        kept,
+        start,
+        len,
+        old,
+        new,
+    }
+}
+
+/// `kept_beside` states a kept hold of the piece at `start` as the last line of the writes record of `dir`
+/// and publishes the trip record of that hold: the piece's old image is what `medium` holds there, and its
+/// new image is another. A recorded tenure that a kill cut is so one whose hold stood when the kill came.
+fn kept_beside(dir: &Path, medium: &[u8], start: u64) -> Trip {
+    let trip = Trip {
+        old: vec![sha256_of(&medium[start as usize..][..PIECE])],
+        new: vec![sha256_of(b"the held write's bytes")],
+        ..held_beside(dir, true, (start, PIECE as u32))
+    };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     trip
+}
+
+/// A unit of several pieces is judged piece by piece, behind the completed writes. Over a hold of two
+/// pieces, kept and landed, whose first piece a completed write settled, each piece is read as it stood,
+/// as the held write's and as a third image. The reading states each piece's class, and the check passes
+/// only a kept unit whose pieces both read old and a landed one whose pieces both read new: every other
+/// row reads `check:held-unit`, a unit of one old and one new piece among them, and a first piece that
+/// fails the completed write's comparison too. With a completed write lost outside the unit as well, the
+/// check reads `check:completed-write`. A piece whose two images are one reads as its hold requires, and
+/// a unit whose every piece is such reads `check:held-unit`.
+#[test]
+fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires() {
+    let images = [pieces_of(5, 2), pieces_of(7, 2), pieces_of(9, 2)];
+    let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
+    let (at, held) = (2 * UNIT, "check:held-unit");
+    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+        let (scratch, kept) = (Scratch::new(), instant.keeps());
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let (lost, stood) = (
+            write(0, 4 * UNIT, &piece(3)),
+            write(1, at, &images[0][..PIECE]),
+        );
+        let lines = [
+            lost,
+            completed(0, true),
+            stood,
+            completed(1, true),
+            write(2, at, &images[1]),
+        ];
+        let text = String::from_utf8(record(&lines[..4 + usize::from(!kept)])).unwrap();
+        // The cases' record states `HELD` as its instant; this record's tenure holds the row's.
+        std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
+        let hold = held_beside(dir, kept, (at, 2 * PIECE as u32));
+        let judged = |[old, new, unit]: [&[u8]; 3], last: u8| {
+            let (old, new) = (digests(old), digests(new));
+            let trip = Trip {
+                old,
+                new,
+                ..hold.clone()
+            };
+            state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+            let medium = [&pieces_of(1, 2)[..], unit, &piece(last)[..]].concat();
+            let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+            let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+            let unit = report.held.clone().expect("the held unit");
+            let result = checked_at(dir, instant, &passing_cell()).0;
+            let (ok, code) = verdict(&result);
+            (unit.pieces, unit.whole, (ok, code.to_owned()))
+        };
+        let read = |ok: bool| (ok, if ok { "Warm" } else { held }.to_owned());
+        for (first, second) in (0..3).flat_map(|first| (0..3).map(move |second| (first, second))) {
+            let unit = [&images[first][..PIECE], &images[second][PIECE..]].concat();
+            let (pieces, whole, verdict) = judged([&images[0], &images[1], &unit], 3);
+            let class = if first == second {
+                CLASSES[first]
+            } else {
+                "torn"
+            };
+            let row = format!("{}: {first} {second}", instant.name());
+            assert_eq!(pieces, [CLASSES[first], CLASSES[second]], "{row}");
+            assert_eq!(whole, class, "{row}");
+            assert_eq!(verdict, read(class == CLASSES[usize::from(!kept)]), "{row}");
+            let (.., beside) = judged([&images[0], &images[1], &unit], 0x77);
+            assert_eq!(beside, (false, "check:completed-write".to_owned()), "{row}");
+        }
+        let mixed = [&images[0][..PIECE], &images[1][PIECE..]].concat();
+        let required = if kept { &mixed } else { &images[1] };
+        let (pieces, _, verdict) = judged([&mixed, &images[1], required], 3);
+        let class = CLASSES[usize::from(!kept)];
+        assert_eq!(
+            (pieces, verdict),
+            (vec![class; 2], read(true)),
+            "one image at a piece"
+        );
+        let (.., same) = judged([&images[0], &images[0], &images[0]], 3);
+        assert_eq!(same, read(false), "one image at every piece");
+    }
 }
 
 /// The trip record is taken only as the hold of the tenure the writes record states, beside that record's
@@ -8658,6 +8749,8 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
             "{what}: {armed:?}"
         );
     }
+    let landed = own.replace("\"kept\":true", "\"kept\":false");
+    assert_eq!(Trip::parse(&landed), None, "a kept state's write as landed");
     std::fs::write(dir.join(TRIP), "{}\n").unwrap();
     assert_eq!(fact_of(dir, &whole), Some(UNREAD), "no trip record's line");
     assert!(hold::armed(Some(HELD), dir, (RUN, CYCLE)).is_err());
@@ -8686,7 +8779,11 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     );
     // A line behind the hold's line is none of the wrapper's, and the cap holds the held range too.
     let kept = std::fs::read(dir.join(WRITES)).unwrap();
-    let behind = [&kept[..], format!("{}\n", completed(0, true)).as_bytes()].concat();
+    let behind = [
+        &kept[..],
+        format!("{}\n", write(1, 2 * UNIT, &piece(5))).as_bytes(),
+    ]
+    .concat();
     let refused = replay(&behind).err().expect("a line behind the hold's");
     assert!(
         refused.contains("line 6") && refused.contains("is no line of the record"),

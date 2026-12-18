@@ -44,10 +44,11 @@
 //!   gives one that states a whole transfer.
 //! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, replaces `cell-trip` in one
 //!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
-//!   line on: no later command reaches the inner driver and no completion is handed on, also behind a park
-//!   that returns, as a case's does. A read at the hold that the driver refuses or fails, a held write the
-//!   driver refuses and a completion that states no whole transfer end the arming behind a line of the
-//!   record, with no trip record: the tenure runs on as one that holds nothing.
+//!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
+//!   park that returns, as a case's does. A read at the hold that the driver refuses or fails, a held write the
+//!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
+//!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
+//!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -421,7 +422,7 @@ pub(crate) struct Writes {
     of: Option<(PathBuf, Header)>,
     /// The hold the record arms, until its arming ends or its hold stands.
     hold: Option<Box<Hold>>,
-    /// Whether a hold stands: the trip record was replaced, and the park was called and returned.
+    /// Whether a hold stands: the trip record was replaced. It is set ahead of the park's call.
     parked: bool,
 }
 
@@ -491,7 +492,7 @@ impl Writes {
         self.hold.as_deref_mut()
     }
 
-    /// Whether a hold of the record stands: its trip record was replaced and its park returned.
+    /// Whether a hold of the record stands: its trip record was replaced, which a park that returns shows.
     pub(crate) fn parked(&self) -> bool {
         self.parked
     }
@@ -615,6 +616,8 @@ impl Trip {
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
+        // Whether a write is kept is its instant's: a record that states the other is none of the wrapper's.
+        let whole = whole && trip.kept == trip.of.instant.keeps();
         (whole && trip.line() == line).then_some(trip)
     }
 
@@ -658,7 +661,8 @@ impl Hold {
     /// the second write into the root area. The segment's take the tenure's first payload write, which is a
     /// later segment of a fill's record, since a fill submits its first buffer last. The header's take the
     /// first payload write that starts below the payload write before it. The suffix's take the first
-    /// write into the delta region behind a payload write.
+    /// write into the delta region behind a payload write. The writes count as the cache submits them,
+    /// whether or not the driver then takes them.
     fn takes(&mut self, start: u64) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
@@ -903,13 +907,17 @@ impl<D: Disk> HoldAt<D> {
     /// the inner driver into the write's own buffer, digests what stood there and puts the write's bytes
     /// back. A kept write's hold then stands: its line, the trip record and the park ([`HoldAt::tripped`]).
     /// A landed write is noted with the trip record its completion leaves, and passes on behind its line.
-    /// A read the driver refuses or fails ends the arming behind its line, and the write passes on.
+    /// A read the driver refuses or fails ends the arming behind its line, and the write passes on. The
+    /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
+    /// passes no later command on, with no line of a hold.
     ///
     /// # Safety
     ///
     /// The caller holds `submit_write`'s preconditions for `token` and for `memory`, whose length is the
     /// length of `device`: the bytes are mapped, no reference to them is live, no other path reads or
-    /// writes them during the call, and no command of the driver holds `token`.
+    /// writes them during the call, and no command of the driver holds `token`. Where the call unwinds, the
+    /// read may still be with the device under `token` and the buffer holds what the device left: the
+    /// caller keeps the buffer as one of a submit that unwound (I10 of [`Disk`]).
     unsafe fn held(&mut self, token: CommandToken, device: DeviceRange, memory: DmaRange) -> bool {
         let hold = {
             let mut writes = self.writes.borrow_mut();
@@ -922,14 +930,14 @@ impl<D: Disk> HoldAt<D> {
             return false;
         };
         let len = memory.byte_len() as usize;
-        let digests =
-            |bytes: &[u8]| -> Vec<String> { bytes.chunks(PIECE).map(sha256_of).collect() };
         // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
         // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
         // slice ends at the copy, before the inner driver receives the range.
         let new = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
+        self.writes.borrow_mut().latched = true;
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
         let stood = unsafe { self.stood(token, device, memory, &*hold.turn) };
+        self.writes.borrow_mut().latched = false;
         // SAFETY: `new` holds `len` bytes, and the buffer's `len` bytes are mapped and the caller's alone for
         // this call; the read above has ended, by its refusal or its picked completion, so no driver
         // holds them. The write's bytes stand in its buffer again whatever the read left there.
@@ -948,7 +956,7 @@ impl<D: Disk> HoldAt<D> {
             start: device.start(),
             len: device.byte_len(),
             old,
-            new: digests(&new),
+            new: new.chunks(PIECE).map(sha256_of).collect(),
         };
         if trip.kept {
             self.tripped(&trip, None, hold);
@@ -963,6 +971,8 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
+    /// It waits on the driver alone and under no bound: a read whose completion never comes keeps the
+    /// owner inside this call, with no line of a hold, until the cell ends the owner's unit.
     ///
     /// # Errors
     ///
@@ -1006,9 +1016,10 @@ impl<D: Disk> HoldAt<D> {
     /// `tripped` makes the hold of `trip` stand: it appends the hold's line, with the status of a landed
     /// write's withheld completion, latches the record, replaces the trip record in one synced act, the
     /// cell's publish, and calls the park. The record is latched from the hold's line on, so no later
-    /// command reaches the inner driver and no completion is handed on, whatever the trip record's publish
-    /// gives and also behind a park that returns. A trip record that does not publish leaves a latched
-    /// record and no park: the tenure ends as one whose record lacks a line.
+    /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
+    /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
+    /// latched record and no park: the tenure ends as one whose record lacks a line. A publish that fails
+    /// behind its rename may leave the trip record standing, of the hold the record's last line states.
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -1048,16 +1059,26 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `landing` takes the tenure's hold where it waits for the completion of the landed write this driver
-    /// passed on under `token`, with the trip record that completion leaves.
-    fn landing(&mut self, token: CommandToken) -> Option<(Trip, Box<Hold>)> {
-        let own = (self.attach, token);
+    /// passed on, under `token` or under any, with the trip record that completion leaves.
+    fn landing(&mut self, token: Option<CommandToken>) -> Option<(Trip, Box<Hold>)> {
+        let attach = self.attach;
         let waits = |hold: &mut Box<Hold>| {
-            let landing = hold.landing.as_ref();
-            landing.is_some_and(|(attach, held, _)| (*attach, *held) == own)
+            let own = |(at, held, _): &(u64, CommandToken, Trip)| {
+                *at == attach && token.is_none_or(|token| token == *held)
+            };
+            hold.landing.as_ref().is_some_and(own)
         };
         let mut hold = self.writes.borrow_mut().hold.take_if(waits)?;
         let (_, _, trip) = hold.landing.take()?;
         Some((trip, hold))
+    }
+
+    /// `ended` ends the arming where the hold waits for a completion of this driver's landed write, under
+    /// `token` or under any, that will not come, and states `why` in the record.
+    fn ended(&mut self, token: Option<CommandToken>, why: &str) {
+        if let Some((trip, _)) = self.landing(token) {
+            self.unheld(trip.of.instant, (trip.start, trip.len), why);
+        }
     }
 
     /// `handed` moves picked completions into `sink` in their order while it has room. A write's completion
@@ -1069,7 +1090,7 @@ impl<D: Disk> HoldAt<D> {
         let mut at = 0;
         while sink.remaining() > 0 && at < self.picked.len() {
             let completion = self.picked[at];
-            if let Some((trip, hold)) = self.landing(completion.token) {
+            if let Some((trip, hold)) = self.landing(Some(completion.token)) {
                 if completion.status.classify(trip.len) == Classification::Success {
                     return self.tripped(&trip, Some(completion.status), hold);
                 }
@@ -1109,15 +1130,21 @@ impl<D: Disk> HoldAt<D> {
 
     /// `reused` forgets the write an earlier submit passed on under `token`. A caller submits a token only while
     /// no command holds it, so such an entry is one a submit that unwound ahead of the device left, and a
-    /// completion under the token states the command submitted now.
+    /// completion under the token states the command submitted now. A landed write the hold waits on under
+    /// the token is such a one too: its arming ends.
     fn reused(&mut self, token: CommandToken) {
         self.passed.retain(|passed| passed.token != token);
+        self.ended(
+            Some(token),
+            "the held write's submit unwound, and its token is submitted again",
+        );
     }
 }
 
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
-// call, and reads a write's memory only inside `submit_write`, ahead of the inner call (I3). Its own refusal, behind
-// a latch, returns ahead of the inner call and keeps nothing of the command (I1). It reports a token only from a
+// call, and but for the one write a hold takes it reads a write's memory only inside `submit_write`, ahead of the
+// inner call (I3). Its own refusal returns ahead of the inner call of the refused command and keeps nothing of
+// that command (I1). It reports a token only from a
 // completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). It pushes within
 // the sink's room and keeps each completion the inner driver pushed, what an unwound pick or an unwound line left
 // included, until the sink has taken it or a stop is proven (I5); a submit that unwinds leaves its `passed` entry,
@@ -1126,6 +1153,18 @@ impl<D: Disk> HoldAt<D> {
 // write's completion, which leaves I2's one completion unreported until a proven stop: a completion that is not
 // picked leaves its buffer with the caller and frees none. The wrapper then reports the device lost and refuses
 // every submit, so its caller admits no further command and keeps each unreported one until a proven stop.
+//
+// The one write a hold takes is handled inside that write's `submit_write`, where the caller's preconditions give
+// the wrapper the write's buffer alone. The wrapper submits one read of the write's range into that buffer under
+// the write's token, which no command holds yet, and picks that read's completion before it goes on; the picks
+// queue every other completion they take, in the inner driver's order, for the caller's next pick (I5). It then
+// puts the write's bytes back, so the buffer holds what the caller lent at the call's return: the write's memory is
+// written in between, by the hold's own read, and by nothing behind the return (I3). The read's completion is
+// reported to no caller, whose one completion under the token is the write's (I2). A kept write is refused
+// behind that read: the inner driver never received the write, and the read that touched its memory has ended
+// (I1). A landed write's completion is withheld behind the hold's latch, as the latch withholds any (I2). An
+// unwind inside the hold leaves the read possibly with the device and the buffer possibly unrestored, as I10
+// allows of a submit that unwinds; the record stays latched behind it.
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -1156,6 +1195,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.reused(token);
         // SAFETY: The caller holds `submit_write`'s preconditions for `token` and `memory` through this call.
         if unsafe { self.held(token, device, memory) } {
             // The write is kept, and the record is latched behind the hold's line.
@@ -1165,7 +1205,6 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let Some(number) = (unsafe { self.stated(device, memory) }) else {
             return Err(LATCHED);
         };
-        self.reused(token);
         // The write counts as passed on before the inner call, so a submit that unwinds leaves its completion's
         // line owed.
         let len = device.byte_len();
@@ -1178,10 +1217,8 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
             let _ = self.writes.borrow_mut().line(&line);
             // A landed write the driver refused has no completion to withhold: the arming ends.
-            if let Some((trip, _)) = self.landing(token) {
-                let why = format!("the driver refused the held write: {:?}", refusal.reason);
-                self.unheld(trip.of.instant, (trip.start, trip.len), &why);
-            }
+            let why = format!("the driver refused the held write: {:?}", refusal.reason);
+            self.ended(Some(token), &why);
         }
         submitted
     }
@@ -1243,6 +1280,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             self.fresh.clear();
             self.picked.clear();
             self.passed.clear();
+            self.ended(
+                None,
+                "the driver stopped ahead of the held write's completion",
+            );
         }
         status
     }
