@@ -128,6 +128,8 @@ pub enum WireError {
     /// More peers than a [`PeerId`] names.
     Peers,
     /// The engine budget cannot hold the source table and header templates.
+    /// The wire stage of the bring-up also returns this where the peers'
+    /// station table does not fit, charged behind the wire's own state.
     Budget(EngineBudgetExceeded),
 }
 

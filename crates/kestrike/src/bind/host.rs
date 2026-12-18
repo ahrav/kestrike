@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
-use super::tool::Running;
+use super::tool::{LIMITS, Running, idle};
 
 /// The search path of every tool the bind runs, as root.
 const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -56,6 +56,27 @@ pub trait Kernel {
         self.start(program, args)?.feed(input).finish()
     }
 
+    /// Runs `program` as [`run`](Self::run) does, with `stdout` bytes as the
+    /// most standard output the run captures, where the implementation
+    /// bounds a run's output: for a run that prints several listings in one
+    /// process, each of which a run of its own holds inside the
+    /// implementation's bound. An implementation with no such bound runs
+    /// the program as `run` does.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let _ = stdout;
+        self.run(program, args, input)
+    }
+
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
     /// no earlier than `at`, so a program that acts on its input, such as
     /// `ip -batch -`, acts at or after `at`. The program starts before the
@@ -63,14 +84,102 @@ pub trait Kernel {
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run).
+    /// As [`run`](Self::run), `InvalidInput` for an instant the
+    /// implementation's deadline for a run or further ahead, and `Other`
+    /// where the wait ended ahead of
+    /// `at`: in both the program got no input.
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
-        let started = self.start(program, args)?;
-        let wait = at.saturating_duration_since(self.now());
-        if !wait.is_zero() {
-            self.settle(wait);
+        finish_at(self, self.start(program, args)?, input, at)
+    }
+
+    /// Starts `program` as [`start`](Self::start) does, for a listing run:
+    /// a run of `ip` whose standard output the caller judges as a listing
+    /// of the kernel's state. Where the implementation captures a run's
+    /// standard error, a listing run that ends with status 0 fails where
+    /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// A listing run of `SysfsKernel` also fails where its standard output
+    /// is no valid UTF-8, since its caller compares the listing's words.
+    /// A run of `ip` that writes is no listing run. `stdout` is the most
+    /// standard output the run captures, in the place of the
+    /// implementation's own bound, where the implementation bounds a run's
+    /// output, as [`run_within`](Self::run_within) takes it; `None` keeps
+    /// that bound.
+    ///
+    /// This is the one listing primitive: [`list`](Self::list),
+    /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
+    /// are built on it, so an implementation that judges a listing run, or
+    /// answers one itself, does so here and in none of the three. The
+    /// provided primitive serves an implementation that captures no
+    /// standard error: with no bound it starts the program as `start`
+    /// does, and with one it runs the program through `run_within` once it
+    /// is fed and finished.
+    ///
+    /// # Errors
+    ///
+    /// The spawn error.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        match stdout {
+            None => self.start(program, args),
+            Some(_) => Ok(run_once_finished(self, program, args, stdout)),
         }
-        started.feed(input).finish()
+    }
+
+    /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
+    /// started through [`start_listing`](Self::start_listing), fed and
+    /// finished.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run), and the implementation's refusal of a
+    /// listing `ip` flagged.
+    fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        self.start_listing(program, args, None)?
+            .feed(input)
+            .finish()
+    }
+
+    /// Runs `program` as [`run_within`](Self::run_within) does, as a
+    /// listing run: it is started through
+    /// [`start_listing`](Self::start_listing) with `stdout` as its bound,
+    /// fed and finished.
+    ///
+    /// # Errors
+    ///
+    /// As [`list`](Self::list).
+    fn list_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        self.start_listing(program, args, Some(stdout))?
+            .feed(input)
+            .finish()
+    }
+
+    /// Runs `program` as [`run_at`](Self::run_at) does, as a listing run:
+    /// it is started through [`start_listing`](Self::start_listing), and
+    /// fed and finished no earlier than `at`.
+    ///
+    /// # Errors
+    ///
+    /// As [`list`](Self::list), and as [`run_at`](Self::run_at) for an
+    /// instant too far ahead and for a
+    /// wait that ended ahead of `at`.
+    fn list_at(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        at: Instant,
+    ) -> io::Result<String> {
+        finish_at(self, self.start_listing(program, args, None)?, input, at)
     }
 
     /// Sends `hop` one empty datagram through `netdev`, so the kernel
@@ -166,6 +275,46 @@ pub trait Started {
         Self: 's;
 }
 
+/// Waits on `kernel` until `at`, then feeds `started` its `input` and
+/// finishes it. The program is started ahead of the wait, and the tool
+/// runner counts a run's deadline from its start ([`LIMITS`]): an instant
+/// that lies that deadline or further ahead leaves the run no time, and is
+/// refused ahead of the wait. A wait that ends ahead of `at`, as
+/// [`SysfsKernel`]'s does
+/// where its `poll` fails, gives the program no input ahead of the
+/// instant. In either case the program reads an empty input and is
+/// finished inside its bounds, and the run fails.
+///
+/// # Errors
+///
+/// As [`Fed::finish`], `InvalidInput` for an instant a run's deadline or
+/// further ahead, and `Other` for a wait that ended ahead of `at`.
+fn finish_at<K: Kernel + ?Sized>(
+    kernel: &K,
+    started: Box<dyn Started + '_>,
+    input: &str,
+    at: Instant,
+) -> io::Result<String> {
+    let wait = at.saturating_duration_since(kernel.now());
+    if wait >= LIMITS.total {
+        let _ended = started.feed("").finish();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the run's instant lies its deadline or further ahead, and the run got no input",
+        ));
+    }
+    if !wait.is_zero() {
+        kernel.settle(wait);
+        if kernel.now() < at {
+            let _ended = started.feed("").finish();
+            return Err(io::Error::other(
+                "the wait for the run's instant ended ahead of it, and the run got no input",
+            ));
+        }
+    }
+    started.feed(input).finish()
+}
+
 /// A program acting on the input [`Started::feed`] gave it.
 pub trait Fed {
     /// Returns the program's standard output once it exits.
@@ -173,9 +322,60 @@ pub trait Fed {
     /// # Errors
     ///
     /// `Other` for a nonzero exit, the error of a write that left the
-    /// input short, or the implementation's refusal of a run past its
-    /// bounds, after which the program's effect on the host is unknown.
+    /// input short, the implementation's refusal of a run past its
+    /// bounds, after which the program's effect on the host is unknown,
+    /// or its refusal of a listing `ip` flagged, for a program started as
+    /// a listing run ([`Kernel::start_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
+}
+
+/// A listing run of `program` with `args` on `kernel` that starts once it
+/// is fed and finished: it then runs through [`Kernel::run`], or through
+/// [`Kernel::run_within`] under the bound `stdout`. For a kernel that
+/// captures no standard error and answers a run in one of those two, as
+/// the provided [`Kernel::start_listing`] is under a bound.
+pub(crate) fn run_once_finished<'k, K: Kernel + ?Sized>(
+    kernel: &'k K,
+    program: &str,
+    args: &[&str],
+    stdout: Option<usize>,
+) -> Box<dyn Started + 'k> {
+    Box::new(Unstarted {
+        kernel,
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        stdout,
+        input: String::new(),
+    })
+}
+
+/// A run [`run_once_finished`] holds until its finish.
+struct Unstarted<'k, K: Kernel + ?Sized> {
+    kernel: &'k K,
+    program: String,
+    args: Vec<String>,
+    stdout: Option<usize>,
+    input: String,
+}
+
+impl<K: Kernel + ?Sized> Started for Unstarted<'_, K> {
+    fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        input.clone_into(&mut self.input);
+        self
+    }
+}
+
+impl<K: Kernel + ?Sized> Fed for Unstarted<'_, K> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match self.stdout {
+            Some(stdout) => (self.kernel).run_within(&self.program, &args, &self.input, stdout),
+            None => self.kernel.run(&self.program, &args, &self.input),
+        }
+    }
 }
 
 /// `SysfsKernel` writes control values through sysfs, runs tools with `PATH`
@@ -204,18 +404,27 @@ impl Fed for Running {
     /// the tool's [`Stopped`](super::tool::Stopped) record when it passed
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
-    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error.
+    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
+    /// or the error of a failed read of the tool's output; or, for a
+    /// listing run that ends with status 0, `InvalidData` where its
+    /// standard error holds the sentence `ip` prints for a listing the
+    /// kernel flagged as interrupted, and where its standard output is no
+    /// valid UTF-8, and the error of a failed read of
+    /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }
 }
 
-impl Kernel for SysfsKernel {
-    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
-        fs::write(path, value)
-    }
-
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+impl SysfsKernel {
+    /// Starts `program`, found on [`TOOL_PATH`], with `args` and that path
+    /// as its whole environment.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a program no directory of the path holds as an
+    /// executable file, or the spawn error.
+    fn spawn(program: &str, args: &[&str]) -> io::Result<Running> {
         let path = TOOL_PATH
             .split(':')
             .map(|directory| Path::new(directory).join(program))
@@ -231,7 +440,48 @@ impl Kernel for SysfsKernel {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        Ok(Box::new(Running::new(child)))
+        Ok(Running::new(child))
+    }
+}
+
+impl Kernel for SysfsKernel {
+    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        fs::write(path, value)
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Self::spawn(program, args)?))
+    }
+
+    /// The run stays inside the tool runner's bounds with `stdout` in the
+    /// place of their standard-output bound (`Running::within`).
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn(program, args)?.within(stdout);
+        running.feed(input);
+        running.run()
+    }
+
+    /// The run is a listing run of the tool runner (`Running::listing`),
+    /// inside the runner's bounds with `stdout`, where one is given, in the
+    /// place of their standard-output bound (`Running::within`).
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        let running = Self::spawn(program, args)?;
+        let running = match stdout {
+            Some(stdout) => running.within(stdout),
+            None => running,
+        };
+        Ok(Box::new(running.listing()))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -254,8 +504,16 @@ impl Kernel for SysfsKernel {
         socket.send_to(&[], (hop, DISCARD)).map(drop)
     }
 
+    /// Waits in `poll(2)` with no descriptor until `interval` has passed
+    /// (`tool::idle`), on no path through the standard library's sleep,
+    /// which panics where the host's system call policy answers its call
+    /// with an error. A `poll` that fails ends the wait ahead of its
+    /// interval, with no further `poll` and no panic: the lookups of a
+    /// restore then follow one another with no wait between them, inside
+    /// their count, and a run with an instant fails with no input given
+    /// (`finish_at`).
     fn settle(&self, interval: Duration) {
-        std::thread::sleep(interval);
+        let _ended = idle(interval);
     }
 
     fn now(&self) -> Instant {
@@ -818,9 +1076,15 @@ where
 ///
 /// The test errs toward `true`. It takes the word after every word spelled
 /// as one of a file's keywords as resolved through that file, whether or
-/// not `ip` reads that position as the attribute, takes each part of a word
-/// holding `/` apart, as `ip` does for a pair of realms, and takes a word
-/// that opens with a digit or a sign as a number.
+/// not `ip` reads that position as the attribute, and takes a word that
+/// opens with a digit or a sign as a number. It takes a realm's word apart
+/// at its first `/`, where `ip` reads a pair of realms and resolves each
+/// side in turn, and the word of every other file whole, as `ip` resolves
+/// it: a name that holds `/` is one name there. A type of service is a
+/// number as well where its word is hexadecimal digits alone, as `c` or
+/// `a0`: `ip` reads a type of service no name matches in base 16, with or
+/// without `0x`, where it reads the other three in the base their first
+/// characters give.
 pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) -> bool {
     const FILES: [&[&str]; 4] = [
         &["proto", "protocol"],
@@ -829,15 +1093,19 @@ pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) ->
         &["tos", "dsfield", "tc"],
     ];
     fn resolved<'w>(command: &[&'w str], keywords: &[&str]) -> Vec<&'w str> {
+        let sides = if keywords.contains(&"realm") { 2 } else { 1 };
         command
             .windows(2)
             .filter(|pair| keywords.contains(&pair[0]))
-            .flat_map(|pair| pair[1].split('/'))
+            .flat_map(|pair| pair[1].splitn(sides, '/'))
             .collect()
     }
-    let numbered =
-        |word: &str| word.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-');
     FILES.iter().any(|keywords| {
+        let hexadecimal = keywords.contains(&"tos");
+        let numbered = |word: &str| {
+            word.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-')
+                || (hexadecimal && word.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        };
         let mut seen: Vec<&str> = read
             .iter()
             .flat_map(|earlier| resolved(earlier, keywords))

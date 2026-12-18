@@ -2155,9 +2155,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.authority_report()
     }
 
-    #[cfg(test)]
+    /// The availability withhold's inputs, read without a clock sample.
     pub(crate) fn withhold(&self) -> crate::failover::withhold::Withhold {
-        self.volume.withhold()
+        self.volume.withhold_inputs()
     }
 
     pub fn poll_report(
@@ -2517,9 +2517,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         open
     }
 
-    #[cfg(test)]
+    /// The Report window's start, its end and its last close, read without a clock sample.
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         self.volume.serving_window()
+    }
+
+    /// The refusal the authority recorded, which its report states in the place of the read gate's denial; read
+    /// without a clock sample.
+    pub(crate) fn authority_refusal(&self) -> Option<crate::storage::AuthorityRefusal> {
+        self.volume.authority_refusal()
     }
 
     /// Whether a withdrawal cause named a later tenure of the shard (`Machine::has_successor`), in any state and

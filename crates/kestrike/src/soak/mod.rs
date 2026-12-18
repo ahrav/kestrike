@@ -53,6 +53,7 @@ mod store;
 mod writer_tests;
 
 pub use acceptance::{Judged, Unjudged, device_acceptance, exit_status, limits_as_errors};
+pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
 #[cfg(test)]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
