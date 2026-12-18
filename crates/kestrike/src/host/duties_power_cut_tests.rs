@@ -1014,8 +1014,10 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Row {
+    round: u64,
+    draw: u64,
     waiting: String,
     landed: String,
     named: bool,
@@ -1280,6 +1282,8 @@ fn sweep(
             }
             lines.push(line);
             rows.push(Row {
+                round,
+                draw: cut_seed,
                 waiting: regions(&left.waiting),
                 landed: regions(&landed),
                 named: left.record.checkpoint.is_some(),
@@ -1513,6 +1517,8 @@ fn sweep_open(
             }
             lines.push(line);
             rows.push(Row {
+                round,
+                draw: seed,
                 waiting: regions(&left.waiting),
                 landed: regions(&landed),
                 named: record.checkpoint.is_some(),
@@ -1572,6 +1578,8 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                 ));
                 marked += 1;
                 rows.push(Row {
+                    round,
+                    draw: cut_seed,
                     waiting: String::new(),
                     landed: String::new(),
                     named: false,
@@ -1651,6 +1659,8 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         }
         lines.push(line);
         rows.push(Row {
+            round,
+            draw: cut_seed,
             waiting,
             landed: String::new(),
             named: record.checkpoint.is_some(),
@@ -1773,6 +1783,8 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
             }
             lines.push(line);
             rows.push(Row {
+                round: at as u64,
+                draw: gap as u64,
                 waiting: regions(&newer.waiting),
                 landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
@@ -1920,6 +1932,8 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
             }
             lines.push(line);
             rows.push(Row {
+                round: offset,
+                draw: back as u64,
                 waiting: regions(&newer.waiting),
                 landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
@@ -2227,9 +2241,15 @@ fn control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep() {
 
 #[test]
 fn the_grown_sweep_reaches_no_state_the_hole_skipping_or_the_span_blind_replay_changes() {
+    let run = || swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm);
+    let unplanted = run();
+    unmarked("grown", &unplanted);
     for plant in [ReplayPlant::SkipHoles, ReplayPlant::SpanBlind] {
-        let run = || swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm);
         let swept = planted(Planted::Replay(plant), run);
+        assert_eq!(
+            swept.rows, unplanted.rows,
+            "{plant:?} changes a restart of the grown sweep"
+        );
         assert_eq!(clean("grown", &swept), Ok(()), "{plant:?}");
     }
 }
