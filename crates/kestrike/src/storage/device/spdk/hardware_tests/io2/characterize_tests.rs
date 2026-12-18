@@ -234,6 +234,34 @@ fn golden() -> Sums {
     Sums::of_workload(&workload).expect("its sums")
 }
 
+/// `aliased_input` returns the state's variable when listing an existing host device directory fails, regardless of the test fixture. `device_dir_listed` uses the driver's listing procedure to report the directory and error kind. `NotFound` satisfies the premise because the missing path contributes no entry to compare.
+fn device_dir_listed() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = super::super::cell::device::DEVICE_DIR;
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir);
+    let listed = opened.and_then(|held| {
+        let through = Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string());
+        for entry in std::fs::read_dir(through)? {
+            let read = entry?.metadata();
+            if read.as_ref().is_err_and(|error| !absent(error)) {
+                return read.map(drop);
+            }
+        }
+        Ok(())
+    });
+    let unlisted = listed.err().filter(|error| !absent(error));
+    assert_eq!(
+        unlisted.map(|error| error.kind()),
+        None,
+        "premise: the cell's device directory {dir} stands on this host and this case's user cannot list it"
+    );
+}
+
 /// The class table of the kind's workload file: four bodies at equal weights.
 const KIND_CLASSES: [(u64, u64); 4] = [(8192, 1), (15_743, 1), (241_011, 1), (8076, 1)];
 
@@ -2064,6 +2092,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     use super::super::cell::state::{OWNER, SCOPE};
     use super::characterize::aliased;
     use super::measure::colliding_input;
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let own = |name: &str| {
         let path = outside.path().join(name);
