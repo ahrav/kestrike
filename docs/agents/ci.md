@@ -545,7 +545,9 @@ makes a file of the stream the program's standard error, behind a line feed
 where the file's last line stands open, and replaces itself
 with the program, by `execve` alone and through no shell, with the program's
 environment, arguments and working
-directory as Cargo gave them. A start of the tool with that first word is
+directory as Cargo gave them; the entry looks at the file's last byte once,
+so a process that an earlier program left running can still write ahead of
+the program's first byte. A start of the tool with that first word is
 Cargo's start of the entry: it runs no build, no stream and no judge and
 prints no closing line, so it is no run of the suite. The entry follows no
 link at the file's name or at the name of the file's directory, takes that

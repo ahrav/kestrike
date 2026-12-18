@@ -590,8 +590,10 @@ mod linux {
     ///
     /// A file that ends ahead of that end, or ahead of the position, is a fault: a command only
     /// appends to a work file, so such a file has lost bytes that the tool was to print or the judge
-    /// to read. The call finds a file that was cut while it ran or between two calls; it does not
-    /// find one that was cut ahead of the first call that reads it.
+    /// to read. The call finds a file whose end stands ahead of the call's position, and one that
+    /// ends, while the call runs, ahead of the end the call found. It does not find a cut that
+    /// leaves the file's end at or behind both, a cut that later appends cover, or a cut ahead of
+    /// the first call that reads the file.
     pub(super) fn pieces(
         source: &mut File,
         mut each: impl FnMut(&[u8]) -> Result<(), End>,
@@ -1211,6 +1213,8 @@ mod linux {
 }
 
 /// On a target other than Linux, `run` writes the Linux requirement to standard error and returns 2.
+/// It sets no disposition of SIGPIPE: under that signal's default action a write of the line to a
+/// pipe with no reader ends the process.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
