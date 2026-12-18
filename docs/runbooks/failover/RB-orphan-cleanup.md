@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -205,10 +205,11 @@
     `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above; a held receipt takes
     no settling read until its release. On this tree no production path runs the loop's create step, so the
     receipt stays `Issued` until one does. Reread the receipt `replacement#<shard>` and go on by what it reads.
-    The branches below read the receipt's `attempt` and `phase`, and the store read returns the record's bytes:
-    the command that decodes them is `TBD - BLOCKS EXECUTION`
-    ([reading a store record](README.md#reading-a-store-record)). Until it exists, stop for every volume under
-    the token and escalate to `{escalation_owner}` with the item's `val` and `ver`:
+    The branches below read the receipt's `attempt` and `phase`, which `kestrike-record 'replacement#<shard>'`
+    prints in its `attempt:` and `phase:` lines ([reading a store record](README.md#reading-a-store-record)). A
+    receipt that cannot be read or decoded stops every volume under the token: escalate to `{escalation_owner}`
+    with the item's `val` and `ver`. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
+    or `created` with its volume for the phases the branches name `Open`, `Issued` and `Created`:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
       Under a pending receipt the loop leaves the volume unattached and the shard gets no replacement from it:

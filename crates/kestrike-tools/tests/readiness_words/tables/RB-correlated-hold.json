@@ -1,4 +1,5 @@
 {"rows": [
+  {"case": "a_committed_hold_runbook_verifies_a_lone_loss_by_the_states_the_plan_can_show", "document": "docs/runbooks/failover/RB-correlated-hold.md", "region": [], "out": ["<!--"]},
   {"case": "a_committed_hold_runbook_verifies_a_lone_loss_by_the_states_the_plan_can_show",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Verification"}, {"after": "A volume lost alone:"}, {"before": "An exhausted generation:"}],
@@ -54,13 +55,13 @@
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "4"}, {"after": "**Target proof:**"}, {"before": "- **Action:**"}],
    "in": ["the shard record is one generation below the request and states shared reach, read again now"]},
-  {"case": "a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked",
+  {"case": "a_committed_hold_runbook_keeps_what_step_x1_reads_or_marks_unconfirmed",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "X1"}, {"after": "**Evidence:**"}],
-   "in": ["the record where the decoder read it",
+   "in": ["the record's `ver` and its decode; where the record cannot be read or decoded,",
           "the row and the item's `ver`",
           "the gauge"]},
-  {"case": "a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked",
+  {"case": "a_committed_hold_runbook_keeps_what_step_x1_reads_or_marks_unconfirmed",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Evidence"}],
    "in": ["for step X1 the item's `ver`"]},
@@ -255,5 +256,5 @@
   {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Revision"}],
-   "equals": "32"}
+   "equals": "33"}
 ]}

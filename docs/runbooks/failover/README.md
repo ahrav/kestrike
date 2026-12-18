@@ -387,18 +387,54 @@ for a shard record, `volume#<volume id>` for a volume record,
 `replacement#<shard>` for a replacement receipt, `standbys#<zone number>` for
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
-consistent:
+consistent, and take the item's `ver` and its `val` from the same reply
+(`--query 'Item.[ver.N, val.B]'`), so the version printed is the version of the
+bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+decodes the `val` that `base64 -d` gives it on standard input:
 
 ```sh
-aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-  --consistent-read --key '{"pk":{"S":"shard#<shard>"}}'
+pk='<pk>'
+reply=$(aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+  --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' --output text) || echo 'read failed'
+read -r ver val <<< "$reply"; echo "ver: $ver"; printf '%s' "$val" | base64 -d | kestrike-record "$pk"
 ```
 
-The command that decodes `val` into the record's fields:
-`TBD - BLOCKS EXECUTION`. No production binary decodes a store record; the
-decoder it would call is `Record::decode` of
-`crates/kestrike/src/failover/records.rs` (shard and volume records),
-`failover/standbys.rs` (the census) and `failover/loss.rs` (the receipt).
+The commands print `ver:`, then the decoder's `key:` line, its `format:` line,
+the format version the value carries, and the record's fields one a line, each
+under its name: volumes and instances by their IDs, hosts by their fleet
+numbers. `kestrike-record --help` lists each kind's lines. A shard record
+prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
+`spare:`, `checkpoint:`, `cut:`, `pages:`, `page_cap:`, `namespace:`,
+`ancestry:` with one `suffix:` line for each suffix, `standby:`, `reach:`,
+`label:` (its state and format ID, or `none`) and `binding:` (its instance and
+execution, or `none`); formats 2 and 3 print `reach: shared` with no label and
+no binding. A volume record prints `volume:`, `state:`, `shard:`, one `pair:`
+line for each recorded pair and one `event:` line for each attachment event
+(its number, kind, host, era and instance) among its fields. A census prints
+`zone:`, `slots:` and one `slot:` line for each reserved slot, with the shard,
+the generation, owner and attempt counter it was reserved for and its host. A
+replacement receipt prints `attempt:`, `phase:` (`open`, `issued` or `created`
+with its volume), `held:` and `released:` among its fields. The decoder,
+`crates/kestrike/src/bin/kestrike-record.rs`, prints a value only where the
+record's own decoder accepts it: `Record::decode` of
+`crates/kestrike/src/failover/records.rs` (shard records, volume records and
+coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
+(the receipt). It reads standard input alone, and no store, file or credential.
+
+Four outcomes leave the record unread or undecoded, and a step takes each as
+unknown and never as evidence of what the record holds. A read that fails
+prints `read failed` beside the CLI's error, and a reply that holds no item
+prints `ver: None`; in both the decoder then reads no byte and exits 2. A value
+that names another shard, volume or zone than the key exits 1 and names both
+keys, and a value that does not decode as the key's kind exits 1 and names the
+decoder's refusal; neither prints a field. Build the decoder from the revision
+the zone's reconciler runs, as
+`cargo build --release -p kestrike --bin kestrike-record`, and record that
+revision with each decode: a decoder older than a record's writer refuses a
+later format with `Length` or `Version`. A
+coverage page holds no shard or page number of its own, so a page value read
+under another page's key decodes and prints as that key's page: only the key
+says which page the value is.
 
 ## Parameters
 

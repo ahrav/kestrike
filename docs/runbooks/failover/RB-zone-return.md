@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -84,12 +84,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   shard row of the zone reads `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or
   `OwnerUnknown`, the six states that fix no serving class, no row's `blocker` reads `RestartHeld`, and
   `unnamed_volumes` reads 0. Read each shard record
-  of the zone strongly consistent ([reading a store record](README.md#reading-a-store-record); the decode reads
-  `TBD - BLOCKS EXECUTION`) and compare its owner, active volume and generation with the baseline. For the
+  of the zone strongly consistent ([reading a store record](README.md#reading-a-store-record)), decode it with
+  `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a
   checkpoint later than the baseline's is the expected reading and no difference. Then read the volume record of
-  each record's active volume (`volume#<volume id>`, strongly consistent, the same decode) and list its live attach
-  entries by host: step 3 orders each batch by them. Then list the zone's volumes with their state, and their
+  each record's active volume (`volume#<volume id>`, strongly consistent, decoded by
+  `kestrike-record 'volume#<volume id>'`, which prints one `event:` line for each attachment event with its kind
+  and host) and list its live attach entries by host: step 3 orders each batch by them. Then list the zone's volumes with their state, and their
   status checks:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
@@ -335,10 +336,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and `entries.times.retained_us`
   ([reading a host report](README.md#reading-a-host-report)). Then read each shard record of the batch strongly
   consistent, as step 2 reads it ([reading a store record](README.md#reading-a-store-record); the same decode,
-  `TBD - BLOCKS EXECUTION`): its owner, active volume, generation and attempt counter. For hosts started together
+  `kestrike-record 'shard#<shard>'`): its owner, active volume, generation and attempt counter, in its `owner:`,
+  `active:`, `generation:` and `attempts:` lines. For hosts started together
   as a cycle, this read names the owner of each of their shards. Read the item `replacement#<shard>` of each
   shard of the batch the same way. No item shows, with no decode, that the shard has no receipt; the generation
-  of an item's request needs the decode. Read the zone's origin request rate `{origin_rate_source}`.
+  of an item's request is the `generation:` line of `kestrike-record 'replacement#<shard>'`. Read the zone's origin request rate `{origin_rate_source}`.
 - **Expected invariant:** every host of the batch runs and reports; every owner entry of the batch reads
   `entries.recovery.outcome` `completed` and `entries.serving` `serving`, and shows a warm load from the
   checkpoint step 2 found in its record: `entries.readiness` `live`, `entries.metadata` `open`,

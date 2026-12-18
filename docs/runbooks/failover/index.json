@@ -51,6 +51,10 @@
     {
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub struct Receipt"
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-record.rs",
+     "symbol": "fn decoded"
     }
    ]
   }

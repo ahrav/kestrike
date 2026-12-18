@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -40,15 +40,18 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   and their status checks with `describe-volume-status` under the same zone filter, join the two listings by
   volume id, and record the id of each volume the joined listing shows in state `error`: the Deviation judges
   each recorded volume by its id on every later listing. A `Replacing` row's `volume`
-  names the created replacement, not the lost volume, and matching a shard record's volume id waits for the
-  decoder (`TBD - BLOCKS EXECUTION`). For `read-defect`, the alarm's series names the volume:
+  names the created replacement, not the lost volume. For each shard row of `status.json`, read its shard record
+  and decode it with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)),
+  which prints the record's active volume in its `active:` line and its reach in its `reach:` line, `instance`
+  for a record of `Instance` reach: the page
+  matches a listed volume to the record that names it active by that id. For `read-defect`, the alarm's series names the volume:
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it. For `volume-lost`, the table below decides what the operator does,
-  and row 12 alone gives the page's last act. S is the set of volumes this page recorded in state `error` and,
-  once the decoder reads the shard records, the active volume of each record, the device of a record of
-  `Instance` reach among them only where the listing shows it. Read each status with a joined listing taken
+  and row 12 alone gives the page's last act. S is the set of volumes this page recorded in state `error` and
+  the active volume of each decoded shard record, the device of a record of `Instance` reach among them only
+  where the listing shows it. Read each status with a joined listing taken
   behind it. Read rows 1 to 4 first, in order: a row that holds is acted on, and under row 3 the rows behind it
   still apply. Then apply row 11, so that a record's completed replacement is judged in the old volume's place,
   then row 10, then rows 5 to 8 for each volume of S and row 9, and take row 12 only where it holds. In the table,
@@ -69,13 +72,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 6 | A volume of S, in any state, whose status row is missing or reads `insufficient-data` | Record the status as missing and list again. After two further reads, lone loss. |
   | 7 | A volume of S in state `creating`, `deleting` or `deleted` with a status of `ok`, `warning` or `impaired`, or in state `in-use` or `available` with a status of `warning` or `impaired` | List again. After two further reads, lone loss; a shard row that reads `VolumeImpaired` also opens [an impaired volume](RB-hold-device.md#an-impaired-volume). |
   | 8 | A volume of S that the joined listing does not show, which row 11 does not cover | Record the volume as unlisted and unmatched; lone loss. |
-  | 9 | The decoder is blocked, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume in state `error` | Record that the counted volume was not seen; lone loss. |
-  | 10 | Once the decoder reads the shard records, a volume in state `error` with a status value that no record names active | The volume leaves S: it is no cause of this page. |
+  | 9 | A shard record cannot be read or decoded, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume in state `error` | Record that the counted volume was not seen; lone loss. |
+  | 10 | Every shard record decodes, and a volume in state `error` with a status value that no record names active | The volume leaves S: it is no cause of this page. |
   | 11 | The record of a volume of S names a completed replacement as its active volume | The replacement takes that volume's place in S. |
   | 12 | None of rows 1, 2, 4 and 9 holds, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
-  Row 12 is this page's one end. While the decoder is blocked, no page reaches row 12: a volume in state
-  `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. Where six reads of this
+  Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
+  volume in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. Where six reads of this
   step in all have passed since the page opened without row 12 or an escalation, take the page to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies, with what each
   read showed; the count does not start again when the reading changes. Where that section's step A1 does not
@@ -83,11 +86,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `{escalation_owner}` with the recorded volume, the listing and its read history, and the shard row where one
   is known, with the match marked unread where it is. Row 12 speaks of the volumes the
   listings show: the device of a record of `Instance` reach that no listing shows is not judged by this page,
-  and where the decoder reads such a record on a `volume-lost` page the operator notes it as unjudged beside
-  row 12's record. Under row 3, a volume the listing shows in state `error` beside a row that
+  and where `kestrike-record` decodes such a record on a `volume-lost` page the operator notes it as unjudged
+  beside row 12's record. Under row 3, a volume the listing shows in state `error` beside a row that
   reads `RetirementRequested` can be the row's active volume, and the two reads together do not show that it is,
-  since the row prints no volume and matching a shard record's volume id waits for the decoder. So go to step G2
-  with that row and record the match as unread: step 3 of the row's procedure, RB-retirement, applies its rule
+  since the row prints no volume and the shard record's `active:` line names the volume only once the record is
+  read and decoded. So go to step G2 with that row and record the match as unread where the record is not: step 3 of the row's procedure, RB-retirement, applies its rule
   for a lost active volume only to a request whose volume the zone's list holds in state `error`, and holds
   first a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while
   a rollback is open. The rows follow what the loop reads. A volume with no status value, or one

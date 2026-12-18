@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the store regressed, changed instance, or holds a record that does not decode, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -104,8 +104,8 @@ To find the record: take the shard number from the `status.json` row, then read 
 `shard#<shard>`, `volume#<volume id>` of each volume the shard record names, `replacement#<shard>`, and
 `volume#<volume id>` of the volume that a later-generation receipt records as created
 ([reading a store record](README.md#reading-a-store-record)); the census key is `standbys#<zone number>`. The
-volume ids come from the decoded shard record and receipt, and the command that decodes a record reads
-`TBD - BLOCKS EXECUTION` (the same README section): until it exists, read `shard#<shard>` and
-`replacement#<shard>`, which need no decoded id, and record each raw item with its `ver`. When the shard record
-itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
+volume ids come from the decoded shard record and receipt: `kestrike-record 'shard#<shard>'` prints the active
+volume in its `active:` line and the spare in its `spare:` line, and `kestrike-record 'replacement#<shard>'`
+prints a created volume in its `phase:` line (the same README section). Record each item with its `ver` and
+`val`, and its decode or the decoder's exit status and message. When the shard record itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
 it is, and the record's repair command is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}`.

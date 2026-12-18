@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -75,8 +75,9 @@ hold.
     plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
     `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
     shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)),
-    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states. The decoder of
-    those records is `TBD - BLOCKS EXECUTION`: until it exists, the need of such a row stays undecided.
+    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
+    `kestrike-record 'shard#<shard>'` and `kestrike-record 'volume#<volume id>'` print. The need of a row whose
+    records cannot be read or decoded stays undecided.
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.

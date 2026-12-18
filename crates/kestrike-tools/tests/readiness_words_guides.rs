@@ -52,7 +52,7 @@ hand_cases! {
     BRANCH = no_committed_runbook_states_what_a_branch_of_the_repository_does;
     RECORD = the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_status_as_its_one_home;
     DECIDES = the_committed_device_guide_decides_a_lost_volume_page_by_one_table_with_one_end;
-    ESCALATES = the_committed_device_guide_escalates_a_volume_that_left_the_listing_while_the_decoder_is_blocked;
+    ESCALATES = the_committed_device_guide_escalates_a_volume_that_left_the_listing_or_whose_record_is_unread;
     CLASSES = the_committed_device_guide_table_takes_each_class_of_input_in_exactly_one_row;
     COUNT = the_committed_device_guide_reads_the_lost_count_from_the_sealed_status_alone;
     LOSS = the_committed_loss_guide_takes_a_lost_volume_to_the_device_guides_table;

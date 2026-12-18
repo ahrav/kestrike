@@ -1,4 +1,5 @@
 {"rows": [
+  {"case": "a_committed_zone_return_records_its_origin_baseline_and_a_decommission_reads_each_hosts_headroom", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [], "out": ["<!--"]},
   {"case": "a_committed_zone_return_records_its_origin_baseline_and_a_decommission_reads_each_hosts_headroom",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "3"}, {"after": "**Target proof:**"}, {"before": "- **Action:**"}],
@@ -18,7 +19,7 @@
   {"case": "a_committed_return_reads_a_later_checkpoint_as_expected_and_a_resume_goes_alone_under_two_persons",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
-   "in": ["compare its owner, active volume and generation with the baseline",
+   "in": ["compare its `owner:`, `active:` and `generation:` lines with the baseline",
           "a checkpoint later than the baseline's is the expected reading"],
    "out": ["generation and checkpoint with the baseline"]},
   {"case": "a_committed_return_reads_a_later_checkpoint_as_expected_and_a_resume_goes_alone_under_two_persons",

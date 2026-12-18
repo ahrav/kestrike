@@ -59,10 +59,12 @@ const DEPLOY: &str =
 const RECOVERY: &str = "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy";
 const NAMED: &str =
     "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
+const BLOCKED: &str =
+    "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 27] = [
+const READ: [(&str, &str, &str, &[&str]); 28] = [
     (
         "RB-activation",
         RETIRE,
@@ -142,6 +144,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         SCHEMA,
         "schema step",
         &["document", "steps", "last", "title", "step"],
+    ),
+    (
+        "RB-activation",
+        BLOCKED,
+        "marks",
+        &["document", "mark", "head", "others"],
     ),
     (
         "RB-blocker",
@@ -1393,4 +1401,64 @@ fn a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_
     for mark in marks(at(&written, "in")) {
         assert!(line.contains(mark), "{path}: the document lacks {mark:?}");
     }
+}
+
+/// Each blocked-read row in RB-activation cites a marked line within the named step or header row, and the cited
+/// lines and the hand row's `others` together account for each mark exactly once.
+#[test]
+fn a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks() {
+    let words = words("RB-activation", BLOCKED, "marks");
+    let path = string(at(&words, "document"));
+    let text = read(path);
+    let (mark, head) = (string(at(&words, "mark")), string(at(&words, "head")));
+    let lines: Vec<&str> = text.split('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == head)
+        .unwrap_or_else(|| panic!("{path} holds no line {head:?}"));
+    let mut cited = Vec::new();
+    for row in lines[start + 2..]
+        .iter()
+        .take_while(|line| line.starts_with("| "))
+    {
+        let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
+        let [_, step, at_line, _] = cells[..] else {
+            panic!("{path}: the row {row:?} holds no four cells");
+        };
+        let held: usize = at_line
+            .parse()
+            .unwrap_or_else(|_| panic!("{path}: the row {row:?} names no line"));
+        let line = held
+            .checked_sub(1)
+            .and_then(|at| lines.get(at))
+            .unwrap_or_else(|| panic!("{path}: the row {row:?} names a line the file lacks"));
+        assert!(
+            line.contains(mark),
+            "{path}: line {held} holds no mark, as the row {row:?} says"
+        );
+        let within = match step.strip_prefix("Step ") {
+            Some(number) => lines[..held]
+                .iter()
+                .rev()
+                .find(|line| line.starts_with('#'))
+                .is_some_and(|heading| heading.starts_with(&format!("### Step {number}: "))),
+            None => line.starts_with(&format!("| {step} | ")),
+        };
+        assert!(
+            within,
+            "{path}: line {held} stands outside {step}, as the row {row:?} says"
+        );
+        cited.push(held);
+    }
+    cited.extend(items(at(&words, "others")).iter().map(number));
+    cited.sort_unstable();
+    let every: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(at, line)| std::iter::repeat_n(at + 1, line.matches(mark).count()))
+        .collect();
+    assert_eq!(
+        cited, every,
+        "{path}: the lines the table and the hand row name against the lines of every mark"
+    );
 }
