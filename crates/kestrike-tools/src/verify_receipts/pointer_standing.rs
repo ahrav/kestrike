@@ -321,8 +321,8 @@ fn thaw(
 /// names, other than the one beside the ledger, once and in the rows' order, with the ids of
 /// the `credited` rows whose judges name it. The command `row` reads the frozen paths of a
 /// row's mutant from the project file its judge names, so a credit of such a row rests on that
-/// file's list.
-fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
+/// file's list. The head's own rule reads that list of each such file as well.
+pub(super) fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
     let (kind, beside) = (Kind::Verification, project_beside(ledger));
     let mut named: Vec<(&str, Vec<&str>)> = Vec::new();
     for (id, row) in entries(&ledger.doc, kind.member()) {

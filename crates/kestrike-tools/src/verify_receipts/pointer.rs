@@ -552,7 +552,10 @@ fn property_gap<'a>(
 
 /// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
 /// refused where the project file beside it gives no `frozen_paths` that a later comparison
-/// against this head could read.
+/// against this head could read, and where a project file that the judge of a `credited` row
+/// names, by [`standing::named_projects`], gives none: the command `row` gives no verdict on
+/// such a row, so no credit stands over a list the rule cannot read. Each such file is one
+/// refusal, and the list is held to no earlier commit here.
 fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> Result<(), Fault> {
     let mut left = Vec::new();
     for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
@@ -569,13 +572,17 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
         }
     }
     let project = project_beside(ledger);
-    if ledger.kind == Kind::Verification
-        && let Err(reason) = frozen(&head.tree.side, &project, "tree")?
-    {
-        let reason = format!("{project}: {reason}");
-        pointed
-            .refusals
-            .push(refused(PROJECT_FILE, &ledger.path, &reason));
+    let named = standing::named_projects(ledger);
+    let named = named.iter().map(|(project, _)| *project);
+    for project in std::iter::once(project.as_str()).chain(named) {
+        if ledger.kind == Kind::Verification
+            && let Err(reason) = frozen(&head.tree.side, project, "tree")?
+        {
+            let reason = format!("{project}: {reason}");
+            pointed
+                .refusals
+                .push(refused(PROJECT_FILE, &ledger.path, &reason));
+        }
     }
     if !left.is_empty() {
         pointed.notices.push(format!(
