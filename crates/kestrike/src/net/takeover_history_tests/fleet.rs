@@ -1349,7 +1349,8 @@ impl Config {
 
     /// `small` where the owner process of H0's first cell, the shard a report prints as shard 1, is killed once
     /// H0's tenures acknowledged, and its supervisor starts
-    /// the next incarnation on H0.
+    /// the next incarnation on H0. The layout's two reconcilers run, and the scenario's settle verdict is not
+    /// judged.
     pub(crate) fn supervised_kill(root: u64) -> Self {
         Self {
             scenario: Scenario::SupervisedKill,
