@@ -7772,6 +7772,71 @@ fn a_read_that_returns_inside_the_publish_refuses_the_bind_by_the_admission_at_t
     assert_eq!(verdict(&result), (false, UNREAD));
 }
 
+/// The reading's thread notes each read it made, the read that ends its reads among them, ahead of
+/// giving its admission back, so a start whose wait ends with no answer and finds the admission given
+/// back holds in the note what the thread read last. A landed hold over fresh space names a piece that
+/// the record's plan names too, with no image. The node gives that piece one byte short: no read of the
+/// plan's piece, which ends the reads, and a read of the held unit's piece, which reads torn. The case's
+/// wait takes the thread's answer off the channel in its first part and hands the start none in either:
+/// for the start, the wait ended behind the thread's release of its admission and ahead of its answer.
+/// The report states the unit with its short read as torn and the reads' own reason, the bind is not
+/// refused, and the start's owner owes no reading through its driver, which would ask the device for
+/// the piece again and put what it then gave in the short read's place.
+#[test]
+fn a_short_read_that_ends_the_reads_is_noted_ahead_of_the_thread_s_release_and_is_not_read_again() {
+    let landed = Instant::SegmentLanded;
+    let (at, new) = ((FIRST_SLOT_UNIT + 3) * UNIT, piece(7));
+    let lines = [
+        write(0, 0, &piece(3)),
+        completed(0, true),
+        write(1, at, &new),
+    ];
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    state_dir(&state);
+    tenured(&state, 1);
+    started(&state, 2);
+    let trip = held_under(&state, landed, &lines, (at, &piece(0xee), &new));
+    let mut medium = vec![0xee; at as usize + PIECE];
+    medium[..PIECE].copy_from_slice(&piece(3));
+    medium[at as usize..].copy_from_slice(&new);
+    let (reading, asked) = prebind_asked(&host, &medium, Fault::Short(at));
+    let first = AtomicBool::new(true);
+    let wait: Wait = Arc::new(move |answer: &mpsc::Receiver<Observed>, _| {
+        if first.swap(false, Ordering::SeqCst) {
+            // The thread answers behind its release, so the answer taken here shows the admission
+            // given back; the start is handed none.
+            let answered = answer.recv_timeout(Duration::from_secs(20));
+            assert!(answered.is_ok(), "the reading's thread answers");
+        }
+        None
+    });
+    let reading = Prebind { wait, ..reading };
+    let refused = reading.read(&host, &state, SERIAL);
+    assert_eq!(refused, None, "the admission was given back");
+    assert_eq!(*asked.lock().unwrap(), [0, at], "each piece is asked once");
+    let report = standing(&state).unwrap().expect("the start's report");
+    let short = reading::Seen {
+        start: at,
+        given: PIECE as u32 - 1,
+        images: Vec::new(),
+    };
+    let unit = report.held.clone();
+    let unit = unit.expect("the note holds the short read of the unit's piece");
+    assert_eq!(unit.trip, sha256_of(trip.line().as_bytes()));
+    assert_eq!((unit.seen, unit.pieces), (vec![short], vec!["torn"]));
+    let why = report.observed.unread.as_deref().expect("the reason");
+    assert!(why.contains("a read of 4095 of the 4096 bytes"), "{why}");
+    assert_eq!((report.observed.read, report.observed.seen.len()), (1, 2));
+    let arming = recorded(&base(&state), 2, Armed::Later(landed, 1));
+    assert!(
+        matches!(arming, Ok(Arming::Plain)),
+        "the owner's driver reads the piece again"
+    );
+    let (result, _) = checked_at(&state, landed, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+}
+
 const UNPROVEN_END: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
                             a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_behind_its_told_line";
 /// The variable that names, for the child of [`UNPROVEN_END`], the directory it leaves its marks in.

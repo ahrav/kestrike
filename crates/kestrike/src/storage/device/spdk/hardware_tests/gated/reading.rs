@@ -1724,9 +1724,13 @@ fn compared_as(
     comparison.observed
 }
 
-/// `watched` is [`observed`], and hands `noted` what the reads have observed behind each piece, ahead of the
-/// next read. `noted` returns whether the reads go on: a caller that stopped waiting for them keeps what they
-/// had observed by then, and they end there with no further read.
+/// `watched` is [`observed`], and hands `noted` what the reads have observed behind each read that gave
+/// bytes, ahead of the decision to stop and of the next read. The read that ends the comparison is noted
+/// as every other is: a caller that keeps the note in the reads' place, as a start whose wait ended with
+/// no answer does, then holds that read too, and what it gave is not asked of the device again. `noted`
+/// returns whether the reads go on: a caller that stopped waiting for them keeps what they had observed
+/// by then, and they end there with no further read. A read that the medium refused gave no bytes and is
+/// not noted; its reason stands in what the function returns.
 fn watched(
     medium: &mut dyn Medium,
     judged: &[Judged],
@@ -1746,7 +1750,8 @@ fn watched(
         let seen = Seen::of(piece, &unit, given);
         let read = comparison.take(piece, &seen);
         comparison.observed.seen.push(seen);
-        if !read || !noted(&comparison.observed) {
+        let on = noted(&comparison.observed);
+        if !read || !on {
             break;
         }
     }
@@ -3192,6 +3197,10 @@ impl Prebind {
                     }),
                     Err(why) => Observed::unread(why),
                 };
+                // The note follows the thread's last observation ahead of the release: a start that
+                // finds the admission given back and has no answer takes the note in the answer's place,
+                // and finds in it each read the thread made and the reason its reads ended.
+                (noted.lock().unwrap_or_else(PoisonError::into_inner)).follow(&observed);
                 // The node is let go by here, and the thread opens and reads nothing further.
                 admitting.release();
                 // The thread's own reference to the state directory's admission goes behind the node: until
