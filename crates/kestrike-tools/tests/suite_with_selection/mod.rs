@@ -25,7 +25,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -62,8 +62,9 @@ const LONG: u32 = 600;
 /// writes it to its own standard error, which a program that Cargo starts directly inherits. The
 /// stand-in takes that file as the one that stands beside its two streams' file under the stream's name
 /// with `.err`, and reads no path from the word: the cases hold the word's file to that path. The file
-/// stands as a regular file and no link, as the runner's entry asks, or the step ends 96 at such a
-/// chunk with nothing made or written.
+/// stands as a regular file with one name and no link, as the runner's entry asks, or the step ends 96
+/// at such a chunk with nothing made or written; the stand-in looks at the name and then appends by
+/// the name, a second lookup that the entry does not make.
 ///
 /// The files of a step: `signal` (a signal it sends itself in place of its exit), `trap` (it records each
 /// stop signal and ends 0 half a second after the first), `after` (a path it waits for ahead of its first
@@ -160,7 +161,7 @@ for chunk in $(ls "$plan/$step/chunks" | grep -v '\.times$' | sort); do
       *.err) cat "$path" >&2;;
       *.program) if [ -z "$runner" ]; then cat "$path" >&2; else
           errors=${first_stream%.txt}.err
-          [ -f "$errors" ] && [ ! -L "$errors" ] || exit 96
+          [ -f "$errors" ] && [ ! -L "$errors" ] && stat -c %h "$errors" | { read -r names; [ "$names" = 1 ]; } || exit 96
           cat "$path" >> "$errors" || exit 96
         fi;;
       *) cat "$path";;
@@ -2344,17 +2345,29 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
 
 /// The guard of a case that writes to the file a runner word names and starts the word's binary:
 /// `guarded` appends `line` to the file `expected` only where the words `runner` of the runner word
-/// are the case's own. They are five; the first is the tools binary the case was built with, by its
-/// resolved path; the third and the fourth are the tool's name and its entry word; and the last is
-/// `expected`, the file the case itself names beside the file that the stand-in recorded as its
-/// call's two streams. The append makes no file and follows no link. A word that differs, and a
-/// file that the append does not take, is the reason `guarded` returns, ahead of any write: a tool
-/// that names another file or another binary in its word then has the case write nowhere and start
-/// nothing.
-fn guarded(runner: &[String], expected: &Path, line: &str) -> Result<(), String> {
+/// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's
+/// standard-error file. The words are five; the first is the tools binary the case was built with,
+/// by its resolved path; the second is `top`, the top level the case gave the tool; the third and
+/// the fourth are the tool's name and its entry word; and the last is `expected`, the file the case
+/// itself names beside the file that the stand-in recorded as its call's two streams. That
+/// recorded path is one the tool under test chose, so the guard holds `expected` to the name
+/// `tools.err` in a directory that stands directly under `tmp`, the `TMPDIR` the case gave the
+/// tool. The guard opens the file for appending, makes none, follows no link and waits for no
+/// reader, and it takes the opened file only where it is a regular file with one name, as the
+/// runner's entry does; it writes through that open. A word that differs, a file in another place
+/// and a file that the guard does not take is the reason `guarded` returns, ahead of any write: a
+/// tool that names another file, another top level or another binary in its word then has the case
+/// write nowhere and start nothing.
+fn guarded(
+    runner: &[String],
+    top: &Path,
+    tmp: &Path,
+    expected: &Path,
+    line: &str,
+) -> Result<(), String> {
     let binary = fs::canonicalize(BINARY)
         .map_err(|error| format!("the tools binary's path does not resolve: {error}"))?;
-    let [first, _, name, entry, file] = runner else {
+    let [first, second, name, entry, file] = runner else {
         return Err(format!("the runner word holds {} words", runner.len()));
     };
     if Path::new(first) != binary {
@@ -2362,32 +2375,57 @@ fn guarded(runner: &[String], expected: &Path, line: &str) -> Result<(), String>
             "the word starts {first}, which is not the case's own binary"
         ));
     }
+    if Path::new(second) != top {
+        return Err(format!("the word names the top level {second}"));
+    }
     if (name.as_str(), entry.as_str()) != ("suite-with-selection", "--test-program-runner") {
         return Err(format!("the word's entry is {name} {entry}"));
     }
     if Path::new(file) != expected {
         return Err(format!("the word names the file {file}"));
     }
-    OpenOptions::new()
+    let home = expected.parent().and_then(Path::parent);
+    if expected.file_name() != Some(OsStr::new("tools.err")) || home != Some(tmp) {
+        return Err(format!(
+            "the file {file} is no tools.err of a directory under the case's TMPDIR"
+        ));
+    }
+    let unfit =
+        |error: io::Error| format!("the stream's file does not stand and take a line: {error}");
+    let mut seeded = OpenOptions::new()
         .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(expected)
-        .and_then(|mut seeded| seeded.write_all(line.as_bytes()))
-        .map_err(|error| format!("the stream's file does not stand and take a line: {error}"))
+        .map_err(unfit)?;
+    let held = seeded.metadata().map_err(unfit)?;
+    if !held.is_file() || held.nlink() != 1 {
+        return Err(format!(
+            "the stream's file {file} is no regular file with one name"
+        ));
+    }
+    seeded.write_all(line.as_bytes()).map_err(unfit)
 }
 
 /// [`guarded`] refuses a misdirected word before any write. This case gives it a file of the case's
 /// own, which holds no byte, beside a sentinel file, and a word misdirected one way at a time: its
-/// file is the sentinel; its binary is another program; it holds four words, or six; its third and
+/// file is the sentinel; its binary is another program; its top level is another directory; it
+/// holds four words, or six; its third and
 /// fourth words are no entry of the tool. Each is refused with its reason, and the sentinel holds
 /// its bytes at its modification time, the case's file holds no byte, and the directory holds the
 /// entries it held. The case's own word is refused too where a link to the sentinel stands at the
 /// expected file's name, and where nothing stands there, and no file is made. With the file in its
 /// place the case's own word is taken, and the line stands in the file.
+///
+/// The guard takes a file as the runner's entry does. A word and a file that agree with each other
+/// are refused where the file stands outside the `TMPDIR` the case gave the tool, or under
+/// another name than `tools.err`, and the file there holds its bytes. The case's own word is
+/// refused where the expected file has a second name, which holds no byte behind the refusal, and
+/// where a FIFO stands at the file's name: the guard returns with no reader on the FIFO, inside
+/// the case's limit, where an open that waits for a reader does not return.
 #[test]
 fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() {
     let case = Case::new();
-    let home = case.dir.join("work");
+    let home = case.tmp.join("work");
     fs::create_dir(&home).expect("the directory is made");
     let [expected, sentinel] = ["tools.err", "sentinel"].map(|name| home.join(name));
     let bytes = "the bytes of the sentinel\n";
@@ -2437,6 +2475,10 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
             "the word starts /bin/sh, which is not the case's own binary".to_owned(),
         ),
         (
+            with(1, "/another/top"),
+            "the word names the top level /another/top".to_owned(),
+        ),
+        (
             own[..4].to_vec(),
             "the runner word holds 4 words".to_owned(),
         ),
@@ -2454,27 +2496,75 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
         ),
     ];
     let stood = entries();
+    let (top, tmp) = (tree(), case.tmp.clone());
+    let guard = |words: &[String], file: &Path| guarded(words, &top, &tmp, file, line);
     for (words, reason) in misdirected {
-        assert_eq!(guarded(&words, &expected, line), Err(reason.clone()));
+        assert_eq!(guard(&words, &expected), Err(reason.clone()));
         untouched(&reason);
         let held = fs::read(&expected).expect("the case's file is read");
         assert_eq!(held, b"", "{reason}");
         assert_eq!(entries(), stood, "{reason}");
     }
+    let outside = case.dir.join("outside").join("work");
+    fs::create_dir_all(&outside).expect("the directory outside is made");
+    for elsewhere in [outside.join("tools.err"), home.join("other.err")] {
+        fs::write(&elsewhere, bytes).expect("the file elsewhere is written");
+        let named = text(&elsewhere);
+        assert_eq!(
+            guard(&with(4, &named), &elsewhere),
+            Err(format!(
+                "the file {named} is no tools.err of a directory under the case's TMPDIR"
+            ))
+        );
+        let held = fs::read_to_string(&elsewhere).expect("the file elsewhere is read");
+        assert_eq!(held, bytes, "{named}");
+        fs::remove_file(&elsewhere).expect("the file elsewhere is removed");
+    }
+    let second = home.join("second-name");
+    fs::hard_link(&expected, &second).expect("the second name is made");
+    assert_eq!(
+        guard(&own, &expected),
+        Err(format!(
+            "the stream's file {} is no regular file with one name",
+            expected.display()
+        ))
+    );
+    let held = fs::read(&second).expect("the second name is read");
+    assert_eq!(held, b"", "a file with a second name took the line");
+    fs::remove_file(&second).expect("the second name is removed");
     fs::remove_file(&expected).expect("the case's file is removed");
-    let absent = guarded(&own, &expected, line).expect_err("a name with no entry takes no line");
+    let absent = guard(&own, &expected).expect_err("a name with no entry takes no line");
     assert!(absent.contains("No such file or directory"), "{absent}");
     assert_eq!(entries(), ["sentinel"], "the guard made a file");
     std::os::unix::fs::symlink(&sentinel, &expected).expect("the link is made");
-    let linked = guarded(&own, &expected, line).expect_err("a link takes no line");
+    let linked = guard(&own, &expected).expect_err("a link takes no line");
     assert!(
         linked.starts_with("the stream's file does not stand"),
         "{linked}"
     );
     untouched("a link at the expected file's name");
     fs::remove_file(&expected).expect("the link is removed");
+    let named = std::ffi::CString::new(expected.as_os_str().as_bytes()).expect("no NUL byte");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(fifo_made, 0, "the FIFO is made");
+    let (done, wait) = mpsc::channel();
+    let (words, top, tmp, file) = (own.to_vec(), tree(), case.tmp.clone(), expected.clone());
+    let opening = std::thread::spawn(move || {
+        let _ = done.send(guarded(&words, &top, &tmp, &file, line));
+    });
+    let Ok(unread) = wait.recv_timeout(LIMIT) else {
+        // The open waits for a reader: one opens the FIFO, and the thread ends.
+        drop(File::open(&expected));
+        let _ = opening.join();
+        panic!("the guard waited for a reader of a FIFO at the expected file's name");
+    };
+    let unread = unread.expect_err("a FIFO takes no line");
+    assert!(unread.contains("No such device or address"), "{unread}");
+    opening.join().expect("the guard's thread ends");
+    fs::remove_file(&expected).expect("the FIFO is removed");
     fs::write(&expected, "").expect("the case's file is made");
-    assert_eq!(guarded(&own, &expected, line), Ok(()));
+    assert_eq!(guard(&own, &expected), Ok(()));
     let held = fs::read_to_string(&expected).expect("the case's file is read");
     assert_eq!(held, line);
     untouched("the case's own word");
@@ -2549,7 +2639,8 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
     let (_, stream) = case.stream_calls();
     let expected = Path::new(&stream).with_extension("err");
     let earlier = "an earlier program's line on standard error\n";
-    guarded(&runner, &expected, earlier).expect("the runner word is the case's own");
+    guarded(&runner, &tree(), &case.tmp, &expected, earlier)
+        .expect("the runner word is the case's own");
     let file = expected.as_path();
     let made = case.dir.join("made");
     crate::stand_in::executable(&made, MADE_PROGRAM);
