@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline.
 //!
 //! No case here opens a session: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session.
 
@@ -217,6 +217,122 @@ fn the_decision_follows_its_table_and_backs_off_without_overflow() {
         activated.generation,
         u64::MAX,
         "the generation stands at its last value"
+    );
+}
+
+/// The decision's two other times stop at the end of their type as the next-open time does, and its backoff holds its formula at an opening time of one microsecond. An opening in flight since the last microsecond but one is not abandoned in that microsecond: twice the opening time past its beginning stops at the last microsecond, and the abandonment comes there, with the next-open time stopped there too. A request admitted in the last microsecond but one sets the silence deadline at the last microsecond. Under a ceiling of the last `u64`, an opening time of one microsecond doubles 63 times, and from the 64th failed opening on, where the doubling passes 64 bits, the next opening waits the ceiling.
+#[test]
+fn the_decisions_times_stop_at_the_end_of_their_type_and_one_microsecond_doubles_63_times() {
+    let late = u64::MAX - 1;
+    let opening = Record {
+        generation: 0,
+        failed: 0,
+        standing: Standing::Opening { began_us: late },
+    };
+    assert_eq!(
+        decide(&bounds(POLICY), opening, Signal::Tick, late),
+        (opening, None),
+        "an opening is not abandoned in the microsecond it began in"
+    );
+    let (abandoned, action) = decide(&bounds(POLICY), opening, Signal::Tick, u64::MAX);
+    let down = Standing::Down {
+        next_open_us: u64::MAX,
+    };
+    assert_eq!(
+        (abandoned.standing, abandoned.failed, action),
+        (down, 1, Some(Action::Abandon)),
+        "the abandonment time stops at the end of its type"
+    );
+    let up = Record {
+        standing: Standing::Up { silence_us: None },
+        ..opening
+    };
+    let admitted = Signal::Silent { admitted_us: late };
+    let (silent, action) = decide(&bounds(POLICY), up, admitted, late);
+    let deadline = Standing::Up {
+        silence_us: Some(u64::MAX),
+    };
+    assert_eq!(
+        (silent.standing, action),
+        (deadline, None),
+        "a silence deadline stops at the end of its type"
+    );
+    let brief = ClientConfig {
+        bootstrap_attempts: 0,
+        bootstrap_retry_us: 1,
+        ..client_config(0)
+    };
+    let unbounded = SessionPolicy {
+        backoff_ceiling_us: u64::MAX,
+        ..POLICY
+    };
+    let bounds = Bounds::new(unbounded, &brief).expect("an opening time of one microsecond");
+    let behind = [
+        (0, 1),
+        (62, 1 << 62),
+        (63, 1 << 63),
+        (64, u64::MAX),
+        (65, u64::MAX),
+        (u32::MAX, u64::MAX),
+    ];
+    for (failed, waits) in behind {
+        let record = Record {
+            generation: 0,
+            failed,
+            standing: Standing::Opening { began_us: 0 },
+        };
+        let (next, _) = decide(&bounds, record, Signal::Failed, 0);
+        let down = Standing::Down {
+            next_open_us: waits,
+        };
+        assert_eq!(
+            next.standing, down,
+            "behind failed opening {failed} of one microsecond"
+        );
+    }
+}
+
+/// The decision keeps the floor and the ceiling its policy names, also where they differ from the fixtures' values, in which the floor is the retry interval and half the ceiling is twice the opening time. Under a floor of 7 ms a silent request sets its deadline 7 ms past its admission. Under a ceiling at the opening time the opening behind one failed opening waits that ceiling, and an opening in flight is still abandoned at twice the opening time and not a microsecond before: the abandonment is no backoff and takes no ceiling.
+#[test]
+fn the_decision_keeps_the_floor_and_the_ceiling_its_policy_names() {
+    let named = SessionPolicy {
+        backoff_ceiling_us: OPEN_US,
+        silence_floor_us: 7_000,
+    };
+    let up = Record {
+        generation: 1,
+        failed: 0,
+        standing: Standing::Up { silence_us: None },
+    };
+    let admitted = Signal::Silent { admitted_us: NOW };
+    let (silent, _) = decide(&bounds(named), up, admitted, NOW);
+    let deadline = Standing::Up {
+        silence_us: Some(NOW + 7_000),
+    };
+    assert_eq!(silent.standing, deadline, "the floor the policy names");
+    assert_eq!(
+        backed_off(OPEN_US, 1, NOW),
+        (NOW + OPEN_US, 2),
+        "the ceiling the policy names"
+    );
+    let opening = Record {
+        standing: Standing::Opening { began_us: NOW },
+        ..up
+    };
+    let ends_us = NOW + 2 * OPEN_US;
+    assert_eq!(
+        decide(&bounds(named), opening, Signal::Tick, ends_us - 1),
+        (opening, None),
+        "an opening under a ceiling at the opening time is not abandoned ahead of twice that time"
+    );
+    let (abandoned, action) = decide(&bounds(named), opening, Signal::Tick, ends_us);
+    let down = Standing::Down {
+        next_open_us: ends_us + OPEN_US,
+    };
+    assert_eq!(
+        (abandoned.standing, abandoned.failed, action),
+        (down, 1, Some(Action::Abandon)),
+        "the abandonment comes at twice the opening time"
     );
 }
 
@@ -647,6 +763,86 @@ fn negative_control_with_an_exponent_never_reset_the_second_relaunch_backs_off_a
     the_driver_serves_after_each_of_two_relaunches(false);
 }
 
+/// Of two requests that end in silence in one turn, the earlier admission sets the silence deadline, whichever of the two the turn's step reads first. The owner is relaunched in place, its successor up at once. A get is admitted, and a second one five rounds later with half the wait, so the engine's wait ends both in the poll of one turn, each with its first GET frame taken and no datagram since its admission. That turn shows the policy both endings: the deadline stands one floor past the first get's admission, its turn opens, one HELLO leaves in the next, and a put and its get are served under the second generation. Where `reused`, an invalidate holds the table's first entry while the first get is submitted and has expired and been taken before the second, which takes that entry: the step then reads the later admission first.
+fn two_gets_end_in_silence_in_one_turn(reused: bool) {
+    scene_built(0x7E0, slot_zero, &[], 1, |mut scene| {
+        scene.open(1);
+        scene.kill();
+        scene.launch();
+        assert_eq!(reads(&scene), FIRST_UP, "premise: no trigger stands");
+        let sent = |scene: &Scene<'_, '_>| {
+            let fetch = scene.driver.counters().fetch;
+            (
+                fetch.outcomes.timed_out,
+                fetch.first_sends.iter().sum::<u64>(),
+            )
+        };
+        let before = sent(&scene);
+        let began_us = scene.now();
+        let held = Request::Invalidate { low: 0, high: 1 };
+        let held = reused.then(|| scene.submit(key(9), held, &[], 3 * ROUND_US));
+        let first = scene.submit(key(1), Request::Get, &[], 10 * ROUND_US);
+        if let Some(held) = held {
+            assert_eq!(scene.end(held, 4).outcome, Outcome::Expired, "premise");
+        }
+        while scene.now() < began_us + 5 * ROUND_US {
+            scene.round();
+        }
+        let second = scene.submit(key(2), Request::Get, &[], 5 * ROUND_US);
+        let first = scene.end(first, 6);
+        let Taken::Done(second) = scene.take(second) else {
+            panic!("premise: both gets end in one turn")
+        };
+        let ended_us = began_us + 10 * ROUND_US;
+        assert_eq!(
+            [
+                (first.outcome, first.admitted_us, first.decided_us),
+                (second.outcome, second.admitted_us, second.decided_us)
+            ],
+            [
+                (Outcome::Expired, Some(began_us), ended_us),
+                (Outcome::Expired, Some(began_us + 5 * ROUND_US), ended_us)
+            ],
+            "premise: both gets end at their deadline, in one turn"
+        );
+        let after = sent(&scene);
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (2, 2),
+            "premise: the engine's wait ended both gets, each with its first GET frame taken"
+        );
+        let silence_us = began_us + POLICY.silence_floor_us;
+        let armed = Standing::Up {
+            silence_us: Some(silence_us),
+        };
+        assert_eq!(
+            scene.driver.record().standing,
+            armed,
+            "the earlier admission sets the deadline: {reused}"
+        );
+        while scene.now() < silence_us {
+            scene.round();
+            assert_eq!(scene.driver.record().standing, armed, "{reused}");
+        }
+        scene.open(2);
+        assert_eq!(
+            scene.hellos[1..],
+            [silence_us + ROUND_US],
+            "the deadline's turn opens, and one HELLO opened the session: {reused}"
+        );
+        serve(&mut scene, 3, false);
+        scene.drain();
+    });
+}
+
+/// The oldest admission among the requests that ended in silence sets the deadline, in either order of the table's entries ([`two_gets_end_in_silence_in_one_turn`]).
+#[test]
+fn of_two_gets_that_end_in_silence_in_one_turn_the_earlier_admission_sets_the_deadline() {
+    for reused in [false, true] {
+        two_gets_end_in_silence_in_one_turn(reused);
+    }
+}
+
 /// Leaves the scene's standing owner with a write of a put pending at its device, unexecuted, and returns the device's control with the count of events the device has logged by then. A round's tick runs ahead of the owner's poll, so a write that poll hands the device is pending until the next round.
 fn pending_at_the_owners_device(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
     let (put, sent) = put_of(20_000, 7);
@@ -886,6 +1082,87 @@ fn a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_en
 fn negative_control_a_cancel_weighed_as_a_wait_shows_silence_behind_a_cancelled_get() {
     let _planted = plant(Plant::CancelAsWait);
     a_sent_get_is_cancelled_behind_a_relaunch_in_place();
+}
+
+/// A put the caller cancels behind its first frame is weighed as any put the engine ends `Unknown`: the cancel hides no silence. The owner is relaunched in place, its successor up at once, while the session reads up at the driver with no silence deadline. A put is admitted, a send call takes its BEGIN, the successor's session table refuses it and answers nothing, and the caller cancels the put. The engine sends the put's cancel and its resends, each refused alike, and while they run the record stays up with no deadline. With the resends spent the engine ends the put `Unknown`, behind the floor past its admission and ahead of its deadline, with no datagram since that admission: the turn that writes the terminal shows the policy its silence and opens, one HELLO leaves in the next turn, and a put and its get are served under the second generation. One BEGIN of the cancelled put ever left.
+#[test]
+fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_session() {
+    let (put, sent) = put_of(20_000, 6);
+    let upload = client_config(0).upload;
+    // The deadline stands past the engine's resends of the put's cancel.
+    let wait_us = 2 * upload.retry_us * u64::from(upload.attempts);
+    scene_built(0xCA9D, slot_zero, &[], 1, |mut scene| {
+        scene.open(1);
+        scene.kill();
+        scene.launch();
+        assert_eq!(reads(&scene), FIRST_UP, "premise: no trigger stands");
+        let begun = scene.begins.len();
+        let admitted_us = scene.now();
+        let cancelled = scene.submit(key(1), put, &sent, wait_us);
+        // The first round's turn admits the put, and the next round's poll hands its BEGIN to the transport.
+        scene.round();
+        scene.round();
+        assert_eq!(
+            scene.begins.len() - begun,
+            1,
+            "premise: a send call took the put's BEGIN"
+        );
+        assert!(scene.cancel(cancelled), "a pending put takes its cancel");
+        let ended = loop {
+            assert!(
+                scene.now() <= admitted_us + wait_us,
+                "premise: the cancelled put ends by its deadline"
+            );
+            scene.round();
+            if let Taken::Done(terminal) = scene.take(cancelled) {
+                break terminal;
+            }
+            assert_eq!(
+                reads(&scene),
+                FIRST_UP,
+                "a put whose cancel is unsettled showed the policy an ending"
+            );
+        };
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.admitted_us),
+            (Outcome::Unknown, None, Some(admitted_us)),
+            "premise: the engine ended the cancelled put unknown, by no reply"
+        );
+        assert!(
+            admitted_us + POLICY.silence_floor_us < ended.decided_us
+                && ended.decided_us < admitted_us + wait_us,
+            "premise: the cancel's resends ran out behind the floor and ahead of the deadline"
+        );
+        let report = (scene.owner.as_ref()).expect("an owner stands").report();
+        let refused = report.dropped_by[crate::net::owner::DropReason::Session as usize];
+        assert!(report.received >= 2, "premise: the put's frames arrived");
+        assert_eq!(
+            (refused, report.handled, report.sent),
+            (report.received, 0, 0),
+            "premise: the session table refused every frame, and the owner answered none"
+        );
+        let opening = Standing::Opening {
+            began_us: ended.decided_us,
+        };
+        assert_eq!(
+            scene.driver.record().standing,
+            opening,
+            "a cancelled put that ended unknown with no datagram since its admission showed no silence"
+        );
+        scene.open(2);
+        assert_eq!(
+            scene.hellos[1..],
+            [ended.decided_us + ROUND_US],
+            "one HELLO opened the session"
+        );
+        serve(&mut scene, 2, false);
+        assert_eq!(
+            scene.begins.len() - begun,
+            2,
+            "one BEGIN of the cancelled put ever left, and one of the put behind the READY"
+        );
+        scene.drain();
+    });
 }
 
 /// The distinguishing history. A get is admitted while the port refuses every send and cancelled before a frame of it is taken, and a second ends by the engine's wait behind the same port, also with no frame taken: neither shows silence, and the client's lifetime counts hold two GETs decided unsent from then on. The owner is relaunched in place, its successor up at once. A third get is taken by the transport and ends by the engine's wait, with no datagram since its admission. The request's own bit says it was sent, so the driver opens: one HELLO, and the next session generation.
@@ -1365,6 +1642,72 @@ fn a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_tha
             "the refusal opens ahead of the silence deadline"
         );
     });
+}
+
+/// A put that ends `NotStarted` shows the session policy nothing, and the refusal behind it opens at once, for a get as for a put. A put is admitted, and before a send call is offered its BEGIN the session's send sequence is set to its end: the next poll's BEGIN finds no sequence, the engine ends the session there and the put `NotStarted`, and no frame of it leaves. No datagram reached the client since the put's admission, yet the record stays up with no silence deadline at the put's end and through the floor past its admission and two opening times more, the generation stays 1 and no HELLO leaves: only a put a send call was offered a frame of is a candidate for silence. The next request, a get or a put, is then refused `NoSession`: it ends `OwnerUnavailable` with no admission, the driver opens in that turn, one HELLO leaves in the next, and a put and its get are served under the second generation.
+#[test]
+fn a_put_ended_not_started_shows_no_silence_and_the_refusal_behind_it_opens_at_once() {
+    let (put, sent) = put_of(20_000, 5);
+    for (asked, bytes) in [(Request::Get, Vec::new()), put_of(20_000, 6)] {
+        scene_built(0x0F5, slot_zero, &[], 0, |mut scene| {
+            scene.open(1);
+            let before = arrivals(&scene);
+            let admitted_us = scene.now();
+            let unsent = scene.submit(key(1), put, &sent, 400_000);
+            // This round's turn admits the put, whose BEGIN waits for the next poll.
+            scene.round();
+            let owner = crate::net::datagram::PeerId(0);
+            (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+            let now = scene.now();
+            scene.round();
+            let Taken::Done(ended) = scene.take(unsent) else {
+                panic!("the put its session ended ahead of its first frame was left pending")
+            };
+            assert_eq!(
+                (ended.outcome, ended.admitted_us, ended.decided_us),
+                (Outcome::NotStarted, Some(admitted_us), now),
+                "premise: the engine admitted the put and ended it with no frame offered"
+            );
+            assert_eq!(
+                (scene.begins.len(), arrivals(&scene).0 - before.0),
+                (0, 0),
+                "premise: no BEGIN left, and no datagram reached the client since the admission"
+            );
+            assert_eq!(
+                reads(&scene),
+                FIRST_UP,
+                "a put that ended NotStarted showed silence"
+            );
+            let until_us = admitted_us + POLICY.silence_floor_us + 2 * OPEN_US + ROUND_US;
+            while scene.now() <= until_us {
+                scene.round();
+                assert_eq!(reads(&scene), FIRST_UP, "the unsent put opened a session");
+            }
+            let refused = scene.submit(key(2), asked, &bytes, 40_000);
+            let refusal = scene.end(refused, 1);
+            assert_eq!(
+                (refusal.outcome, refusal.admitted_us),
+                (Outcome::OwnerUnavailable, None),
+                "the engine holds no session for {asked:?}"
+            );
+            let opening = Standing::Opening {
+                began_us: refusal.decided_us,
+            };
+            assert_eq!(
+                scene.driver.record().standing,
+                opening,
+                "the refusal of {asked:?} for no session opens in its turn"
+            );
+            scene.open(2);
+            assert_eq!(
+                scene.hellos[1..],
+                [refusal.decided_us + ROUND_US],
+                "one HELLO opened the session"
+            );
+            serve(&mut scene, 3, false);
+            scene.drain();
+        });
+    }
 }
 
 /// An invalidate the driver holds unoffered shows the session policy no refusal until the turn that offers it. The link loses every INVALIDATED, so a sent invalidate stays pending to its deadline, and the route stops admitting the session behind its send. An invalidate of the sent one's key and interval waits behind it and meets no engine call: the record reads up through every turn of that wait. The turn that ends the sent one at its deadline offers the waiting one, whose `Unrouted` refusal takes the record down for one opening time from that turn. An invalidate of another interval is offered in the turn behind its submit, and its refusal takes the record down there.
