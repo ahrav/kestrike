@@ -661,13 +661,20 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 /// A command that stops under a trace is a fault of the wait, and the tool leaves no such command
 /// behind. The case's command asks, ahead of its `execve`, to be traced by its parent, so it stops
 /// at that `execve` and the kernel reports the stop to the parent's wait: a status that is neither
-/// a code nor a signal that ended the command. The command writes its process id to a pipe of the
-/// case first. [`ended`] returns the fault of a wait, and a wait for that id then finds no child:
-/// the tool killed the command and read its end. That last wait looks at the children of the case's
-/// own thread alone, which started the command: the id is free once the tool has read the
-/// command's end, and a child of another case's thread can hold it by then. A wait that takes the
-/// stop for the command's end
-/// panics where it reads the status.
+/// a code nor a signal that ended the command. [`ended`] returns the fault of a wait, and the
+/// case's thread then has no child: the tool killed the command and read its end. A wait that
+/// takes the stop for the command's end panics where it reads the status.
+///
+/// The case reads that from the kernel and from no process id: an id that the command reports
+/// is one of the command's own namespace, which need not be the test process's. Ahead of
+/// `ended` and behind it the case asks, without a wait and without taking a status, for a child
+/// of its own thread that has ended. The kernel answers `ECHILD` where the thread has no child,
+/// and that answer alone passes: an answer that names no child says that a child stands and has
+/// not ended, and an answer that names one says that it ended and stands unreaped, as the
+/// command does where the tool kills it and does not wait for it. The question holds for a
+/// command that is started on the case's own thread, as `ended` starts its calls on the thread
+/// that calls it, and for a thread that starts no other child, which the answer ahead of
+/// `ended` holds: it looks at no child that another case's thread started.
 ///
 /// `ended` kills the command by its id, which names it only while the kernel does not reap the
 /// process's children by itself. The tool holds that by its refusal of a start; this case calls
@@ -677,45 +684,52 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     sole_waiter();
-    let (mut reader, writer) = io::pipe().expect("the case's pipe is made");
-    let told = writer.as_raw_fd();
+    // The id of a child of this thread that has ended and stands unreaped, 0 where a child of the
+    // thread stands and none has ended, or the error of the question, `ECHILD` for no child.
+    let ended_child = || {
+        // SAFETY: the zeroed bytes are a valid `siginfo_t`, a C structure of integers and
+        // pointers.
+        let mut found: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let asked = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+        // SAFETY: `waitid` writes at most one `siginfo_t` through the pointer, which names a live
+        // one. `WNOWAIT` takes no status from a child, and `__WNOTHREAD` holds the question to
+        // the children of this thread.
+        match unsafe { libc::waitid(libc::P_ALL, 0, &raw mut found, asked) } {
+            // SAFETY: `waitid` returned 0, so `found` holds the child it names, or the zeroed
+            // bytes where it names none; its `si_pid` is an integer in either.
+            0 => Ok(unsafe { found.si_pid() }),
+            _ => Err(io::Error::last_os_error().raw_os_error()),
+        }
+    };
+    assert_eq!(
+        ended_child(),
+        Err(Some(libc::ECHILD)),
+        "the case's thread has a child ahead of its command"
+    );
     let mut call = Command::new("sleep");
     call.arg("30");
-    // SAFETY: the hook runs in the child between `fork` and `execve` and calls `getpid`, `write`
-    // and `ptrace` alone, each async-signal-safe; `write` reads the four bytes of a live `pid_t`,
-    // and the kernel reads none of the last three arguments of `PTRACE_TRACEME`.
+    // SAFETY: the hook runs in the child between `fork` and `execve` and calls `ptrace` alone,
+    // which is async-signal-safe; the kernel reads none of the last three arguments of
+    // `PTRACE_TRACEME`.
     unsafe {
-        call.pre_exec(move || {
-            let own = libc::getpid();
-            let wrote = libc::write(told, (&raw const own).cast(), size_of::<libc::pid_t>());
+        call.pre_exec(|| {
             let none = std::ptr::null_mut::<libc::c_void>();
-            if wrote != 4 || libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
+            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
     let said = fault(ended(&mut [vec![call]], |_| Ok(())).map(drop));
-    drop(writer);
-    let mut number = [0; 4];
-    reader
-        .read_exact(&mut number)
-        .expect("the command wrote its id");
-    let pid = libc::pid_t::from_ne_bytes(number);
     assert!(
         said.starts_with("cannot wait for sleep: its wait status ")
             && said.ends_with("read its end"),
         "{said}"
     );
-    let mut status = 0;
-    // SAFETY: `waitpid` writes at most one status through the pointer, which names a live `c_int`.
-    // `__WNOTHREAD` holds the wait to the children of this thread, so it reads no status of a
-    // child that another thread started.
-    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG | libc::__WNOTHREAD) };
     assert_eq!(
-        (waited, io::Error::last_os_error().raw_os_error()),
-        (-1, Some(libc::ECHILD)),
-        "the command {pid} is still a child of the case"
+        ended_child(),
+        Err(Some(libc::ECHILD)),
+        "the command is still a child of the case's thread"
     );
 }
 
