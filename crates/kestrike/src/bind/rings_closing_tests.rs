@@ -7,8 +7,8 @@
 //! of a pass are equal. `entering_ring_tests` holds the histories in which
 //! a closing pass reads a ring that the rounds could not; the tests here
 //! judge what else the ring pass takes from the guard: the count it cannot
-//! read, the wait by the clock, a closing pass that fails, and the one
-//! thread a closing pass runs on.
+//! read, the count that moves across every window, the wait by the clock,
+//! a closing pass that fails, and the one thread a closing pass runs on.
 //!
 //! Two tests script the host at the pass's own reads, with the player of
 //! `entering_task_tests`: the leader `stat` of the one listed process is a
@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ use super::fixture::{Fixture, hold_ring, ring_info};
 use super::identity::ring_label;
 use super::reading_label_tests::printed;
 use super::rings::Kernel;
+use super::tool_tests::refuse;
 use super::walk::{ENTRY, Unanswered};
 use crate::exact_child;
 
@@ -37,7 +38,9 @@ use crate::exact_child;
 const ROUND_LISTINGS: usize = 4;
 
 /// Bounds the fresh child of the thread-count case, which makes one
-/// closing pass and one round over a fixture.
+/// closing pass and one round over a fixture, and that of the case of a
+/// count that moves across every window, which makes 300 closing passes
+/// over a table of one process with each wait answered at once.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The answer of one ring pass over a table whose one process, [`HOLDER`],
@@ -140,6 +143,59 @@ fn a_ring_pass_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_
     assert_eq!(
         refused.map_err(|cause| printed(ring_label(cause))),
         Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned())
+    );
+}
+
+// The case runs in a fresh child of the test executable, so the filter
+// that answers its sleeps stands over this case's thread alone.
+#[test]
+fn a_ring_pass_over_a_host_that_enters_a_task_in_every_window_refuses_as_moving() {
+    exact_child::run(
+        "bind::rings_closing_tests::a_ring_pass_over_a_host_that_enters_a_task_in_every_window_refuses_as_moving",
+        CHILD_DEADLINE,
+        a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each,
+    );
+}
+
+/// A ring pass over a host that enters a task in every window has no
+/// answer: its own closing passes spend their windows, and the pass
+/// returns that cause through `Host::registered_through`, which the check
+/// prints under the rings' moving label. The predicate moves the
+/// fixture's count of entered tasks at each of its calls, and every
+/// closing pass calls it for the one ring's registered file, so the count
+/// read behind a pass is never the count read ahead of it. A pass that
+/// answered once its windows ran out on a moved count would report the
+/// ring's file here, as the pass does over the same table while the count
+/// stands.
+///
+/// A filter answers each sleep of the calling thread with success and runs
+/// none, so the wait behind a closing pass returns at once and the windows
+/// take no time by the clock.
+fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
+    refuse(libc::SYS_clock_nanosleep, 0);
+    refuse(libc::SYS_nanosleep, 0);
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, &HOLDER.to_string(), 5, &ring_info(&["file"]));
+    assert_eq!(
+        fixture.host.registered_through(|_| true, true),
+        Ok(vec!["file".to_owned()]),
+        "premise: the pass answers while the count of entered tasks stands"
+    );
+    let entered = AtomicU64::new(1);
+    let entering = |_: &str| {
+        let count = entered.fetch_add(1, Ordering::SeqCst) + 1;
+        fixture.file("proc/stat", &format!("processes {count}\n"));
+        true
+    };
+    let refused = fixture.host.registered_through(entering, true);
+    assert_eq!(
+        refused,
+        Err(Unanswered::Moving),
+        "the pass answered on a count that moved across every window, or gave another cause"
+    );
+    assert_eq!(
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-moving".to_owned())
     );
 }
 

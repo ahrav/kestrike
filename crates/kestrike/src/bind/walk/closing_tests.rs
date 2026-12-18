@@ -1704,6 +1704,15 @@ fn a_pass_that_follows_a_moved_count_is_judged_by_that_count() {
     assert_eq!(close(&[Some(1), Some(2), Some(2)], true), (true, calls));
 }
 
+/// A count below the count before it has moved as one above it has: the
+/// window it closes is not quiet, and the pass behind it is judged by the
+/// lower count.
+#[test]
+fn a_count_that_fell_across_a_window_has_moved_and_does_not_end_the_walk() {
+    let calls = vec!["count", "pass", "wait", "count", "pass", "wait", "count"];
+    assert_eq!(close(&[Some(2), Some(1), Some(1)], true), (true, calls));
+}
+
 #[test]
 fn a_walk_that_cannot_count_the_entered_tasks_makes_no_closing_pass_and_fails() {
     assert_eq!(close(&[None], true), (false, vec!["count"]));
