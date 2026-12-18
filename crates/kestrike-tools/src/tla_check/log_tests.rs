@@ -318,3 +318,264 @@ fn an_unterminated_string_of_escaped_quotes_refuses_its_step() {
     let closed = format!("State 2: <Exclude(\"{escaped}\"){location}");
     assert!(ends_with(&trace(&closed), &["Exclude"]));
 }
+
+const EDITS: [&str; 20] = [
+    "",
+    " ",
+    ":",
+    ">",
+    "<",
+    "(",
+    ")",
+    "|",
+    ",",
+    "\"",
+    "0",
+    "7",
+    "a",
+    "S",
+    "\r",
+    "\u{663}",
+    "\u{1e4f1}",
+    "\u{b2}",
+    "\u{17f}",
+    "\u{212a}",
+];
+
+fn edited(line: &str) -> Vec<String> {
+    let mut lines = vec![line.to_owned()];
+    for (at, c) in line.char_indices() {
+        for edit in EDITS {
+            lines.push(format!(
+                "{}{edit}{}",
+                &line[..at],
+                &line[at + c.len_utf8()..]
+            ));
+            if !edit.is_empty() {
+                lines.push(format!("{}{edit}{}", &line[..at], &line[at..]));
+            }
+        }
+    }
+    for edit in &EDITS[1..] {
+        lines.push(format!("{line}{edit}"));
+    }
+    lines
+}
+
+fn place(digit: &str, word: &str) -> String {
+    format!(
+        r"line (?P<first>{digit}+), col (?P<start>{digit}+) to line (?P<last>{digit}+), col (?P<end>{digit}+) of module (?P<module>{word}+)"
+    )
+}
+
+fn pattern(text: &str) -> regex::Regex {
+    let (digit, word) = (&*crate::python::DIGIT, &*crate::python::WORD);
+    crate::classes::compiled(
+        &text
+            .replace("{place}", &place(digit, word))
+            .replace("{digit}", digit)
+            .replace("{word}", word),
+    )
+}
+
+fn group<'h>(found: &regex::Captures<'h>, name: &str) -> Option<&'h str> {
+    found.name(name).map(|group| group.as_str())
+}
+
+#[test]
+fn the_report_matchers_read_each_edit_of_a_header_and_of_a_span_line_as_their_patterns_do() {
+    let header = pattern(
+        r"\A<(?P<operator>{word}+) {place}(?: \((?P<located>{digit}+ {digit}+ {digit}+ {digit}+)\))?>(?:: {digit}+(?::(?P<generated>{digit}+))?)?\z",
+    );
+    let span = pattern(r"\A  (?P<depth>\|*){place}: (?P<count>{digit}+)(?::{digit}+)?\z");
+    let mut matched = [0, 0];
+    for base in [
+        "<Next line 12, col 3 to line 14, col 40 of module Recovery>: 7:19",
+        "<Init line 5, col 1 to line 5, col 4 of module M (5 1 5 4)>: 1",
+        "<a_b line 1, col 1 to line 1, col 2 of module M>",
+        "  ||line 63, col 32 to line 63, col 47 of module Lifecycle: 12:438",
+        "  line 9, col 1 to line 9, col 2 of module M: 0",
+    ] {
+        for line in edited(base) {
+            let expected = header.captures(&line).map(|found| {
+                (
+                    group(&found, "operator")
+                        .expect("a header has an operator")
+                        .to_owned(),
+                    group(&found, "located").map(str::to_owned),
+                    group(&found, "generated").map(str::to_owned),
+                )
+            });
+            let found = super::header(&line).map(|found| {
+                (
+                    found.operator.to_owned(),
+                    found.located.map(str::to_owned),
+                    found.generated.map(str::to_owned),
+                )
+            });
+            assert_eq!(found, expected, "{line:?}");
+            matched[0] += usize::from(expected.is_some());
+            let expected = span.captures(&line).map(|found| {
+                ["depth", "first", "start", "last", "end", "module", "count"].map(|name| {
+                    group(&found, name)
+                        .expect("a span line has each part")
+                        .to_owned()
+                })
+            });
+            let found = super::span(&line).map(|found| {
+                let at = found.place;
+                [
+                    &"|".repeat(found.depth),
+                    at.first,
+                    at.start,
+                    at.last,
+                    at.end,
+                    at.module,
+                    found.count,
+                ]
+                .map(str::to_owned)
+            });
+            assert_eq!(found, expected, "{line:?}");
+            matched[1] += usize::from(expected.is_some());
+        }
+    }
+    assert!(matched[0] > 300 && matched[1] > 300, "{matched:?}");
+}
+
+#[test]
+fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
+    let step = pattern(
+        r"\AState (?P<number>[2-9]|[1-9]{digit}+): <(?P<action>{word}+)(?:\((?P<arguments>.*)\))? {place}>\z",
+    );
+    let closed = pattern("{place}>");
+    let word = pattern("(?i)state");
+    let summary = pattern(
+        r"\A{digit}+ states generated, {digit}+ distinct states found, {digit}+ states left on queue\.\z",
+    );
+    let mut matched = [0, 0];
+    for base in [
+        "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>",
+        "State 12: <Step line 3, col 1 to line 3, col 9 of module M>",
+        "State 3: <A((\"s\"), (2)) line 1, col 1 to line 1, col 2 of module M>",
+        "Back to sTATe 3: <Next line 1, col 1 to line 1, col 2 of module state>",
+        "12 states generated, 7 distinct states found, 0 states left on queue.",
+    ] {
+        for line in edited(base) {
+            let starts: Vec<usize> = word.find_iter(&line).map(|found| found.start()).collect();
+            assert_eq!(
+                super::state_words(&line).collect::<Vec<_>>(),
+                starts,
+                "{line:?}"
+            );
+            let places = closed.find_iter(&line).count();
+            assert_eq!(super::closed_places(&line), places, "{line:?}");
+            assert_eq!(
+                super::summary(&line).is_some(),
+                summary.is_match(&line),
+                "{line:?}"
+            );
+            matched[0] += usize::from(summary.is_match(&line));
+            let text = super::masked(&line);
+            let read = step.captures(&text).filter(|found| {
+                !text.contains('"')
+                    && starts.len() == 1
+                    && places == 1
+                    && super::nested(group(found, "arguments").unwrap_or(""))
+            });
+            for number in [2, 3, 12, 20] {
+                let expected = read
+                    .as_ref()
+                    .filter(|found| found["number"] == number.to_string())
+                    .map(|found| found["action"].to_owned());
+                assert_eq!(super::step(&line, &text, number), expected, "{line:?}");
+                matched[1] += usize::from(expected.is_some());
+            }
+        }
+    }
+    assert!(matched[0] > 50 && matched[1] > 300, "{matched:?}");
+}
+
+#[test]
+fn a_count_is_the_integer_the_decimal_reader_gives_or_its_refusal() {
+    for digits in [
+        "0",
+        "7",
+        "007",
+        "9999999999999999999",
+        "18446744073709551616",
+        "00000000000000000000042",
+        "\u{663}",
+        "4\u{664}",
+        "",
+        "1_0",
+        "-1",
+        &"1".repeat(4_300),
+        &"1".repeat(4_301),
+    ] {
+        let expected = crate::python::decimal(digits).map_err(|sentence| sentence.to_string());
+        let found = super::count(digits).map_err(|error| error.to_string());
+        assert_eq!(found, expected, "{digits:?}");
+    }
+}
+
+#[test]
+fn a_parsed_module_line_stands_between_line_breaks_or_the_ends_of_the_log() {
+    let case =
+        crate::tla_check::Case::new("put", "Lifecycle.cfg", "LifecycleMC", "Lifecycle.tla", &[]);
+    let line = format!("Semantic processing of module {}", case.module);
+    for cut in [
+        "\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ] {
+        assert!(parsed(&case, &format!("x{cut}{line}{cut}y")), "{cut:?}");
+        assert!(parsed(&case, &format!("{line}{cut}")), "{cut:?}");
+        assert!(parsed(&case, &format!("x{cut}{line}")), "{cut:?}");
+        assert!(!parsed(&case, &format!("x{line}{cut}y")), "{cut:?}");
+        assert!(!parsed(&case, &format!("x{cut}{line}y")), "{cut:?}");
+        assert!(
+            !parsed(&case, &format!("{line}{cut}*** Errors: 1")),
+            "{cut:?}"
+        );
+        let mut split = case.clone();
+        split.module = format!("A{cut}B");
+        let text = format!("Semantic processing of module {}", split.module);
+        assert!(!parsed(&split, &text), "{cut:?}");
+    }
+    assert!(parsed(&case, &line));
+    assert!(!parsed(&case, &format!("{line} {line}")));
+    assert!(!parsed(&case, &format!("{line}\u{a0}\n")));
+}
+
+#[test]
+fn the_readers_ask_for_bytes_that_stay_under_a_bound_while_the_log_grows() {
+    let case =
+        crate::tla_check::Case::new("put", "Lifecycle.cfg", "LifecycleMC", "Lifecycle.tla", &[]);
+    let filler = "<Next line 3, col 1 to\nx\n".repeat(20_000);
+    let report = "The coverage statistics at 1\n<Next line 3, col 1 to line 3, col 9 of module M>: 2:5\n  line 4, col 1 to line 4, col 9 of module M: 5\nEnd of statistics.\n";
+    let log = format!("The coverage statistics at 0\n{filler}{report}");
+    let sany = format!("{filler}Semantic processing of module {}\n", case.module);
+    let mut covered = case.clone();
+    covered.coverage = vec!["Next".to_owned(), "Other".to_owned()];
+    let _ = (
+        parsed(&case, &sany),
+        uncovered(&covered, &log),
+        listed(&log),
+    );
+    let (found, bytes) = crate::heap::asked(|| parsed(&case, &sany));
+    assert!(found && bytes < 1_024, "{found} with {bytes} bytes asked");
+    let (found, bytes) = crate::heap::asked(|| uncovered(&covered, &log));
+    assert_eq!(found.expect("the counts convert"), ["Other"]);
+    assert!(
+        bytes < 4_096,
+        "{bytes} bytes asked for a log of {}",
+        log.len()
+    );
+    let (found, bytes) = crate::heap::asked(|| listed(&log));
+    let sections = found.expect("the report reads");
+    assert_eq!((sections.len(), sections[0].spans.len()), (1, 1));
+    assert!(
+        bytes < 4_096,
+        "{bytes} bytes asked for a log of {}",
+        log.len()
+    );
+}

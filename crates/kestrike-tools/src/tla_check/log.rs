@@ -2,7 +2,7 @@
 //! breaks of [`text::is_line_break`]; `listed` and the step readers split at line feeds and strip one
 //! trailing carriage return when present; `uncovered` lets a coverage line's location run across line
 //! feeds, and `state_counts` reads the log as one text. The
-//! patterns' word and digit classes are [`python::WORD`] and [`python::DIGIT`], those of Python 3.9.
+//! readers' word and digit classes are [`python::WORD`] and [`python::DIGIT`], those of Python 3.9.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -108,8 +108,10 @@ fn generated_count<'a>(rest: &mut Cursor<'a>) -> Option<&'a str> {
 
 /// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
 /// state; a missing coverage line counts as zero. `uncovered` tries every `<` at the start of `log` or
-/// behind a line feed, so a coverage line inside another's location counts. `case` must have passed
-/// [`Case::checked`].
+/// behind a line feed, so a coverage line inside another's location counts. A coverage line holds,
+/// after `<`, the action, ` line`, a location that can span line feeds and ends at the first `>`,
+/// then `: distinct:generated`, an optional carriage return and the line's end. `case` must have
+/// passed [`Case::checked`].
 ///
 /// # Errors
 ///
