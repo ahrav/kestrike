@@ -1231,8 +1231,9 @@ impl Replay {
     }
 
     /// Compares the Rust with the model state `st`: the stored record, and for every process where its attempt
-    /// stands, the key a restart's pending read names at its volume reread, its device events, whether its fencer
-    /// connected and fenced, and what `admit` answers it.
+    /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it. A restart
+    /// that stands at `read` must also wait at a read of the volume the stored shard record holds as active, a key
+    /// the replay takes from the store and not from `st`.
     fn compare(&self, st: &Value) -> Result<(), String> {
         let (stored, (owner, e, standby)) = (self.stored()?, record(st)?);
         let named = (stored.owner, u64::from(stored.attempts)) == (host(owner), e)
@@ -1265,7 +1266,7 @@ impl Replay {
             if let (Some(op), "read") = (&attempt.op, stands.as_str()) {
                 let (volume, phase) = (Key::Volume(stored.active), &q.phase);
                 op.read_of(&volume).map_err(|other| {
-                    format!("attempt {id} stands at read and {other}, the model's {phase} at the read of {volume:?}")
+                    format!("attempt {id} stands at read in the model's {phase} and {other}, the stored record names {volume:?}")
                 })?;
             }
             let held = attempt
@@ -1741,18 +1742,24 @@ fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_re
 }
 
 /// A lineage arm that rereads its shard record before its volume record, the exchange planted inside
-/// `Restart::run`, fails at its bump's reply: the sequence waits at a read, the stand the model's phase admits,
-/// and the read names the shard record where the volume the stored record holds as active is due.
+/// `Restart::run`, fails where its sequence first waits at a read, the stand the model's phase admits: the read
+/// names the shard record where the volume the stored record holds as active is due. On the trace whose Report #1
+/// listed the own key that is the bump's reply, in the model's `bumped`; on the trace that issues a Register it
+/// is the Register's step, in the model's `registered`.
 #[test]
 fn negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay() {
-    let exchanged = replay(
-        fixture("takeover_crash_registered_then_arm"),
-        Driver::RereadsShardBeforeVolume,
+    let exchanged = |name| replay(fixture(name), Driver::RereadsShardBeforeVolume).unwrap_err();
+    assert_eq!(
+        exchanged("takeover_crash_registered_then_arm"),
+        format!(
+            "reply at 11: attempt 3 stands at read in the model's bumped and the operation reads Shard(Shard(7)), the stored record names Volume({:?})",
+            restart_tests::volume_id()
+        )
     );
     assert_eq!(
-        exchanged.unwrap_err(),
+        exchanged("takeover_crash_then_arm"),
         format!(
-            "reply at 11: attempt 3 stands at read and the operation reads Shard(Shard(7)), the model's bumped at the read of Volume({:?})",
+            "restartRegister at 11: attempt 3 stands at read in the model's registered and the operation reads Shard(Shard(7)), the stored record names Volume({:?})",
             restart_tests::volume_id()
         )
     );

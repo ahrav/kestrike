@@ -688,12 +688,11 @@ impl Restart<'_> {
                     .then(|| self.current(client, &session));
                 self.attached(client, pin).map_err(refuse)?;
                 #[cfg(not(test))]
-                self.current(client, &session).map_err(refuse)?;
+                let current = self.current(client, &session);
                 // Under `Plant::ShardRereadBeforeVolume` the shard reread ran before the volume reread.
                 #[cfg(test)]
-                early
-                    .unwrap_or_else(|| self.current(client, &session))
-                    .map_err(refuse)?;
+                let current = early.unwrap_or_else(|| self.current(client, &session));
+                current.map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
                     .map_err(|failed| refuse(Check::Lineage(Lineage::Preempt(failed))))?;

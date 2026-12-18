@@ -2126,7 +2126,8 @@ or `fencing` altered at the bump's reply or at the Register's step, on the
 trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
-before its volume record (`Plant::ShardRereadBeforeVolume`), a lineage arm that registers before its bump
+before its volume record (`Plant::ShardRereadBeforeVolume`, on the trace that
+issues no Register and on one that issues it), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which
