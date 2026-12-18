@@ -20,7 +20,8 @@
 //!   incarnation of the [`Child`] it takes from the running ones. Each end consumes the running [`Child`]
 //!   handle, so each start receives at most one end.
 //! - KEEPER-PUBLISHES: a publish try carries the status [`Unpublished::status`] hands out for the incarnation
-//!   the core's last [`Output::Publish`] named.
+//!   the core's last [`Output::Publish`] named, and [`World::hand_over`] requires it to be the final status
+//!   that incarnation returned unpublished, on a refused try as on an accepted one.
 //! - PROJECTED-STATE: [`World::check`] compares with the model's state: the core's state with the fields the
 //!   model holds for it (`child` and `served` while it runs, `child` while it stops, `handing`, `triesLeft`
 //!   and `until` in a hand-over, `until` in a backoff), its last incarnation, its exit label against
@@ -84,8 +85,9 @@ enum Driver {
     /// the start that [`Incarnation::next`] numbers and leaves the core unstepped. This plants an answer of
     /// the driver's; the core takes no transition.
     StartsAheadOfHandOver,
-    /// Every event reaches the core, and the driver hands one kind of answer to the caller with a changed
-    /// payload. The core's state is the faithful one.
+    /// Every event reaches the core, and the driver changes one payload on its way: an answer's on its way to
+    /// the caller, or a returned final status's on its way to the keeper. The core's state is the faithful
+    /// one.
     Mishands(Payload),
 }
 
@@ -98,6 +100,8 @@ enum Payload {
     Label,
     /// A publish try names the incarnation one above the core's.
     Try,
+    /// The final status a child returns unpublished reaches the keeper as that child's `Starting` status.
+    Kept,
 }
 
 impl Driver {
@@ -135,6 +139,14 @@ impl Driver {
             },
             (_, output) => output,
         })
+    }
+
+    /// The final status `last` that a child returned unpublished, as the keeper gets it.
+    fn returned(self, last: Status) -> Status {
+        match self {
+            Self::Mishands(Payload::Kept) => status(last.incarnation, Phase::Starting, None),
+            _ => last,
+        }
     }
 }
 
@@ -398,7 +410,7 @@ impl World {
             }
             None
         } else {
-            Some(Box::new(last))
+            Some(Box::new(self.driver.returned(last)))
         };
         self.end(Some(Ended::Stopped), unpublished).map(word)
     }
@@ -407,6 +419,11 @@ impl World {
         let incarnation = self.publish.ok_or("no publish try is with the caller")?;
         let kept = self.keeper.status(incarnation);
         let status = *kept.ok_or("the keeper holds no status for the publish try")?;
+        if status != parked(incarnation) {
+            return Err(
+                "the keeper handed out another status than the incarnation's final one".into(),
+            );
+        }
         let published = if accepted {
             let untaken = self.cell.hold().map(|untaken| untaken.incarnation);
             self.replaced |= untaken.is_some_and(|untaken| untaken > status.incarnation);
@@ -707,10 +724,12 @@ fn control_a_core_that_starts_ahead_of_the_hand_over_diverges_at_the_step_of_its
     );
 }
 
-/// Each planted driver leaves the core's state as it is and changes one payload on its way to the caller, so
-/// the comparison of that payload alone can fail: a wake one microsecond late at the kill of `kill_restart`,
-/// an exit label on the first start of that trace, and a publish try that names incarnation 2 at the
-/// unpublished leave of `hand_over_then_start`.
+/// Each planted driver leaves the core's state as it is and changes one payload on its way, so the
+/// comparison of that payload alone can fail: a wake one microsecond late at the kill of `kill_restart`, an
+/// exit label on the first start of that trace, a publish try that names incarnation 2 at the unpublished
+/// leave of `hand_over_then_start`, and a `Starting` status in the keeper for the final one of incarnation 1
+/// in `abandoned_hand_over`, whose two tries are both refused, so the cell never holds what the keeper
+/// handed out.
 #[test]
 fn control_an_answer_with_a_changed_payload_diverges_at_the_step_that_gives_it() {
     for (name, payload, error) in [
@@ -724,6 +743,11 @@ fn control_an_answer_with_a_changed_payload_diverges_at_the_step_that_gives_it()
             "hand_over_then_start",
             Payload::Try,
             "publish try with the caller Some(2) at 4",
+        ),
+        (
+            "abandoned_hand_over",
+            Payload::Kept,
+            "handOver at 5: the keeper handed out another status than the incarnation's final one",
         ),
     ] {
         let planted = replay(fixture(name), Driver::Mishands(payload));
