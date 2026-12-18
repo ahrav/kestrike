@@ -1028,7 +1028,8 @@ fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_on
 /// ahead of the second's. The first request's end empties its own answer
 /// alone: the pacer's next two tokens carry the second request's answer
 /// and the first's `TimedOut` ERROR, no PARKED frame names the first, and
-/// the second request stays parked.
+/// the second request stays parked. It is the second that stays: a further
+/// frame of it behind that window queues a new answer, which names it.
 #[test]
 fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
@@ -1082,6 +1083,17 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
             "the first request's end leaves the second request's queued answer, which leaves beside the first's ERROR, and no PARKED frame names the first: {ended:?}"
         );
         assert_eq!(parked(&scene), 1, "the second request stays parked");
+        let before = scene.owner.report();
+        let duplicate = scene.get(1, other, NAME);
+        scene.inject(1, &duplicate);
+        let after = sent_in(&mut scene, 60);
+        assert!(
+            counts(&scene, &before) == (1, 0, 0, 1)
+                && after.len() == 1
+                && answers(&after[0], other),
+            "the request that stays parked is the second: its next frame queues a new answer, which names it: {:?}, sent {after:?}",
+            counts(&scene, &before)
+        );
     });
 }
 
@@ -1173,18 +1185,20 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
     a_paced_wake();
 }
 
-/// A parked GET keeps its place in its peer's request share until it ends.
-/// Two GETs of client 1 park behind the open upload and fill its share of
-/// two requests, and they wait on past their ladder's end, where a GET
-/// with no answer ended as silent and gave up its place. The peer's next
-/// GET, of a key whose object the owner holds, is then refused
-/// `RequestPressure` by the owner within ten turns, far inside its
+/// A parked GET keeps its place in its peer's request share until it has
+/// ended and drained. Two GETs of client 1 park behind the open upload and
+/// fill its share of two requests, and they wait on past their ladder's
+/// end, where a GET with no answer ended as silent and gave up its place.
+/// The peer's next GET, of a key whose object the owner holds, is then
+/// refused `RequestPressure` by the owner within ten turns, far inside its
 /// deadline, and counts as a refusal at the peer's share, while the parked
-/// GETs wait on. Once one of them ends by its caller's cancel, the peer's
-/// next GET of that key is admitted and reads its object.
+/// GETs wait on. Forty turns behind the end of one of them by its caller's
+/// cancel, the peer's next GET of that key is admitted and reads its
+/// object. The GET that stays parked is the one its caller did not cancel:
+/// once the upload publishes, it reads the published object.
 fn a_full_share() {
     scene(&PRINCIPALS, |mut scene| {
-        let _open = open_upload(&mut scene);
+        let (put, object) = open_upload(&mut scene);
         let gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
         super::drive(&mut scene, 10);
         assert_eq!(
@@ -1251,7 +1265,15 @@ fn a_full_share() {
         let (hit, bytes) = scene.read(1, 1, 0);
         assert!(
             hit == Some(Outcome::Complete) && !bytes.is_empty() && parked(&scene) == 1,
-            "once a parked GET ended, the peer's next GET is admitted and reads its object: {hit:?}"
+            "behind the end and the drain of a parked GET, the peer's next GET is admitted and reads its object: {hit:?}"
+        );
+        super::finish_upload(&mut scene, put, &object);
+        let (woken, read) = super::collect(&mut scene, 1, gets[1]);
+        assert!(
+            woken == Some(Outcome::Complete) && read == object && parked(&scene) == 0,
+            "the GET that stayed parked is the one its caller did not cancel, and it reads the published object: {woken:?} with {} of {} bytes",
+            read.len(),
+            object.len()
         );
     });
 }
