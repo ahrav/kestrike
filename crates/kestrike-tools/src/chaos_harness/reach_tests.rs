@@ -992,8 +992,8 @@ fn the_commands_of_one_probe_share_its_deadline() {
         );
         let short = causes(limit.as_secs());
         assert!(short.contains(&cut), "{cut}");
-        let ready = |(_, at): &(String, _)| cut == short[0] && *at < wall + left;
-        let (pid, _) = written(turn).filter(ready)?;
+        let (pid, _) = written(turn).filter(|(_, at)| *at < wall + left)?;
+        assert_eq!(cut, short[0], "gh wrote its ID ahead of the cut");
         assert!(
             waited < left.saturating_add(slack),
             "the second command ended {waited:?} after the probe had {left:?} left"
@@ -1003,30 +1003,68 @@ fn the_commands_of_one_probe_share_its_deadline() {
     let pid = (0..TURNS).find_map(&mut cut_behind);
     let pid = pid.expect("the stand-in writes its ID inside 32 s of the probe's time");
     assert!(absent(&pid), "the command was reaped");
+    let hold = Duration::from_millis(1600);
     let cut_at = |turn: u32| {
-        let seconds = 1 << (turn - TURNS);
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let seconds = 2 << (turn - TURNS);
         let limit = Duration::from_secs(seconds);
         stand_in(turn);
+        let (held, gate) = (format!("held.{turn}"), format!("gate.{turn}"));
+        let (held, gate) = (stand.0.0.join(held), stand.0.0.join(gate));
+        crate::red_green::evidence::tests::mkfifo(&gate);
+        let body =
+            format!(r#": > "$STAND/held.{turn}"; read -r go < "$STAND/gate.{turn}"; echo tsw"#);
+        stand.program("id", &body);
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let over = || ended.load(std::sync::atomic::Ordering::SeqCst);
         let (started, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
-        let (code, out, err) = stand.probe_in(&["identity"], &[], limit);
+        let (code, out, err) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let pause = || std::thread::sleep(Duration::from_millis(2));
+                while !held.exists() && !over() {
+                    pause();
+                }
+                let release = std::time::Instant::now() + hold;
+                while std::time::Instant::now() < release && !over() {
+                    pause();
+                }
+                let mut opening = fs::OpenOptions::new();
+                opening.write(true).custom_flags(libc::O_NONBLOCK);
+                while !over() {
+                    if let Ok(mut writer) = opening.open(&gate) {
+                        return writer.write_all(b"\n").expect("the gate takes its line");
+                    }
+                    pause();
+                }
+            });
+            let answered = stand.probe_in(&["identity"], &[], limit);
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            answered
+        });
         let elapsed = started.elapsed();
         let lines = causes(seconds).map(|cause| format!("reach: {cause}\n"));
         assert!(
             code == 2 && out.is_empty() && lines.contains(&err) && elapsed >= limit,
             "the probe of {seconds} s ended {elapsed:?} after its start: {code} {out:?} {err:?}"
         );
-        let ready = |(_, at): &(String, _)| err == lines[0] && *at < wall + limit;
-        let (pid, _) = written(turn).filter(ready)?;
+        let (pid, at) = written(turn).filter(|(_, at)| *at < wall + limit)?;
+        assert_eq!(err, lines[0], "gh wrote its ID ahead of the cut");
+        let marked = fs::metadata(&held).and_then(|file| file.modified());
+        let ran = at.duration_since(marked.expect("id's stand-in wrote its marker"));
+        assert!(
+            ran.as_ref().is_ok_and(|ran| *ran > slack),
+            "id ran {ran:?} of the probe's time ahead of gh"
+        );
         assert!(
             elapsed < limit.saturating_add(slack),
             "the second command ended {elapsed:?} after the start of a probe of {seconds} s"
         );
         Some(pid)
     };
-    let pid = (TURNS..TURNS + 6).find_map(cut_at);
+    let pid = (TURNS..TURNS + 5).find_map(cut_at);
     let pid = pid.expect("the stand-in writes its ID inside a probe of 32 s");
     assert!(absent(&pid), "the command was reaped");
-    for (pid, _) in (0..TURNS + 6).filter_map(written) {
+    for (pid, _) in (0..TURNS + 5).filter_map(written) {
         assert!(absent(&pid), "the command of a share was reaped");
     }
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));

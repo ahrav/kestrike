@@ -62,14 +62,30 @@ const DEADLINES: [u64; 6] = [1, 2, 4, 8, 16, 32];
 
 /// `cut_unready` checks deadline-only termination before the test retries with a longer startup
 /// window.
-fn cut_unready(bench: &Bench, stopper: &Stopper<'_>, ran: Duration, deadline_s: u64) {
+fn cut_unready(
+    bench: &Bench,
+    stopper: &Stopper<'_>,
+    exit: &Result<Option<i32>, Fault>,
+    ran: Duration,
+    deadline_s: u64,
+    wait: Duration,
+) {
     assert!(
         stopper.deadline_fired() && stopper.signal().is_none(),
         "the deadline of {deadline_s} s alone ends a run with no stop signal"
     );
+    let deadline = Duration::from_secs(deadline_s);
+    let terms = bench.file("terms");
+    let unready = !bench.path("ready").exists() && terms.is_empty();
+    let explained = match exit {
+        Ok(None | Some(-15)) => unready && ran >= deadline,
+        Ok(Some(-9)) => terms == "term\n" && ran >= deadline + wait,
+        _ => false,
+    };
     assert!(
-        ran >= Duration::from_secs(deadline_s),
-        "the run ended {ran:?} behind its start, ahead of its deadline of {deadline_s} s"
+        explained,
+        "{exit:?} came {ran:?} behind the start with the trap lines {terms:?}, under a deadline \
+         of {deadline_s} s and a stop wait of {wait:?}"
     );
     let sleeper = bench.file("sleeper");
     assert!(
@@ -311,8 +327,7 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
         let exit = bench.run(&mut stopper, "sweep");
         let elapsed = started.elapsed();
         if !bench.path("ready").exists() {
-            assert!(matches!(exit, Ok(None | Some(-15 | -9))), "{exit:?}");
-            cut_unready(&bench, &stopper, elapsed, deadline_s);
+            cut_unready(&bench, &stopper, &exit, elapsed, deadline_s, wait);
             continue;
         }
         assert_eq!(exit, Ok(Some(-9)));
@@ -422,7 +437,7 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         "SIGKILL is due {wait:?} behind the first SIGTERM"
     );
     assert_eq!(kept, Some(armed), "a later SIGTERM keeps that instant");
-    for deadline_s in DEADLINES {
+    for deadline_s in DEADLINES.into_iter().skip(1) {
         let bench = Bench::new(SLEEPER);
         let interrupt = Interrupt::new();
         let mut stopper = Stopper::within(&interrupt, &seconds(deadline_s), wait);
@@ -432,11 +447,11 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         let ended = std::sync::atomic::AtomicBool::new(false);
         let (exit, first, end) = std::thread::scope(|scope| {
             let signals = scope.spawn(|| {
-                let opens = due - wait / 2;
+                let opens = due - Duration::from_millis(1000);
                 let stood = bench.ready(opens);
                 std::thread::sleep(opens.saturating_duration_since(Instant::now()));
                 let first = Instant::now();
-                if !stood || first + wait / 4 > due {
+                if !stood || first + Duration::from_millis(800) > due {
                     return None;
                 }
                 for _ in 0..400 {
@@ -454,7 +469,14 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
             (exit, signals.join().expect("the signals"), end)
         });
         let Some(first) = first else {
-            cut_unready(&bench, &stopper, end.duration_since(began), deadline_s);
+            cut_unready(
+                &bench,
+                &stopper,
+                &exit,
+                end.duration_since(began),
+                deadline_s,
+                wait,
+            );
             continue;
         };
         let waited = end.saturating_duration_since(first);
@@ -514,7 +536,7 @@ fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired
         });
         let unready = !bench.path("ready").exists() && bench.file("terms").is_empty();
         if unready && matches!(exit, Ok(None | Some(-15))) {
-            cut_unready(&bench, &stopper, ran, deadline_s);
+            cut_unready(&bench, &stopper, &exit, ran, deadline_s, wait);
             continue;
         }
         assert_eq!(exit, Ok(Some(-9)));
