@@ -49,10 +49,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     prefix) touch no file, so a receipt of an earlier run stays. A run removes its scratch\n\
     copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
-    exit 2, and exact tests are exit 2. There --mutant reruns nothing: exit 1 names the one\n\
-    control of the record whose case declares the mutant's old and new text as its one\n\
-    replacement in the file at the mutant's path, in a line that holds the row's expected text;\n\
-    no such control, or two, is exit 2.\n";
+    exit 2, and exact tests are exit 2. A lane run that is a join of shards is judged as the\n\
+    run its shards name: the caller's environment holds GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT,\n\
+    or QUINT_HOST_RUN alone, as the lane's join held them, and with another run or none it is\n\
+    exit 2. There --mutant reruns nothing. Of the record's controls it takes the one whose\n\
+    case declares the mutant's old and new text as its one replacement in the file at the\n\
+    mutant's path; no such control, or two, is exit 2. Exit 1 names that control with its\n\
+    declared outcome, where the row's expected text stands in that line and holds the outcome\n\
+    whole; with another expected text it is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 
