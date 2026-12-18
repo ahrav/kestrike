@@ -383,6 +383,27 @@ fn a_dropped_cut_counts_each_entry_captured_ahead_of_the_activation_and_no_other
     }
 }
 
+/// The count stands on the account of the activation whose own tenure dropped its cut, and is of that cut's
+/// entries alone. Where `T1` drops `CUT` with both entries and `T1_THIRD` restores and serves the one entry of
+/// `OTHER_CUT`, the first account reads 2 dropped and the second 0 beside its member. Where each of the two
+/// tenures drops its own cut of one entry, each account reads 1, though `CUT`'s capture also stands ahead of
+/// `T1_THIRD`'s activation.
+#[test]
+fn a_dropped_count_stands_on_the_dropping_activations_account_and_is_of_its_own_cut() {
+    let counts = |history: &History| -> Vec<(Tenure, u32, u32)> {
+        let accounts = preserved(history).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+        (accounts.iter())
+            .map(|account| (account.tenure, account.members, account.dropped))
+            .collect()
+    };
+    let renewed = history(Refused::Dropped, None, After::PublishedThenWarm);
+    assert_eq!(counts(&renewed), [(T1, 0, 2), (T1_THIRD, 1, 0)]);
+    let mut twice = each_of_two_tenures_drops_its_own_cut();
+    twice.lookup(K, MISSING, None);
+    twice.lookup(J, MISSING, None);
+    assert_eq!(counts(&twice.finish()), [(T1, 0, 1), (T1_THIRD, 0, 1)]);
+}
+
 /// A cut that captured no entry reads 0 members and 0 dropped, dropped or not: the dropped count tells the
 /// dropped cut of the cases above from an empty one.
 #[test]
@@ -1512,8 +1533,9 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
 
 const T1_FOURTH: Tenure = Tenure { g: 1, a: 6 };
 
-#[test]
-fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_hit() {
+/// `T1` activates `CUT`, which captured `(K, A)`, and drops it; behind a cold start `OTHER_CUT` captures
+/// `(J, C)`, and `T1_THIRD` activates that cut and drops it; a cold start follows.
+fn each_of_two_tenures_drops_its_own_cut() -> Script {
     let mut s = Script::new();
     s.publish(K, A, BODY);
     s.publish(J, C, BODY);
@@ -1525,6 +1547,12 @@ fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_
     s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
     s.dropped(RECOVERED, (T1_THIRD, OTHER_CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_FOURTH), None);
+    s
+}
+
+#[test]
+fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_hit() {
+    let mut s = each_of_two_tenures_drops_its_own_cut();
     let first = s.clone();
     let hit = s.lookup(K, HIT, Some(A));
     s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
