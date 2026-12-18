@@ -458,8 +458,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   does not show which file the task holds. So where the read of a path prints one of the entries of the second heading, the entry at that path
   has a type and number the script listed for the namespace and is not shown to be the file the task
   holds: stop nothing on it. Where it prints another type or number, the entry matches no device in the second heading; a path
-  that reads `symbolic link` has a link at its last name at the time of the read. Where no read printed a type and a number, because the task
-  stands and its `ns/mnt` cannot be read, one of
+  that reads `symbolic link` has a link at its last name at the time of the read. Where no read printed a type and a number, because the task's
+  mount namespace was not read, one of
   the conditions above rules the read of the path out, a read prints an error, or a read does
   not return within `{bind_wait}`, the read cannot be made. For every line by name that the read of its
   mapping did not confirm, whatever a read of its path printed: stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output
