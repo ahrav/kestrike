@@ -1,7 +1,7 @@
-//! `Scratch` is the one checked scratch directory of the tools crate's test code: a directory the
-//! test process made itself, with mode 0700, which it tries to remove by name on drop. The drop
-//! ignores a failed removal, so a case that must show its tree removed looks for the name behind
-//! the drop.
+//! `Scratch` is the checked scratch directory of the tools crate's test code, for the suites that
+//! make theirs through it: a directory the test process made itself, with mode 0700, which it
+//! tries to remove by name on drop. The drop ignores a failed removal, so a case that must show
+//! its tree removed looks for the name behind the drop.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in:
 //! every directory from the root down to the parent belongs to this user or root, and group and
