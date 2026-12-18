@@ -1322,14 +1322,16 @@ fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
 }
 
 /// A case that removes its scratch ahead of its end hands the value to `removed`, the entry for a
-/// holder whose own tree still stands at the made path; a holder that renamed or replaced its
-/// directory hands the value to `released`. The entry
-/// removes the tree and returns the removal's result, and it consumes the value: a directory
-/// made with a file at the name it gave up stands behind the end of the scope that held the
-/// value. Where the directory has left its name, the entry returns the error that the drop
-/// ignores, of the kind `NotFound`. The entry takes the made path and not the first field: the
-/// case writes another directory's path into that field ahead of the call, and that directory
-/// stands behind it.
+/// holder whose own tree still stands at the made path. The entry removes the tree and returns
+/// the removal's result, and it consumes the value. What the case holds of that: nothing removes
+/// the name behind the call's return. A directory made with a file at the name it gave up,
+/// behind the return, stands behind the end of the scope that held the value. The case plants
+/// nothing inside the call, so it does not tell one removal inside the call from two. The entry
+/// takes the made path and not the first field: the case writes another directory's path into
+/// that field ahead of the call, and that directory stands behind it. A holder that has renamed
+/// its directory away hands its value to the other entry, `released`; the case's last lines hand
+/// such a value to `removed` all the same and read the error the drop ignores, of the kind
+/// `NotFound`.
 #[test]
 fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up() {
     let outer = Scratch::new("paths-removed");
