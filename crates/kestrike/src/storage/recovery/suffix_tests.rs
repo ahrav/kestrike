@@ -1775,3 +1775,35 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         }
     }
 }
+
+/// `settled_at` holds at the head of an open log whose open block is empty: at the start of a log with no record,
+/// and at the cut once the block below it is sealed. A record in the open block, a cut below the head and a closed
+/// log each read `false`.
+#[test]
+fn settled_at_holds_at_the_head_of_an_open_log_with_an_empty_open_block() {
+    let mut log = open(10, 20, 20);
+    assert!(
+        log.settled_at(10),
+        "a log with no record is settled at its start"
+    );
+    assert!(!log.settled_at(9) && !log.settled_at(11));
+    log.append(0, &insert(0, 0)).unwrap();
+    assert!(!log.settled_at(10), "a record waits in the open block");
+    let cut = log.seal_cut();
+    assert_eq!(cut, 11);
+    assert!(log.settled_at(cut), "every record lies below the cut");
+    assert!(
+        !log.settled_at(10),
+        "block 10 holds a record at or above 10"
+    );
+    assert_eq!(write_next(&mut log), 10);
+    assert!(log.settled_at(cut), "the write of block 10 moves no record");
+    log.append(1, &insert(1, 8)).unwrap();
+    assert!(!log.settled_at(cut), "a record behind the cut");
+    log.close();
+    assert!(!log.settled_at(log.head()), "a closed log admits nothing");
+    assert!(
+        !SuffixLog::default().settled_at(0),
+        "a log that never opened"
+    );
+}

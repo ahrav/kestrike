@@ -2651,3 +2651,28 @@ fn clone_from_equals_the_source_and_holds_exactly_its_extent_words() {
         );
     }
 }
+
+/// `deferred` restarts the time ceiling and clears the byte count with no pass in flight, and changes nothing while
+/// one is.
+#[test]
+fn deferred_restarts_the_ceiling_and_clears_the_bytes_when_idle() {
+    let cfg = config();
+    let mut p = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    assert!(p.due(0, false, false));
+    p.deferred(700);
+    assert!(!p.due(700, false, false), "the byte count is cleared");
+    assert!(!p.due(700 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(700 + cfg.time_ceiling_ns, false, false),
+        "the ceiling counts from the deferral"
+    );
+    p.started(2_000).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    p.deferred(5_000);
+    p.finished();
+    assert!(
+        p.due(2_000, false, false),
+        "a deferral during a pass keeps the bytes changed during it"
+    );
+}

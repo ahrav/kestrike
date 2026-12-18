@@ -19,6 +19,13 @@
 //!   capture epoch the owner thread read directly before the submit.
 //! - `QuarantineUntilBarrier`: a pass that ends unpublished after a unit write abandons its stage, which quarantines
 //!   the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.
+//! - SETTLED-SKIP: a start that the policy's triggers alone make due is elective; a due publication and a roll's
+//!   request start their passes whatever the log holds. The duties skip an elective start while their read names a
+//!   checkpoint of this tenure and every record of the open suffix log lies below that read's cut
+//!   ([`SuffixLog::settled_at`]). An open log is required, and a required log records or refuses every logical
+//!   membership change (the `SuffixLog` type's own rule), so the membership then equals the cut that checkpoint
+//!   holds. The skip restarts the policy's time ceiling ([`CapturePolicy::deferred`]), so a change recorded behind
+//!   a skip is captured within one ceiling of that skip.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -35,6 +42,7 @@
 //!   is unknown until a later own exact-version success.
 //!
 //! [`checkpoint::publish`]: crate::storage::checkpoint::publish
+//! [`SuffixLog::settled_at`]: crate::storage::recovery::suffix::SuffixLog::settled_at
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
@@ -155,6 +163,11 @@ thread_local! {
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// [`Duties::capturing`] admits a storage with a sequence arena.
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A planted defect: the duties start every elective pass that is due, whatever the log holds.
+    pub(super) static SKIP_NEVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A planted defect: the duties read the membership as captured once their read names a checkpoint of this
+    /// tenure, with the suffix log unread.
+    pub(super) static SKIP_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -201,7 +214,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// pass of a tenure reserves them.
     ///
     /// Under such a policy a pass becomes due on the time ceiling: the duties feed no changed bytes to the byte
-    /// trigger, and pass `planned_restart` and `fill_stopped` as `false`. The paced interval spaces the pass's unit
+    /// trigger, and pass `planned_restart` and `fill_stopped` as `false`. The duties skip a due start that
+    /// SETTLED-SKIP names. The paced interval spaces the pass's unit
     /// writes; the walk takes the side list before the first write, so the fast interval does not apply.
     ///
     /// # Errors
@@ -363,7 +377,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
-    /// shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure
+    /// shard record, and the set is on the owner thread. An elective start that SETTLED-SKIP names defers the
+    /// policy and leaves the pass idle. A refused start waits one view period. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
     /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
     /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
@@ -408,6 +423,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let due = now >= capture.start_at
             && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
+        if ready && due && !planned && !serving_due && self.captured(owner) {
+            self.counts().policy.deferred(nanos(now));
+            return Pass::Idle;
+        }
         let Set::Here(possible) = &self.possible else {
             return Pass::Idle;
         };
@@ -462,6 +481,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 Pass::Idle
             }
         }
+    }
+
+    /// `captured` returns `true` when the duties' read names a checkpoint from the owner's tenure and the open suffix
+    /// log satisfies [`SuffixLog::settled_at`] at the read's cut.
+    ///
+    /// [`SuffixLog::settled_at`]: crate::storage::recovery::suffix::SuffixLog::settled_at
+    pub(super) fn captured<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> bool {
+        let Some(record) = self.read.as_ref().map(Read::value) else {
+            return false;
+        };
+        let (named, cut) = (record.checkpoint, record.cut);
+        let own = named.is_some_and(|named| named.session == owner.tenure().get());
+        #[cfg(test)]
+        if SKIP_NEVER.with(std::cell::Cell::get) {
+            return false;
+        }
+        #[cfg(test)]
+        if SKIP_UNREAD.with(std::cell::Cell::get) {
+            return own;
+        }
+        own && (owner.storage().with_suffix(|log| log.settled_at(cut))).unwrap_or(false)
     }
 
     /// Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused

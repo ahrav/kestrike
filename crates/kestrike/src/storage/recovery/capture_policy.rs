@@ -196,6 +196,13 @@ impl CapturePolicy {
     pub fn finished(&mut self) {
         self.in_flight = false;
     }
+    /// When idle, the policy stays idle and `deferred` resets the byte count and restarts the time ceiling at `now`. During a pass, `deferred` preserves the policy's state.
+    pub fn deferred(&mut self, now: u64) {
+        if !self.in_flight {
+            self.bytes = 0;
+            self.last_start = now;
+        }
+    }
     pub fn n_max(&self) -> usize {
         self.config.n_max
     }

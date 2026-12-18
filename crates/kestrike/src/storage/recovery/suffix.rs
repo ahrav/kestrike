@@ -405,6 +405,12 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
+    /// Returns `true` when admission is open, `head == cut`, and `opened` is `None`: every record of the log lies in
+    /// a block below `cut`.
+    pub fn settled_at(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
+    }
+
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
     /// checkpoint-unit command.
     pub fn pending(&self) -> bool {
