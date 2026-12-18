@@ -80,3 +80,29 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
         panic!("{} is not removed: {error}", root.display());
     }
 }
+
+/// The placement that keeps `Scratch::unchecked`, the entry that checks no lineage, from every
+/// case of this executable, held by the text of three files. `helper.rs` is the one module that
+/// includes `scratch.rs`, and it holds no case, no function and no other module; `mod.rs` names
+/// `scratch.rs` in no line of code, so it includes the text by no `#[path]` of its own; and the
+/// text declares `unchecked` once, as `pub(super)`, which so ends at `helper`. The case reads
+/// text and compiles no call: what the placement buys is the compiler's privacy error for a case
+/// that names the entry.
+#[test]
+fn the_unchecked_entry_ends_at_a_module_that_includes_the_text_and_holds_no_case() {
+    let count = |text: &str, word: &str| {
+        let code = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"));
+        code.filter(|line| line.contains(word)).count()
+    };
+    let helper = include_str!("helper.rs");
+    assert_eq!(count(helper, "#[path = \"scratch.rs\"]"), 1);
+    assert_eq!(count(helper, "mod "), 1, "a second module");
+    assert_eq!(count(helper, "#[test]") + count(helper, "fn "), 0);
+    let module = include_str!("mod.rs");
+    assert_eq!(count(module, "#[path") + count(module, "scratch.rs"), 0);
+    let text = include_str!("scratch.rs");
+    assert_eq!(count(text, "pub(super) fn unchecked("), 1);
+    assert_eq!(count(text, "fn unchecked("), 1, "a second declaration");
+}
