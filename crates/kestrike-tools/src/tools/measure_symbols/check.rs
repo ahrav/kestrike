@@ -7,7 +7,8 @@ use std::path::Path;
 
 use super::NAME;
 use super::mangled;
-use crate::scan_barriers::{EM_AARCH64, Function, functions, sections};
+use super::table::{Row, defined};
+use crate::scan_barriers::{EM_AARCH64, sections};
 use crate::stream::{catch_file_size_signal, emit};
 
 const EM_X86_64: u16 = 62;
@@ -36,11 +37,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 pub(super) fn checked(path: &Path) -> Result<(String, bool), String> {
     let shown = path.display();
     let image = read(path).map_err(|why| format!("{shown}: {why}"))?;
-    let table = sections(&image, &[EM_AARCH64, EM_X86_64])
-        .and_then(|headers| functions(&image, &headers))
+    let headers = sections(&image, &[EM_AARCH64, EM_X86_64])
         .map_err(|refusal| format!("{shown}: {refusal}"))?;
+    let rows = defined(&image, &headers).map_err(|why| format!("{shown}: {why}"))?;
     let digest = crate::python::hexdigest(&image);
-    let refused = judged(&table);
+    let refused = judged(&rows);
     let text: String = match refused.is_empty() {
         true => format!("{digest}  passed\n"),
         false => (refused.iter())
@@ -74,21 +75,19 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     Ok(image)
 }
 
-pub(super) fn judged(table: &[Function]) -> Vec<String> {
-    let defined: Vec<&Function> = (table.iter())
-        .filter(|function| function.shndx() != 0)
-        .collect();
-    let mut refused: Vec<String> = (defined.iter())
-        .filter_map(|function| {
-            let name = function.name();
+pub(super) fn judged(rows: &[Row]) -> Vec<String> {
+    let mut refused: Vec<String> = (rows.iter())
+        .filter_map(|row| {
+            let name = row.name();
             refusal(name).map(|why| format!("{name}: {why}"))
         })
         .collect();
-    if !defined.iter().any(|function| function.name() == "main") {
+    let placed = || rows.iter().filter(|row| row.placed());
+    if !placed().any(|row| row.name() == "main") {
         refused.push("main: the table defines no function main".to_owned());
     }
-    let crate_defined = defined.iter().any(|function| {
-        rust(function.name())
+    let crate_defined = placed().any(|row| {
+        rust(row.name())
             .and_then(mangled::paths)
             .is_some_and(|paths| CRATES.contains(&paths[0].crate_name.as_str()))
     });
@@ -99,21 +98,77 @@ pub(super) fn judged(table: &[Function]) -> Vec<String> {
 }
 
 fn rust(name: &str) -> Option<&str> {
-    let hashed = |rest: &str| {
-        let hash = rest.strip_suffix('E')?.rsplit_once("17h")?.1;
-        (hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(())
-    };
-    match name.strip_prefix("_ZN") {
-        Some(rest) => hashed(rest).map(|()| name),
-        None => name.starts_with("_R").then_some(name),
+    if name.starts_with("_R") {
+        return Some(name);
     }
+    if !name.starts_with("_ZN") {
+        return None;
+    }
+    let ends = (name.match_indices('.').map(|(at, _)| at)).chain([name.len()]);
+    (ends.rev())
+        .find(|&end| hashed(&name.as_bytes()[..end]))
+        .map(|end| &name[..end])
+}
+
+fn hashed(core: &[u8]) -> bool {
+    let Some(head) = core.strip_suffix(b"E") else {
+        return false;
+    };
+    let Some(hash) = head.len().checked_sub(19).map(|at| &head[at..]) else {
+        return false;
+    };
+    hash.starts_with(b"17h") && hash[3..].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn fuzzer(name: &str) -> bool {
+    scope(name.as_bytes()).is_some_and(|rest| rest.starts_with(b"6fuzzer"))
+}
+
+fn scope(name: &[u8]) -> Option<&[u8]> {
+    let mut rest = name.strip_prefix(b"_Z")?;
+    loop {
+        rest = match rest {
+            [b'Z', tail @ ..] => tail,
+            [b'T', b'h' | b'v', ..] => call_offset(&rest[1..])?,
+            [b'T', b'c', tail @ ..] => call_offset(call_offset(tail)?)?,
+            _ => break,
+        };
+    }
+    let rest = rest.strip_prefix(b"N")?;
+    let mut at = 0;
+    while at < rest.len() && matches!(rest[at], b'r' | b'V' | b'K') {
+        at += 1;
+    }
+    let rest = &rest[at..];
+    Some(
+        rest.strip_prefix(b"R")
+            .or(rest.strip_prefix(b"O"))
+            .unwrap_or(rest),
+    )
+}
+
+fn call_offset(rest: &[u8]) -> Option<&[u8]> {
+    let (mut rest, numbers) = match rest {
+        [b'h', tail @ ..] => (tail, 1),
+        [b'v', tail @ ..] => (tail, 2),
+        _ => return None,
+    };
+    for _ in 0..numbers {
+        rest = rest.strip_prefix(b"n").unwrap_or(rest);
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = rest[digits..].strip_prefix(b"_")?;
+    }
+    Some(rest)
 }
 
 fn refusal(name: &str) -> Option<&'static str> {
     if INTERCEPTORS.contains(&name) || name.starts_with("LLVMFuzzer") {
         return Some("libFuzzer's interceptor");
     }
-    if name.starts_with("_ZN6fuzzer") || name.starts_with("_ZNK6fuzzer") {
+    if fuzzer(name) {
         return Some("libFuzzer's namespace fuzzer");
     }
     let name = rust(name)?;

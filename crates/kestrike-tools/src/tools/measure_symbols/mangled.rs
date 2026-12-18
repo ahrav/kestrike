@@ -1,8 +1,7 @@
 //! `paths` reads the paths of one Rust symbol in the v0 mangling (`_R...`) or the legacy one
 //! (`_ZN...E`): each path as its crate and its segments from the crate root, each with its namespace
 //! tag. A legacy name gives one path, its first component as the crate and each other component tagged
-//! `t`. `paths` returns `None` for an unrecognized prefix or a path parsing failure, and accepts the
-//! bytes that follow a v0 name's first path.
+//! `t`. `paths` returns `None` for an unrecognized prefix or a path parsing failure.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Path {
@@ -10,12 +9,14 @@ pub(super) struct Path {
     pub(super) segments: Vec<(char, String)>,
 }
 
-const DEPTH: usize = 64;
+const NESTING: usize = 500;
+const STEPS: usize = 1 << 16;
 
 struct Walk<'s> {
     text: &'s [u8],
     at: usize,
     depth: usize,
+    steps: usize,
     paths: Vec<Path>,
 }
 
@@ -25,14 +26,26 @@ pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
             text: rest.as_bytes(),
             at: 0,
             depth: 0,
+            steps: 0,
             paths: Vec::new(),
         };
         while walk.peek()?.is_ascii_digit() {
             walk.at += 1;
         }
         let main = walk.path()?;
+        if let Some(b'C' | b'B') = walk.peek() {
+            let instantiating = walk.path()?;
+            walk.paths.push(instantiating);
+        }
+        if !matches!(walk.peek(), None | Some(b'.' | b'$')) {
+            return None;
+        }
         walk.paths.insert(0, main);
         return Some(walk.paths);
+    }
+    // `$LT$` encodes `<` in a legacy symbol.
+    if symbol.contains("$LT$") {
+        return None;
     }
     legacy(symbol).map(|path| vec![path])
 }
@@ -107,7 +120,10 @@ impl Walk<'_> {
     }
 
     fn undisambiguated(&mut self) -> Option<String> {
-        let punycode = self.eat(b'u');
+        // The `u` prefix marks a Punycode identifier.
+        if self.peek()? == b'u' {
+            return None;
+        }
         let start = self.at;
         if !self.eat(b'0') {
             while self.peek()?.is_ascii_digit() {
@@ -121,23 +137,37 @@ impl Walk<'_> {
         let bytes = self.text.get(self.at..end)?;
         self.at = end;
         let name = String::from_utf8_lossy(bytes).into_owned();
-        Some(if punycode { format!("u{name}") } else { name })
+        Some(name)
     }
 
     fn backref<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let opened = self.at.checked_sub(1)?;
         let target = usize::try_from(self.base62()?).ok()?;
-        if target >= self.at || self.depth >= DEPTH {
+        if target >= opened {
             return None;
         }
         let back = std::mem::replace(&mut self.at, target);
-        self.depth += 1;
         let read = read(self);
-        self.depth -= 1;
         self.at = back;
         read
     }
 
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        self.steps += 1;
+        if self.steps > STEPS || self.depth >= NESTING {
+            return None;
+        }
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        read
+    }
+
     fn path(&mut self) -> Option<Path> {
+        self.nested(Self::path_entry)
+    }
+
+    fn path_entry(&mut self) -> Option<Path> {
         let path = match self.next()? {
             b'C' => Path {
                 crate_name: self.identifier()?,
@@ -200,6 +230,10 @@ impl Walk<'_> {
 
 impl Walk<'_> {
     fn ty(&mut self) -> Option<()> {
+        self.nested(Self::ty_entry)
+    }
+
+    fn ty_entry(&mut self) -> Option<()> {
         match self.peek()? {
             b'a'..=b'z' => {
                 self.at += 1;
@@ -277,6 +311,10 @@ impl Walk<'_> {
     }
 
     fn constant(&mut self) -> Option<()> {
+        self.nested(Self::constant_entry)
+    }
+
+    fn constant_entry(&mut self) -> Option<()> {
         match self.peek()? {
             b'p' => {
                 self.at += 1;

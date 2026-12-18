@@ -1,0 +1,87 @@
+//! `defined` reads each defined `STT_FUNC` and `STT_GNU_IFUNC` row of an image's sole `SHT_SYMTAB`.
+//! A row's name borrows valid UTF-8 from the image and holds an owned copy with U+FFFD replacements
+//! for invalid UTF-8. The name scans of one image read at most as many bytes as the image holds, so a
+//! table whose rows repeat one long name costs no more than the file's length.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use crate::scan_barriers::{Header, SHT_SYMTAB, STT_FUNC};
+
+const STT_GNU_IFUNC: u8 = 10;
+const SHN_LORESERVE: u16 = 0xFF00;
+const ROW: usize = 24;
+
+/// One defined function row: its name, and whether it is an `STT_FUNC` row whose section index is
+/// below both `SHN_LORESERVE` and the count of headers.
+pub(super) struct Row<'i> {
+    name: Cow<'i, str>,
+    placed: bool,
+}
+
+impl Row<'_> {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn placed(&self) -> bool {
+        self.placed
+    }
+}
+
+/// `defined` returns each defined `STT_FUNC` and `STT_GNU_IFUNC` row of the sole `SHT_SYMTAB` among
+/// `headers`, in table order, and ignores trailing bytes that form a partial row.
+///
+/// # Errors
+///
+/// `defined` reports the first error it meets: zero or several `SHT_SYMTAB` headers, a `link`
+/// outside `headers`, a symbol or string table ending past `image`, a row's name with no NUL byte
+/// ahead of the end of the string table, and name scans that would read more bytes than `image`
+/// holds.
+pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row<'i>>, String> {
+    let tables: Vec<&Header> = (headers.iter())
+        .filter(|header| header.kind() == SHT_SYMTAB)
+        .collect();
+    let [table] = tables[..] else {
+        return Err(format!("{} symbol tables, not one", tables.len()));
+    };
+    let Some(strings) = headers.get(table.link() as usize) else {
+        return Err("the symbol table names no string table".to_owned());
+    };
+    let (Some(rows), Some(names)) = (span(image, table), span(image, strings)) else {
+        return Err("the symbol or string table lies outside the file".to_owned());
+    };
+    let mut budget = image.len();
+    let mut found = Vec::new();
+    for row in image[rows].as_chunks::<ROW>().0 {
+        let name = u32::from_le_bytes(row[..4].try_into().expect("four bytes"));
+        let kind = row[4] & 0xF;
+        let index = u16::from_le_bytes(row[6..8].try_into().expect("two bytes"));
+        if index == 0 || (kind != STT_FUNC && kind != STT_GNU_IFUNC) {
+            continue;
+        }
+        let first = names.start.saturating_add(name as usize);
+        let Some(window) = image.get(first..names.end) else {
+            return Err("a symbol name runs past its string table".to_owned());
+        };
+        let scanned = &window[..window.len().min(budget)];
+        let Some(length) = scanned.iter().position(|&byte| byte == 0) else {
+            return Err(match scanned.len() < window.len() {
+                true => "the function names hold more bytes than the file".to_owned(),
+                false => "a symbol name runs past its string table".to_owned(),
+            });
+        };
+        budget -= length + 1;
+        found.push(Row {
+            name: String::from_utf8_lossy(&window[..length]),
+            placed: kind == STT_FUNC && index < SHN_LORESERVE && usize::from(index) < headers.len(),
+        });
+    }
+    Ok(found)
+}
+
+fn span(image: &[u8], header: &Header) -> Option<Range<usize>> {
+    let start = usize::try_from(header.offset()).ok()?;
+    let end = start.checked_add(usize::try_from(header.size()).ok()?)?;
+    (end <= image.len()).then_some(start..end)
+}

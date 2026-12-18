@@ -4,6 +4,8 @@ pub const NAME: &str = "measure-symbols";
 mod check;
 #[cfg(target_os = "linux")]
 mod mangled;
+#[cfg(target_os = "linux")]
+mod table;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
