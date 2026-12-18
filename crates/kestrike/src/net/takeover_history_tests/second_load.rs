@@ -4,14 +4,15 @@
 //!
 //! The case pins what the code does in this history. Two statements bound it. Under `LossIsFaultLocal` of
 //! `storage::checkpoint` a checkpoint unit that fails its identity or crc check, or that the device could not read,
-//! loses only the entries with a row on it: the statement bounds the loss which such a unit causes, and no entry
-//! that a load omits for another cause. Row `unit-header` of the corruption table of `storage::recovery` states
-//! what a load does with a unit whose record header fails. In this fixture C's load loses exactly the objects with
-//! a row on the faulted unit, which the history requires from C's resident set. Under IDENTITY-BEFORE-BYTES of the
-//! `storage` module a read exposes payload bytes only behind a record header whose key, incarnation, session and
-//! cache version pass the read predicate against the index entry, so an entry installed over another record's
-//! bytes serves none of them. Whether a load owes a loss report for an entry that it installs and that every read
-//! then refuses lies outside both statements and outside the case's assertions.
+//! loses only the entries with a row on it: the statement's subject is the failing unit, and it bounds the loss
+//! which that unit causes. What a load omits for another cause, its report counts apart from the failed units.
+//! Row `unit-header` of the corruption table of `storage::recovery` states what a load does with a unit whose
+//! record header fails. In this fixture C's load loses exactly the objects with a row on the faulted unit, which
+//! the history requires from C's resident set. Under IDENTITY-BEFORE-BYTES of the `storage` module a read exposes
+//! payload bytes only behind a record header whose key, incarnation, session and cache version pass the read
+//! predicate against the index entry, so an entry installed over another record's bytes serves none of them.
+//! Whether a load owes a loss report for an entry that it installs and that every read then refuses lies outside
+//! both statements and outside the case's assertions.
 //!
 //! The history. Tenure A leaves objects 1 to 50 in its checkpoint, whose rows span both data units of the named
 //! slot, and is lost. C takes the shard over and loads warm, and the simulated device answers the load's read of
@@ -27,8 +28,7 @@
 //! behind C's end:
 //!
 //! - `Unwritten`: C ends at the fill's publication. The fill's payload unit is written, and each unit that C's
-//!   suffix reserves for a block holds, behind C's end, the bytes it held ahead of C's tenure: the media hold no
-//!   block of the insert, whole or damaged.
+//!   suffix reserves for a block holds, behind C's end, the bytes it held ahead of C's tenure.
 //! - `Removed`: C runs a capture pass, whose start seals its suffix records, until its device is quiet, takes an
 //!   acknowledged INVALIDATE of the filled key and does the same again, so D's replay finds the insert whole and a
 //!   whole removal of the same entry behind it.
@@ -58,10 +58,11 @@
 //! The client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names
 //! another key `Missing`, as a lookup's fingerprint false positive, and any other failing header check
 //! `IntegrityError`, and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no
-//! byte as the one outcome `Missing`. A lookup that finds no entry also ends `Missing`, with no unit read, so the
-//! case holds the owner's count of lookup false positives around the GET: it rises by one where the GET ends
-//! `Missing` and by none where it ends otherwise. Every object of this harness has one size, so the fill's header
-//! passes the checks ahead of its key. In the control the same GET returns the entry's exact bytes.
+//! byte as the one outcome `Missing`. A lookup that finds no entry also ends `Missing`, and the owner counts a
+//! false positive only for a first header that names another key, so the case holds that count around the GET: it
+//! rises by one where the GET ends `Missing` and stays where the GET ends otherwise. Every object of this harness
+//! has one size, so the fill's header passes the checks ahead of its key. In the control the same GET returns the
+//! entry's exact bytes.
 //!
 //! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
 //! D's allocator's hold of the lost entry's payload unit, the record on that unit and the blocks of C's suffix on
