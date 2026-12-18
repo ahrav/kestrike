@@ -27,13 +27,26 @@ use crate::text::Text;
 
 const ROWS: &str = include_str!("finish_receipts.jsonl");
 
+/// `removed` drops `scratch`, the one removal of its tree, and then reads its name absent by the
+/// link's own status. A case that removed the tree by name ahead of the drop left the drop to
+/// remove by a released name, which another process can take.
+fn removed(scratch: Scratch) {
+    let root = scratch.0.clone();
+    drop(scratch);
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{} does not read behind the drop: {error}", root.display()),
+        Ok(_) => panic!("{} stands behind the scratch's drop", root.display()),
+    }
+}
+
 fn kind(receipt: &[u8]) -> (&'static str, bool, Option<String>) {
     let scratch = Scratch::new("fis-receipt");
     let path = scratch.0.join("receipt.json");
     fs::write(&path, receipt).expect("the receipt is written");
     let name = Text::from_os(path.as_os_str());
     let reading = read_receipt(Some(&name), close);
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
     match reading {
         None => ("unreadable", false, None),
         Some(reading) => {
@@ -131,7 +144,7 @@ fn a_receipt_named_with_a_trailing_slash_or_dot_reads_as_its_plain_name() {
         read_receipt(Some(&beside), close).is_none(),
         "`..` stays in the name"
     );
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
 
 #[test]
@@ -141,7 +154,7 @@ fn no_name_an_empty_name_and_a_missing_file_each_read_as_no_receipt() {
     let scratch = Scratch::new("fis-receipt-missing");
     let missing = Text::from_os(scratch.0.join("absent.json").as_os_str());
     assert!(read_receipt(Some(&missing), close).is_none());
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
 
 #[test]
@@ -172,7 +185,7 @@ fn the_receipt_is_the_text_behind_the_last_receipt_line_of_the_log() {
             String::from_utf8_lossy(bytes)
         );
     }
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
 
 #[test]
@@ -516,7 +529,7 @@ fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
             assert_eq!(reading, None, "{kind:?}");
         }
     }
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
 
 /// The test waits up to 20 seconds for the worker's result, so an open that waits for a writer
@@ -805,7 +818,7 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
     let closed = Cell::new(0);
     let read = read_checked(regular, closing(&closed, 0)).ok();
     assert_eq!((read, closed.get()), (Some(receipt.to_vec()), 1));
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
 
 /// The read runs on a worker, and the test waits up to 20 seconds for its result, so an open that
@@ -858,5 +871,5 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
         receipt,
         "the refused FIFO held a whole credited receipt"
     );
-    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+    removed(scratch);
 }
