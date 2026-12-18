@@ -237,6 +237,8 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
     let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    #[cfg(target_os = "linux")]
+    let mut at_fifo = crate::control_text::roots_tests::watched(&path);
     let (sent, received) = mpsc::channel();
     let top = scratch.0.clone();
     let into = scratch.0.join("staged");
@@ -281,6 +283,8 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         [refused.clone(), refused.clone(), refused.clone(), refused]
     );
     assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    #[cfg(target_os = "linux")]
+    assert_eq!(crate::control_text::roots_tests::opens(&mut at_fifo), 0);
 }
 
 /// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
