@@ -3305,8 +3305,7 @@ fn idle_round(churn: &mut Churn, held: usize) {
 }
 
 /// The device's held writes by stage, as three counts: pending and
-/// unexecuted, executed with the completion not yet posted, and posted
-/// with no poll behind it.
+/// unexecuted, executed and unposted, and posted and undelivered.
 fn held_writes_by_stage(churn: &Churn) -> [usize; 3] {
     let mut stages = [0; 3];
     for command in churn.dev.control.held() {
