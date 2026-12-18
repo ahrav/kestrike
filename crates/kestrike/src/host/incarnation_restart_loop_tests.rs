@@ -5,11 +5,11 @@
 use super::*;
 use crate::failover::detect::Failure;
 use crate::failover::detect::host::Reading as Vote;
-use crate::failover::detect::tests::DECLARED;
+use crate::failover::detect::tests::{DECLARED, SILENT};
 use crate::failover::report::alarm_tests::controls::{Step, sealed};
 use crate::failover::report::alarm_tests::{Deltas, catalog, evaluate};
 use crate::failover::report::{Health, HostState, Members, VolumeEntry};
-use crate::host::agent_composed_tests::{self as composed, H, Standby};
+use crate::host::agent_composed_tests::{self as composed, H, Standby, retained, succeed};
 use crate::host::link::Incarnation;
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
@@ -239,6 +239,16 @@ fn waiting_past_the_grace() -> Policy {
 }
 
 fn looping(fault: Fault, policy: Policy, vote: Vote) -> Looped {
+    looping_then(fault, policy, vote, |_, _| ()).0
+}
+
+/// The run of [`looping`], with what `then` returns for the world and the agents the run left.
+fn looping_then<R>(
+    fault: Fault,
+    policy: Policy,
+    vote: Vote,
+    then: impl FnOnce(&World, &mut Hosting) -> R,
+) -> (Looped, R) {
     let mut world = World::warm(false);
     if fault == Fault::ReservationUnheld {
         let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
@@ -383,17 +393,18 @@ fn looping(fault: Fault, policy: Policy, vote: Vote) -> Looped {
             }
         }
     }
-    let last = shard_now(&world.store);
     let commands = commands(&world.registry).len();
-    let hosting = hosting.borrow();
-    Looped {
+    let mut hosting = hosting.borrow_mut();
+    let looped = Looped {
         starts,
         read: hosting.read.clone(),
-        attempts: [before.attempts, last.attempts],
+        attempts: [before.attempts, shard_now(&world.store).attempts],
         commands,
         kinds: hosting.kinds(),
         firing: firing(&hosting.sealed),
-    }
+    };
+    let then = then(&world, &mut hosting);
+    (looped, then)
 }
 
 /// The faults whose every incarnation ends with a rerun, a fault or a signal, each with the exit of its
@@ -687,5 +698,27 @@ fn a_loop_on_a_shard_whose_record_names_no_standby_leaves_the_host_healthy() {
         );
         let starting = Status::idle(shard, volume, run, Phase::Starting);
         assert!(fed(&mut hosting, starting), "start {incarnation}");
+    }
+}
+
+#[test]
+fn the_standby_s_takeover_opens_the_volume_once_the_host_of_a_looping_owner_stops() {
+    for (fault, exit, bumps) in [loops()[1].clone(), loops()[4].clone(), loops()[5].clone()] {
+        let name = format!("{fault:?}");
+        let (run, (taken, after)) = looping_then(fault, own_terms(), DECLARED, |world, hosting| {
+            // The owner's agent turns no more, and the probers read the silence.
+            hosting.standby.reading = SILENT;
+            let media = world.media.as_ref().expect("the warm volume's media");
+            let taken = succeed(&world.store, media, &world.registry, &mut hosting.standby);
+            (taken, shard_now(&world.store))
+        });
+        each_start_ended(&name, &run, &exit, false);
+        let [before, left] = run.attempts;
+        assert_eq!(left, before + if bumps { 40 } else { 0 }, "{name}");
+        assert_eq!(taken.exit, Exit::Stopped, "{name}");
+        let retained_set: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
+        assert_eq!(taken.served, retained_set, "{name}");
+        assert_eq!((after.owner, after.standby), (c_host(), None), "{name}");
+        assert_eq!(after.attempts, left + 1, "{name}");
     }
 }

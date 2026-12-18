@@ -231,7 +231,7 @@ fn linked_duties<'w>(
     })
 }
 
-fn retained(n: u8) -> Vec<u8> {
+pub(super) fn retained(n: u8) -> Vec<u8> {
     let fill = if n == 2 { 0xee } else { n };
     [&object_key(n)[..4], &[fill; 40][..]].concat()
 }
@@ -259,13 +259,18 @@ impl Gets {
     }
 }
 
-struct Succeeded {
-    exit: Exit,
-    served: Vec<(u8, Option<Vec<u8>>)>,
+pub(super) struct Succeeded {
+    pub(super) exit: Exit,
+    pub(super) served: Vec<(u8, Option<Vec<u8>>)>,
     nominations: usize,
 }
 
-fn succeed(store: &Shared, media: &Media, registry: &Control, standby: &mut Standby) -> Succeeded {
+pub(super) fn succeed(
+    store: &Shared,
+    media: &Media,
+    registry: &Control,
+    standby: &mut Standby,
+) -> Succeeded {
     succeed_beside(store, media, registry, standby, &mut |_, _| {})
 }
 
