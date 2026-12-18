@@ -3650,6 +3650,102 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
     }
 }
 
+/// The agent ends the turn of a run's held final status on that status, and its next report seals the held
+/// load. On the host-loss layout with no fault scripted, s4's boot tenure on H2 drops as a crash of its
+/// process drops it, so the status the fleet built for it the turn before is the run's last publication of
+/// the fleet's, and the run's held final status stands in the volume's cell, as the settlement of a bring-up
+/// that ended short of `Live` leaves it. The next turn of H2's agent receives the `Withdrawn` status the
+/// fleet makes for the publication that stopped and, behind it, the held final status. The agent latches the
+/// held load at the end of that turn, and with no later status of the volume the reports H2 seals from then
+/// on carry the held load as the shard's entry. With the `Withdrawn` status behind the held one the agent
+/// clears the latch inside the turn, and no report carries that entry.
+#[test]
+fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_of_its_turn() {
+    use super::alarms::Source;
+    use crate::failover::report::{Phase, Reader, ReportKey};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let mut read = None;
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let host = fleet.topology.members[member].host;
+        let placement = fleet.cells[at].placement;
+        let run = fleet.run_or_start(member, at);
+        let record = fleet.record_now(at);
+        let serving = live[at].take().expect("the boot tenure");
+        fleet.cells[at].close(&serving, true);
+        drop(serving);
+        let held = crate::host::agent::tests::held_load_final(&record, run);
+        assert_eq!(
+            (held.shard, held.volume),
+            (placement.shard, placement.volume)
+        );
+        let wire = fleet.wire(member, at);
+        assert!(wire.link.status.publish(held), "the volume's cell is free");
+        fleet.hosts[member].watch = Some(placement.volume);
+        let sealed = fleet.alarms.sealed.len();
+        // Two report periods of turns: the turn that takes the held final status, and a seal behind it.
+        for _ in 0..2 * hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let watched = fleet.hosts[member].watched.clone();
+        read = Some((
+            host,
+            placement.shard,
+            run,
+            watched,
+            sealed,
+            fleet.alarms.sealed.clone(),
+        ));
+        Ok(())
+    });
+    let (host, shard, run, watched, from, sealed) = read.expect("the script ran");
+    let received: Vec<(u64, Phase)> = (watched.iter())
+        .filter(|(_, status)| status.run() == run)
+        .map(|(turn, status)| (*turn, status.phase))
+        .collect();
+    let [(stopped_at, Phase::Withdrawn), (held_at, Phase::Held)] = received[..] else {
+        panic!("the Withdrawn status and the held final status behind it, once each: {received:?}");
+    };
+    assert_eq!(stopped_at, held_at, "one turn holds both");
+    // The production reader reads every sealed report in order; the entries are those H2 sealed for the shard
+    // behind the held turn.
+    let mut reader = Reader::default();
+    let mut entries = Vec::new();
+    for (index, sealed) in sealed.iter().enumerate() {
+        if sealed.source != Source::Report {
+            continue;
+        }
+        let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
+        let accepted = reader.accept(&sealed.bytes, key);
+        let accepted =
+            accepted.unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
+        if index < from || accepted.writer.host != host {
+            continue;
+        }
+        let own = accepted.entries.iter().filter(|entry| entry.shard == shard);
+        entries.push(own.map(|entry| entry.held_load()).collect::<Vec<bool>>());
+    }
+    assert!(
+        !entries.is_empty(),
+        "H2 sealed a report behind the held turn"
+    );
+    let latched = entries.iter().filter(|own| **own == [true]).count();
+    assert!(
+        latched > 0 && entries.last() == Some(&vec![true]),
+        "H2's reports carry the held load as the shard's entry: {entries:?}"
+    );
+}
+
 /// A torn-down tenure ends its process for its supervisor where the teardown returned the owner's parts, and
 /// a kept owner's process reads no end. On the host-loss layout with no fault scripted, s4's boot tenure on
 /// H2 names `Deposed`, in its cell's slot or, withdrawn, in a deposed slot past the cells. Where the teardown
