@@ -215,8 +215,9 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
 /// shard's number. One row of each state the survey gives, an unread row from each source among them, under seven
 /// contexts that between them put each of the seven classes at each place: every row prints the class at its place,
 /// by name. A writer that classed a row of some state itself, an unread row as `Silent` or an impaired volume as
-/// `Blocked`, would print its own class for that row under six of the seven contexts. The shards number 2, 5, 8 and
-/// on, so a writer that looked a class up by a shard's number would print another place's or run past the list.
+/// `Blocked`, would print its own class for that row under six of the seven contexts. The rows' shards number 2
+/// and up and then 1, each row carrying the next place's number, so a writer that looked a class up by a shard's
+/// number would print the next place's class.
 #[test]
 fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
     let host = Host::new(12).unwrap();
@@ -248,8 +249,9 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         ShardState::Unobserved(Source::Succession(departed)),
     ];
     let mut status = status();
-    status.shards = (states.iter().zip((2..).step_by(3)))
-        .map(|(state, shard)| row(shard, *state, None))
+    let numbered = |place: usize| (place + 1) % states.len() + 1;
+    status.shards = (states.iter().enumerate())
+        .map(|(place, state)| row(numbered(place) as u32, *state, None))
         .collect();
     let names = [
         "Served",
@@ -274,7 +276,7 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         assert_eq!(rows.len(), states.len());
         for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
             let class = classes[place];
-            assert_eq!(row["shard"], json!(2 + 3 * place), "{state:?}");
+            assert_eq!(row["shard"], json!(numbered(place)), "{state:?}");
             assert_eq!(
                 row["class"],
                 json!(names[held(place)]),
