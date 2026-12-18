@@ -1671,10 +1671,12 @@ fn a_load_that_began_no_warm_read_reports_no_failed_unit() {
 fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
     use crate::storage::RECOVERY_PANIC;
     use crate::storage::checkpoint::PLANT;
+    // What a row changes of the world and of the grounds ahead of the attach.
+    type Spoil = fn(&mut World, &Grounds);
     // C's load of the row-unit fault over a world and grounds that `spoil` changed ahead of the attach: the world
     // with the load's note, the outcome, and whether the attach began a warm read and the owner holds the load's
     // account as decided.
-    let noted = |spoil: fn(&mut World, &Grounds)| {
+    let noted = |spoil: Spoil| {
         let mut world = World::new(50, false);
         let last = world.objects.last().expect("an object").n;
         let (row, _) = world.units(last);
@@ -1691,7 +1693,7 @@ fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
         (world, outcome, decision)
     };
     let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
-    let decided: [(&str, fn(&mut World, &Grounds), MetadataOutcome, u64); 3] = [
+    let decided: [(&str, Spoil, MetadataOutcome, u64); 3] = [
         ("a load that opens", |_, _| {}, MetadataOutcome::Open, 41),
         (
             "a load refused as unloadable",
