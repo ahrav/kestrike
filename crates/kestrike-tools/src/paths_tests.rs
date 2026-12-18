@@ -1839,27 +1839,48 @@ fn beneath(root: fs::File, names: &[&str]) -> Option<fs::File> {
 }
 
 /// `procfs_root` returns `root`, opened as `kernel_owner` opens its root, as a directory with no
-/// link followed and no wait, where that name is the root of a procfs that numbers this process
-/// by its own id: the state in which `kernel_owner` reads this process's files beneath it. It
-/// takes that state from readings that call nothing of the helper and open nothing: the name's
-/// own status, with no link followed, is a directory of inode 1, and its link `self` names this
-/// process's id. In that state the open must succeed and the helper's predicate must read the
-/// root as a procfs, so a predicate that read none fails the case that asks and does not skip
-/// its reading. A link, a FIFO, another file system or a procfs of another process namespace at
-/// that name gives `None`, and holds no caller.
+/// link followed and no wait, where that descriptor is the root of a procfs that numbers this
+/// process by its own id: the state in which `kernel_owner` reads this process's files beneath
+/// it. It opens first and gives `None` where the open fails, as it does for a link, a FIFO or a
+/// directory this process may not read. It then takes the state from readings of that descriptor
+/// that call nothing of the helper: its inode is 1, its file system's type is the procfs's, by
+/// [`served`], and its link `self`, read beneath it, spells this process's id. In that state the
+/// helper's predicate must read the root as a procfs, so a predicate that read none fails the
+/// case that asks and does not skip its reading. Another file system or a procfs of another
+/// process namespace at that name gives `None`, and no name holds the caller. The readings stand
+/// for the descriptor at the call: `kernel_owner` opens the name again by itself.
+#[cfg(target_os = "linux")]
 fn procfs_root(root: &Path) -> Option<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use rustix::fs::{Mode, OFlags, open, readlinkat};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let held = open(
+        root,
+        flags | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let held = fs::File::from(held);
+    let top = held.metadata().is_ok_and(|status| status.ino() == 1);
     let id = std::process::id().to_string();
-    let top = fs::symlink_metadata(root).is_ok_and(|status| status.is_dir() && status.ino() == 1);
-    if !(top && fs::read_link(root.join("self")).is_ok_and(|to| to == Path::new(&id))) {
+    let own = readlinkat(&held, "self", Vec::new()).is_ok_and(|to| to.as_bytes() == id.as_bytes());
+    if !(top && served(&held) && own) {
         return None;
     }
-    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(flags | libc::O_CLOEXEC);
-    let opened = options.open(root).expect("the root of a procfs opens");
-    assert!(on_procfs(&opened), "the root of a procfs reads as one");
-    Some(opened)
+    assert!(on_procfs(&held), "the root of a procfs reads as one");
+    Some(held)
+}
+
+/// Where the system is not Linux the helper reads no procfs, and the gate gives none.
+#[cfg(not(target_os = "linux"))]
+fn procfs_root(_: &Path) -> Option<fs::File> {
+    None
+}
+
+/// `served` holds where `file` lies on a procfs, by the cases' own reading of its file system's
+/// type, which calls nothing of the helper.
+#[cfg(target_os = "linux")]
+fn served(file: &fs::File) -> bool {
+    rustix::fs::fstatfs(file).is_ok_and(|system| system.f_type == rustix::fs::PROC_SUPER_MAGIC)
 }
 
 /// The cases' own gate takes a name for the root of a procfs by no open that follows a link or
