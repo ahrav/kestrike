@@ -263,6 +263,28 @@ impl Drop for Serving {
 /// default one and a thread has the signal open. Where the restore was refused, the close handler stays the
 /// signal's action with no guard to read its flag. A caller that takes custody of a device installs the guard
 /// ahead of that custody and keeps it until its last release has ended.
+///
+/// A statement that checks the install's result and names no guard drops the guard where the statement ends,
+/// and the drop gives the signal up again. The type is `must_use`, so a build that denies unused values
+/// refuses that statement and takes the one that names the guard. Both blocks are compiled where this item
+/// is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds neither:
+///
+/// ```no_run
+/// #![deny(unused_must_use)]
+/// fn held() -> std::io::Result<()> {
+///     let _stop = kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// fn dropped() -> std::io::Result<()> {
+///     kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+#[must_use = "a dropped guard no longer holds SIGTERM: keep it until the last release has ended"]
 #[cfg(kestrike_lab)]
 pub struct LabStop {
     /// Its drop tries to put back the action the install replaced.
