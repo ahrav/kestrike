@@ -1522,7 +1522,7 @@ fn a_recovery_figure_of_more_than_six_places_is_not_stated_below_the_bound_eithe
         "536870912.003906",
         "536870912.0039060",
         "60.250001",
-        "8589934591.999999",
+        "4294967295.999999",
     ] {
         let [first, refill] = recovery(six, six);
         for (stated, read) in [first, refill] {
