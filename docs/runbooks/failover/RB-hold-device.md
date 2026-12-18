@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -138,7 +138,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   where the write outlasted its bound. Status 2 is an
   error: the run printed no report, or a stop or teardown error followed a report printed whole. The run
   writes that error's line to standard error and waits at most 30 seconds for the write, so status 2 stands
-  with no line where standard error refused the line or took no byte of it inside that bound. Those 30 seconds
+  with no line where standard error refused the line or took no byte of it inside that bound. The line goes
+  out through a duplicate of descriptor 2 and a thread of its own, so a status 3 behind a descriptor 1 that
+  could not be duplicated or an output thread that could not start, and a status 2 under the same limit, can
+  stand with no line as well. Those 30 seconds
   bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close
   that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as
   any run that has not exited. A SIGTERM sent while the mode's native startup waits on standard error's reader
@@ -148,28 +151,37 @@ the device acceptance record, so no hold stands on that record's refusal.
   a verdict that disagrees with the status route nothing in this step. Take an output only as the bytes of a
   file that the run's standard output was redirected to: a copy from a terminal, a pager or a log view can
   clip a line and keep its line feed, a clipped device line reads as a whole one there, and such a copy routes
-  nothing. An output is
+  nothing. Take it only where that file did not exist before the run, no other run wrote it, and its bytes
+  were kept with the run's record as soon as the run exited: neither form of the report names its run, so an
+  output whose file another run could have written routes nothing. An output is
   evidence of one run on one host in one boot. Record with it the command, its exit status, its standard error,
   the redirection that captured its standard output,
   and the instance ID and boot ID of the host it ran on, read on that host from
   `/sys/devices/virtual/dmi/id/board_asset_tag` and `/proc/sys/kernel/random/boot_id` in the shell session
-  that ran the mode: both ahead of the run, and the boot ID again behind the run's exit. The mode holds the
+  that ran the mode: both ahead of the run, and the boot ID again behind the run's exit. The exit status is
+  the one the shell reported right behind the run, saved ahead of the boot ID read behind its exit: the status
+  of that read, of a pipeline or of a wrapper is not the run's, and an output whose status cannot be shown to
+  be the run's routes nothing. The mode holds the
   `instance` and `boot` of the mappings file to those two before it attaches, and a printed record's first line
   names them as `instance=<id> boot=<id>`; an output that holds the device line alone names neither, and the
-  two boot ID reads of the run's session are what ties it to its boot. An output whose record lacks one of
-  those two reads, or whose two reads differ, routes nothing. Hold the
-  instance to the host the shard record's owner names, and both IDs to the record's first line where one was
-  printed. When this step uses an output, read the boot ID on the owner's host again, apart from the reads
+  two boot ID reads of the run's session are what ties it to its boot. An output recorded without one of
+  those two reads, or with two reads that differ, routes nothing. Hold the
+  instance to the `instance` that the `hosts` row of `{directory_file}` on `{reconciler_host}` gives for the
+  host the shard record's owner names, and both IDs to the record's first line where one was
+  printed. Where the directory gives no such row or the file cannot be read, the output routes nothing.
+  When this step uses an output, read the boot ID on the owner's host again, apart from the reads
   recorded with the run: in one shell session on that host read `/sys/devices/virtual/dmi/id/board_asset_tag`,
-  which proves the host where it reads the instance ID of the shard record's owner, and then
-  `/proc/sys/kernel/random/boot_id`. The access of that session reads `TBD - BLOCKS EXECUTION`: no parameter
+  which proves the host where it reads that same `instance`, and then
+  `/proc/sys/kernel/random/boot_id`. A tag that reads another ID proves another host: the boot ID is not read
+  in that session, and the read counts as one that cannot be made. The access of that session reads `TBD - BLOCKS EXECUTION`: no parameter
   of this runbook names a shell on a cache host. Hold the recorded boot ID to that read, for an output that
   holds the device line alone as well. That read is the kernel's boot ID of the owner's host, and the writer boot of a
   host report does not stand in for it. An output whose recorded boot ID differs from that read is of an earlier
   boot and routes nothing, and where that read cannot be made the output routes nothing. This step asks for no
   new run of the mode, which reads `TBD - BLOCKS EXECUTION` beside a held owner. An output of another host or
-  another boot, or one whose run was not recorded, routes nothing. Where an output routes nothing, route the
-  entry as a `driver` entry whose device no record was printed for, by the escalation below. Read the
+  another boot, or one whose run was not recorded, routes nothing. Where no output this step read routes,
+  route the entry as a `driver` entry whose device no record was printed for, by the escalation below, and
+  send no line of an output that routes nothing as that escalation's device line or slot line. Read the
   device line first. Its `kind`, `serial` and `volume` name the mapped device as the mappings file of the host
   the mode ran on records it. The volume stands as recorded, `vol-` and hexadecimal digits. The serial stands as
   one word: a backslash, `=` and each character outside `!` to `~` read `\u{<code>}` with the character's code
@@ -256,7 +268,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
   each acceptance mode output this step read, its whole standard output and the redirection that captured it,
   the run's command, exit status and standard error, the instance ID and the two boot ID reads of the session
-  it ran in, and the boot ID this step read on the owner's host.
+  it ran in, the `instance` the directory gave for the owner's host, and the instance ID and the boot ID this
+  step read on the owner's host.
 
 ### Step D2: Watch the hold end
 
