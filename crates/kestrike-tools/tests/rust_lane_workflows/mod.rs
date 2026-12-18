@@ -285,20 +285,31 @@ fn checkouts(job: &str) -> Vec<workflow::Keyed> {
     steps
         .iter()
         .filter(checkout)
-        .map(|step| {
-            let members: Vec<&str> = step
-                .find("with")
-                .unwrap_or("")
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    line.strip_prefix("          ")
-                        .unwrap_or_else(|| panic!("{line:?} is no member of a with block"))
-                })
-                .collect();
-            workflow::workflow_keys(&members.join("\n")).expect("the with block reads")
-        })
+        .map(|step| members(step.find("with").unwrap_or(""), 10))
         .collect()
+}
+
+/// `members` returns the keys of the mapping `nested`: the value that [`workflow::steps`] or
+/// [`workflow::job_keys`] gives a key whose members stand on the lines below it, `indent`
+/// blanks deep. A line without a character stays a line, so a literal block of the mapping
+/// keeps its blank lines.
+///
+/// # Panics
+///
+/// `members` panics with the line that holds a character behind fewer than `indent` blanks, and
+/// where the lines read as no mapping.
+fn members(nested: &str, indent: usize) -> workflow::Keyed {
+    let blanks = " ".repeat(indent);
+    let lines: Vec<&str> = nested
+        .lines()
+        .map(|line| match line {
+            "" => line,
+            _ => line
+                .strip_prefix(blanks.as_str())
+                .unwrap_or_else(|| panic!("{line:?} is no member of the mapping")),
+        })
+        .collect();
+    workflow::workflow_keys(&lines.join("\n")).expect("the mapping's members read")
 }
 
 fn checkout_paths(job: &str) -> Result<(String, String), String> {
@@ -335,6 +346,19 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
     Ok((revision, gate))
 }
 
+/// `keyed_step` returns the keys of the step of `job` named `name`.
+///
+/// # Panics
+///
+/// `keyed_step` panics with the name where `job` holds no such step.
+fn keyed_step(job: &str, name: &str) -> workflow::Keyed {
+    workflow::steps(job)
+        .expect("the job's steps read")
+        .into_iter()
+        .find(|step| step.find("name") == Some(name))
+        .unwrap_or_else(|| panic!("the job has no step {name}"))
+}
+
 /// `named_step` returns the `working-directory` of the step of `job` named `name`, the empty
 /// string for a step without one, and the lines of the step's `run` value.
 ///
@@ -342,11 +366,7 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
 ///
 /// `named_step` panics with the name where `job` holds no such step.
 fn named_step(job: &str, name: &str) -> (String, String) {
-    let steps = workflow::steps(job).expect("the job's steps read");
-    let step = steps
-        .iter()
-        .find(|step| step.find("name") == Some(name))
-        .unwrap_or_else(|| panic!("the job has no step {name}"));
+    let step = keyed_step(job, name);
     let run = step.find("run").expect("the step has a run value");
     let script = match run.strip_prefix("|\n") {
         Some(block) => block
@@ -1360,26 +1380,31 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
         "{reconcile}"
     );
-    assert_in(
-        "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
-        gate,
-    );
-    assert_in(
-        "\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131\n",
-        steps[5],
-    );
     // The download merges no artifact, so the pinned action gives each of several matched
     // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
-    assert!(
-        steps[5].ends_with(
-            "\n        with:\n          pattern: >-\n            \
-             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}\n          path: lanes"
-        ),
-        "{}",
-        steps[5]
+    let download = keyed_step(gate, "This attempt's lane evidence");
+    assert_eq!(
+        download.get("uses"),
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
     );
-    assert_in("verify-receipts aggregate --lanes lanes\n", steps[6]);
-    assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    assert_eq!(
+        members(download.get("with"), 10).iter().collect::<Vec<_>>(),
+        [
+            (
+                "pattern",
+                "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}"
+            ),
+            ("path", "lanes")
+        ]
+    );
+    // The step's command is the aggregate alone, over the directory the download fills and for
+    // the revision, the run and the attempt of this workflow run.
+    assert_eq!(
+        named_step(gate, "Every selected lane credited its declared domain").1,
+        "bash scripts/tool.sh verify-receipts aggregate --lanes lanes \
+         --event \"$GITHUB_EVENT_NAME\" --revision \"$GITHUB_SHA\" \
+         --run \"$GITHUB_RUN_ID\" --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n"
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
