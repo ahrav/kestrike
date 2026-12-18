@@ -16,15 +16,17 @@ use super::commands_tests::{
     remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, MAX_PACE_MS, Record, Reuse, Watch, ask,
-    earlier, watching,
+    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
+    Watch, ask, earlier, turned, watching,
 };
-use super::ops::{Link, PLANT, Plant};
+use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::Stage;
+use crate::storage::lenses::HeldExtent;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Storage, VolumeReport, WorkBudget};
 
 fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
     Given::read(&|name| {
@@ -149,6 +151,7 @@ struct Parked {
     times: Cell<u32>,
     record: RefCell<Option<Record>>,
     writes: RefCell<Vec<u64>>,
+    lengths: RefCell<Vec<u64>>,
     published: Cell<u32>,
     decided: Cell<u32>,
 }
@@ -202,7 +205,18 @@ fn first<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
-    (instant, stalled, failing, stopping, live): Planted,
+    planted: Planted,
+    after: impl FnOnce(&mut Clocked, Result<(), String>) -> T + Send,
+) -> (Tenured, Result<T, String>, Rc<Parked>) {
+    first_armed(setup, rig, doubled, (planted, KEYS), after)
+}
+
+/// `first_armed` is [`first`] with a watch that arms at half of `keys`.
+fn first_armed<T: Send>(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    doubled: &mut Doubled,
+    ((instant, stalled, failing, stopping, live), keys): (Planted, u64),
     after: impl FnOnce(&mut Clocked, Result<(), String>) -> T + Send,
 ) -> (Tenured, Result<T, String>, Rc<Parked>) {
     let acts = acts();
@@ -274,9 +288,12 @@ fn first<T: Send>(
             .map(|control| control.candidates(Stage::Execute))
             .unwrap_or_default();
         let writes = unexecuted.iter().map(|candidate| candidate.0);
-        let writes = writes.filter(|bytes| bytes[10] == 1);
-        *seen.writes.borrow_mut() = writes
+        let writes: Vec<_> = writes.filter(|bytes| bytes[10] == 1).collect();
+        *seen.writes.borrow_mut() = (writes.iter())
             .map(|bytes| u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]))
+            .collect();
+        *seen.lengths.borrow_mut() = (writes.iter())
+            .map(|bytes| 512 * u64::from(u16::from_be_bytes([bytes[11], bytes[12]])))
             .collect();
         killing.set(true);
         raised.store(true, Ordering::Release);
@@ -299,7 +316,7 @@ fn first<T: Send>(
             Some(Failing::Once) | None => put(dir, name, bytes, form),
         }
     };
-    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, park).unwrap();
+    let watch = Watch::of(&dir, &based(&dir), (1, keys), instant, park).unwrap();
     let watching = watching(watch);
     let (asked_ahead, waiting) = (dir.join("cell-ask.1").exists(), Arc::clone(&tried));
     let (tenured, answered) = std::thread::scope(|threads| {
@@ -429,6 +446,44 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
             }
         }
     }
+}
+
+#[test]
+fn a_hold_at_a_fill_of_one_transfer_records_the_device_range_of_the_pending_write() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    let key = (1..KEYS).find(|key| acts.length(*key) <= 4096 + 64);
+    let key = key.expect("a key of the small class");
+    let crash = (Some(Instant::PayloadWrite), None, None, None, None);
+    let armed = (crash, 2 * key);
+    let (tenured, _, parked) =
+        first_armed(&setup, &mut rig, &mut doubled, armed, |_, filled| filled);
+    assert_eq!(parked.times.get(), 1, "{tenured:?}");
+    let record = parked.record.borrow().clone();
+    let record = record.expect("the record stands ahead of the park");
+    let flight = record.in_flight.as_ref().expect("a fill in flight");
+    assert_eq!(
+        (record.acked, flight.key),
+        (key, key),
+        "the hold arms at the small key's first fill"
+    );
+    let (writes, lengths) = (parked.writes.borrow(), parked.lengths.borrow());
+    let pending = writes.iter().zip(lengths.iter());
+    let pending: Vec<_> = pending
+        .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
+        .collect();
+    assert_eq!(
+        pending.len(),
+        1,
+        "one payload write is pending: {pending:?}"
+    );
+    assert_eq!(
+        record.ranges, pending,
+        "the recorded range is the device range of the pending payload write"
+    );
 }
 
 #[test]
@@ -565,6 +620,59 @@ fn a_start_behind_a_refused_open_alone_stands_behind_no_earlier_start_and_arms_i
     assert!(
         watch.armed(KEYS / 2) && !watch.armed(KEYS / 2 - 1),
         "the start behind the refused open arms at half of the first fills"
+    );
+}
+
+#[test]
+fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_the_lookup_of_an_earlier_start()
+ {
+    use super::super::cell::state;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The open record of a start 2 that was refused: the first start's record under the second ordinal.
+    let first = state::read(&dir, "cell-open.1").unwrap();
+    let first = first.expect("the open record of start 1");
+    let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+    open["ordinal"] = 2.into();
+    (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+    (open["generation"], open["session"]) = (serde_json::Value::Null, serde_json::Value::Null);
+    let refused = format!("{open}\n");
+    state::publish(&dir, "cell-open.2", refused.as_bytes()).unwrap();
+    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "an open record that stands and reads refused is passed over"
+    );
+    let listed = Rc::new(Cell::new(0));
+    let (counted, gone) = (Rc::clone(&listed), dir.join("cell-open.2"));
+    let leaving = move |reader: &str| {
+        assert_eq!(reader, "earlier");
+        counted.set(counted.get() + 1);
+        std::fs::remove_file(&gone).unwrap();
+    };
+    LISTED.with(|hook| *hook.borrow_mut() = Some(Box::new(leaving)));
+    let left = found();
+    LISTED.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        listed.get(),
+        1,
+        "the hook runs once, between the listing and the first read"
+    );
+    let refusal =
+        left.expect_err("an open record that the listing named and the read does not find");
+    assert!(
+        refusal.contains("cell-open.2 left its name behind the listing"),
+        "{refusal}"
+    );
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "with the record gone ahead of the listing, the lookup names the start whose open stands"
     );
 }
 
@@ -810,6 +918,19 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         );
         let behind = Watch::of(&dir, &base, (2, KEYS), None, Box::new(|| ()));
         assert_eq!(behind.err(), Some(refused), "{row}: the later watch");
+    }
+    // The owner counts its owed acts among its acknowledged ones: the reader takes an answer and a hold's record
+    // that count every acknowledged act as owed, and refuses each with one owed act more.
+    for record in [last, &hold] {
+        let mut counted = record.clone();
+        counted.owed = counted.acked;
+        assert_eq!(read(&counted), Ok(true), "{counted:?}");
+        counted.owed = counted.acked + 1;
+        assert_eq!(
+            read(&counted),
+            Err("cell-instant.1 counts more owed acts than acknowledged ones".to_owned()),
+            "{counted:?}"
+        );
     }
     // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
     // empty one: the watch of the start behind it takes the first and refuses each other.
@@ -1352,4 +1473,855 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
         2,
         "a sample behind a further record is owed once that record's block is written"
     );
+}
+
+/// Tests use `Handed` to drive tenure turns manually against owner-fixture storage.
+struct Handed<'h> {
+    storage: &'h Storage<TestPlatform>,
+    dir: &'h Path,
+    of: (u64, u64),
+    published: Cell<u32>,
+}
+
+impl Handed<'_> {
+    fn turn(&self, now_us: u64, acts: Counts, report: VolumeReport) {
+        let publish = |name: &str, bytes: &[u8]| {
+            self.published.set(self.published.get() + 1);
+            super::super::cell::state::publish(self.dir, name, bytes)
+        };
+        turned(|| Turn {
+            now_us,
+            acts,
+            report,
+            table_commands: 0,
+            storage: self.storage,
+            session: self.of.1,
+            ending: false,
+            stopped: &|| false,
+            dir: self.dir,
+            publish: &publish,
+        });
+    }
+
+    fn record(&self) -> Option<Record> {
+        Record::read(self.dir, &based(self.dir), self.of.0).unwrap()
+    }
+}
+
+fn object(n: u8) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[0] = n;
+    key
+}
+
+fn extents(storage: &Storage<TestPlatform>) -> Vec<(HeldExtent, bool)> {
+    let (mut held, mut facts) = (Vec::new(), Vec::new());
+    storage.held_extents_into(&mut held).expect("a live pool");
+    storage.slot_facts_into(&mut facts).expect("a live pool");
+    let resident = |extent: &HeldExtent| facts[extent.holder.slot_index()].resident;
+    held.iter()
+        .map(|extent| (extent.clone(), resident(extent)))
+        .collect()
+}
+
+#[test]
+fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and_a_resident_one() {
+    use crate::storage::owner_fixture::{Device, arena, invalidate, publish, storage_filling};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = storage_filling(4, 3);
+    let arena = arena(4);
+    let mut device = Device::new(&storage, &arena);
+    publish(&storage, &mut device, &object(1), 16, &[7; 4096]);
+    publish(&storage, &mut device, &object(2), 16, &[8; 4096]);
+    invalidate(&storage, &object(2)).expect("the invalidation");
+    let stood = extents(&storage);
+    let retired: Vec<_> = stood.iter().filter(|(_, resident)| !resident).collect();
+    assert_eq!(
+        (stood.len(), retired.len()),
+        (2, 1),
+        "a resident extent and a retired one stand: {stood:?}"
+    );
+    let retired = retired[0].0.clone();
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let refill = Request {
+        op: Op::Fill,
+        key: 1,
+        version: 2,
+        class: 0,
+    };
+    let taken = Counts {
+        taken: 4,
+        acked: 3,
+        flight: Some(refill),
+    };
+    let idle = VolumeReport::default();
+    tenure.turn(ASK_PERIOD_US, taken, idle);
+    assert_eq!(
+        (tenure.published.get(), parks.get()),
+        (0, 0),
+        "no payload write is outstanding and no ask stands"
+    );
+    let filling = storage
+        .reserve(Some(0), Some(64), &mut WorkBudget::new(1 << 16))
+        .expect("an extent");
+    let listed = extents(&storage);
+    let fresh = listed
+        .iter()
+        .find(|(extent, _)| extent.holder == filling.id());
+    let (fresh, resident) = fresh.expect("the lens lists the filling slot").clone();
+    assert!(!resident, "the fill in flight is not published");
+    assert!(
+        listed.contains(&(retired.clone(), false)),
+        "the retired extent stays held beside the fill: {listed:?}"
+    );
+    let only = vec![[fresh.bytes.start, fresh.bytes.end]];
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    tenure.turn(2 * ASK_PERIOD_US, taken, idle);
+    let answer = tenure.record().expect("the answer to the first ask");
+    assert_eq!(
+        (answer.ask, &answer.ranges),
+        (Some(1), &only),
+        "the retired extent was held when the fill was taken: {retired:?}"
+    );
+    publish(&storage, &mut device, &object(3), 16, &[9; 4096]);
+    let listed = extents(&storage);
+    let known = [&retired.holder, &fresh.holder];
+    let later = |(extent, resident): &&(HeldExtent, bool)| {
+        *resident && !stood.iter().any(|(held, _)| held.holder == extent.holder)
+    };
+    let later: Vec<_> = listed.iter().filter(later).collect();
+    assert_eq!(later.len(), 1, "one resident extent more: {listed:?}");
+    assert!(!known.contains(&&later[0].0.holder), "{listed:?}");
+    assert!(
+        listed.contains(&(retired.clone(), false)) && listed.contains(&(fresh.clone(), false)),
+        "the retired extent and the filling one stand as they stood: {listed:?}"
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(2));
+    tenure.turn(3 * ASK_PERIOD_US, taken, idle);
+    let answer = tenure.record().expect("the answer to the second ask");
+    assert_eq!(
+        (answer.ask, &answer.ranges),
+        (Some(2), &only),
+        "a resident slot's extent is no range of the fill in flight: {later:?}"
+    );
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..idle
+    };
+    tenure.turn(3 * ASK_PERIOD_US + 1, taken, writing);
+    assert_eq!(parks.get(), 1, "the fill's payload write is outstanding");
+    let hold = tenure.record().expect("the record of the hold");
+    let word = Instant::PayloadWrite.word();
+    assert_eq!((hold.instant.as_str(), hold.ask), (word, None));
+    assert_eq!(
+        (hold.outstanding.payload_writes, hold.acked, &hold.ranges),
+        (1, 3, &only),
+        "the hold behind the invalidation names the fill's extent alone: {hold:?}"
+    );
+    let flight = hold.in_flight.as_ref().expect("the refill in flight");
+    assert_eq!(
+        (flight.op.as_str(), flight.key, flight.version),
+        ("fill", 1, 2)
+    );
+    assert_eq!((hold.unlisted_rise, hold.reuse), (0, None));
+    tenure.turn(5 * ASK_PERIOD_US, taken, writing);
+    assert_eq!(
+        (tenure.published.get(), parks.get()),
+        (3, 1),
+        "a parked watch publishes nothing more"
+    );
+    drop(filling);
+}
+
+#[test]
+fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_in_flight() {
+    use crate::storage::owner_fixture::{Device, arena, publish, storage_filling};
+    let refill = Request {
+        op: Op::Fill,
+        key: 1,
+        version: 2,
+        class: 0,
+    };
+    let taken = Counts {
+        taken: 4,
+        acked: 3,
+        flight: Some(refill),
+    };
+    // The instant the tenure was given, its pattern's count of keys, and whether three acknowledged acts arm
+    // its watch: they arm a held instant over two keys and none over eight.
+    let rows = [
+        ("no instant", None, 2, false),
+        ("streaming", Some(Instant::Streaming), 2, false),
+        (
+            "a held instant below half of the first fills",
+            Some(Instant::PayloadWrite),
+            8,
+            false,
+        ),
+        ("a held instant armed", Some(Instant::PayloadWrite), 2, true),
+    ];
+    for (row, instant, keys, armed) in rows {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = storage_filling(4, 3);
+        let arena = arena(4);
+        let mut device = Device::new(&storage, &arena);
+        publish(&storage, &mut device, &object(1), 16, &[7; 4096]);
+        let watch = Watch::of(&dir, &base, (1, keys), instant, Box::new(|| ())).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, (7 << 32) + 1),
+            published: Cell::new(0),
+        };
+        let idle = VolumeReport::default();
+        // The wire takes the refill on this turn, beside one resident extent.
+        tenure.turn(ASK_PERIOD_US, taken, idle);
+        assert_eq!(
+            tenure.published.get(),
+            0,
+            "{row}: no ask stands and no payload write is outstanding"
+        );
+        let filling = storage
+            .reserve(Some(0), Some(64), &mut WorkBudget::new(1 << 16))
+            .expect("an extent");
+        let listed = extents(&storage);
+        let fresh = listed
+            .iter()
+            .find(|(extent, _)| extent.holder == filling.id());
+        let (fresh, resident) = fresh.expect("the lens lists the filling slot").clone();
+        assert!(
+            !resident,
+            "{row}: premise: the fill in flight holds an extent that is not published"
+        );
+        assert_eq!(ask(&dir, &base, 1), Ok(1));
+        tenure.turn(2 * ASK_PERIOD_US, taken, idle);
+        let answer = tenure.record().expect("the answer to the ask");
+        let flight = answer.in_flight.as_ref();
+        assert_eq!(
+            (
+                answer.ask,
+                flight.map(|flight| (flight.op.as_str(), flight.key))
+            ),
+            (Some(1), Some(("fill", 1))),
+            "{row}: the answer names the fill in flight"
+        );
+        let ranges = match armed {
+            true => vec![[fresh.bytes.start, fresh.bytes.end]],
+            false => Vec::new(),
+        };
+        assert_eq!(
+            (&answer.ranges, answer.unlisted_rise),
+            (&ranges, 0),
+            "{row}: an armed watch alone copied the holders when the fill was taken, so its answer alone \
+             names the fill's extent: {fresh:?}"
+        );
+        drop(filling);
+    }
+}
+
+#[test]
+fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_turn_before_it() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let _watching = watching(watch);
+    let (reads, published) = (Cell::new(0), Cell::new(0));
+    let stopped = || {
+        reads.set(reads.get() + 1);
+        false
+    };
+    let publish = |name: &str, bytes: &[u8]| {
+        published.set(published.get() + 1);
+        super::super::cell::state::publish(&dir, name, bytes)
+    };
+    // One turn of the watch, and behind it the reads of the stop, the parks and the publications so far.
+    let turn = |now_us: u64, acked: u64, report: VolumeReport| {
+        let acts = Counts {
+            taken: acked,
+            acked,
+            flight: None,
+        };
+        turned(|| Turn {
+            now_us,
+            acts,
+            report,
+            table_commands: 0,
+            storage: &storage,
+            session: (7 << 32) + 1,
+            ending: false,
+            stopped: &stopped,
+            dir: &dir,
+            publish: &publish,
+        });
+        (reads.get(), parks.get(), published.get())
+    };
+    let idle = VolumeReport::default();
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..idle
+    };
+    assert_eq!(
+        turn(1, 0, writing),
+        (0, 0, 0),
+        "a watch that is not armed reads no stop"
+    );
+    for now_us in [2, 3] {
+        assert_eq!(
+            turn(now_us, 3, idle),
+            (0, 0, 0),
+            "an armed hold reads no stop on a turn with no payload write outstanding"
+        );
+    }
+    assert_eq!(
+        turn(4, 3, writing),
+        (1, 1, 1),
+        "the turn that parks reads the stop once, as its last read ahead of the record"
+    );
+    let hold = Record::read(&dir, &base, 1).unwrap();
+    let hold = hold.expect("the record of the hold");
+    assert_eq!(
+        (hold.instant.as_str(), hold.outstanding.payload_writes),
+        (Instant::PayloadWrite.word(), 1)
+    );
+    assert_eq!(
+        turn(5, 3, writing),
+        (1, 1, 1),
+        "a parked watch reads no stop"
+    );
+}
+
+#[test]
+fn the_watch_looks_for_an_ask_once_in_the_ask_period_of_the_turn_clock() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let answered = |now_us: u64| {
+        tenure.turn(now_us, Counts::default(), VolumeReport::default());
+        let answer = tenure.record().and_then(|record| record.ask);
+        (tenure.published.get(), answer)
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    assert_eq!(
+        answered(ASK_PERIOD_US - 1),
+        (0, None),
+        "a turn inside the first period reads no ask"
+    );
+    assert_eq!(
+        answered(ASK_PERIOD_US),
+        (1, Some(1)),
+        "the turn at the period answers"
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(2));
+    for inside in [ASK_PERIOD_US, 2 * ASK_PERIOD_US - 1] {
+        assert_eq!(
+            answered(inside),
+            (1, Some(1)),
+            "{inside}: the second ask stands unread inside the period of the look that answered"
+        );
+    }
+    assert_eq!(answered(2 * ASK_PERIOD_US), (2, Some(2)));
+    assert_eq!(
+        answered(3 * ASK_PERIOD_US),
+        (2, Some(2)),
+        "a look that finds no ask above the answered one publishes nothing"
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(3));
+    assert_eq!(
+        answered(4 * ASK_PERIOD_US - 1),
+        (2, Some(2)),
+        "a look that found no ask begins a period too"
+    );
+    assert_eq!(answered(4 * ASK_PERIOD_US), (3, Some(3)));
+}
+
+/// `opened` opens `log` over a delta region of sixteen blocks and returns whether its admission opened.
+fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    use crate::storage::recovery::delta_tests::{SESSION, shard};
+    use crate::storage::recovery::suffix::SuffixLimits;
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 16,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    log.open(identity, (limits, &layout), suffix, 0)
+}
+
+#[test]
+fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_command() {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let sealed = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        log.seal_cut();
+        (opened, log.durable(), log.head(), log.pending())
+    });
+    assert_eq!(
+        sealed.ok(),
+        Some((true, 0, 1, true)),
+        "the sealed block waits for its write"
+    );
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::SuffixWrite);
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let armed = Counts {
+        taken: 1,
+        acked: 1,
+        flight: None,
+    };
+    let other = VolumeReport {
+        metadata_submitted: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US, armed, other);
+    assert_eq!(
+        (parks.get(), tenure.published.get(), tenure.record()),
+        (0, 0, None),
+        "the outstanding metadata command is no write of the queued block"
+    );
+    let taken = storage.with_suffix(|log| (take(log).map(|(lsn, _)| lsn), log.pending()));
+    assert_eq!(
+        taken.ok(),
+        Some((Some(0), false)),
+        "the block's write is issued"
+    );
+    let written = VolumeReport {
+        metadata_submitted: 2,
+        metadata_done: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US + 1, armed, written);
+    assert_eq!((parks.get(), tenure.published.get()), (1, 1));
+    let hold = tenure.record().expect("the record of the hold");
+    let word = Instant::SuffixWrite.word();
+    assert_eq!((hold.instant.as_str(), hold.ask), (word, None));
+    assert_eq!(
+        (
+            hold.outstanding.metadata_commands,
+            hold.journal.persisted,
+            hold.journal.head
+        ),
+        (1, 0, 1),
+        "the same count of metadata commands parks once the block is taken: {hold:?}"
+    );
+    assert_eq!(
+        (&hold.in_flight, hold.ranges.len()),
+        (&None, 0),
+        "no fill is in flight, so the record names no range"
+    );
+}
+
+/// The two held instants at their bounds. A payload write that failed has ended: the hold counts it among the
+/// writes that are done. A metadata command outstanding below a journal whose persisted prefix stands at its
+/// head is no write of a journal block: the suffix's hold waits for a block above the prefix.
+#[test]
+fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_block_above_the_persisted_prefix()
+ {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let armed = Counts {
+        taken: 1,
+        acked: 1,
+        flight: None,
+    };
+    let run = |instant: Instant, reports: [VolumeReport; 2], written: bool| {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        let words = storage.with_suffix(|log| {
+            let opened = opened(log);
+            (opened, log.durable(), log.head(), log.pending())
+        });
+        assert_eq!(
+            words.ok(),
+            Some((true, 0, 0, false)),
+            "the journal holds no block: its persisted prefix stands at its head"
+        );
+        let parks = Rc::new(Cell::new(0));
+        let parking = Rc::clone(&parks);
+        let park = Box::new(move || parking.set(parking.get() + 1));
+        let watch = Watch::of(&dir, &base, (1, 2), Some(instant), park).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, (7 << 32) + 1),
+            published: Cell::new(0),
+        };
+        let [ended, outstanding] = reports;
+        tenure.turn(ASK_PERIOD_US, armed, ended);
+        let waited = (parks.get(), tenure.published.get(), tenure.record());
+        if written {
+            let taken = storage.with_suffix(|log| {
+                log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+                log.seal_cut();
+                (take(log).map(|(lsn, _)| lsn), log.durable(), log.head())
+            });
+            assert_eq!(
+                taken.ok(),
+                Some((Some(0), 0, 1)),
+                "a block above the persisted prefix, with its write issued"
+            );
+        }
+        tenure.turn(ASK_PERIOD_US + 1, armed, outstanding);
+        (waited, parks.get(), tenure.record())
+    };
+    let failed = VolumeReport {
+        writes_submitted: 1,
+        writes_failed: 1,
+        ..VolumeReport::default()
+    };
+    let pending = VolumeReport {
+        writes_submitted: 2,
+        writes_failed: 1,
+        ..VolumeReport::default()
+    };
+    let (waited, parks, hold) = run(Instant::PayloadWrite, [failed, pending], false);
+    assert_eq!(
+        waited,
+        (0, 0, None),
+        "one payload write submitted and failed: none is outstanding, and the owner serves on"
+    );
+    let hold = hold.expect("the record of the hold behind the second write");
+    assert_eq!(
+        (
+            parks,
+            hold.instant.as_str(),
+            hold.outstanding.payload_writes
+        ),
+        (1, Instant::PayloadWrite.word(), 1),
+        "a second write neither done nor failed parks the owner, and the record counts it alone"
+    );
+    let command = VolumeReport {
+        metadata_submitted: 1,
+        ..VolumeReport::default()
+    };
+    let (waited, parks, hold) = run(Instant::SuffixWrite, [command, command], true);
+    assert_eq!(
+        waited,
+        (0, 0, None),
+        "a metadata command outstanding while the persisted prefix stands at the head parks no owner"
+    );
+    let hold = hold.expect("the record of the hold behind the block's write");
+    assert_eq!(
+        (parks, hold.journal.persisted, hold.journal.head),
+        (1, 0, 1),
+        "the same count of metadata commands parks once a block stands above the prefix: {hold:?}"
+    );
+}
+
+#[test]
+fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_resident_slots() {
+    use crate::storage::owner_fixture::{Device, arena, invalidate, publish, storage_filling};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let owned = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&owned);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let first = opening(&dir, 1).session.expect("the session of start 1");
+    let storage = storage_filling(4, 3);
+    let arena = arena(4);
+    let mut device = Device::new(&storage, &arena);
+    for n in 1..=3 {
+        publish(&storage, &mut device, &object(n), 16, &[n; 4096]);
+    }
+    let mut slots = extents(&storage);
+    slots.sort_by_key(|(extent, _)| extent.bytes.start);
+    let [one, two, three] = [0, 1, 2].map(|at| slots[at].0.clone());
+    assert_eq!(slots.len(), 3, "{slots:?}");
+    assert_eq!(
+        two.bytes.end, three.bytes.start,
+        "two extents lie side by side: {slots:?}"
+    );
+    let sessions = storage.live_pool().expect("a live pool").generations();
+    let own = first + (1 << 32);
+    let moved = |extent: &HeldExtent, session: u64| {
+        sessions[extent.holder.slot_index()].store(session, Ordering::Relaxed);
+    };
+    // The two ranges distinguish coverage of a single extent from coverage spanning two adjacent extents.
+    let ranges = vec![
+        [one.bytes.start, one.bytes.end],
+        [two.bytes.start, three.bytes.end],
+    ];
+    {
+        let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, first),
+            published: Cell::new(0),
+        };
+        assert_eq!(ask(&dir, &base, 1), Ok(1));
+        tenure.turn(ASK_PERIOD_US, Counts::default(), VolumeReport::default());
+        let record = tenure.record().expect("the answer of start 1");
+        assert_eq!((record.session, record.reuse), (first, None));
+        let mut record = as_hold(record, ranges[0]);
+        record.ranges = ranges.clone();
+        let text = super::instants::line(&record);
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+    }
+    for extent in [&one, &two, &three] {
+        moved(extent, first);
+    }
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (2, KEYS), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (2, own),
+        published: Cell::new(0),
+    };
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..VolumeReport::default()
+    };
+    let refilling = Counts {
+        taken: KEYS + 1,
+        acked: KEYS,
+        flight: None,
+    };
+    let covered = |number: u64| {
+        assert_eq!(ask(&dir, &base, 2), Ok(number));
+        tenure.turn(number * ASK_PERIOD_US, refilling, writing);
+        let record = tenure.record().expect("the answer of start 2");
+        assert_eq!((record.ask, record.session), (Some(number), own));
+        let reuse = record
+            .reuse
+            .expect("a tenure behind start 1 states its reuse");
+        assert_eq!((reuse.earlier, reuse.ranges), (1, 2), "{record:?}");
+        reuse.covered
+    };
+    assert_eq!(
+        covered(1),
+        0,
+        "resident slots of the earlier session lie over both ranges and cover none"
+    );
+    moved(&one, own);
+    assert_eq!(
+        covered(2),
+        1,
+        "the first range lies under a slot of this tenure"
+    );
+    moved(&two, own);
+    assert_eq!(
+        covered(3),
+        1,
+        "the second range's tail lies under a slot of the earlier session"
+    );
+    moved(&three, own);
+    assert_eq!(
+        covered(4),
+        2,
+        "two slots of this tenure cover the second range"
+    );
+    invalidate(&storage, &object(1)).expect("the invalidation");
+    let retired: Vec<_> = extents(&storage)
+        .into_iter()
+        .filter(|(_, resident)| !resident)
+        .collect();
+    assert_eq!(retired.len(), 1, "{retired:?}");
+    assert_eq!(
+        covered(5),
+        1,
+        "a slot of this tenure that is retired covers nothing: {retired:?}"
+    );
+    assert_eq!(
+        parks.get(),
+        0,
+        "a start behind an earlier start holds at no payload write"
+    );
+}
+
+#[test]
+fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_end_of_its_own_try() {
+    use super::instants::{late, owed, sampled};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let storage = crate::storage::owner_fixture::storage(8);
+    let appended = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        opened
+    });
+    assert_eq!(appended.ok(), Some(true));
+    // Two acts are acknowledged and neither has an end yet: each acknowledgment's own try found the mutex held.
+    let mut ends = Vec::new();
+    let (unwritten, pending) = sampled(&storage, &mut ends, 2).expect("the try succeeds");
+    assert_eq!(
+        (
+            unwritten.persisted,
+            unwritten.head,
+            pending,
+            ends.as_slice()
+        ),
+        (0, 0, false, &[1, 1][..]),
+        "each late acknowledgment takes the end of the publisher's own try, one block past the head"
+    );
+    assert_eq!(
+        owed(&ends, unwritten.persisted),
+        0,
+        "the open block is unwritten"
+    );
+    let written = storage.with_suffix(|log| {
+        log.seal_cut();
+        let (lsn, _) = take(log).expect("a sealed block");
+        log.written(lsn);
+    });
+    assert_eq!(written.ok(), Some(()));
+    // One act took its end on its own turn, and two more were acknowledged behind it with no end.
+    let mut ends = vec![1];
+    let (journal, _) = sampled(&storage, &mut ends, 3).expect("the try succeeds");
+    assert_eq!(
+        (journal.persisted, journal.head, ends.as_slice()),
+        (1, 1, &[1, 1, 1][..])
+    );
+    assert_eq!(
+        owed(&ends, journal.persisted),
+        3,
+        "the record counts every act its turn counts as acknowledged, as the sample of a loss does"
+    );
+    // A sample whose try finds the mutex held reads nothing and gives no acknowledgment an end.
+    let mut short = vec![1];
+    let held = storage.with_suffix(|_| sampled(&storage, &mut short, 3));
+    assert_eq!((held.ok(), short.as_slice()), (Some(None), &[1][..]));
+    // An end that stands is kept as it is, and no end is taken away.
+    let mut kept = vec![0, 0, 0];
+    late(&mut kept, 2, 9);
+    assert_eq!(kept, [0, 0, 0]);
+    late(&mut kept, 4, 9);
+    assert_eq!(kept, [0, 0, 0, 9]);
+}
+
+#[test]
+fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_found_the_mutex_held() {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    for held in [None, Some(Instant::PayloadWrite)] {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        let written = storage.with_suffix(|log| {
+            let opened = opened(log);
+            log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(log).expect("a sealed block");
+            log.written(lsn);
+            (opened, log.durable(), log.head())
+        });
+        assert_eq!(written.ok(), Some((true, 1, 1)), "the journal is written");
+        let parks = Rc::new(Cell::new(0));
+        let parking = Rc::clone(&parks);
+        let park = Box::new(move || parking.set(parking.get() + 1));
+        let mut watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+        let publish =
+            |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+        let turn = Turn {
+            now_us: ASK_PERIOD_US,
+            acts: Counts {
+                taken: 2,
+                acked: 2,
+                flight: None,
+            },
+            report: VolumeReport {
+                writes_submitted: 1,
+                ..VolumeReport::default()
+            },
+            table_commands: 0,
+            storage: &storage,
+            session: (7 << 32) + 1,
+            ending: false,
+            stopped: &|| false,
+            dir: &dir,
+            publish: &publish,
+        };
+        // The acknowledgment's own try runs while the capture mutex is held, so neither act takes an end.
+        let contended = storage.with_suffix(|_| watch.acknowledged(&turn));
+        assert_eq!(contended.ok(), Some(()));
+        // The publisher's try of the same turn finds the mutex free.
+        let record = match held {
+            None => {
+                assert_eq!(ask(&dir, &base, 1), Ok(1));
+                watch.asked(&turn);
+                Record::read(&dir, &base, 1).unwrap().expect("the answer")
+            }
+            Some(_) => {
+                assert!(watch.hold(&turn), "the watch holds at the payload write");
+                Record::read(&dir, &base, 1).unwrap().expect("the hold")
+            }
+        };
+        assert_eq!(
+            (record.ask, parks.get()),
+            (held.is_none().then_some(1), u32::from(held.is_some())),
+            "{record:?}"
+        );
+        assert_eq!(
+            (record.acked, record.owed, record.journal.persisted),
+            (2, 2, 1),
+            "the record counts both acts, whose journal block is written, as owed: {record:?}"
+        );
+    }
 }
