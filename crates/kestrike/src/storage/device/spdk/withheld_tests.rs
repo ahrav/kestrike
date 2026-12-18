@@ -25,7 +25,8 @@ use crate::storage::device::disk::{CommandToken, DmaRange};
 use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, DeviceRange, Disk, Fenced, PoolKind, RefusalReason, ReservationCommand,
+    BufferArena, DeviceRange, Disk, Fenced, PoolKind, QuiesceStatus, RefusalReason,
+    ReservationCommand,
 };
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -889,6 +890,71 @@ fn a_table_that_owns_a_command_is_handed_back_and_its_stop_is_proven() {
     assert!(!attached().contains("0000:b7:19.0"));
 }
 
+#[test]
+fn a_table_whose_command_the_controller_still_owns_stays_unproven_with_no_patience_and_is_handed_back()
+ {
+    use crate::failover::fresh::tests::{shard_record, store, volume_record};
+    use crate::host::fencer::Release;
+    let rig = rig("0000:b8:02.0");
+    let store = store(shard_record(0), volume_record());
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+    let clock = Ticking::default();
+    let (_, released_by) = fresh_through(&rig, &clock, &store, &slot, &registration, true);
+    let Release::Outstanding(table) = released_by else {
+        panic!("a Register that never completes keeps its table");
+    };
+    SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 8]));
+    let unproven = Handed::Table(table)
+        .stop(Duration::ZERO)
+        .err()
+        .expect("the controller still owns the table's command");
+    assert_eq!(unproven.cause, StopCause::Table);
+    assert_eq!(
+        unproven.cause.to_string(),
+        "the fencer's table stayed unquiesced"
+    );
+    assert!(
+        matches!(unproven.held, Handed::Table(_)),
+        "the table comes back with its command"
+    );
+    assert!(attached().contains("0000:b8:02.0"));
+    assert!(!calls().contains(&Call::Detach));
+    assert_eq!(
+        registration.devices(),
+        1,
+        "the lease stays counted, and the undo refuses while a device is counted"
+    );
+    released(unproven.held, registration);
+    assert!(!attached().contains("0000:b8:02.0"));
+}
+
+#[test]
+fn a_driver_whose_stop_proof_an_earlier_stop_took_reports_the_missing_proof_and_comes_back() {
+    let rig = rig("0000:b8:03.0");
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = rig.checked(&mut registration).into_disk();
+    while disk.quiesce() != QuiesceStatus::Stopped {}
+    let proof = disk.stop_proof().expect("the first stop gives the proof");
+    let unproven = Handed::Driver(disk)
+        .stop(PATIENCE)
+        .err()
+        .expect("the stopped driver holds no proof");
+    assert_eq!(unproven.cause, StopCause::Proof);
+    assert_eq!(
+        unproven.cause.to_string(),
+        "the controller gave no stop proof"
+    );
+    let Handed::Driver(disk) = unproven.held else {
+        panic!("the stop hands the driver back");
+    };
+    assert!(attached().contains("0000:b8:03.0"));
+    registration.device_stopped(proof).unwrap();
+    let undone = registration_tests::undone(registration);
+    assert!(disk.detach(&undone).is_ok());
+    assert!(!attached().contains("0000:b8:03.0"));
+}
+
 /// The withheld attach is for a kind whose ownership mechanism is NVMe reservations. A locked mappings file that
 /// records a device of another kind, read as it stands, refuses ahead of every lock and native call: no
 /// controller is connected, no lease is taken and the device lock stays free.
@@ -1063,8 +1129,15 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
         .expect_err("the undo refuses under an unproven stop");
     assert_eq!(retained.error.step, RegistrationStep::DeviceStop);
     drop(retained);
-    // The caller keeps what the stop held for the process's life.
-    std::mem::forget(unproven);
+    drop(unproven);
+    assert!(
+        !calls().contains(&Call::Detach),
+        "the drop detaches nothing"
+    );
+    assert!(
+        attached().contains("0000:b7:1e.0"),
+        "the drop leaves the controller attached"
+    );
     let Rig { arena, .. } = rig;
     let blocked = arena.release().expect_err("the arena stays mapped");
     assert_eq!(blocked.registrations, 1);
