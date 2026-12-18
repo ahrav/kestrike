@@ -93,7 +93,10 @@ const UNNAMED: &str = "verification/control-less.json";
 /// alone: it runs from the checkout's top with no inherited variable of its own, with the global
 /// and system configuration read from `/dev/null`, with no system and no user attribute rules,
 /// and with the directory of an empty scratch repository in the place of the clone's, whose
-/// `info/attributes` would outrank the tree's file.
+/// `info/attributes` would outrank the tree's file. That the tree's attributes name no other
+/// path is held on the tree itself: its one attributes file is the one at the top, and that file
+/// holds the one line for the catalog's literal path, so a change that adds a line or a second
+/// attributes file changes this case in the same commit.
 #[test]
 fn git_converts_no_line_ending_of_the_catalog_s_file_and_names_no_other_path() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -151,6 +154,28 @@ fn git_converts_no_line_ending_of_the_catalog_s_file_and_names_no_other_path() {
             "Git does not answer `{attribute}`; it answers:\n{answer}"
         );
     }
+    let held = std::fs::read_to_string(top.join(".gitattributes"))
+        .expect("the tree's attributes file reads");
+    assert_eq!(
+        held,
+        format!("{CATALOG} -text\n"),
+        "the tree's attributes file holds the one line for the catalog and names no other path"
+    );
+    let listed = git(&[
+        "-C".as_ref(),
+        top.as_os_str(),
+        "ls-files".as_ref(),
+        "--".as_ref(),
+        ":(glob)**/.gitattributes".as_ref(),
+    ]);
+    assert_eq!(
+        (
+            listed.status.code(),
+            String::from_utf8_lossy(&listed.stdout).as_ref()
+        ),
+        (Some(0), ".gitattributes\n"),
+        "the tree holds one attributes file, the one at its top"
+    );
 }
 
 #[test]
