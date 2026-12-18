@@ -662,11 +662,16 @@ fn edited(
     replay(&trace.to_string(), base, Driver::Faithful)
 }
 
-/// Whether a trace retires a buffer is read from its states. A trace that retires none and holds the word `Retired` in its metadata alone reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well.
+/// Whether a trace retires a buffer is read from its buffers' classes. A trace that retires none and holds the word `Retired` in its metadata alone, the trace's own and one state's, reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well. The state's note puts the word into the text of the states, where a search of that text would find it.
 #[test]
 fn a_trace_that_names_retired_in_its_metadata_alone_reads_as_not_retiring() {
     let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
     trace["#meta"]["pool"]["note"] = "Retired".into();
+    trace["states"][0]["#meta"]["note"] = "Retired".into();
+    assert!(
+        trace["states"].to_string().contains("Retired"),
+        "premise: the states' text holds the word"
+    );
     let json = trace.to_string();
     assert!(json.contains("Retired"), "premise: the text holds the word");
     assert!(!retires(&json));
