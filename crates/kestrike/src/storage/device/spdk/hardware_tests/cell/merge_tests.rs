@@ -3173,9 +3173,9 @@ fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String>
     super::inputs_tests::refusal(&whole, &[("SHAPE", file.to_str().unwrap())])
 }
 
-super::binding::head_form! {
-    #[test]
-    fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
+#[test]
+fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
+    super::binding::head_form! {
         let other = "cell-record is not of the form the measure command writes";
         let unit = IO_UNIT as u64;
         let changed = |join: u64, buffer: u64| {
@@ -3205,6 +3205,7 @@ super::binding::head_form! {
             reshaped(&mut pair, &shape);
             shape_admitted(&pair, &shape);
         }
+
     }
 }
 
