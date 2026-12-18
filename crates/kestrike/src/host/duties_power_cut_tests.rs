@@ -1018,6 +1018,8 @@ fn prefix_and_marks(
 struct Row {
     round: u64,
     draw: u64,
+    waits: Vec<(u64, u64)>,
+    changed: Vec<u64>,
     waiting: String,
     landed: String,
     named: bool,
@@ -1286,6 +1288,8 @@ fn sweep(
                 draw: cut_seed,
                 waiting: regions(&left.waiting),
                 landed: regions(&landed),
+                waits: left.waiting,
+                changed: left.landed,
                 named: left.record.checkpoint.is_some(),
                 ledger: left.acked.len(),
                 prefix: served_prefix,
@@ -1521,6 +1525,8 @@ fn sweep_open(
                 draw: seed,
                 waiting: regions(&left.waiting),
                 landed: regions(&landed),
+                waits: left.waiting,
+                changed: left.landed,
                 named: record.checkpoint.is_some(),
                 ledger: 0,
                 prefix: None,
@@ -1580,6 +1586,8 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                 rows.push(Row {
                     round,
                     draw: cut_seed,
+                    waits: Vec::new(),
+                    changed: Vec::new(),
                     waiting: String::new(),
                     landed: String::new(),
                     named: false,
@@ -1613,6 +1621,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         );
         let probe = (copied_store(&left.store), copied_media(&left.media));
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
+        let waits = left.waiting.clone();
         let mut served_prefix = None;
         let mut marks = Vec::new();
         let mut dropped = false;
@@ -1661,6 +1670,8 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         rows.push(Row {
             round,
             draw: cut_seed,
+            waits,
+            changed: Vec::new(),
             waiting,
             landed: String::new(),
             named: record.checkpoint.is_some(),
@@ -1785,6 +1796,8 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
             rows.push(Row {
                 round: at as u64,
                 draw: gap as u64,
+                waits: newer.waiting.clone(),
+                changed: Vec::new(),
                 waiting: regions(&newer.waiting),
                 landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
@@ -1934,6 +1947,8 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
             rows.push(Row {
                 round: offset,
                 draw: back as u64,
+                waits: newer.waiting.clone(),
+                changed: Vec::new(),
                 waiting: regions(&newer.waiting),
                 landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
@@ -2127,33 +2142,97 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
     }
 }
 
+fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
+    let lands = |row: &Row, (unit, count): (u64, u64)| {
+        (unit..unit + count).any(|unit| row.changed.contains(&unit))
+    };
+    let block_of = |row: &Row| {
+        (row.waits.iter().copied()).find(|&(unit, _)| region_of(unit).starts_with("delta"))
+    };
+    let mut pairs = Vec::new();
+    for landed in rows {
+        let Some(block) = block_of(landed).filter(|&block| lands(landed, block)) else {
+            continue;
+        };
+        let others = |row: &Row| -> Vec<bool> {
+            (row.waits.iter())
+                .filter(|&&wait| wait != block)
+                .map(|&wait| lands(row, wait))
+                .collect()
+        };
+        let kept = |row: &&Row| {
+            row.round == landed.round
+                && row.waits == landed.waits
+                && !lands(row, block)
+                && others(row) == others(landed)
+        };
+        for kept in rows.iter().filter(kept) {
+            if landed.prefix <= kept.prefix {
+                return Err(format!(
+                    "the landed block serves prefix {:?}, no longer than the kept block's {:?}: {landed:?} against {kept:?}",
+                    landed.prefix, kept.prefix
+                ));
+            }
+            pairs.push((landed, kept));
+        }
+    }
+    Ok(pairs)
+}
+
 /// A record from [`GROWN_SEED`] spans two delta blocks.
 #[test]
 fn a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record() {
     let swept = swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm);
     unmarked("grown", &swept);
-    let full = |row: &&Row| row.waiting.contains("delta") && row.landed.contains("delta");
-    let landed = swept.rows.iter().find(full).expect("the full block landed");
-    let old = |row: &&Row| row.waiting == landed.waiting && row.landed.is_empty();
-    let kept = swept
-        .rows
-        .iter()
-        .find(old)
-        .expect("the full block kept its old bytes");
-    assert!(landed.prefix > kept.prefix, "{landed:?} against {kept:?}");
+    let pairs = block_pairs(&swept.rows).unwrap_or_else(|failure| panic!("{failure}"));
+    let last = (pairs.iter().map(|(landed, _)| landed.round).max())
+        .expect("a round whose full block landed in one draw and kept its old bytes in another");
     let behind: Vec<&Row> = (swept.rows.iter())
-        .skip_while(|row| !row.waiting.contains("delta"))
-        .filter(|row| !row.waiting.contains("delta"))
+        .filter(|row| row.round > last && !row.waiting.contains("delta"))
         .collect();
     assert!(!behind.is_empty(), "cuts behind the full block's write");
     let at_the_record = |row: &&&Row| {
-        row.prefix == landed.prefix && row.prefix.is_some_and(|prefix| prefix < row.ledger)
+        pairs.iter().all(|(landed, _)| row.prefix == landed.prefix)
+            && row.prefix.is_some_and(|prefix| prefix < row.ledger)
     };
     assert_eq!(
         behind.iter().filter(at_the_record).count(),
         behind.len(),
         "{behind:#?}"
     );
+}
+
+#[test]
+fn control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_its_pairing() {
+    let block = (0..)
+        .find(|&unit| region_of(unit).starts_with("delta"))
+        .expect("a delta unit");
+    let payload = layout().units;
+    let row = |round, draw, changed: &[u64], prefix| Row {
+        round,
+        draw,
+        waits: vec![(block, 1), (payload, 1)],
+        changed: changed.to_vec(),
+        waiting: String::new(),
+        landed: String::new(),
+        named: true,
+        ledger: 12,
+        prefix: Some(prefix),
+        covered: 0,
+        dropped: false,
+        marks: Vec::new(),
+    };
+    let both = [row(5, 0, &[block, payload], 9), row(5, 1, &[payload], 4)];
+    assert_eq!(block_pairs(&both).map(|pairs| pairs.len()), Ok(1));
+    let alone = [row(5, 2, &[block], 4), row(5, 3, &[], 4)];
+    let rows: Vec<Row> = both.into_iter().chain(alone).collect();
+    let failure = block_pairs(&rows).expect_err("the second pair's landed block serves prefix 4");
+    assert!(
+        failure.contains("no longer than the kept block's Some(4)"),
+        "{failure}"
+    );
+    let apart = [row(5, 0, &[block, payload], 9), row(6, 1, &[payload], 9)];
+    assert_eq!(block_pairs(&apart).map(|pairs| pairs.len()), Ok(0));
 }
 
 fn under(plant: Planted, shape: Shape) -> Swept {
