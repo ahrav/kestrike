@@ -400,10 +400,12 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   script's output alone, and a terminal can wrap a line that is longer than its row. No file's name puts a
   mark at the start of a wrapped row: behind its own mark, a line of the two scans by name holds the words
   of a mark with `?` in the place of each space between them, as `device?confirmed:`, and no two spaces
-  in a row. Where a line wraps, run this step again with its output written to a new file in
-  `/run`, which root alone writes: first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then
+  in a row. Where a line wraps, first read the owner and mode of `/run`:
+  `LC_ALL=C stat -c '%u %a' /run`. Where it prints `0 755`, root alone writes that directory: run this
+  step again with its output written to a new file there, first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then
   `{ date -u; sh scripts/bind-holders.sh "$ctrl"; echo "exit $?"; } >| "$out" 2>&1`, and read that file
-  with wrapping off, `less -S "$out"`. The file is new and root's alone: the capture opens no name that
+  with wrapping off, `less -S "$out"`. Where it prints anything else, make no capture: keep the bind
+  blocked and escalate to `{escalation_owner}` with this step's output and that read's. The file is new and root's alone: the capture opens no name that
   stood before it and writes over no earlier read's output. Its first line is the read's time, and its
   last line is `exit` and the script's own exit status, behind every line the script printed on either
   stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, no read ran to its
