@@ -148,7 +148,7 @@ impl fmt::Display for ManifestStep {
 /// `ModuleLine` identifies why a manifest `module=` line failed validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModuleLine {
-    /// [`WcModule::parse`] refuses the value.
+    /// `Form` indicates that `WcModule::parse` rejected its input.
     Form,
     /// The value holds a `=`.
     Equals,
