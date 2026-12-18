@@ -3005,6 +3005,21 @@ fn further_tenure_on(
     tenure
 }
 
+/// [`landed_place`] for a further tenure of a history of the unit capacity, which ran over `storage` and
+/// acknowledged `expected`. It reads the history's record once, behind that tenure and ahead of any later one,
+/// under the entry cap of 82, whose layout the history's tenures ran under and the fixture's decoders read.
+fn further_place(
+    storage: &Storage<TestPlatform>,
+    seen: &Capacity,
+    expected: &[Change],
+) -> Result<Option<Located>, Vec<Record>> {
+    ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+    let record = restart_tests::shard_now(&seen.records);
+    let written = landed_place(storage, (&record, &seen.medium), expected);
+    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+    written
+}
+
 /// Judges the landed blocks of the second tenure's suffix in a history of the unit capacity: decoded from the
 /// media apart from every checkpoint row, they hold exactly the changes the tenure acknowledged, in the order of
 /// its steps, each by its kind and its key ([`landed_place`]). Returns where they place the insert of the key the
@@ -3936,10 +3951,12 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
 /// installs 49 entries. The fourth tenure loads the same way, so its log charges no unit. It removes key 50, runs
 /// its pool's service, as an owner does between its operations (without it the removed member's unit has not
 /// returned and the wide fill's reservation ends `CleanReserve`), and acknowledges a wide fill of 16 units in a
-/// slot and units that key 1's entry does not name. A later load, with no fault, excludes key 50's insert by its
-/// removal, counts key 1's entry again and 49 + 16 units against the capacity of 64. In this history the removal
-/// and the fill fall in the tenure whose load found the entry superseded. Where the removal falls in an earlier
-/// tenure than the fill, the later tenure's own conversion sees the entry again, omits it and charges it.
+/// slot and units that key 1's entry does not name. The landed blocks of its suffix hold those two changes and no
+/// other record, the removal of key 50 and then the insert of the wide fill's key, in the slot and the units the
+/// tenure's pool holds the fill in. A later load, with no fault, excludes key 50's insert by its removal, counts
+/// key 1's entry again and 49 + 16 units against the capacity of 64. In this history the removal and the fill fall
+/// in the tenure whose load found the entry superseded. Where the removal falls in an earlier tenure than the
+/// fill, the later tenure's own conversion sees the entry again, omits it and charges it.
 #[test]
 fn a_successor_that_found_an_omitted_entry_superseded_acknowledges_a_fill_the_next_load_refuses_for_its_units()
  {
@@ -3999,6 +4016,23 @@ fn a_successor_that_found_an_omitted_entry_superseded_acknowledges_a_fill_the_ne
         "premise: the wide fill holds {WIDE} units, and its slot and its units are none the omitted entry names: \
          {wide:?} beside {:?}",
         seen.absent
+    );
+    let acknowledged = changes(plan, &fourth);
+    assert_eq!(
+        (membership(&storage).2, acknowledged.as_slice()),
+        (2, &[Change::Remove(50), Change::Insert(WIDE_KEY)][..]),
+        "the fourth tenure appends two records to its suffix, for the removal of key 50 and then the wide fill"
+    );
+    let taken = further_place(&storage, &seen, &acknowledged).unwrap_or_else(|landed| {
+        panic!(
+            "the landed blocks of the fourth tenure's suffix hold the removal of key 50, then the insert of the \
+             wide fill's key, and no other record: {landed:?}"
+        )
+    });
+    assert_eq!(
+        taken.as_ref(),
+        Some(&wide),
+        "the landed record places the wide fill in the slot and the units the fourth tenure's pool holds it in"
     );
     assert_eq!(
         claims(&storage),
