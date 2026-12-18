@@ -448,10 +448,11 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
 #[test]
 fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
     let script = read("crates/spdk-sys/native/install.sh");
-    let listed = &matched(
-        r"(?m)^  \(shopt -s nullglob; set -- (\S+)/\*\.patch; ",
+    let root = &matched(
+        r#"(?m)^  applied=\$\("\$\{TOOL\[@\]\}" apply (\S+) "#,
         &script,
     )[1];
+    let listed = format!("{root}/patches");
     let guide = read("docs/agents/sim-hosts.md");
     let command =
         format!("   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/{listed}\n");
