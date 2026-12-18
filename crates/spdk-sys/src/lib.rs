@@ -25,6 +25,8 @@
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`.
+//! `build` runs `native-install` through `scripts/tool.sh`, so it needs
+//! `rustup` with the pinned stable toolchain.
 //! `docs/agents/tools.md` specifies the `PREFIX` requirements for `build`. For
 //! a manual build,
 //! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
@@ -87,12 +89,16 @@
 //! the header check, although a fixed path changed. None of the six records
 //! was taken at such a prefix.
 //!
-//! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
-//! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
+//! Where cpu0's `MIDR_EL1` reads implementer `0x41` and part `0xd84`
+//! (Neoverse V3, Graviton5), `install.sh build` appends `-Dplatform=v2`,
+//! DPDK's Neoverse V2 platform, to
 //! `DPDKBUILD_FLAGS`. A manual build on Graviton5 passes make
 //! `DPDKBUILD_FLAGS="-Denable_driver_sdk=true -Dplatform=v2"`. DPDK then
 //! compiles for `-mcpu=neoverse-v2` and the install's flags name that core, as
 //! on Graviton4. SPDK's own sources compile for `-march=native`.
+//! On Graviton5, `install.sh build` uses the pinned `DPDKBUILD_FLAGS` when the
+//! open and the no-follow lookup of cpu0's `MIDR_EL1` path each fail with
+//! `ENOENT` or `ENOTDIR`.
 //!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
