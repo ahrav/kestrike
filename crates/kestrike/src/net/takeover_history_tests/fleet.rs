@@ -1892,9 +1892,11 @@ impl Report {
     /// In order: the first serving-duty exit the scenario does not script ([`hosts::unscripted_exit`]), in a host
     /// run and in a restart run; the first rule of the Starting-order oracle a shard's supervision log breaks
     /// ([`supervised::starting_order`]), in every run, which is no verdict of [`Verdicts::named`] and stands in
-    /// no list of [`Report::failures`]; the first verdict that fails; for a legal run, `Fail(INCOMPLETE, ..)` when a shard
-    /// reported a blocker or lacks one of its two swept recoveries, then `Fail(TOOK_OVER, ..)` when a record changed
-    /// owner; the first verdict that is `Unrun` or `Inconclusive`; `Unrun(HOSTILE)` for a hostile run; `Pass`.
+    /// no list of [`Report::failures`]. Behind those two a host scenario returns its own credit
+    /// ([`Report::hosted_credit`]). Every other run returns the first verdict that fails; for a legal run,
+    /// `Fail(INCOMPLETE, ..)` when a shard reported a blocker or lacks one of its two swept recoveries, then
+    /// `Fail(TOOK_OVER, ..)` when a record changed owner; the first verdict that is `Unrun` or `Inconclusive`;
+    /// `Unrun(HOSTILE)` for a hostile run; `Pass`.
     pub(crate) fn credit(&self) -> Verdict {
         if let Some(failed) = hosts::unscripted_exit(self) {
             return failed;
@@ -3719,9 +3721,10 @@ struct Short {
 /// and when the fallback under a planted clear came to another result than its hold. When the settlement ends
 /// with another exit than the bring-up's, which is `Rerun(Unwound)` behind an unwind of the verdict or of the
 /// release, when the release leaves its custody short of the driver, and when the settlement returns its final
-/// status unpublished: `settle` contains the first two, and the fleet
-/// fails them here, outside that boundary, as it fails an incarnation whose sequence unwound, so no run credits
-/// a release that did not reach the driver and no supervisor reads another exit than the settled one.
+/// status unpublished. `serve::ended_short` contains an unwind of the verdict, and `settle` contains an unwind
+/// of the fallback and one of the release's last driver call: the fleet fails each here, outside those
+/// boundaries, as it fails an incarnation whose sequence unwound, so no run credits a release that did not
+/// reach the driver and no supervisor reads another exit than the settled one.
 fn settle_short<S, L>(
     serving: Serving<'_>,
     short: Short,
@@ -5061,7 +5064,9 @@ impl<'c> Fleet<'c> {
     /// (`Fleet::reruns`): its role read and `host::recover`, which the host loop runs once every open loss has sent
     /// its drawn GETs and its host is not paused (`Fleet::rerun`, `Fleet::rerun_due`). A `Deposed` exit queues none:
     /// a later tenure owns the shard. A `Rerun` exit under a record that names another owner queues none either.
-    /// Behind both the process is over, and its supervisor reads the end at once ([`Fleet::end_process`]). Each open loss drops its watch of the shard, which serves through no loss once
+    /// Behind both the process is over where the owner shut down, and its supervisor reads the end at once
+    /// ([`Fleet::end_process`]); a kept owner's process runs on, and its supervisor reads no end here. Each open
+    /// loss drops its watch of the shard, which serves through no loss once
     /// its tenure ended. A tenure whose host is paused waits for the resume, as its process runs nothing until then;
     /// the run's end closes one still waiting uncounted. The cell's close counts no withdrawal for the tenure
     /// (`Settle::withdrawals`): its exit is in

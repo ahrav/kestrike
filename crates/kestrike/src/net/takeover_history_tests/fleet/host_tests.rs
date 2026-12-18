@@ -3746,6 +3746,155 @@ fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_o
     );
 }
 
+/// The statuses a volume's incarnations announced reach the agent in the order the volume published them and
+/// ahead of every status the fleet built for the volume that turn, on a host that holds two tenures of the
+/// volume. No scripted run brings a host there, so the case builds the turn. On the host-loss layout with no
+/// fault scripted, s3's boot tenure on H3 moves to a deposed slot of its own host, as a takeover moves the
+/// tenure it deposes; H3 stands by for s0 as well, so it holds a tenure slot for a second load. An incarnation
+/// of H3's process for s3 publishes `Starting`, which the link side takes,
+/// and ends at its role read. The process then restarts as the record's owner: its incarnation publishes
+/// `Starting`, which the link side takes, and acquires a tenure that rises in the cell's slot. H3's next turn
+/// builds two statuses of the volume under the restart's run, the rising tenure's and, behind it, the deposed
+/// tenure's sample. The agent receives the two `Starting` statuses, the older run's first, then the rising
+/// tenure's status and the deposed tenure's sample: each run's `Starting` status is the first status of the
+/// run the agent takes. The agent drops the sample as one of an earlier tenure than the rising one's, so the
+/// report that turn seals carries no entry of the deposed tenure; it carries none of the shard, as the rising
+/// tenure's first status holds none. A `Starting` status placed ahead of the last built status alone would
+/// reach the agent behind the rising tenure's status, the run's first.
+#[test]
+fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two_statuses_built_for_it()
+ {
+    use super::alarms::Source;
+    use crate::failover::report::{Phase, Reader, ReportKey};
+    use crate::host::link::Status;
+    use crate::host::{Exit, Rerun};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.cells[at].holder;
+        let host = fleet.topology.members[member].host;
+        let placement = fleet.cells[at].placement;
+        let (shard, volume) = (placement.shard, placement.volume);
+        assert!(
+            slots.free(member),
+            "H3 holds a tenure slot beside its boot tenure's"
+        );
+        // The tenures of the shard's entries in each report the host sealed since the last read, through the
+        // production reader, which reads every sealed report in order.
+        let mut reader = Reader::default();
+        let mut fed = 0;
+        let mut reported = |fleet: &Fleet<'_>| {
+            let mut reports = Vec::new();
+            for sealed in &fleet.alarms.sealed[fed..] {
+                if sealed.source != Source::Report {
+                    continue;
+                }
+                let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
+                let accepted = reader.accept(&sealed.bytes, key);
+                let accepted = accepted
+                    .unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
+                if accepted.writer.host == host {
+                    let own = accepted.entries.iter().filter(|entry| entry.shard == shard);
+                    reports.push(own.map(|entry| entry.tenure).collect::<Vec<_>>());
+                }
+            }
+            fed = fleet.alarms.sealed.len();
+            reports
+        };
+        // The host seals a report every `REPORT_ROUNDS` rounds: the lead-in ends on the round ahead of a seal,
+        // so the turn that receives the announced statuses seals one.
+        let mut sealing = None;
+        for _ in 0..hosts::TAIL_ROUNDS {
+            let round = fleet.round;
+            fleet.turn(live);
+            if !reported(fleet).is_empty() {
+                sealing = Some(round);
+            }
+        }
+        let sealing = sealing.expect("H3 sealed a report in the lead-in");
+        while !(fleet.round - sealing).is_multiple_of(hosts::REPORT_ROUNDS) {
+            fleet.turn(live);
+            assert!(reported(fleet).is_empty(), "a report ahead of its period");
+        }
+        let moved = live[at].take().expect("the boot tenure");
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        let (_, first, ended, wire) = fleet.start(member, at);
+        let starting = Status {
+            ended,
+            ..Status::idle(shard, volume, first, Phase::Starting)
+        };
+        assert!(
+            wire.link.status.publish(starting),
+            "the volume's cell is free"
+        );
+        assert_eq!(wire.take(), Some(starting));
+        drop(wire);
+        fleet.note_exit(member, at, &Exit::Rerun(Rerun::Records));
+        fleet.hosts[member].watch = Some(volume);
+        let round = fleet.round;
+        fleet.restart_named(live, slots, at)?;
+        assert_eq!(
+            fleet.round, round,
+            "the restart's incarnation takes no turn"
+        );
+        let next = fleet.run_or_start(member, at);
+        fleet.turn(live);
+        let reports = reported(fleet);
+        let watched = fleet.hosts[member].watched.clone();
+        read = Some((first, next, watched, reports));
+        Ok(())
+    });
+    let (first, next, watched, reports) = read.expect("the script ran");
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let entries: Vec<bool> = (watched.iter())
+        .map(|(_, status)| status.entry.is_some())
+        .collect();
+    assert_eq!(
+        entries,
+        [false, false, false, true],
+        "the deposed tenure's sample alone carries an entry"
+    );
+    let received: Vec<_> = (watched.iter())
+        .map(|(turn, status)| (*turn, status.run(), status.phase, status.tenure))
+        .collect();
+    let [
+        (turn, older, Phase::Starting, None),
+        (second, newer, Phase::Starting, None),
+        (third, rising, Phase::Recovering, Some(risen)),
+        (fourth, sampled, _, Some(deposed)),
+    ] = received[..]
+    else {
+        panic!(
+            "the two Starting statuses, then the rising tenure's status and the deposed tenure's sample: \
+             {received:?}"
+        );
+    };
+    assert_eq!(
+        [second, third, fourth],
+        [turn; 3],
+        "one turn holds the four"
+    );
+    assert_eq!(
+        [older, newer, rising, sampled],
+        [first, next, next, next],
+        "the announced statuses stand in the order of their runs, ahead of the two the fleet built"
+    );
+    assert!(risen > deposed, "{risen:?} follows {deposed:?}");
+    assert_eq!(
+        reports,
+        [Vec::new()],
+        "the turn's one report carries no entry of the deposed tenure, and none of the shard"
+    );
+}
+
 /// A torn-down tenure ends its process for its supervisor where the teardown returned the owner's parts, and
 /// a kept owner's process reads no end. On the host-loss layout with no fault scripted, s4's boot tenure on
 /// H2 names `Deposed`, in its cell's slot or, withdrawn, in a deposed slot past the cells. Where the teardown
@@ -9536,6 +9685,117 @@ fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_its_queued_i
     assert_eq!(
         waited, rerun,
         "the wait behind the incarnation runs under its child"
+    );
+}
+
+/// A witness that reaches a process whose next incarnation is queued runs no period ahead of that incarnation,
+/// as no idle period runs there. On the host-loss layout with no fault scripted, the period of s5's standby,
+/// H1, that carries a witness ends `Rerun(Records)` at its role read and queues the process's next incarnation,
+/// as in the case above. A second witness then reaches H1 ahead of that incarnation's turn, a lapsed one,
+/// whose period would start no takeover and end `Stopped`. The process ended at its exit, and the queued
+/// incarnation is its next run: the witness runs no period, the supervisor reads no end and its core gives no
+/// start. The queued incarnation then reads the one end of the child that exited, under the label `Rerun`,
+/// and takes the one start behind it, under that label. A period there would have read that end and taken
+/// that start, and the queued incarnation would have ended the period's child under no label, with no exit of
+/// its own noted, and started under none.
+#[test]
+fn a_witness_runs_no_period_for_a_process_whose_next_incarnation_is_queued_and_that_incarnation_takes_the_one_labelled_start()
+ {
+    use super::supervised::Supervised;
+    use crate::failover::detect::host::Revalidated;
+    use crate::failover::report::Ended;
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert!(fleet.cells[at].waiting.is_some_and(|(of, ..)| of == member));
+        let host = fleet.topology.members[member].host;
+        let before = fleet.record_now(at);
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        commit_shard(fleet, &bumped);
+        fleet.standby_waits();
+        // The period's volume read passes and its shard read returns the version before the bump.
+        for arm in [Arm::Pass, Arm::StaleRead] {
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+        }
+        let witness = |until_us: u64| Revalidated {
+            shard: bumped.shard,
+            target: crate::failover::retire::Target::of(&bumped),
+            until_us,
+        };
+        fleet.take_over(live, slots, member, (bumped.active, witness(u64::MAX), 0))?;
+        let refused = fleet.log.takeovers.last().and_then(|of| of.refused.clone());
+        assert_eq!(refused.as_deref(), Some("Rerun(Records)"));
+        assert!(
+            fleet.refused.contains_key(&(at, member)),
+            "the next incarnation is queued"
+        );
+        let ended = supervised_on(fleet, at, member);
+        fleet.take_over(live, slots, member, (bumped.active, witness(0), 0))?;
+        assert!(
+            fleet.refused.contains_key(&(at, member)),
+            "the incarnation stays queued behind the second witness"
+        );
+        let withheld = supervised_on(fleet, at, member);
+        let (_, after_loss) =
+            (fleet.refused.remove(&(at, member))).expect("the queued incarnation");
+        fleet.rerun_refused(live, slots, (at, member, after_loss))?;
+        let rerun = supervised_on(fleet, at, member);
+        read = Some((host, ended, withheld, rerun));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (host, ended, withheld, rerun) = read.expect("the script ran");
+    let Some(&Supervised::Start {
+        incarnation: first, ..
+    }) = ended.last()
+    else {
+        panic!("the start of the wait's child: {ended:?}");
+    };
+    let end = Supervised::End {
+        host,
+        incarnation: first,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    let [
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Starting {
+            run: announced,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Recovered { .. },
+    ] = rerun[ended.len()..]
+    else {
+        panic!(
+            "one end and one start behind the exit, each under its label, the queued incarnation's: {:?}",
+            &rerun[ended.len()..]
+        );
+    };
+    assert_eq!(read, end, "the exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    assert_eq!(announced.1, next);
+    assert_eq!(
+        withheld, ended,
+        "the second witness ran no period: no end and no start stand ahead of the queued incarnation"
     );
 }
 

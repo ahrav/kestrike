@@ -4419,8 +4419,10 @@ impl<'c> Fleet<'c> {
     /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
     /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
-    /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the status
-    /// the fleet made for the volume this turn, a later publication, but behind the `Withdrawn` status the fleet
+    /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
+    /// status the fleet made for the volume this turn under the incarnation's run or a newer one, each a later
+    /// publication, and ahead of the last status the fleet made for the volume where it made none under such a
+    /// run, but behind the `Withdrawn` status the fleet
     /// makes for an older run of the volume, whose publication stopped ahead of the newer run's start; and at
     /// the end of the turn's statuses for a volume with none. They are no part of the
     /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
@@ -4645,23 +4647,38 @@ impl<'c> Fleet<'c> {
         // sets, where a `Withdrawn` status behind it would clear that latch before the turn's report seals.
         let (mut built, mut made) = (stopped, statuses.len());
         let announced = self.announced(member);
+        // Whether the status at each index is one this merge placed, and none the fleet made.
+        let mut placed = vec![false; statuses.len()];
         for status in &announced {
             let last_word = status.phase == OwnerPhase::Held
                 && status.tenure.is_none()
                 && status.ended == Some(report::Ended::Held);
-            let later = statuses[..made].iter().enumerate().rposition(|(at, of)| {
-                let older = of.incarnation < status.incarnation;
-                let own = last_word && of.run() == status.run();
-                let stopped_earlier = at >= built && (older || own);
-                of.volume == status.volume && !stopped_earlier
+            // Each status the fleet built for the volume this turn under the announced status's run or a newer
+            // one is a later publication, so the announced status goes ahead of the first of them. A host that
+            // holds two tenures of the volume builds two statuses under one run: a place ahead of the last one
+            // alone would leave the first ahead of that run's `Starting` status.
+            let own = (statuses[..built].iter().zip(&placed)).position(|(of, merged)| {
+                !merged && of.volume == status.volume && of.incarnation >= status.incarnation
+            });
+            let later = own.or_else(|| {
+                statuses[..made].iter().enumerate().rposition(|(at, of)| {
+                    let older = of.incarnation < status.incarnation;
+                    let own = last_word && of.run() == status.run();
+                    let stopped_earlier = at >= built && (older || own);
+                    of.volume == status.volume && !stopped_earlier
+                })
             });
             match later {
                 Some(at) => {
                     statuses.insert(at, *status);
+                    placed.insert(at, true);
                     made += 1;
                     built += usize::from(at < built);
                 }
-                None => statuses.push(*status),
+                None => {
+                    statuses.push(*status);
+                    placed.push(true);
+                }
             }
         }
         statuses
@@ -5781,7 +5798,10 @@ impl<'c> Fleet<'c> {
     /// (`owners::stand_by`) that reads the witness its host received at `received`, and, when that period ends
     /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
     /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
-    /// the shard on `volume` ([`Fleet::addressed`]).
+    /// the shard on `volume` ([`Fleet::addressed`]). A process that ended at a rerun exit and whose next
+    /// incarnation is queued starts none either ([`Fleet::awaits_rerun`]): no period reads the witness, as none
+    /// reads one that a host receives while it does not run, and the agent's next witness reaches the wait that
+    /// the queued incarnation's role read starts.
     ///
     /// A tenure the period or that incarnation acquires fences the tenure it deposes, makes `member` the cell's
     /// holder and rises from the source it carries: warm where the shard record the takeover read names a
@@ -5799,6 +5819,12 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         if self.hosts[member].up != Up::Running || self.cells[at].holder == member {
+            return Ok(());
+        }
+        // The queued incarnation is the ended process's next run and takes the one start behind its exit. A
+        // period ahead of it would take that start, and the incarnation a second one behind an end that no
+        // exit produced.
+        if self.awaits_rerun(member, at) {
             return Ok(());
         }
         let of = self.topology.members[member];

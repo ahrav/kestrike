@@ -45,12 +45,16 @@
 //! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
 //! agent reads the predecessor's.
 //!
-//! That cell is the one every incarnation of the volume's process on the host publishes to ([`Wire`]): `begin`
+//! That cell is the one the volume's process on the host publishes to through its link ([`Wire`]) where an
+//! incarnation runs `begin` or settles a bring-up, and the one its supervisor's hand-overs publish to: `begin`
 //! its `Starting` status and the held status of a restart held behind its bump, and a short bring-up its held
-//! final status, at its end or at `settle`'s try. The link side takes a `Starting` status inside the wait of
+//! final status, at its end or at `settle`'s try. A view period of a wait and a nominated takeover's period
+//! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
+//! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
-//! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
-//! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
+//! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
+//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). A status
+//! that the volume's next start finds untaken is not
 //! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
 //! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
 //! newer one's start.
@@ -200,11 +204,13 @@ struct Child {
     waited: bool,
 }
 
-/// One volume's link on one host, as the fleet holds its two sides. Every incarnation of the volume's process
-/// on the host announces on `link`, whose status cell is the volume's one cell there: an incarnation's `begin`
-/// and a short bring-up's settlement publish to it, and so does each publish try of the supervisor's
-/// hand-overs. The link side takes the cell at the agent's turn, and ahead of that turn where an incarnation
-/// waits on the take of its `Starting` status ([`Wire::take`]).
+/// One volume's link on one host, as the fleet holds its two sides. An incarnation of the volume's process
+/// that the fleet starts for its role read ([`Fleet::start`]) announces on `link`, whose status cell is the
+/// volume's one cell there: the incarnation's `begin` and a short bring-up's settlement publish to it, and so
+/// does each publish try of the supervisor's hand-overs. A view period of a wait and a nominated takeover's
+/// period run no `begin` and publish to a cell of their own. The link side takes the cell at the agent's
+/// turn, and ahead of that turn where an incarnation waits on the take of its `Starting` status
+/// ([`Wire::take`]).
 #[derive(Default)]
 pub(super) struct Wire {
     pub(super) link: Link,
@@ -499,7 +505,9 @@ impl Fleet<'_> {
 
     /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
     /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
-    /// the incarnation is queued. Such a process runs no period of a wait until that turn. The queued
+    /// the incarnation is queued. Such a process runs no period of a wait until that turn, an idle one
+    /// ([`Fleet::standby_waits`], [`Fleet::unnamed_waits`]) or one that carries a witness
+    /// ([`Fleet::take_over`]). The queued
     /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
     /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
     /// and the queued incarnation a second one, behind an end that no exit produced and under no label.
@@ -703,7 +711,10 @@ impl Fleet<'_> {
     /// takes this turn as the link side takes a cell: one a volume at most, and none of a volume whose next
     /// child announced since the hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a
     /// hand-over whose first publish try waited runs here first, behind its successor's start. A status that
-    /// an incarnation published stays in its cell for [`Fleet::announced`].
+    /// an incarnation published stays in its cell for [`Fleet::announced`]. A take the cell refuses, held by its
+    /// publishing side at that instant, leaves the status in the cell as the hand-over's: the supervisor's
+    /// marker of it stands until a take returns the status, so the next turn takes it here and
+    /// [`Fleet::announced`] reads it as no incarnation's.
     pub(super) fn handed_over(&self, member: usize) -> Vec<Status> {
         let host = self.topology.members[member].host;
         let mut supervisors = self.supervisors.borrow_mut();
@@ -719,8 +730,11 @@ impl Fleet<'_> {
                 };
                 self.cells[at].supervised.borrow_mut().push(closed);
             }
-            if std::mem::take(&mut supervisor.handed) {
-                taken.extend(supervisor.wire.link.status.take());
+            if supervisor.handed
+                && let Some(status) = supervisor.wire.link.status.take()
+            {
+                supervisor.handed = false;
+                taken.push(status);
             }
         }
         taken
