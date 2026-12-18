@@ -4103,8 +4103,23 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         published(Some(tenure)),
         published(None),
     ];
-    for used in uses {
+    // Each use keeps the retained set of every group. The pairs `[1, 2]` and `[3, 4]` are projections this case
+    // makes on purpose, the second of objects that no use names; the world's own key groups follow its listed
+    // order, and the whole-history judgment, which judges those, returns the first violation of a group. A
+    // publication by the refusing tenure is of object 200, which the world lists as a fill lists its object:
+    // behind the four seeded objects, in a key group of its own, whose history holds no captured entry and
+    // passes.
+    for (at, used) in uses.into_iter().enumerate() {
         let mut world = refused(4);
+        let published = match used {
+            Event::Publish { n, .. } => Some(n),
+            _ => None,
+        };
+        world.objects.extend(published.map(|n| Object {
+            n,
+            units: None,
+            later: None,
+        }));
         world.events.push(used);
         world.events.push(Event::Dropped {
             tenure,
@@ -4115,9 +4130,19 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             assert_eq!(
                 violated(world.judged_group(&group)),
                 (Obligation::Restart, lost),
-                "{group:?}"
+                "use {at}: {group:?}"
             );
         }
+        if let Some(n) = published {
+            assert_eq!(world.key_groups().last(), Some(&vec![n]), "use {at}");
+            let own = account(world.judged_group(&[n]));
+            assert_eq!((own.members, own.dropped), (0, 0), "use {at}");
+        }
+        assert_eq!(
+            violated(world.judged_history()),
+            (Obligation::Restart, lost),
+            "use {at}"
+        );
     }
     // A durable eviction of object 1 by the refusing tenure is a use in every group. A nondurable eviction leaves
     // the drop counted.
