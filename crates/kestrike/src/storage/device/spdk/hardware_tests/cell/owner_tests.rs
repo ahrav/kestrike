@@ -1229,41 +1229,62 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` advances by the full piece length on both matches and mismatches, including across word boundaries. A single changed byte causes only its containing piece to fail.
+/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on both matches and mismatches. Swapping two distinct words produces identical nonzero XOR differences at both positions; a piece containing both must still fail.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let longer = content(6, 3, 1, 72);
     let (bytes, behind) = longer.split_at(61);
-    let refused = |object: &[u8], size: usize| {
+    let verdicts = |object: &[u8], ends: &[usize]| {
         let mut pattern = Pattern::new(6, 3, 1);
-        let pieces = object.chunks(size).enumerate();
-        let refused: Vec<usize> = pieces
-            .filter_map(|(piece, bytes)| (!pattern.matches(bytes)).then_some(piece))
-            .collect();
+        let (mut start, mut refused) = (0, Vec::new());
+        for (piece, &end) in ends.iter().enumerate() {
+            if !pattern.matches(&object[start..end]) {
+                refused.push(piece);
+            }
+            start = end;
+        }
         (refused, pattern.matches(behind))
     };
-    for size in [1, 3, 7, 8, 9, 13, 16, 24, 61] {
-        assert_eq!(refused(bytes, size), (vec![], true), "{size}");
-        for at in 0..bytes.len() {
-            let mut changed = bytes.to_vec();
-            changed[at] ^= 1;
-            assert_eq!(
-                refused(&changed, size),
-                (vec![at / size], true),
-                "{size} {at}"
-            );
+    let differing = |object: &[u8], ends: &[usize]| {
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        let pieces = starts.zip(ends.iter().copied()).enumerate();
+        let differ =
+            |&(_, (start, end)): &(usize, (usize, usize))| object[start..end] != bytes[start..end];
+        pieces.filter(differ).map(|(piece, _)| piece).collect()
+    };
+    let mut objects = vec![bytes.to_vec()];
+    for at in 0..bytes.len() {
+        let mut changed = bytes.to_vec();
+        changed[at] ^= 1;
+        objects.push(changed);
+    }
+    let mut swapped = bytes.to_vec();
+    swapped[..16].rotate_left(8);
+    objects.push(swapped);
+    let sizes = [1, 3, 7, 8, 9, 13, 16, 24, 61];
+    let cuts = |size: usize| (size..bytes.len()).step_by(size).chain([bytes.len()]);
+    let mut splits: Vec<Vec<usize>> = sizes.map(|size| cuts(size).collect()).into();
+    for first in 0..=bytes.len() {
+        for second in first..=bytes.len() {
+            splits.push(vec![first, second, bytes.len()]);
+        }
+    }
+    for (at, object) in objects.iter().enumerate() {
+        for ends in &splits {
+            let expected = (differing(object, ends), true);
+            assert_eq!(verdicts(object, ends), expected, "object {at} {ends:?}");
         }
     }
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
 }
 
 /// The closed-load case uses `Counted::poll` calls as clock ticks.
-struct Counted<'c, 't, 's, 'a> {
-    ops: Local<'t, 's, 'a, Sim<'a>>,
+struct Counted<'c, O> {
+    ops: O,
     polls: &'c std::cell::Cell<u64>,
 }
 
-impl Ops for Counted<'_, '_, '_, '_> {
+impl<O: Ops> Ops for Counted<'_, O> {
     fn prepare(&mut self, request: Request) {
         self.ops.prepare(request);
     }
@@ -1286,11 +1307,12 @@ impl Ops for Counted<'_, '_, '_, '_> {
     }
 }
 
-/// With 8 slots and capacity for all 2,000 fills, the closed load cycles through four classes and acknowledges each fill within 64 owner polls. `sample.end_us - sample.start_us` counts owner polls elapsed for that fill.
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
     use super::timed::{Bounds, Ends, Mode, Row, run};
     const FILLS: u64 = 2000;
+    const BOUND: u64 = 64;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1298,25 +1320,27 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
         class(48, 241_011),
         class(0, 8076),
     ];
-    let fill = |key: u64| Request {
-        op: Op::Fill,
+    let request = |op: Op, key: u64| Request {
+        op,
         key,
         version: 1,
         class: key as usize % classes.len(),
     };
-    let rows: Vec<Row> = (0..FILLS)
-        .map(|key| Row {
+    let rows = |op: Op| -> Vec<Row> {
+        let row = |key| Row {
             offset_us: None,
-            request: fill(key),
-        })
-        .collect();
+            request: request(op, key),
+        };
+        (0..FILLS).map(row).collect()
+    };
     let unit = crate::storage::IO_UNIT;
-    let held = (rows.iter()).map(|row| {
-        let staged = classes[row.request.class].staged();
+    let per_fill = |key: u64| {
+        let staged = classes[request(Op::Fill, key).class].staged();
         (staged + unit).next_multiple_of(unit) as u64
-    });
+    };
+    let headroom: u64 = 24 << 20;
     let tuned = Shape {
-        bytes: (held.sum::<u64>() + (24 << 20)).next_multiple_of(1 << 20),
+        bytes: ((0..FILLS).map(per_fill).sum::<u64>() + headroom).next_multiple_of(1 << 20),
         keys: FILLS,
         classes: classes.clone(),
         concurrency: 8,
@@ -1332,32 +1356,40 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
     let mut counted = Counted { ops, polls: &polls };
-    let bounds = Bounds {
-        concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
-        cut_us: u64::MAX,
-        cut: "limit",
-        phase: "load",
-        filling: false,
-        ends: Ends::AtPoll,
+    let mut load = |op: Op, phase: &'static str| {
+        let bounds = Bounds {
+            concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
+            cut_us: polls.get() + FILLS * BOUND,
+            cut: "limit",
+            phase,
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let mut ends = Vec::new();
+        let ran = run(
+            &mut counted,
+            &mut || Some(polls.get()),
+            (&rows(op), &classes),
+            Mode::Closed,
+            bounds,
+            &mut |sample| {
+                ends.push((sample.op, sample.outcome, sample.end_us - sample.start_us));
+                Ok(())
+            },
+        );
+        assert!(ran.is_ok(), "{phase}: {ran:?}");
+        assert_eq!(ends.len(), FILLS as usize, "{phase}");
+        ends
     };
-    let mut ends = Vec::new();
-    let ran = run(
-        &mut counted,
-        &mut || Some(polls.get()),
-        (&rows, &classes),
-        Mode::Closed,
-        bounds,
-        &mut |sample| {
-            ends.push((sample.outcome, sample.end_us - sample.start_us));
-            Ok(())
-        },
-    );
-    assert!(ran.is_ok(), "{ran:?}");
-    assert_eq!(ends.len(), FILLS as usize);
-    let unacked = (ends.iter()).filter(|(outcome, _)| *outcome != Outcome::Acked);
+    let filled = load(Op::Fill, "load");
+    let unacked = (filled.iter()).filter(|&&end| (end.0, end.1) != (Op::Fill, Outcome::Acked));
     assert_eq!(unacked.count(), 0);
-    let longest = ends.iter().map(|&(_, polls)| polls).max();
-    assert!(longest <= Some(64), "{longest:?} polls");
+    let longest = filled.iter().map(|&(.., polls)| polls).max();
+    let longest = longest.expect("a fill");
+    assert!(longest <= BOUND, "{longest} polls");
+    let read = load(Op::Get, "read");
+    let unread = (read.iter()).filter(|&&end| (end.0, end.1) != (Op::Get, Outcome::Hit));
+    assert_eq!(unread.count(), 0);
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.

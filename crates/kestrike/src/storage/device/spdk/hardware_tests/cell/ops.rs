@@ -164,7 +164,7 @@ impl Pattern {
         }
     }
 
-    /// `matches` compares `bytes` with the pattern's next bytes without allocating and advances the stream by `bytes.len()` even on a mismatch. For any split of an object, the whole object's result is the logical AND of the pieces' results.
+    /// `matches` compares `bytes` with the pattern's next bytes without allocating and consumes exactly `bytes.len()` pattern bytes even on a mismatch. For any split, the whole object's result equals the logical AND of the successive pieces' results.
     pub(crate) fn matches(&mut self, bytes: &[u8]) -> bool {
         let take = (self.word.len() - self.used).min(bytes.len());
         let (head, rest) = bytes.split_at(take);
@@ -492,7 +492,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    /// `advance` visits the pending fills in vector order, and `Vec::remove` preserves that order for the fills that remain.
+    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
