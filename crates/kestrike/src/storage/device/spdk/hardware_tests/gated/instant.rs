@@ -112,6 +112,22 @@ impl Instant {
         Self::ALL.into_iter().find(|instant| instant.name() == name)
     }
 
+    /// Whether the state keeps its write from the device, a `-write` state. A `-landed` state passes the
+    /// write on and withholds its completion.
+    pub(crate) fn keeps(self) -> bool {
+        self.name().ends_with("-write")
+    }
+
+    /// Whether the state's write is one the open issues, so that the hold stands in the cycle's first
+    /// `start` and that start is a held one: the activation record's and the root slot's. The six others
+    /// are writes of a fill, behind the open.
+    pub(crate) fn opens(self) -> bool {
+        matches!(
+            self,
+            Self::ActivationWrite | Self::RootSlotWrite | Self::RootSlotLanded
+        )
+    }
+
     /// The two variables a gated start sets for its owner's unit.
     pub(crate) fn passed(self) -> [(String, String); 2] {
         [

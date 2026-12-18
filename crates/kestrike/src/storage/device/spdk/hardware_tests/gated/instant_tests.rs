@@ -700,6 +700,7 @@ fn read_by(cycle: &mut Cycle, ordinal: u64) {
         by_piece: Vec::new(),
         same: Vec::new(),
         profiles: Vec::new(),
+        held: None,
         observed: Observed {
             unread: Some("the record did not replay".to_owned()),
             ..Observed::default()

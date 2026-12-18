@@ -5,7 +5,9 @@
 //!
 //! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
-//!   the cell's `ok` is true and [`reading::Report::fact`] passes the reading of the start the cell judged.
+//!   the cell's `ok` is true, [`reading::Report::fact`] passes the reading of the start the cell judged, and
+//!   the unit the cycle's hold left reads as that hold requires ([`reading::Report::unit`]). A cycle that
+//!   held no unit reads `check:held-unit`.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
@@ -38,7 +40,7 @@ use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
-use super::reading::{self, Start, UNREAD};
+use super::reading::{self, Start, UNHELD, UNREAD, UNSTORED};
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
@@ -337,7 +339,21 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
             && report.started == *launch
     });
     let fact = match &replayed {
-        Some(replay) => report.judged(by, replay),
+        Some(replay) => {
+            // The held unit's fact stands behind the reading's own. A piece of the unit that fails the
+            // comparison of the completed writes, as a unit over a settled piece that reads as neither
+            // image does, is the held unit's failure where the unit does not read as its hold requires.
+            let (held, unit) = report.unit(&dir, replay);
+            let shown = reading::compared_with(&replay.plan, &report.observed.seen);
+            let within = shown
+                .failed
+                .is_some_and(|piece| unit.contains(&piece.start));
+            match report.judged(by, replay) {
+                None => held,
+                Some(UNSTORED) if within && held == Some(UNHELD) => held,
+                fact => fact,
+            }
+        }
         None => report.fact(by, None),
     };
     Read::Stands {

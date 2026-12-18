@@ -92,10 +92,19 @@
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
 //!   reading does not judge.
+//! - HELD-UNIT: The unit a hold left is read behind the record's pieces, by the same road and the same
+//!   function, and the report states what the read of each of its pieces gave and the class the piece read
+//!   as: as it stood at the hold, as the held write's, or as neither ([`classes`]). A kept unit must read
+//!   whole as it stood and a landed one whole as its write's ([`Report::unit`]): a torn unit, a mix of the
+//!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. The trip
+//!   record is taken only as the hold of the tenure the writes record states, and only beside that record's
+//!   last line, which states the same hold ([`tripped`]). The check derives the classes again, from the
+//!   reads the report keeps of the unit and the trip record it finds, and takes the line's word for none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::ManuallyDrop;
+use std::ops::Range;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -116,7 +125,8 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
-use super::hold::{Header, LINE_LIMIT, PIECE, WRITES, attested, summary};
+use super::hold::{Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, summary};
+use super::instant::Instant;
 use super::owner::Inside;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
@@ -133,6 +143,10 @@ pub(crate) const READING: &str = "cell-reading";
 pub(crate) const UNREAD: &str = "check:reading";
 /// The code of a piece that read short or as no image the record admits for it.
 pub(crate) const UNSTORED: &str = "check:completed-write";
+/// The code of a held unit that reads as other than its state requires, and of a cycle that held none.
+pub(crate) const UNHELD: &str = "check:held-unit";
+/// The classes a piece of a held unit reads as: as it stood at the hold, as the held write's, or as neither.
+pub(crate) const CLASSES: [&str; 3] = ["old", "new", "torn"];
 const FORM: u64 = 2;
 /// The most bytes of the report's file that a reader of the gated module takes: the report's line, which
 /// keeps the bound of a record's text, and the reads kept behind it, about 90 bytes for each piece with one
@@ -406,12 +420,7 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
         return fated(writes, &line["refused"], Fate::Refused);
     }
     if keyed(&["completed", "status", "ok"]) {
-        let status = line["status"].as_object()?;
-        let device = match (status.get("nvme"), status.get("kernel"), status.len()) {
-            (Some(raw), None, 1) => DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?),
-            (None, Some(result), 1) => DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?),
-            _ => return None,
-        };
+        let device = status_stated(&line["status"])?;
         // The wrapper states `ok` from the status and the write's length, so a line that states another is none
         // of its lines: taken by its `ok` alone, it would open or settle pieces against the device's own word.
         let write = writes.get(usize::try_from(line["completed"].as_u64()?).ok()?)?;
@@ -429,7 +438,77 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
         let rooted = start < ROOT_UNITS * PIECE as u64;
         return (read.len() == 2 && ranged && rooted).then_some(());
     }
+    if keyed(&["held"]) {
+        return parked(line).map(drop);
+    }
+    if keyed(&["unheld"]) {
+        // The wrapper states an arming that ended with no hold by its instant, the write's range and why.
+        let ended = line["unheld"].as_object()?;
+        Instant::parse(ended.get("instant")?.as_str()?)?;
+        let (start, len) = (ended.get("start")?.as_u64()?, ended.get("len")?.as_u64()?);
+        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
+        return (ended.len() == 4 && ranged && ended.get("why")?.is_string()).then_some(());
+    }
     None
+}
+
+/// `status_stated` is the device's status that a line states in one of its two forms: `None` for another.
+fn status_stated(status: &Value) -> Option<DeviceStatus> {
+    let status = status.as_object()?;
+    match (status.get("nvme"), status.get("kernel"), status.len()) {
+        (Some(raw), None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
+        (None, Some(result), 1) => {
+            Some(DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// A hold that stands, as the line the wrapper appends ahead of the trip record states it: the instant,
+/// whether the write was kept, and the write's range. It is the record's last line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parked {
+    pub(crate) instant: Instant,
+    pub(crate) kept: bool,
+    pub(crate) start: u64,
+    pub(crate) len: u32,
+}
+
+impl Parked {
+    /// The hold that `trip` states.
+    fn of(trip: &Trip) -> Self {
+        Self {
+            instant: trip.of.instant,
+            kept: trip.kept,
+            start: trip.start,
+            len: trip.len,
+        }
+    }
+}
+
+/// `parked` is the hold that `line`, a hold's line of the record, states: `None` for a line of another form,
+/// for a range the device cannot take, and for a status that is not a kept write's, which has none, or a
+/// landed write's, which states a whole transfer of the write's length.
+fn parked(line: &Value) -> Option<Parked> {
+    let held = line.get("held")?.as_object()?;
+    let (start, len) = (held.get("start")?.as_u64()?, held.get("len")?.as_u64()?);
+    let len = u32::try_from(len).ok()?;
+    DeviceRange::new(start, len).ok()?;
+    let kept = held.get("kept")?.as_bool()?;
+    let withheld = match held.get("status")? {
+        Value::Null => None,
+        status => Some(status_stated(status)?.classify(len)),
+    };
+    let stands = match kept {
+        true => withheld.is_none(),
+        false => withheld == Some(Classification::Success),
+    };
+    (held.len() == 5 && stands).then_some(Parked {
+        instant: Instant::parse(held.get("instant")?.as_str()?)?,
+        kept,
+        start,
+        len,
+    })
 }
 
 /// What the replay holds of one piece: the last completed write's piece, and the pieces of the unresolved
@@ -773,6 +852,9 @@ pub(crate) struct Retained {
     pieces: usize,
     /// Whether the last line taken was a write's: the one place a refusal's line stands is behind it.
     fresh: bool,
+    /// The hold the last line taken states. The wrapper states nothing behind a hold's line, so no line of
+    /// the record follows one.
+    parked: Option<Parked>,
 }
 
 /// Why a replay takes a line no further: it is no line of the record; it states a write that names no
@@ -841,6 +923,10 @@ impl Retained {
         if over {
             return Err(Untaken::Over);
         }
+        if self.parked.is_some() {
+            // A line behind a hold's line is none of the wrapper's, which passes nothing on behind a hold.
+            return Err(Untaken::Formless);
+        }
         if line.get("write").is_some() {
             attributed(line, &self.attaches)?;
         }
@@ -855,6 +941,7 @@ impl Retained {
         let ahead = self.writes.len();
         lined(line, &mut self.writes, &mut self.attaches).ok_or(Untaken::Formless)?;
         self.fresh = self.writes.len() > ahead;
+        self.parked = parked(line);
         // A line adds at most one write, with the digests the test above counted, or one attach's profile.
         let added = self.writes[ahead..].iter();
         self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
@@ -967,7 +1054,10 @@ pub(crate) fn replay_within(
         }
     }
     let Retained {
-        writes, attaches, ..
+        writes,
+        attaches,
+        parked,
+        ..
     } = retained;
     let profiles = attaches.into_iter().map(|attach| attach.stated).collect();
     let pieces =
@@ -980,16 +1070,17 @@ pub(crate) fn replay_within(
         unjudged,
         overlapped: pieces.overlapped,
         profiles,
+        parked,
         reach,
         sha256: sha256_of(record),
     })
 }
 
-/// `ended` is the byte behind the last one that a write's line or a read's line states, the sum of its start
-/// and its length: `None` for a line of another kind, and for one whose sum does not fit, which [`lined`]
-/// refuses.
+/// `ended` is the byte behind the last one that a write's line, a read's line or a hold's line states, the
+/// sum of its start and its length: `None` for a line of another kind, and for one whose sum does not fit,
+/// which [`lined`] refuses.
 fn ended(line: &Value) -> Option<u64> {
-    let ranged = line.get("read").unwrap_or(line);
+    let ranged = (line.get("read").or(line.get("held"))).unwrap_or(line);
     let (start, len) = (ranged.get("start")?.as_u64()?, ranged.get("len")?.as_u64()?);
     start.checked_add(len)
 }
@@ -1056,16 +1147,25 @@ impl Seen {
     /// The observation as one line behind a report's line: the start, the bytes given, and each digest by
     /// its length.
     fn line(&self) -> String {
+        format!("{}\n", self.value())
+    }
+
+    fn value(&self) -> Value {
         let images: serde_json::Map<String, Value> = (self.images.iter())
             .map(|(len, sha256)| (len.to_string(), json!(sha256)))
             .collect();
-        format!("{}\n", json!([self.start, self.given, images]))
+        json!([self.start, self.given, images])
     }
 
     /// `parse` reads one line of [`Seen::line`], without its line feed: `None` for a line that is not, byte
     /// for byte, the line of the observation it states.
     fn parse(line: &str) -> Option<Self> {
-        let value: Value = serde_json::from_str(line).ok()?;
+        let seen = Self::stated(&serde_json::from_str(line).ok()?)?;
+        (seen.line().trim_end_matches('\n') == line).then_some(seen)
+    }
+
+    /// `stated` is the observation that `value` states in the form of [`Seen::value`].
+    fn stated(value: &Value) -> Option<Self> {
         let [start, given, images] = value.as_array()?.as_slice() else {
             return None;
         };
@@ -1074,13 +1174,150 @@ impl Seen {
         let images: Option<Vec<(u32, String)>> = images.as_object()?.iter().map(image).collect();
         let mut images = images?;
         images.sort();
-        let seen = Self {
+        Some(Self {
             start: start.as_u64()?,
             given: u32::try_from(given.as_u64()?).ok()?,
             images,
-        };
-        (seen.line().trim_end_matches('\n') == line).then_some(seen)
+        })
     }
+}
+
+/// What a reading read of the unit a hold left: the trip record it read, by the SHA-256 of that record's
+/// line, the hold that record states, what the read of each piece of the unit gave, in the device's order,
+/// and the class each piece read as with the unit's own ([`CLASSES`]). The check derives the classes again
+/// from the reads and the trip record it finds, and holds the stated ones to them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unit {
+    pub(crate) trip: String,
+    pub(crate) hold: Parked,
+    pub(crate) seen: Vec<Seen>,
+    pub(crate) pieces: Vec<&'static str>,
+    pub(crate) whole: &'static str,
+}
+
+impl Unit {
+    /// The unit `trip` states as `seen` read it: `None` where `seen` is not one read of each of its pieces.
+    fn read(trip: &Trip, seen: Vec<Seen>) -> Option<Self> {
+        let (pieces, whole) = classes(trip, &seen)?;
+        Some(Self {
+            trip: sha256_of(trip.line().as_bytes()),
+            hold: Parked::of(trip),
+            seen,
+            pieces,
+            whole,
+        })
+    }
+
+    fn value(&self) -> Value {
+        let read: Vec<Value> = self.seen.iter().map(Seen::value).collect();
+        json!({
+            "trip": self.trip,
+            "instant": self.hold.instant.name(),
+            "kept": self.hold.kept,
+            "start": self.hold.start,
+            "len": self.hold.len,
+            "read": read,
+            "pieces": self.pieces,
+            "whole": self.whole,
+        })
+    }
+
+    /// `stated` is the unit that `value` states in the form of [`Unit::value`].
+    fn stated(value: &Value) -> Option<Self> {
+        let class = |stated: &Value| CLASSES.into_iter().find(|class| stated == class);
+        let seen: Option<Vec<Seen>> = value["read"].as_array()?.iter().map(Seen::stated).collect();
+        Some(Self {
+            trip: digest(&value["trip"])?,
+            hold: Parked {
+                instant: Instant::parse(value["instant"].as_str()?)?,
+                kept: value["kept"].as_bool()?,
+                start: value["start"].as_u64()?,
+                len: u32::try_from(value["len"].as_u64()?).ok()?,
+            },
+            seen: seen?,
+            pieces: (value["pieces"].as_array()?.iter())
+                .map(class)
+                .collect::<Option<_>>()?,
+            whole: class(&value["whole"])?,
+        })
+    }
+}
+
+/// `unit` is the pieces of the unit `trip` states as a reading reads them, behind the record's pieces and
+/// through the same road: each with the digest of what it held at the hold and of the held write's bytes.
+fn unit(trip: &Trip) -> Vec<Judged> {
+    let images = trip.old.iter().zip(&trip.new).enumerate();
+    let piece = |(at, (old, new)): (usize, (&String, &String))| {
+        let start = trip.start + (at * PIECE) as u64;
+        let len = (trip.len as usize - at * PIECE).min(PIECE) as u32;
+        let image = |sha256: &String| Settled {
+            write: u64::MAX,
+            start,
+            len,
+            sha256: sha256.clone(),
+        };
+        Judged {
+            start,
+            settled: Some(image(old)),
+            later: vec![image(new)],
+            whole: false,
+            unqualified: true,
+            due: None,
+            named: len,
+        }
+    };
+    images.map(piece).collect()
+}
+
+/// `classes` is the class each piece of the unit `trip` states read as, by the reads `seen` of them, and the
+/// unit's own: old or new where every piece read so, and torn otherwise. A piece reads as old where the
+/// read gave it whole with the digest of what it held at the hold, as new where it gave the held write's,
+/// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
+/// the image its hold requires: old for a kept write and new for a landed one. `None` where `seen` is not
+/// one read of each piece of the unit, in the device's order.
+pub(crate) fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
+    let [old, new, torn] = CLASSES;
+    let pieces = unit(trip);
+    let placed = |(piece, seen): (&Judged, &Seen)| piece.start == seen.start;
+    if pieces.len() != seen.len() || !pieces.iter().zip(seen).all(placed) {
+        return None;
+    }
+    let class = |(piece, seen): (&Judged, &Seen)| {
+        let reads = |image: Option<&Settled>| image.is_some_and(|image| seen.holds(image));
+        let (stood, landed) = (reads(piece.settled.as_ref()), reads(piece.later.first()));
+        match (stood, landed, trip.kept) {
+            (true, _, true) | (true, false, false) => old,
+            (_, true, _) => new,
+            _ => torn,
+        }
+    };
+    let read: Vec<&'static str> = pieces.iter().zip(seen).map(class).collect();
+    let all = |class: &&str| read.iter().all(|piece| piece == class);
+    let whole = [old, new].into_iter().find(all).unwrap_or(torn);
+    Some((read, whole))
+}
+
+/// `tripped` is the trip record of `dir` as a reading and a check take it beside `replay`, their replay of
+/// the writes record, or `None` where no trip record stands: the cycle's first tenure held no unit.
+///
+/// # Errors
+///
+/// The reason, as [`Trip::standing`], for a trip record of another tenure than the writes record's header
+/// states, by its run, cycle, start, start record and instant, and for one that states another hold than
+/// the writes record's last line, which the wrapper appends ahead of the trip record.
+pub(crate) fn tripped(dir: &Path, replay: &Replay) -> Result<Option<Trip>, String> {
+    let Some(trip) = Trip::standing(dir)? else {
+        return Ok(None);
+    };
+    if trip.of != replay.header {
+        return Err(format!("{TRIP} is of another tenure than {WRITES} states"));
+    }
+    if replay.parked.as_ref() != Some(&Parked::of(&trip)) {
+        return Err(format!(
+            "{TRIP} states another hold than the last line of {WRITES}"
+        ));
+    }
+    Ok(Some(trip))
 }
 
 /// What one road read of the pieces a record has the reading read: the count of the compared pieces the
@@ -1347,6 +1584,9 @@ pub(crate) struct Report {
     pub(crate) by_piece: Vec<u64>,
     pub(crate) same: Vec<u64>,
     pub(crate) profiles: Vec<Value>,
+    /// What the reading read of the unit the cycle's hold left, or `None` where no trip record stood: no
+    /// unit was held.
+    pub(crate) held: Option<Unit>,
     pub(crate) observed: Observed,
 }
 
@@ -1381,6 +1621,7 @@ impl Report {
             "by_piece": self.by_piece,
             "same": self.same,
             "profiles": self.profiles,
+            "held": self.held.as_ref().map(Unit::value),
             "read": self.observed.read,
             "touched": self.observed.touched,
             "neither": self.observed.neither,
@@ -1413,6 +1654,7 @@ impl Report {
         let (writer, unread, road) = (&value["writer"], &value["unread"], value["road"].as_str()?);
         let writes = &value["writes"];
         let started = &value["started"];
+        let held = &value["held"];
         let report = Self {
             by: Start {
                 run: value["run"].as_str()?.to_owned(),
@@ -1442,6 +1684,10 @@ impl Report {
             profiles: (value["profiles"].as_array()?.iter())
                 .map(profiled)
                 .collect::<Option<_>>()?,
+            held: match held.is_null() {
+                true => None,
+                false => Some(Unit::stated(held)?),
+            },
             observed: Observed {
                 read: whole(&value["read"])?,
                 touched: whole(&value["touched"])?,
@@ -1603,6 +1849,35 @@ impl Report {
         }
         self.unread().then_some(UNREAD)
     }
+
+    /// `unit` is the fact of the held unit that fails this report, beside `replay`, the check's own replay
+    /// of the writes record, and the trip record of `dir`, with the unit's bytes on the device where a trip
+    /// record stands. The check asks it of a report that [`Report::judged`] passes, and to tell whether a
+    /// piece that failed there is the held unit's. [`UNHELD`] where no trip record stands and the report
+    /// states no unit: the cycle held none. [`UNREAD`] where the trip record is none the check takes
+    /// ([`tripped`]), where the report states a unit and no trip record stands or the reverse, and where
+    /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
+    /// classes than its kept reads give against the record's digests ([`classes`]): the line's word is
+    /// taken for no class. Then [`UNHELD`] for a kept unit that did not read whole as it stood, and for a
+    /// landed one that did not read whole as its write's; a torn unit is neither.
+    pub(crate) fn unit(&self, dir: &Path, replay: &Replay) -> (Option<&'static str>, Range<u64>) {
+        let (trip, unit) = match (tripped(dir, replay), &self.held) {
+            (Ok(None), None) => return (Some(UNHELD), 0..0),
+            (Ok(Some(trip)), Some(unit)) => (trip, unit),
+            _ => return (Some(UNREAD), 0..0),
+        };
+        let held = trip.start..trip.start + u64::from(trip.len);
+        let stated = unit.trip == sha256_of(trip.line().as_bytes())
+            && unit.hold == Parked::of(&trip)
+            && classes(&trip, &unit.seen) == Some((unit.pieces.clone(), unit.whole));
+        let [old, new, _] = CLASSES;
+        let required = if trip.kept { old } else { new };
+        let fact = match stated {
+            true => (unit.whole != required).then_some(UNHELD),
+            false => Some(UNREAD),
+        };
+        (fact, held)
+    }
 }
 
 /// `standing` returns the report in `dir` with the reads it keeps, or `None` where no entry stands at its
@@ -1644,6 +1919,8 @@ pub(crate) fn standing_within(dir: &Path, limit: usize) -> Result<Option<Report>
 const STARTS_BEHIND: u64 = 64;
 /// The words a report that was cut to its readers' bound opens its `unread` with.
 const CUT: &str = "the report's lists of compared writes and of profiles are cut";
+/// Why a reading is unmade where the road did not read each piece of the unit a hold left.
+const UNSEEN: &str = "the pieces of the held unit were not all read";
 /// The most characters of the reads' own reason that a cut report keeps behind those words.
 const REASON_CHARS: usize = 256;
 
@@ -1711,6 +1988,9 @@ pub(crate) struct Replay {
     /// states it and as the replay derived it again from that line's facts; null for an attach with none. A
     /// reading repeats them.
     pub(crate) profiles: Vec<Value>,
+    /// The hold the record's last line states, or `None` for a record that states none: a tenure that held
+    /// nothing, or whose record was cut ahead of its hold's line.
+    pub(crate) parked: Option<Parked>,
     /// The furthest byte a write's line or a read's line of the record states, as the byte behind it, with
     /// the number of the first line that states it; `None` for a record with no such line. The wrapper
     /// stood under the cap of the exercise's bytes, which refuses a command past them ahead of its line, so
@@ -1891,7 +2171,8 @@ pub(crate) struct Under<'u> {
 
 /// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
 /// with each write's and each read's line held to the road's cap ([`record`]), has `read` read the
-/// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
+/// pieces the record has it read and, behind them, the pieces of the unit a hold left ([`tripped`]), and
+/// replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
 /// for nothing, and one that does not replay leaves a report that states why. The report's counts and its
 /// failed piece are the comparison of the record's plan with the reads the road kept ([`compared_with`]);
@@ -1924,34 +2205,52 @@ pub(crate) fn taken(
             )),
         }
     });
-    let (stated, counts, ((whole, by_piece), same), profiles, observed) = match replayed {
-        Ok(replay) => {
+    let (stated, counts, ((whole, by_piece), same), profiles, held, observed) = match replayed {
+        Ok(mut replay) => {
+            // The unit a hold left is read behind the record's pieces, by the same road and the same
+            // function: its pieces stand at the plan's end for the reads and are taken off again.
+            let trip = tripped(dir, &replay);
+            let planned = replay.plan.len();
+            replay.plan.extend(trip.iter().flatten().flat_map(unit));
             // Every piece the record names under a write the device took or may have taken is read: those
             // the reading compares, and those it judges by nothing.
             let observed = match replay.plan.is_empty() {
                 true => Observed::default(),
                 false => read(&replay.plan),
             };
+            replay.plan.truncate(planned);
             // The report's counts and its failed piece are the comparison of the plan with the reads the
             // road kept, the one the check runs again over the same reads; the road's own word is taken
             // only for why its reads ended where the comparison ends them for no reason of its own.
             let ended = observed.unread;
-            let kept = observed.seen;
+            let mut kept = observed.seen;
+            let beyond = kept.split_off(kept.len().min(planned));
             let mut observed = compared_with(&replay.plan, &kept);
             observed.seen = kept;
             observed.unread = observed.unread.or(ended);
+            // A trip record the reading does not take, and a unit whose pieces the road did not all
+            // read, leave the reading unmade.
+            let held = match trip {
+                Ok(trip) => trip.map(|trip| Unit::read(&trip, beyond).ok_or(UNSEEN.to_owned())),
+                Err(why) => Some(Err(why)),
+            };
+            let held = held.transpose().unwrap_or_else(|why| {
+                observed.unread.get_or_insert(why);
+                None
+            });
             let count = replay.compared as u64;
             let ruled = (compared(replay.judged()), alike(replay.judged()));
             let unjudged = replay.unjudged + observed.neither;
             let counts = (count, replay.plan.len() as u64, unjudged, replay.overlapped);
             let stated = (replay.header.ordinal, replay.sha256);
-            (Some(stated), counts, ruled, replay.profiles, observed)
+            (Some(stated), counts, ruled, replay.profiles, held, observed)
         }
         Err(why) => (
             None,
             (0, 0, 0, 0),
             Default::default(),
             Vec::new(),
+            None,
             Observed::unread(why),
         ),
     };
@@ -1971,6 +2270,7 @@ pub(crate) fn taken(
         by_piece,
         same,
         profiles,
+        held,
         observed,
     };
     let line = report.line();
