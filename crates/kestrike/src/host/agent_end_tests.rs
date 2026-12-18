@@ -59,8 +59,8 @@ struct Fleet {
     mail: [Mail; 4],
     nominations: usize,
     windows: Vec<Window>,
-    /// Each refusal C's agent returned, with its window's time.
-    refused: Vec<(u64, WatchRefusal)>,
+    /// The heartbeats C, 21 and 22 each refused as a replay.
+    replayed: [usize; 3],
     /// Each report an agent of A sealed.
     reports: Vec<HostReport>,
     /// While set, no heartbeat passes between A and C in either direction; the probers hear both.
@@ -85,7 +85,7 @@ impl Fleet {
             mail: Default::default(),
             nominations: 0,
             windows: Vec::new(),
-            refused: Vec::new(),
+            replayed: [0; 3],
             reports: Vec::new(),
             cut: false,
             ahead: None,
@@ -170,8 +170,13 @@ impl Fleet {
         } else {
             self.mail[0] = Mail::default();
         }
-        for prober in [host(21), host(22)] {
-            self.turn_of(prober, &[]);
+        let replays = |out: &Outputs| {
+            let replay = |refusal: &&WatchRefusal| **refusal == WatchRefusal::Replay;
+            out.refused.iter().filter(replay).count()
+        };
+        for (at, prober) in [host(21), host(22)].into_iter().enumerate() {
+            let out = self.turn_of(prober, &[]);
+            self.replayed[at + 1] += replays(&out);
         }
         let statuses: Vec<Status> = match self.waiting {
             true => self.c_link.status.take().into_iter().collect(),
@@ -180,7 +185,7 @@ impl Fleet {
         let out = self.turn_of(c_host(), &statuses);
         self.nominations += deliver(&out, self.c_link);
         let now = self.now;
-        (self.refused).extend(out.refused.iter().map(|refusal| (now, *refusal)));
+        self.replayed[0] += replays(&out);
         let of = |agent: &Agent| agent.watch().liveness(a_host());
         self.windows.push(Window {
             now,
@@ -509,11 +514,6 @@ fn silent_owner(every: Option<u64>, windows: u64) -> Fleet {
 /// The windows a case's fleet runs behind [`WARM`].
 const BEHIND: u64 = 60;
 
-fn replays(fleet: &Fleet) -> usize {
-    let replay = |(_, refusal): &&(u64, WatchRefusal)| *refusal == WatchRefusal::Replay;
-    fleet.refused.iter().filter(replay).count()
-}
-
 /// C's tenure as [`take_over`] returned it, held to the tree's own takeover case: it served the four retained
 /// objects and ended at its stop.
 fn took_the_retained_set(succeeded: &Succeeded) {
@@ -552,7 +552,7 @@ fn an_agent_that_starts_again_within_four_windows_keeps_its_serving_owner() {
         }
         let last = fleet.windows.last().unwrap();
         assert_eq!(last.read, [Some(Liveness::Alive); 3], "down {down}");
-        assert_eq!(replays(fleet), 0, "down {down}");
+        assert_eq!(fleet.replayed, [0; 3], "down {down}");
     }
 }
 
@@ -588,109 +588,6 @@ fn a_serving_owner_whose_agent_is_absent_five_windows_loses_its_volume() {
             Exit::Rerun(Rerun::RecordedHolder),
             "down {down}"
         );
-    }
-}
-
-/// A new agent of A starts under a stamp equal to or below the ended agent's, with no window or one window between
-/// the two agents' turns. C, whose heartbeats A's agent acknowledges, refuses the new boot as a replay until its own
-/// window close reads the earlier boot silent, admits it in that turn and never reads A dead. The probers, which no
-/// record of A's sync names and whose heartbeats A's agent therefore never acknowledges, read A silent from the
-/// fourth window behind the earlier agent's end at every window of the run. Under a later stamp no observer reads
-/// A dead at any window.
-#[test]
-fn a_new_agent_under_a_stamp_that_is_not_later_reads_silent_at_every_prober_while_it_runs() {
-    const RUN: u64 = 20_000;
-    for stamp in [FIRST_STAMP, FIRST_STAMP - 1] {
-        for down in [0, 1] {
-            let fleet = ended(down, Some(stamp), RUN);
-            assert_eq!(fleet.dead_windows(0, WARM).0, 0, "{stamp}, down {down}: C");
-            for prober in [1, 2] {
-                let (dead, windows) = fleet.dead_windows(prober, WARM + 3);
-                assert_eq!(windows as u64, RUN + down - 3, "{stamp}, down {down}");
-                assert_eq!(dead, windows, "{stamp}, down {down}: prober {prober}");
-            }
-            assert_eq!(fleet.nominations, 0, "{stamp}, down {down}");
-            assert_eq!(replays(&fleet) as u64, 3 - down, "{stamp}, down {down}");
-        }
-    }
-    let fleet = ended(1, Some(FIRST_STAMP + 1), RUN);
-    for observer in 0..3 {
-        assert_eq!(
-            fleet.dead_windows(observer, WARM).0,
-            0,
-            "observer {observer}"
-        );
-    }
-    assert_eq!(replays(&fleet), 0);
-}
-
-/// The probers' silent reading of such a boot ends for every observer at a later agent of A whose stamp is above
-/// every earlier one, and for one prober at a new agent of that prober, which holds no stamp of A.
-#[test]
-fn the_silent_reading_ends_at_a_later_stamp_or_at_a_new_agent_of_the_prober() {
-    let mut fleet = ended(1, Some(FIRST_STAMP - 1), 100);
-    assert_eq!(
-        fleet.windows.last().unwrap().read.map(dead),
-        [false, true, true]
-    );
-    fleet.end();
-    fleet.run(1);
-    fleet.start(FIRST_STAMP + 1);
-    fleet.run(20);
-    assert_eq!(fleet.windows.last().unwrap().read.map(dead), [false; 3]);
-
-    let mut fleet = ended(1, Some(FIRST_STAMP - 1), 100);
-    fleet.start_of(host(21), FIRST_STAMP + 1);
-    fleet.run(20);
-    assert_eq!(
-        fleet.windows.last().unwrap().read.map(dead),
-        [false, false, true]
-    );
-}
-
-/// A's agent starts again one window behind its end, and thirty windows later no heartbeat passes between A and
-/// C for three windows, the shortest loss at which C reads A silent. Behind a later stamp the probers hear A and
-/// veto: C sends no nomination, under a loss of three windows and of six, and A serves to its own stop. Behind a
-/// stamp that is not later the probers already read A silent, so their votes carry C's suspicion: C nominates A's
-/// target one window behind its own reading and takes the volume from the serving owner.
-#[test]
-fn a_three_window_loss_between_owner_and_standby_takes_the_volume_behind_a_stamp_that_is_not_later()
-{
-    let windows = WARM + 30 + BEHIND;
-    for cut in [3, 6] {
-        let script = restart_then_cut(1, FIRST_STAMP + 1, (WARM + 30, cut));
-        let served = serving(windows, script, true);
-        let fleet = &served.fleet;
-        assert_eq!(first(fleet, |w| dead(w.read[0])), Some(34), "cut {cut}");
-        for prober in [1, 2] {
-            assert_eq!(first(fleet, |w| dead(w.read[prober])), None, "cut {cut}");
-        }
-        assert_eq!(fleet.nominations, 0, "cut {cut}");
-        assert_eq!(served.exit, Exit::Stopped, "cut {cut}");
-        let record = &served.record;
-        assert_eq!((record.owner, record.standby), (a_host(), Some(c_host())));
-        assert_eq!(served.answered.1, 0, "cut {cut}");
-    }
-    for stamp in [FIRST_STAMP, FIRST_STAMP - 1] {
-        let script = restart_then_cut(1, stamp, (WARM + 30, 3));
-        let served = serving(windows, script, true);
-        let fleet = &served.fleet;
-        let bits = fleet.windows.iter().filter_map(|w| w.bit);
-        assert!(bits.clone().all(|healthy| healthy), "{stamp}");
-        assert_eq!(first(fleet, |w| dead(w.read[0])), Some(34), "{stamp}");
-        for prober in [1, 2] {
-            assert_eq!(first(fleet, |w| dead(w.read[prober])), Some(4), "{stamp}");
-        }
-        assert_eq!(first(fleet, |w| w.nominations > 0), Some(35), "{stamp}");
-        let (succeeded, from, to) = served.taken.as_ref().expect("C's takeover committed");
-        assert_eq!((from - WARM, to - WARM), (35, 35), "{stamp}");
-        assert_eq!(served.unstarted, 0, "{stamp}");
-        took_the_retained_set(succeeded);
-        let record = &served.record;
-        assert_eq!((record.owner, record.standby), (c_host(), None));
-        assert_eq!(served.exit, Exit::Rerun(Rerun::RecordedHolder), "{stamp}");
-        let (complete, other) = served.answered;
-        assert!(complete > 100 && other == 0, "{stamp}: {complete}, {other}");
     }
 }
 
@@ -747,5 +644,63 @@ fn each_new_agent_gives_an_owner_with_no_status_a_restart_grace_of_its_own() {
     for report in &many.reports {
         assert_eq!(report.host.health, Some(Health::Healthy));
         assert_eq!(report.host.producer_missing, missing);
+    }
+}
+
+/// A new agent of A starts under a stamp equal to or below the ended agent's, with no window or one window between
+/// the two agents' turns. A's agent acknowledges the heartbeats of C, which its records name, and of the probers,
+/// which hold a place alone. Each of the three observers refuses the new boot as a replay until its own window
+/// close reads the earlier boot silent, admits it in that turn, and reads A alive at every window of the run. Under
+/// a later stamp each observer admits the boot at its first heartbeat.
+#[test]
+fn a_new_agent_under_a_stamp_that_is_not_later_is_admitted_by_every_observer_at_its_own_reading() {
+    const RUN: u64 = 20_000;
+    for stamp in [FIRST_STAMP, FIRST_STAMP - 1] {
+        for down in [0, 1] {
+            let fleet = ended(down, Some(stamp), RUN);
+            for observer in 0..3 {
+                let dead = fleet.dead_windows(observer, WARM).0;
+                assert_eq!(dead, 0, "{stamp}, down {down}: observer {observer}");
+            }
+            assert_eq!(fleet.nominations, 0, "{stamp}, down {down}");
+            let refused = (3 - down) as usize;
+            assert_eq!(fleet.replayed, [refused; 3], "{stamp}, down {down}");
+        }
+    }
+    let fleet = ended(1, Some(FIRST_STAMP + 1), RUN);
+    for observer in 0..3 {
+        assert_eq!(
+            fleet.dead_windows(observer, WARM).0,
+            0,
+            "observer {observer}"
+        );
+    }
+    assert_eq!(fleet.replayed, [0; 3]);
+}
+
+/// A's agent starts again one window behind its end, and thirty windows later no heartbeat passes between A and
+/// C for three windows, the shortest loss at which C reads A silent, or for six. Behind a later stamp, an equal
+/// one and an earlier one alike, the probers hear A and veto: C sends no nomination and A serves to its own stop.
+#[test]
+fn a_loss_between_owner_and_standby_is_vetoed_behind_every_stamp() {
+    let windows = WARM + 30 + BEHIND;
+    for stamp in [FIRST_STAMP + 1, FIRST_STAMP, FIRST_STAMP - 1] {
+        for cut in [3, 6] {
+            let script = restart_then_cut(1, stamp, (WARM + 30, cut));
+            let served = serving(windows, script, true);
+            let fleet = &served.fleet;
+            let at = format!("{stamp}, cut {cut}");
+            assert_eq!(first(fleet, |w| dead(w.read[0])), Some(34), "{at}");
+            for prober in [1, 2] {
+                assert_eq!(first(fleet, |w| dead(w.read[prober])), None, "{at}");
+            }
+            assert_eq!(fleet.nominations, 0, "{at}");
+            assert_eq!(served.exit, Exit::Stopped, "{at}");
+            assert_eq!(served.unstarted, 0, "{at}");
+            let record = &served.record;
+            assert_eq!((record.owner, record.standby), (a_host(), Some(c_host())));
+            let (complete, other) = served.answered;
+            assert!(complete > 100 && other == 0, "{at}: {complete}, {other}");
+        }
     }
 }

@@ -1497,6 +1497,75 @@ fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_records_drop_it() 
     assert_eq!(acks(&out), [(8, [3; 16]), (9, [4; 16]), none, none]);
 }
 
+/// Host 14 holds a place in the sync and no role in its records, so the detector refuses each of its heartbeats
+/// `Sender`. The next heartbeat to host 14 acknowledges the last one that authenticated: a repeat of the kept boot
+/// at a sequence at or below the kept one leaves the acknowledgment, a sync that keeps the host's place keeps it,
+/// another boot replaces it at any sequence, and a heartbeat whose tag fails records nothing. A sync whose
+/// placement drops host 14 forgets the acknowledgment, and a heartbeat of host 14 while it holds no place records
+/// none.
+#[test]
+fn a_placed_host_with_no_role_is_acknowledged_its_last_authenticated_heartbeat() {
+    let records = [record(1, OWN, Some(11))];
+    let mut agent = synced(&records, &[]);
+    let from_14 = |boot: u8, sequence: u64| sealed(&header(14, boot, sequence), &[], OWN);
+    let sender = WatchRefusal::Beat(BeatError::Sender);
+    let heard = |agent: &mut Agent, now: u64, beats: &[Vec<u8>]| {
+        let out = agent.turn(
+            now,
+            Inputs {
+                heartbeats: &slices(beats),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        out.refused
+    };
+    let resync = |agent: &mut Agent, now: u64, placement: &[(Host, Partition)]| {
+        let out = agent.turn(
+            now,
+            Inputs {
+                sync: Some(Synced {
+                    records: &records,
+                    placement,
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+    };
+    let acks = |agent: &mut Agent, now: u64| {
+        let out = at(agent, now, &[]);
+        [14, 21].map(|peer| {
+            let (header, _) = beat_to(&out, peer);
+            (header.ack, header.ack_boot)
+        })
+    };
+    let none = (0, [0; 16]);
+
+    let beats = [from_14(3, 7), from_14(3, 9), from_14(3, 8)];
+    assert_eq!(heard(&mut agent, 5, &beats), [sender; 3]);
+    resync(&mut agent, 6, &placement());
+    assert_eq!(acks(&mut agent, H), [(9, [3; 16]), none]);
+
+    assert_eq!(heard(&mut agent, H + 1, &[from_14(2, 1)]), [sender]);
+    assert_eq!(acks(&mut agent, 2 * H), [(1, [2; 16]), none]);
+
+    let mut forged = from_14(5, 4);
+    *forged.last_mut().unwrap() ^= 1;
+    let tag = WatchRefusal::Beat(BeatError::Tag);
+    assert_eq!(heard(&mut agent, 2 * H + 1, &[forged]), [tag]);
+    assert_eq!(acks(&mut agent, 3 * H), [(1, [2; 16]), none]);
+
+    let without: Vec<_> = (placement().into_iter())
+        .filter(|(placed, _)| *placed != host(14))
+        .collect();
+    resync(&mut agent, 3 * H + 1, &without);
+    assert_eq!(heard(&mut agent, 3 * H + 2, &[from_14(2, 2)]), [sender]);
+    resync(&mut agent, 3 * H + 3, &placement());
+    assert_eq!(acks(&mut agent, 4 * H), [none, none]);
+}
+
 /// A second sync replaces the role lists of the first: the lists hold the roles of the second sync's records and
 /// none of the first's.
 #[test]

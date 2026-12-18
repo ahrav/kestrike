@@ -300,6 +300,9 @@ struct Acked {
     host: Host,
     boot: [u8; 16],
     sequence: u64,
+    /// `true` marks detector admission; `false` marks an authenticated heartbeat kept after a `Sender` refusal for
+    /// a placed host.
+    tracked: bool,
 }
 
 /// The agent's [`Keys`] as its turns use them: the heartbeat keys as given and the probe keys prepared once, each
@@ -336,7 +339,8 @@ pub struct Agent {
     owned: Option<Vec<(Shard, VolumeId)>>,
     /// The other hosts the last sync's records name, in host order.
     roster: Vec<Host>,
-    /// The last heartbeat admitted from each host of the roster, in host order.
+    /// The last heartbeat admitted from each host of the roster, and the last authenticated heartbeat kept after a
+    /// `Sender` refusal for each other placed host, in host order.
     acked: Vec<Acked>,
     sequence: u64,
     beat_at: u64,
@@ -953,7 +957,11 @@ impl Agent {
         self.roster.sort_unstable();
         self.roster.dedup();
         let roster = &self.roster;
-        (self.acked).retain(|acked| roster.binary_search(&acked.host).is_ok());
+        let placed = |host: Host| sync.placement.iter().any(|(placed, _)| *placed == host);
+        (self.acked).retain(|acked| match acked.tracked {
+            true => roster.binary_search(&acked.host).is_ok(),
+            false => placed(acked.host),
+        });
         (self.asked).retain(|suspect, _| roster.binary_search(suspect).is_ok());
         let targets: Vec<(Shard, Target)> = match self.kept.is_empty() {
             true => Vec::new(),
@@ -970,23 +978,48 @@ impl Agent {
     }
 
     /// Admits one heartbeat through [`Watch::admit`], which authenticates it once under the agent's keys, and records
-    /// the sender's boot and sequence for the acknowledgment of the next heartbeat to it.
+    /// the sender's boot and sequence. The next heartbeat to the sender acknowledges the recorded boot and sequence.
+    /// After [`Watch::admit`] returns `Sender`, `admit` authenticates the heartbeat and checks the sender's placement.
+    /// For a placed sender, `admit` records the first authenticated heartbeat and updates the entry when the boot
+    /// changes or the sequence increases for the same boot, then returns the `Sender` refusal.
     fn admit(&mut self, bytes: &[u8], now: u64) -> Result<(), WatchRefusal> {
         let peers = &self.keys.peers;
         let key = |host: Host| {
             let at = peers.binary_search_by_key(&host, |(peer, _)| *peer);
             at.ok().map(|at| peers[at].1)
         };
-        let header = self.watch.admit(bytes, key, now)?;
+        let (header, tracked) = match self.watch.admit(bytes, key, now) {
+            Ok(header) => (header, true),
+            Err(WatchRefusal::Beat(beat::BeatError::Sender)) => {
+                let (header, _) = beat::decode(bytes, self.own, key).map_err(WatchRefusal::Beat)?;
+                (header, false)
+            }
+            Err(refusal) => return Err(refusal),
+        };
         let acked = Acked {
             host: header.host,
             boot: header.boot,
             sequence: header.sequence,
+            tracked,
         };
-        match self
+        let kept = self
             .acked
-            .binary_search_by_key(&header.host, |kept| kept.host)
-        {
+            .binary_search_by_key(&header.host, |kept| kept.host);
+        if !tracked {
+            let placed = (self.watch.placement().iter()).any(|(host, _)| *host == header.host);
+            let repeats = kept.is_ok_and(|at| {
+                let kept = &self.acked[at];
+                kept.boot == header.boot && kept.sequence >= header.sequence
+            });
+            if placed && !repeats {
+                match kept {
+                    Ok(at) => self.acked[at] = acked,
+                    Err(at) => self.acked.insert(at, acked),
+                }
+            }
+            return Err(WatchRefusal::Beat(beat::BeatError::Sender));
+        }
+        match kept {
             Ok(at) => self.acked[at] = acked,
             Err(at) => self.acked.insert(at, acked),
         }
