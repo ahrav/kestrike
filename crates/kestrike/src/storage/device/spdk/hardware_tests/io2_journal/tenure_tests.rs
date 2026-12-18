@@ -512,7 +512,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, one that is the device's directory or stands inside it, a capacity below or above the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half or twice the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a storage whose admission is closed, a storage that a tenure of another rig attached, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. The attached storage is refused while its tenure is live, which keeps its driver and shuts as a tenure does, and behind that shut. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, a capacity below or above the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half or twice the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a storage whose admission is closed, a storage that a tenure of another rig attached, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read, and a storage whose admission the gate itself closes is refused behind the gate, ahead of the draw. The attached storage is refused while its tenure is live, which keeps its driver and shuts as a tenure does, and behind that shut. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     use std::os::unix::fs::PermissionsExt;
@@ -644,6 +644,19 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         "behind the shut"
     );
     assert_eq!(gated, 0, "the storage is checked ahead of the gate");
+    // A storage whose admission the gate closes: it is read again behind the gate, ahead of the draw.
+    let (closing, mut read) = (plan.storage().unwrap(), 0);
+    let mut closes = || {
+        read += 1;
+        closing.close();
+        Ok(())
+    };
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &closing, &mut closes);
+    assert_eq!(
+        (session, opened.err().map(|cut| cut.what), read),
+        (None, Some("Closed".to_owned()), 1),
+        "closed by the gate"
+    );
     let mut gate = || Err(Cut::new("limit"));
     assert_eq!(refused(&mut rig, dir.path(), &mut gate), undrawn("limit"));
 
