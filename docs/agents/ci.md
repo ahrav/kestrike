@@ -532,8 +532,13 @@ where a test failed. Each listing is two Cargo calls in the build step's two
 selections, joined in one file. Where the build step ended 0, a listing reads
 the builds the streams ran and, where Cargo finds them fresh, builds no
 further test program, but for
-`no-python`'s; where the build step failed, no stream ran, and each listing
-call builds what its selection's call of the build step left unbuilt; rustdoc compiles a
+`no-python`'s; where the build step failed, no stream ran, and the listings
+run all the same: each listing call has Cargo build what Cargo finds unbuilt
+or stale of its selection when that call starts, which the tool does not
+check. The first listing's calls find unbuilt what the build step left so;
+the second listing's calls build what they still find unbuilt, which is
+nothing where Cargo finds the first listing's units fresh. A call whose build
+fails again ends above 0 and leaves unbuilt what Cargo had not built by then. rustdoc compiles a
 selection's doc tests each
 time it lists them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
