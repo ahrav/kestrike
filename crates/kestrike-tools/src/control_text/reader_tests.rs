@@ -841,6 +841,40 @@ fn a_read_from_one_root_weighs_a_scope_s_inner_gate_written_with_blanks_between_
     }
 }
 
+const MARKED: &str = concat!(
+    "struct Before; #[cfg(any())]\u{200e}\n#[test]\nfn cut() {\n    gated()\n}\n\n",
+    "#[test]\nfn opened() {\n    #\u{200f}![cfg(any())]\n    gated()\n}\n\n",
+    "#[cfg\u{200e}(any())]\n#[test]\nfn hidden() {\n    gated()\n}\n\n",
+    "mod off {\n    #!\u{200f}[cfg(any())]\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[test]\nfn plain() {\n    live(\"\u{200e}\") // \u{200f}\n}\n",
+);
+
+/// U+200E and U+200F are white space to the Rust lexer. One behind an attribute's bracket
+/// cuts the attribute from no item, one between the tokens that open an inner attribute
+/// hides it from no body and no scope, and a run that holds one between the tokens of a
+/// `cfg` has no answer: each such function is refused for its test status and for its text,
+/// and a module whose inner gate is written so is a fault of the walk. A mark inside a
+/// literal or a comment of a function is no blank of an attribute.
+#[test]
+fn a_read_from_one_root_reads_the_lexer_s_marks_as_blanks_of_an_attribute() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = placed_sources("reader-marks", MARKED);
+    for id in ["cut", "opened", "hidden"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let mut reader = Reader::new(&top.0);
+    let k = OsStr::new("k");
+    let refused = reader.declares_test_from("off::t", k, Start::Library);
+    let refused = refused.unwrap_err().to_string();
+    let unweighed = "an attribute on the way to the test holds a condition the reader cannot weigh";
+    assert!(refused.contains(unweighed), "{refused}");
+    let (declared, text) = placed_read(&top.0, "plain");
+    assert!(declared && text.contains("live("), "{text}");
+}
+
 const ROUTES: &str = concat!(
     "#[cfg(left)]\nmod side {\n    #[cfg(right)]\n    #[test]\n    fn crossed() {\n",
     "        body()\n    }\n    #[test]\n    fn plain() {\n        body()\n    }\n}\n\n",

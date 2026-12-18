@@ -94,6 +94,12 @@ pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
 }
 
+/// Whether `c` is a blank between the tokens of an attribute: a character of [`spaces`], or
+/// U+200E or U+200F, which the Rust lexer reads as white space and `str::trim` does not.
+pub(super) fn blanks(c: char) -> bool {
+    spaces(c) || matches!(c, '\u{200e}' | '\u{200f}')
+}
+
 /// Whether `attributes`, the masked code of an item's outer attributes or of a scope's inner
 /// attributes, holds `cfg(any())` or `cfg(false)`, which disable the item in every build.
 pub(super) fn disabled(attributes: &str) -> bool {
@@ -114,7 +120,7 @@ pub(super) fn opens_inner(source: &str) -> bool {
 /// takes the rest of the text.
 fn behind_trivia(mut source: &str) -> &str {
     loop {
-        source = source.trim_start_matches(spaces);
+        source = source.trim_start_matches(blanks);
         if source.starts_with("//") {
             source = source.find('\n').map_or("", |end| &source[end..]);
         } else if source.starts_with("/*") {
@@ -150,15 +156,15 @@ fn behind_trivia(mut source: &str) -> &str {
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
 /// `#![...]` up to its matching `]`, after any leading shebang.
 fn inner_attributes(code: &str) -> Range<usize> {
-    let opens = |rest: &str| rest.trim_start_matches(spaces).starts_with('[');
+    let opens = |rest: &str| rest.trim_start_matches(blanks).starts_with('[');
     let head = match code.strip_prefix("#!") {
         Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
         _ => code,
     };
     let mut rest = head;
     loop {
-        let inner = rest.trim_start_matches(spaces).strip_prefix('#');
-        let inner = inner.and_then(|at| at.trim_start_matches(spaces).strip_prefix('!'));
+        let inner = rest.trim_start_matches(blanks).strip_prefix('#');
+        let inner = inner.and_then(|at| at.trim_start_matches(blanks).strip_prefix('!'));
         let Some(inner) = inner.filter(|at| opens(at)) else {
             break;
         };

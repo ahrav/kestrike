@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{inline_spans, masked_name_end, outermost, spaces, visibility};
+use super::declarations::{blanks, inline_spans, masked_name_end, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, attributed};
 use super::walk::Gate;
 use crate::classes::{SPACE, WORD, compiled, is_word, word_edges};
@@ -300,10 +300,10 @@ enum Run {
 /// attributes are passed over. The text's end where an attribute never closes.
 fn behind_attributes(code: &str, mut at: usize) -> usize {
     loop {
-        let rest = code[at..].trim_start_matches(spaces);
+        let rest = code[at..].trim_start_matches(blanks);
         let bracket = rest
             .strip_prefix('#')
-            .map(|rest| rest.trim_start_matches(spaces));
+            .map(|rest| rest.trim_start_matches(blanks));
         let Some(bracket) = bracket.filter(|rest| rest.starts_with('[')) else {
             return code.len() - rest.len();
         };
@@ -517,9 +517,9 @@ fn macro_input(code: &str, open: usize) -> bool {
 /// Whether the first tokens behind the brace at `open` in masked `code`, blanks aside, open an
 /// inner attribute: `#` and `!`, with blanks between them.
 fn inner_attributed(code: &str, open: usize) -> bool {
-    let rest = code[open + 1..].trim_start_matches(spaces);
+    let rest = code[open + 1..].trim_start_matches(blanks);
     let marked = rest.strip_prefix('#');
-    marked.is_some_and(|rest| rest.trim_start_matches(spaces).starts_with('!'))
+    marked.is_some_and(|rest| rest.trim_start_matches(blanks).starts_with('!'))
 }
 
 /// `live_text` returns `item`, the text of one function from the line start of its run of

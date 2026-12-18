@@ -1017,3 +1017,28 @@ fn the_listing_and_the_admission_weigh_a_direct_cfg_alike() {
     let compiled = both(|arch| root.lane_compiles("child", arch, true));
     assert_eq!(compiled, (true, true));
 }
+
+/// U+200E and U+200F are white space to the Rust lexer and to no pattern of the two gates.
+/// A run that names a `cfg` and holds one of them in its code is read by neither gate: the
+/// listing's is a fault that names the marks and the admission's gives no answer, where a
+/// mark between the tokens of a `cfg` would hide the gate from both. A mark inside a
+/// literal or a comment of a run is no code, and the run is weighed as it is without it.
+#[test]
+fn a_run_with_a_lexer_s_mark_in_its_code_is_read_by_neither_gate() {
+    for mark in ['\u{200e}', '\u{200f}'] {
+        for run in [
+            format!("#[cfg{mark}(any())]\n#[test]\n"),
+            format!("#[cfg_attr{mark}(test, cfg{mark}(any()))]\n"),
+            format!("#!{mark}[cfg(any())]\n"),
+        ] {
+            assert_eq!(weighed_by_both(&run), [(None, None); 2], "{run:?}");
+            let fault = attributes_hold(&run, Arch::X86_64).unwrap_err();
+            let marked = "an attribute holds U+200E or U+200F between its tokens: ";
+            assert!(told(&fault).1.starts_with(marked), "{fault}");
+        }
+        let held = format!("#[doc = \"{mark}\"] // {mark}\n#[cfg(test)]\n");
+        assert_eq!(weighed_by_both(&held), [(Some(true), Some(true)); 2]);
+        let out = format!("#[doc = \"{mark}\"] /* {mark} */\n#[cfg(any())]\n");
+        assert_eq!(weighed_by_both(&out), [(Some(false), Some(false)); 2]);
+    }
+}

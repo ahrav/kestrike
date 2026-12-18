@@ -34,7 +34,7 @@ use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
 
-use super::declarations::{nested, outermost};
+use super::declarations::{blanks, nested, outermost};
 use super::roots::LIMIT;
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
@@ -233,16 +233,20 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r#"(?m)^[ \t]*include!\(concat!\(env!\("OUT_DIR"\), "/([a-z]+\.rs)"\)\);"#)
 });
 
-/// Whether the masked code `before` ends, white space aside, with an outer attribute `#[...]`.
-/// Bracket balance finds the attribute's `[`, so an attribute may span several lines.
+/// Whether the masked code `before` ends, blanks aside, with an outer attribute `#[...]`.
+/// Bracket balance finds the attribute's `[`, so an attribute may span several lines. The
+/// blanks are the lexer's ([`blanks`]): U+200E or U+200F behind the attribute's bracket, or
+/// between its `#` and its `[`, cuts it from nothing.
 pub(super) fn attributed(before: &str) -> bool {
-    let before = before.trim_end();
+    let before = before.trim_end_matches(blanks);
     let mut open = 0usize;
     for (at, byte) in before.bytes().enumerate().rev() {
         match byte {
             b']' => open += 1,
             _ if open == 0 => return false,
-            b'[' if open == 1 => return before[..at].trim_end().ends_with('#'),
+            b'[' if open == 1 => {
+                return before[..at].trim_end_matches(blanks).ends_with('#');
+            }
             b'[' => open -= 1,
             _ => {}
         }

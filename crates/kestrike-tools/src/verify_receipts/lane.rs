@@ -164,6 +164,11 @@ static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{S
 static MASKED_PATH: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
 
+/// U+200E and U+200F, which the Rust lexer reads as white space between tokens and the
+/// patterns of this module do not: a run of attributes that holds one in its code is read
+/// by neither gate.
+const MARKS: [char; 2] = ['\u{200e}', '\u{200f}'];
+
 /// `text` with each comment blank and each literal as written: the text a build weighs. A
 /// byte offset of the answer is the same offset of `text`.
 fn commentless(text: &str) -> String {
@@ -191,7 +196,11 @@ fn commentless(text: &str) -> String {
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
 /// of `attributes` joined by one space. That search reads each comment and each direct `path`
 /// attribute, `#[path = "<file>"]`, as blank, since its literal names a file and gates
-/// nothing; the same text inside another attribute's literal is searched.
+/// nothing; the same text inside another attribute's literal is searched. Ahead of both, an
+/// [`unweighed`] fault (`an attribute holds U+200E or U+200F between its tokens: <text>`)
+/// for a run that names `cfg` and holds one of those marks in its masked code: the lexer
+/// reads each as white space, so one can stand between the tokens of a `cfg` that the
+/// patterns then do not find. A mark inside a literal or a comment is no code.
 pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
     let named = attributes.contains("cfg");
     if !named && !attributes.contains("target_arch") {
@@ -203,6 +212,11 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
     // A blanked span keeps its length in bytes, so an offset of `attributes` is the same
     // offset of `masked`, of `live` and of `searched`.
     let masked = crate::rust_text::code(attributes);
+    let joined = || words(attributes).collect::<Vec<_>>().join(" ");
+    if named && masked.contains(MARKS) {
+        let marked = "an attribute holds U+200E or U+200F between its tokens: ";
+        return Err(Fault::new(UNWEIGHED, format!("{marked}{}", joined())));
+    }
     let live = commentless(attributes);
     let mut searched = std::borrow::Cow::Borrowed(live.as_str());
     // Every `MASKED_PATH` match holds the word `path`.
@@ -239,7 +253,6 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         at = end;
     }
     rest.push_str(&searched[at..]);
-    let joined = || words(attributes).collect::<Vec<_>>().join(" ");
     if rest.contains("target_arch") {
         return Err(Fault::new(
             UNWEIGHED,
@@ -471,12 +484,18 @@ impl Build {
     /// of one, as a `cfg_attr` that applies a `cfg`, is undecided, since the reader expands
     /// none. Every other attribute gates nothing. A run with one attribute that does not hold
     /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the
-    /// run undecided, which is no answer of `true`.
+    /// run undecided, which is no answer of `true`. A run that names `cfg` and holds U+200E
+    /// or U+200F in its masked code is undecided whole: the lexer reads each as white space,
+    /// and one between the tokens of a `cfg` hides it from the patterns.
     pub(super) fn compiles(self, krate: &str, attributes: &str) -> Option<bool> {
         if !attributes.contains("cfg") {
             return Some(true);
         }
         let masked = crate::rust_text::code(attributes);
+        // A mark the lexer reads as white space can stand between the tokens of a `cfg`.
+        if masked.contains(MARKS) {
+            return None;
+        }
         let live = commentless(attributes);
         let mut undecided = false;
         let mut at = 0;

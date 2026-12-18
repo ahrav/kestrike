@@ -387,9 +387,19 @@ enum Child {
 pub type Gate<'g> = dyn FnMut(&str) -> Option<bool> + 'g;
 
 /// The gate of a reader that holds no build: `cfg(any())` and `cfg(false)` hold in none, and
-/// every other attribute is read as one some build satisfies.
+/// every other attribute is read as one some build satisfies. A run that names `cfg` and
+/// holds U+200E or U+200F in its masked code has no answer.
 pub(super) fn constant_gate(attributes: &str) -> Option<bool> {
-    Some(!attributes.contains("cfg") || !disabled(&crate::rust_text::code(attributes)))
+    if !attributes.contains("cfg") {
+        return Some(true);
+    }
+    let masked = crate::rust_text::code(attributes);
+    // The lexer reads U+200E and U+200F as white space, and the pattern of a `cfg` does not:
+    // one between the tokens of a `cfg` hides it, so such a run has no answer.
+    if masked.contains(['\u{200e}', '\u{200f}']) {
+        return None;
+    }
+    Some(!disabled(&masked))
 }
 
 /// The refusal of a declaration or a scope in the file at `source` whose `attributes` the
