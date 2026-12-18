@@ -740,10 +740,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (12_662, 24_439, 50);
+const SHALLOW_TOTALS: (usize, u64, usize) = (12_954, 24_607, 50);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (111_755, 231_391, 64);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (116_451, 235_653, 64);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1267,11 +1267,11 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (66_055, 154_134, 88);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (69_431, 157_483, 88);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (27_736, 64_325, 73);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (28_043, 64_498, 73);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
@@ -1575,11 +1575,11 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (92_379, 235_169, 54);
+const PRESSED_TOTALS: (usize, u64, usize) = (120_579, 276_008, 54);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.
-const PRESSED_ACTIVATIONS: u64 = 880;
+const PRESSED_ACTIVATIONS: u64 = 960;
 const _: () = assert!(PRESSED_ACTIVATIONS > 0, "a vacuous monitor earns nothing");
 
 /// Runs [`PRESSED`] under `plant` and returns its report; a lookahead that

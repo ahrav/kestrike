@@ -391,6 +391,7 @@ mod serve_data_crc_tests;
 mod serve_linger_tests;
 #[cfg(test)]
 mod serve_logical_end_tests;
+mod serve_order;
 #[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
