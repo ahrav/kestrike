@@ -3037,8 +3037,9 @@ Linux the test target holds no such case, and `bash scripts/tool.sh record-place
 author's check there. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
 `moved`. A change to a quoted line of `docs/DECISIONS.md` or of the other record fails `pinned`,
-which reads those quotations in the working tree. A change to any other quoted line passes every
-check, and `moved` is the command by which an author or a reader finds it.
+which reads those quotations in the working tree, once the quoted words stand on no line of that
+file. A change to any other quoted line passes every check, and `moved` reports it once the quoted
+words stand on no line of its file.
 
 After a change to a record, run both readings. Where `moved` reports a place, read the place and its
 row, and bring the row to the tree's words. Then name in the record a commit whose tree holds every
