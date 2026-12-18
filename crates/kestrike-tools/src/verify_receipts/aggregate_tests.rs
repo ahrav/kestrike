@@ -1050,8 +1050,9 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 /// Judges that stand in for the Quint judge and for credit. `derive` reads the cases each of
 /// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
 /// the saved receipt only where the runs list the cases the join saved, and answers each time
-/// that the saved report is the derived one. `credit` refuses nothing, and `derived` counts
-/// the calls of `derive`.
+/// that the saved report is the derived one. Where it cannot read the list of one of the two
+/// runs it derives no receipt and returns a crash. `credit` refuses nothing, and `derived`
+/// counts the calls of `derive`.
 struct ShardJudges {
     derived: Cell<usize>,
 }
@@ -1075,11 +1076,14 @@ impl LaneJudges for ShardJudges {
         );
         assert_eq!(*run, Run::new(OsStr::new("77"), OsStr::new("2")));
         self.derived.set(self.derived.get() + 1);
-        let listed = SHARD_RUNS.map(|shard| {
+        let mut listed = Vec::new();
+        for shard in SHARD_RUNS {
             let cases = evidence.join("shards").join(shard).join("cases.txt");
-            fs::read_to_string(&cases)
-                .unwrap_or_else(|error| panic!("{}: {error}", cases.display()))
-        });
+            let read = fs::read_to_string(&cases);
+            listed.push(read.map_err(|error| {
+                Crash::new(Text::from(format!("{}: {error}", cases.display())))
+            })?);
+        }
         let names: Vec<&str> = listed.iter().flat_map(|cases| cases.lines()).collect();
         let derived = receipt("quint", None, &names, names.len().try_into().unwrap());
         Ok((json::parse(&derived).unwrap(), true))
@@ -1139,9 +1143,10 @@ impl Children for InProcess<'_> {
 /// uploads its `shards` directory, both raw shard runs under `shards/`. The gate credits the
 /// lane from its own second judgment of those runs alone: the saved report and the saved
 /// credit claim a pass in every state, and the stand-in judges agree with the saved report and
-/// refuse no credit, so the three states turn on the shard runs. Without `shards/` the lane is
-/// incomplete under `saved-join-only` and no judge derives a receipt. With shard runs that
-/// derive another receipt than the saved one the lane is incomplete under `unbound-input`.
+/// refuse no credit, so the four states turn on the shard runs. Without `shards/` the lane is
+/// incomplete under `saved-join-only` and no judge derives a receipt. With one shard run alone
+/// the judge derives no receipt, and with shard runs that derive another receipt than the
+/// saved one the two receipts differ: the lane is incomplete under `unbound-input` in both.
 /// With the shard runs the join judged, the derived receipt is the saved one and the lane is
 /// complete.
 #[test]
@@ -1165,16 +1170,24 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         "credit refused: ['saved-join-only']"
     );
     assert_eq!(judges.derived.get(), 0);
-    // The second run lists another case than the join saved.
     let shards = format!("{artifact}/shards");
-    plant_shard_runs(&lanes, &shards, ["a::one", "a::other"]);
+    let first = format!("{shards}/{}", SHARD_RUNS[0]);
+    plant(&lanes, &first, &[("cases.txt", "a::one\n")]);
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
     assert_eq!(
         reason(&verdict, "quint"),
         "credit refused: ['unbound-input']"
     );
     assert_eq!(judges.derived.get(), 1);
-    let second = format!("{artifact}/shards/{}", SHARD_RUNS[1]);
+    // The second run lists another case than the join saved.
+    plant_shard_runs(&lanes, &shards, ["a::one", "a::other"]);
+    let verdict = judged(&lanes, &domains, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "quint"),
+        "credit refused: ['unbound-input']"
+    );
+    assert_eq!(judges.derived.get(), 2);
+    let second = format!("{shards}/{}", SHARD_RUNS[1]);
     plant(&lanes, &second, &[("cases.txt", "a::two\n")]);
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
     let quint = verdict.lanes.iter().find(|entry| entry.lane == "quint");
@@ -1182,7 +1195,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         json::line(&quint.expect("the quint lane has an entry").document()),
         r#"{"lane": "quint", "complete": true, "reason": null, "blocked": {}, "executions": 2, "executed": 2, "artifact": "evidence-quint-77-2"}"#
     );
-    assert_eq!(judges.derived.get(), 2);
+    assert_eq!(judges.derived.get(), 3);
 }
 
 /// Where one evidence artifact alone matches the attempt, the gate's download leaves its files
