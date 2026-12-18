@@ -54,12 +54,12 @@
 //!
 //! The legs judge a note whose activation names a cut, at its `Activate` row: the one `Activate` row of the noted
 //! tenure and cut, at the noted index or where a history moved it. A load that named no cut read no
-//! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row lies
-//! among its damage rows, since that row names no unit, and when the load began a warm read and the owner holds
-//! its loss account as undecided (`Volume::warm_decided`): the load ended ahead of the stage that records the
-//! account, or stopped ahead of its commit, so its report holds no count of failed units that its attach decided.
-//! A warm load that recorded its account and then ended refused, as unloadable, collided or with failed metadata,
-//! is decided like one that committed, and the leg judges it.
+//! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row
+//! stands between its cut record and its `Activate` row, since that row names no unit, and when the load began a
+//! warm read and the owner holds its loss account as undecided (`Volume::warm_decided`): the load ended ahead of
+//! the stage that records the account, or stopped ahead of its commit, so its report holds no count of failed
+//! units that its attach decided. A warm load that recorded its account and then ended refused, as unloadable,
+//! collided or with failed metadata, is decided like one that committed, and the leg judges it.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
@@ -293,7 +293,9 @@ impl Load {
     /// The number of damaged units the failed-units leg holds the report to, for the load of `cut` whose
     /// `Activate` row stands at index `at` of `events`, as the module states them: the units the load read of its
     /// checkpoint that a damage row of the load names and that neither a restore read whole nor a noted repair
-    /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged: a whole-volume damage row stands among the load's damage rows,
+    /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged:
+    /// a whole-volume damage row stands between the cut record and the `Activate` row, which is looked for behind
+    /// the damage rows of the noted lies,
     /// or the load began a warm read whose loss account the owner holds as undecided.
     ///
     /// # Errors
@@ -340,6 +342,42 @@ impl Load {
         if events[differ].iter().any(counts) {
             return Err(format!("{NO_RECORD}: {tenure:?} of {cut:?}"));
         }
+        // The rows of the tenure behind its `Activate` row and ahead of its first restore or read; the damage
+        // rows among them open with the noted lies, which `activate` writes ahead of the tenure's restores. A
+        // whole-volume row is a damage row here as it is in the window: it names no unit, so one in a lie's place
+        // is not that lie's row.
+        let behind = events.iter().enumerate().skip(at + 1);
+        let behind = behind.take_while(|(_, event)| {
+            let later = matches!(
+                event,
+                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. }
+            );
+            !later
+        });
+        let mut lied = behind.filter_map(|(row, event)| match event {
+            Event::Damaged { unit } => Some((Some(*unit), row)),
+            Event::VolumeLost => Some((None, row)),
+            _ => None,
+        });
+        // The units the load's own bootstrap was lied to about, each with the index of its damage row: the device
+        // delivered those reads, so each counts. The lie rows are asked for ahead of the look at the window, so a
+        // note whose lie rows are missing stops the judgment where a whole-volume row stands in the window as well.
+        let mut taken = Vec::new();
+        for lie in &self.lies {
+            match lied.next() {
+                Some((Some(unit), row)) if unit == *lie => {
+                    if read(&unit) {
+                        taken.push((unit, row));
+                    }
+                }
+                _ => {
+                    let lies = &self.lies;
+                    return Err(format!(
+                        "{NO_LIE_ROWS}: {tenure:?} of {cut:?}, lied about {lies:?}"
+                    ));
+                }
+            }
+        }
         // Each damaged unit the load read with the index of the last damage row that names it.
         let mut damaged = BTreeMap::new();
         for (row, event) in events.iter().enumerate().take(at).skip(record) {
@@ -351,38 +389,7 @@ impl Load {
                 _ => {}
             }
         }
-        // The rows of the tenure behind its `Activate` row and ahead of its first restore or read; the damage
-        // rows among them open with the noted lies, which `activate` writes ahead of the tenure's restores.
-        let behind = events.iter().enumerate().skip(at + 1);
-        let behind = behind.take_while(|(_, event)| {
-            let later = matches!(
-                event,
-                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. }
-            );
-            !later
-        });
-        let mut lied = behind.filter_map(|(row, event)| match event {
-            Event::Damaged { unit } => Some((*unit, row)),
-            _ => None,
-        });
-        // The units the load's own bootstrap was lied to about: the device delivered those reads, so each counts.
-        let mut taken = Vec::new();
-        for lie in &self.lies {
-            match lied.next() {
-                Some((unit, row)) if unit == *lie => {
-                    if read(&unit) {
-                        damaged.insert(unit, row);
-                        taken.push(unit);
-                    }
-                }
-                _ => {
-                    let lies = &self.lies;
-                    return Err(format!(
-                        "{NO_LIE_ROWS}: {tenure:?} of {cut:?}, lied about {lies:?}"
-                    ));
-                }
-            }
-        }
+        damaged.extend(taken.iter().copied());
         // The rows ahead of the activation of the tenure that wrote the `Restore` row at index `row`, and ahead
         // of the judged load's own: a restore reads what its cut captured before its tenure opened.
         let opened = |restorer: Tenure, row: usize| {
@@ -414,8 +421,9 @@ impl Load {
             let later = |(of, next): &(u32, usize)| *of == unit && next + at > since + self.at;
             cut == CUT && self.repairs.iter().any(later)
         };
+        let lied_to = |unit: &u32| taken.iter().any(|(of, _)| of == unit);
         let failed = |(unit, since): (&u32, &usize)| {
-            taken.contains(unit) || !(whole(*unit, *since) || repaired(*unit, *since))
+            lied_to(unit) || !(whole(*unit, *since) || repaired(*unit, *since))
         };
         Ok(Some(
             damaged.iter().filter(|unit| failed(*unit)).count() as u64
@@ -997,7 +1005,11 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// of an earlier tenure that restored. The first damage rows behind the `Activate` row
 /// are the load's where they are the damage rows of the noted lies, as many as the note counts and in its order,
 /// with a row of another kind passed over;
-/// where they are other damage rows, the judgment stops for want of them.
+/// where they are other damage rows, the judgment stops for want of them. A whole-volume row is a damage row
+/// there: in a lie's place it stops the judgment, and behind the matched lie rows it changes nothing. The lie rows
+/// are asked for ahead of the look at the window, so a note whose lie row is missing stops the judgment where a
+/// whole-volume row in the window would leave the leg unjudged, and with the lie row found that row leaves it
+/// unjudged.
 ///
 /// A noted repair shows the unit whole where the history's next row at the repair stands behind the unit's last
 /// damage row, with or without an entry on the unit. A repair ahead of the damage row, one ahead of the unit's
@@ -1090,6 +1102,42 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     });
     let behind_restores = "a damage row behind the tenure's restores";
     assert!(stop.starts_with(NO_LIE_ROWS), "{behind_restores}: {stop}");
+    // A whole-volume row is a damage row to the matcher. In the lie's place it is not the lie's row, and with no
+    // lie row the judgment stops though the whole-volume row in the window would leave the leg unjudged. Behind
+    // the matched lie row it changes nothing, and with the lie row found the one in the window leaves the leg
+    // unjudged.
+    let lost = || Event::VolumeLost;
+    let unmatched = [
+        (
+            "a whole-volume row in the lie's place",
+            [vec![], vec![], vec![lost(), damaged(unit)]],
+        ),
+        (
+            "a whole-volume row in the window and no lie row",
+            [vec![], vec![lost()], vec![]],
+        ),
+    ];
+    for (name, rows) in unmatched {
+        let stop = refusal(|| {
+            counted(rows, &[unit]);
+        });
+        assert!(stop.starts_with(NO_LIE_ROWS), "{name}: {stop}");
+    }
+    let matched = [
+        (
+            "a whole-volume row behind the lie row",
+            [vec![], vec![], vec![damaged(unit), lost()]],
+            Some(1),
+        ),
+        (
+            "a whole-volume row in the window and the lie row",
+            [vec![], vec![lost()], vec![damaged(unit)]],
+            None,
+        ),
+    ];
+    for (name, rows, units) in matched {
+        assert_eq!(counted(rows, &[unit]), units, "{name}");
+    }
     let first_unit = [vec![], vec![damaged(9), damaged(unit)], vec![]];
     assert_eq!(
         counted(first_unit, &[]),
