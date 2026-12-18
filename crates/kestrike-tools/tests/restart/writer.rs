@@ -9,7 +9,7 @@ mod cases {
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::beside::{install_beside_with, stopped_at_its_open};
+    use super::super::beside::{STOPS_AT_ITS_OPEN, install_beside_with, stopped_at_its_open};
     use super::super::{Holder, Start, bounded, install_beside, started_again};
     use crate::process_support::report;
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
@@ -228,22 +228,46 @@ mod cases {
         let mut left = None;
         let exits = install_with(&file, b"", 0o755, "exit 7", LIMIT, |child| {
             let refused = stopped_at_its_open(child, LIMIT);
-            left = Some(
-                report(child.id(), libc::WEXITED | libc::WNOWAIT)
-                    .ok()
-                    .flatten(),
-            );
+            let look = report(child.id(), libc::WEXITED | libc::WNOWAIT);
+            left = Some(look.map_err(|error| error.raw_os_error()));
             refused
         })
         .expect_err("a writer that exits is refused");
         assert_eq!(
             left,
-            Some(Some((exited, 7))),
+            Some(Ok(Some((exited, 7)))),
             "the look keeps the exit waitable"
         );
         assert_eq!(exits.to_string(), ended.to_string());
         assert!(childless());
         assert!(absent(&file), "a writer that exits publishes no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut kept = None;
+        install_with(
+            &file,
+            TEXT.as_bytes(),
+            0o755,
+            STOPS_AT_ITS_OPEN,
+            LIMIT,
+            |child| {
+                stopped_at_its_open(child, LIMIT)?;
+                let look = report(child.id(), libc::WSTOPPED | libc::WNOWAIT);
+                kept = Some(look.map_err(|error| error.raw_os_error()));
+                let writer = rustix::process::Pid::from_child(child);
+                rustix::process::kill_process(writer, rustix::process::Signal::CONT)
+                    .map_err(io::Error::from)
+            },
+        )
+        .expect("a writer stopped at its open installs the file");
+        assert_eq!(
+            kept,
+            Some(Ok(Some((libc::CLD_STOPPED, libc::SIGSTOP)))),
+            "the look keeps the stop waitable"
+        );
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(childless());
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
     }
 

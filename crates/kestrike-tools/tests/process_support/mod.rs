@@ -4,8 +4,9 @@
 //! blocking, requires a regular file and bounds its size. It names a process it may signal by a
 //! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, or one opened on a published id
 //! and confirmed by the case's token in that process's environment. A signal through the pidfd reaches
-//! that process alone, whatever became of its id. A case polls for a child's state change through
-//! [`report`], which returns `None` at once while the child has no change to report.
+//! that process alone, even if the kernel reassigns its PID. A case polls a child it holds
+//! unreaped through [`report`], which makes one nonblocking `waitid` call and returns `None` when
+//! `waitid` succeeds with no report.
 
 #![cfg(target_os = "linux")]
 
@@ -135,13 +136,25 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
         .collect()
 }
 
-/// `report` polls the child `id` once for the state changes `options` selects and returns the
-/// report's code and status, or `None` while the child has none of them to report.
-/// With `WNOWAIT` in `options` the child stays waitable, and without it a reported exit reaps it.
+/// `report` makes one `waitid` call for `id` with `options | WNOHANG` and returns the report's
+/// code and status, or `None` when `waitid` succeeds with no report. For a child the caller does
+/// not trace, `options` selects the state changes the call reports. A tracer can also receive a
+/// `CLD_TRAPPED` report of its tracee, with or without `WSTOPPED` in `options`, so a caller that
+/// waits for termination must check the report code for `CLD_EXITED`, `CLD_KILLED`, or
+/// `CLD_DUMPED`.
+///
+/// Without `WNOWAIT` the call consumes each report it returns: a stop, trap or continue report as
+/// well as an exit report, which reaps the caller's own child. With `WNOWAIT` the call leaves the
+/// report unconsumed, so a later wait can return it.
+///
+/// `id` names the intended child only while that child stays unreaped. Once it is reaped, the
+/// kernel can reassign `id` to another process. If that process is the caller's child or tracee,
+/// `report` can return a report for that process, and without `WNOWAIT` it consumes that report.
 ///
 /// # Errors
 ///
-/// `report` returns the error of `waitid`, as for an `id` that names no child of the caller.
+/// `report` propagates `waitid` errors, including `ECHILD` when `id` identifies neither a child
+/// nor a tracee of the caller.
 pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.

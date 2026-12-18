@@ -16,7 +16,7 @@ use crate::stand_in::{LIMIT, install_with};
 
 /// The shell holds the staged file open as standard output across the stop, and `cat` inherits
 /// the descriptor.
-const STOPS_AT_ITS_OPEN: &str =
+pub(super) const STOPS_AT_ITS_OPEN: &str =
     "set -C; umask 077; exec > executable; kill -STOP $$; exec /bin/cat";
 
 const PAUSE: Duration = Duration::from_millis(2);

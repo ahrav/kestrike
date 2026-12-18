@@ -188,6 +188,7 @@ impl Running {
     }
 
     /// `reaped_within` sleeps for 10 ms between polls. A poll can reap the child after `bound`.
+    /// Each poll consumes the report it returns, including reports of trace stops.
     /// If a poll yields no terminal status and elapsed time exceeds `bound`, `reaped_within`
     /// returns `Ok(None)` and retains the child. A failed poll gives up the child and returns the
     /// error.

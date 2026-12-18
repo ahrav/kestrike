@@ -40,8 +40,9 @@
 //!   accepted count at withdrawal.
 //! - [`O3`], "a successor recovered from a cut other than the one its volume
 //!   last made durable", states `RootNamedByStore` and `O-RESTART` (obligation
-//!   record `takeover-history-preserves-the-retained-set`). Each `Recovered`
-//!   step's cut equals the durable cut of its tenure's `Fenced` step.
+//!   record `takeover-history-preserves-the-retained-set`). A `Recovered`
+//!   step passes only where its cut equals the durable cut of its tenure's
+//!   `Fenced` step.
 //!
 //!   The monitor holds the retired cuts, a set that only grows, and at most
 //!   one inherited cut. A `Dropped` step counts when its tenure is the latest
@@ -77,7 +78,8 @@
 //!   serving duties publish to a cut of its own. When the harness
 //!   recorded a whole-volume loss since the volume's previous `Fenced` step,
 //!   or since the history began, the step carries `None`, so a cold start at
-//!   the first fence after a recorded volume loss passes O3. A later fence
+//!   the first fence after a recorded volume loss passes O3 where the
+//!   inherited cut is `None`. A later fence
 //!   with no new recorded loss carries the cut again while the record names
 //!   its checkpoint, so a cold start there fails O3. A whole-volume loss
 //!   recorded after a fence that carried the cut and before that tenure's
