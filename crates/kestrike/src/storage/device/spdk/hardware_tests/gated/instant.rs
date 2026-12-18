@@ -69,7 +69,8 @@ check:completed-write where a piece read short or with other bytes.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
 completion of a -landed state's, appends the hold's line to cell-writes, replaces cell-trip and parks. A
-cell-trip beside no cell-writes, and one of another tenure than cell-writes states, exit 2. The start that
+cell-trip beside no cell-writes, one that is no trip record's line, and one of another tenure than
+cell-writes states, exit 2. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
 write and as the write's for a landed one, and where the cycle held no unit.";

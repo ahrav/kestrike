@@ -352,7 +352,10 @@ A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writ
 record and records and holds nothing; under `control`, and with no instant, nothing is recorded or held. A
 `cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, and one of another
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
-refused inputs: `start` and the owner exit 2.
+refused inputs: `start` and the owner exit 2. These refusals stand under a named instant alone: a command
+that names no instant, or runs under `control`, reads neither record. A trip record's line is taken only
+where its range is one a device command names, in the shape of its state's write, with one digest for each
+piece of the range in `old` and in `new`, and with the `kept` of its instant.
 
 Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
 `activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the

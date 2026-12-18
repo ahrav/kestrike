@@ -2922,3 +2922,100 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
         assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
     }
 }
+
+/// The lines a hold leaves replay only as the wrapper writes them. Each row alters one member of a
+/// hold's line or of the line of an arming's end in a record the wrapper wrote, and the record no longer
+/// replays: a status beside a kept write, a kept write stated as a landed one, a landed write with no
+/// status or with one that states no whole transfer, a range of no byte, a member more, and for the
+/// arming's end an instant that names no state and a reason that is no text.
+#[test]
+fn a_hold_s_line_that_is_not_the_wrapper_s_does_not_replay() {
+    type Alter = fn(&mut Value);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // The record of a kept hold, of a landed one, and of an arming that ended at a refused read.
+    let written = |instant: Instant, refused: bool| {
+        let mut case = holding(instant);
+        if refused {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the record's case proves.
+        let _ = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+        let _ = case.picked();
+        let text = std::fs::read_to_string(case.scratch.path().join(WRITES)).unwrap();
+        case.stopped();
+        text
+    };
+    let kept = written(Instant::SegmentWrite, false);
+    let landed = written(Instant::SegmentLanded, false);
+    let ended = written(Instant::SegmentLanded, true);
+    let rows: [(&str, &str, &str, Alter); 10] = [
+        ("a status beside a kept write", &kept, "held", |held| {
+            held["status"] = json!({ "kernel": 4096 });
+        }),
+        ("a kept write as a landed one", &kept, "held", |held| {
+            held["kept"] = json!(false);
+        }),
+        ("a kept write of no byte", &kept, "held", |held| {
+            held["len"] = json!(0);
+        }),
+        ("a member more", &kept, "held", |held| {
+            held["write"] = json!(0);
+        }),
+        ("a landed write with no status", &landed, "held", |held| {
+            held["status"] = Value::Null;
+        }),
+        ("a landed write's failed status", &landed, "held", |held| {
+            held["status"] = json!({ "kernel": -5 });
+        }),
+        (
+            "an end's instant that names no state",
+            &ended,
+            "unheld",
+            |ended| {
+                ended["instant"] = json!("segment");
+            },
+        ),
+        ("an end's range of no byte", &ended, "unheld", |ended| {
+            ended["len"] = json!(0);
+        }),
+        (
+            "an end's reason that is no text",
+            &ended,
+            "unheld",
+            |ended| {
+                ended["why"] = json!(7);
+            },
+        ),
+        ("an end's member more", &ended, "unheld", |ended| {
+            ended["write"] = json!(0);
+        }),
+    ];
+    for (what, record, member, alter) in rows {
+        let replayed = super::reading::replay(record.as_bytes());
+        assert!(
+            replayed.is_ok(),
+            "premise: the wrapper's own record replays"
+        );
+        let altered: String = (record.split_inclusive('\n'))
+            .map(|line| {
+                let stated: Option<Value> = serde_json::from_str(line.trim_end()).ok();
+                match stated.filter(|stated| stated.get(member).is_some()) {
+                    Some(mut stated) => {
+                        alter(&mut stated[member]);
+                        format!("{stated}\n")
+                    }
+                    None => line.to_owned(),
+                }
+            })
+            .collect();
+        assert_ne!(altered, record, "{what}: the record states the line");
+        let refused = super::reading::replay(altered.as_bytes());
+        assert!(refused.is_err(), "{what}");
+    }
+}
