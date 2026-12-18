@@ -386,7 +386,8 @@ esac
 /// the one test its output names as failed, under a summary that counts two failed tests. At
 /// 16 and 17 a lone carriage return, and no line feed, parts the failed test's own line from
 /// the line the harness prints behind it: at 16 the row's text stands in the harness's line
-/// alone, and at 17 in the test's own. The
+/// alone, and at 17 in the test's own. At 18 the output reports the first unit's test as
+/// ignored and then as failed with the row's text. The
 /// stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
@@ -433,6 +434,9 @@ case "$step:$id" in
   15:unit::one) count=2; failed "the counter moved by 2, the statement has 1" ;;
   16:unit::one) part='\r'; failed "$id saw another step" "the counter moved by 2" ;;
   17:unit::one) part='\r'; failed "the counter moved by 2, the statement has 1" ;;
+  18:unit::one)
+    printf '\nrunning 1 test\ntest %s ... ignored\n' "$id"
+    failed "the counter moved by 2, the statement has 1" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1616,6 +1620,10 @@ const SCRATCH: &[Case] = &[
         shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the detail",
         mutant: [OLD, "fetch_add(17, Ordering::Relaxed)"],
         said: "unit::one FAILED: the counter moved by 2, the statement has 1\n", ..REJECTED },
+    Case { name: "a selected test that its failed attempt also reports as ignored",
+        shows: "RW3: a rejection from an attempt that gives the selected test two outcomes: a test reported as ignored did not run, so its failure in the same output is not shown to be its own; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(18, Ordering::Relaxed)"],
+        said: "as passed, and unit::one as ignored: the selected test is not the one test that failed", ..UNJUDGED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

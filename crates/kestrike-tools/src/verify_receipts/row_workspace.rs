@@ -375,7 +375,8 @@ fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> 
 /// `failed` holds a failed attempt under `artifacts` to the selected test: the attempt's
 /// standard output, read by the parser of test outcomes by which the reproducer reads a
 /// passed attempt, reports `test` as failed once, no other test as failed, and `test` as
-/// passed in no line, under one summary line that counts one failed test. The reproducer's exit states a failed attempt by the failed count of
+/// passed in no line, under one summary line that counts one failed test, and `test` as
+/// ignored in no line: a test reported as ignored did not run. The reproducer's exit states a failed attempt by the failed count of
 /// the output's one summary line, whichever test failed, and holds the exact id for a passed
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
@@ -386,7 +387,8 @@ fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> 
 ///
 /// The refusals of [`run_directory`] and of [`stream`]; an output of more lines than the first
 /// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
-/// output that reports another test as failed, or `test` as failed not once or as passed, or
+/// output that reports another test as failed, or `test` as failed not once, as passed or as
+/// ignored, or
 /// that holds another count of summary lines than one or another failed count than one. The
 /// refusal names the selected test and what the output reports, and the run leaves no
 /// receipt.
@@ -410,7 +412,8 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
         names.map(String::as_str).collect::<Vec<_>>()
     };
     let (failures, passes) = (named(Summary::failed_names), named(Summary::ok));
-    let alone = failures == [test] && !passes.contains(&test);
+    let ignored = named(Summary::ignored_names).contains(&test);
+    let alone = failures == [test] && !passes.contains(&test) && !ignored;
     let lines: usize = parsed.iter().map(|(_, counts)| counts.lines()).sum();
     let counted = parsed.iter().map(|(_, counts)| counts.failed().to_string());
     let counted: Vec<String> = counted.collect();
@@ -430,8 +433,12 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
         }
         names => names.join(", "),
     };
+    let skipped = match ignored {
+        true => format!(", and {test} as ignored"),
+        false => String::new(),
+    };
     Err(refusal(format!(
-        "the rerun of {test} ended as a failed attempt whose output reports {} as failed and {} as passed: the selected test is not the one test that failed, so the failure is not shown to be its own",
+        "the rerun of {test} ended as a failed attempt whose output reports {} as failed and {} as passed{skipped}: the selected test is not the one test that failed, so the failure is not shown to be its own",
         listed(&failures),
         listed(&passes)
     )))
