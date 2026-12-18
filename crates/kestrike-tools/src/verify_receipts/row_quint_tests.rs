@@ -1,0 +1,463 @@
+//! The Quint arm's unit cases, each over a stand-in of the Quint runner's listing of its cases:
+//! the entry of a case in a detail line, the control that is a row's mutant with each refusal
+//! of a row that has none or two, the arm's refusal to run a recipe, and one case for each
+//! outcome of a row over a record of the lane, from a judgment of the lane's run built as a
+//! value.
+//!
+//! The listing holds a model `m` with a type check, a passing property and its controls: one
+//! that drops what the model keeps, a second case of the same replacement, one that makes a
+//! further replacement beside it, one whose replacement the property survives, and one that
+//! the listing holds twice. A model `n` and the joined model hold a control of the first
+//! replacement each.
+
+use std::fs;
+use std::path::Path;
+
+use super::super::admit::Checkout;
+use super::super::command::Judged;
+use super::super::credit::Refused;
+use super::super::pointer_links::{Judge, Selection};
+use super::super::pointer_sides::Tree;
+use super::super::quint_cases::Runner;
+use super::super::quint_cases_tests::{case, listing, start, starts};
+use super::super::row::{Arm, Mutant, Run, verdict};
+use super::super::row_copy::Scratch as Worktree;
+use super::super::row_receipt::Outcome;
+use super::{Quint, rejection};
+use crate::environ::{self, Environ};
+use crate::json::{self, Value};
+use crate::measurement_frame::tracked_tree::{self, commit, repository};
+use crate::ownership::foreign_toolchain_paths;
+use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
+
+/// The commit the cases' runs name as the judged one.
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const MODEL: &str = "quint/m.qnt";
+/// The replacement of the fixture's first control, and the line by which the lane rejects it.
+const DROP: [&str; 2] = ["keep(x)", "drop(x)"];
+const REJECTION: &str = "control m-mutant-drop: violation Safe";
+
+/// `cases` is the listing the stand-in prints.
+fn cases() -> String {
+    let mutant = |old: &str, new: &str| {
+        format!(
+            r#""expected": "violation", "invariant": "Safe", "mutations": [["{old}", "{new}"]]"#
+        )
+    };
+    let drop = mutant(DROP[0], DROP[1]);
+    let listed = [
+        case("m-typecheck", "m", r#""command": "typecheck""#),
+        case("m-safe", "m", r#""invariant": "Safe""#),
+        case("m-mutant-drop", "m", &drop),
+        case("m-mutant-drop-again", "m", &drop),
+        case(
+            "m-mutant-two",
+            "m",
+            r#""expected": "violation", "invariant": "Safe", "mutations": [["keep(x)", "drop(x)"], ["first", "last"]]"#,
+        ),
+        case("n-mutant-drop", "n", &drop),
+        case(
+            "m-mutant-kept",
+            "m",
+            r#""invariant": "Safe", "mutations": [["hold(x)", "held(x)"]]"#,
+        ),
+        case("join-mutant-drop", "join", &drop),
+        case("m-mutant-twice", "m", &mutant("once(x)", "twice(x)")),
+        case("m-mutant-twice", "m", &mutant("once(x)", "twice(x)")),
+    ];
+    format!("[{}]", listed.join(", "))
+}
+
+/// `catalog` is the fixture's catalog: one record for each control of the listing, each with
+/// the model's passing cases as its tests, and records whose controls name a control twice,
+/// two controls of one replacement, a case the listing lacks and no case.
+fn catalog() -> Value {
+    let record = |id: &str, controls: &[&str]| {
+        let controls: Vec<String> = controls
+            .iter()
+            .map(|control| format!(r#"{{"test": "{control}", "violation": "violation Safe"}}"#))
+            .collect();
+        format!(
+            r#"{{"id": "{id}", "job": "quint", "tests": ["m-typecheck", "m-safe"], "controls": [{}]}}"#,
+            controls.join(", ")
+        )
+    };
+    let records = [
+        record("m-model", &["m-mutant-drop"]),
+        record("m-bare", &[]),
+        record("m-doubled", &["m-mutant-drop", "m-mutant-drop-again"]),
+        record("m-named-twice", &["m-mutant-drop", "m-mutant-drop"]),
+        record("m-two", &["m-mutant-two"]),
+        record("n-model", &["n-mutant-drop"]),
+        record("m-kept", &["m-mutant-kept"]),
+        record("join-model", &["join-mutant-drop"]),
+        record("m-unlisted", &["m-mutant-gone"]),
+        record("m-listed-twice", &["m-mutant-twice"]),
+        record("m-unnamed", &[]).replace(
+            r#""controls": []"#,
+            r#""controls": [{"violation": "violation Safe"}]"#,
+        ),
+    ];
+    json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
+}
+
+/// `checkout` is a checkout at `top` whose Quint runner is `quint`, with the fixture's
+/// catalog.
+fn checkout(top: &Path, quint: Runner) -> Checkout<'_> {
+    Checkout {
+        top,
+        quint,
+        catalog: catalog(),
+        inventory: Value::Null,
+        fuzz: Vec::new(),
+        qualified: Vec::new(),
+    }
+}
+
+/// `judge` is the judge of a row of the Quint lane over `selection`.
+fn judge(selection: Selection<'static>) -> Judge<'static> {
+    Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "e-m-keeps",
+        job: "quint",
+        selection,
+    }
+}
+
+/// `run` is a run of the command over `checkout` for `judge`, with the mutant `[path, old,
+/// new, expect]`.
+fn run<'a>(
+    checkout: &'a Checkout<'a>,
+    environ: &'a Environ,
+    judge: &'a Judge<'a>,
+    mutant: [&'a str; 4],
+) -> Run<'a> {
+    let [path, old, new, expect] = mutant;
+    Run {
+        top: checkout.top,
+        environ,
+        checkout,
+        commit: COMMIT,
+        side: Tree::new(checkout.top, environ).at(COMMIT),
+        judge,
+        mutant: Mutant {
+            path,
+            old,
+            new,
+            expect,
+        },
+    }
+}
+
+/// The arm serves the Quint job and judges records alone, so the command refuses a judge of
+/// the lane that selects exact tests.
+#[test]
+fn the_arm_serves_the_quint_job_and_judges_records_alone() {
+    assert_eq!(Quint.jobs(), ["quint"]);
+    assert!(!Quint.exact());
+}
+
+/// A case's entry is its name with the outcome the runner declares for it: the expected word
+/// and the property, `None` for a case that names none. A name the runner does not list has
+/// no entry, so no detail holds a case that the checkout's runner does not declare.
+#[test]
+fn a_case_s_entry_is_its_name_with_its_declared_outcome() {
+    let scratch = Scratch::new("row-quint-entry");
+    let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
+    for (name, entry) in [
+        ("m-typecheck", "m-typecheck: ok None"),
+        ("m-safe", "m-safe: ok Safe"),
+        ("m-mutant-drop", "m-mutant-drop: violation Safe"),
+    ] {
+        let read = Quint.entry(&checkout, name);
+        let read = read.map_err(|refused| refused.reason().to_string());
+        assert_eq!(read.as_deref(), Ok(entry));
+    }
+    let refused = Quint
+        .entry(&checkout, "m-mutant-gone")
+        .expect_err("no entry");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.starts_with("the Quint runner lists no case m-mutant-gone"),
+        "{reason}"
+    );
+    assert_eq!(starts(&scratch), [start("--fields")], "one listing");
+}
+
+/// One row of the table of a mutant's control: what the case shows, the record the row's judge
+/// names, the mutant's path, old text, new text and expected text, and the line by which the
+/// lane rejects the mutant or a part of the refusal.
+type Row = (
+    &'static str,
+    &'static str,
+    [&'static str; 4],
+    Result<&'static str, &'static str>,
+);
+
+/// The table of a mutant's control. A row's mutant is the one control of its record whose case
+/// declares the row's one replacement in the model at the mutant's path and expects a
+/// violation; with no such control, or with two, the arm refuses the row.
+#[rustfmt::skip]
+const CONTROLS: &[Row] = &[
+    ("the control selected: the one control of the record that declares the replacement",
+        "m-model", [MODEL, DROP[0], DROP[1], "violation Safe"], Ok(REJECTION)),
+    ("an expected text that is the whole line",
+        "m-model", [MODEL, DROP[0], DROP[1], REJECTION], Ok(REJECTION)),
+    ("a control that the record names twice is one control",
+        "m-named-twice", [MODEL, DROP[0], DROP[1], "violation Safe"], Ok(REJECTION)),
+    ("a control of another model, at that model's path",
+        "n-model", ["quint/n.qnt", DROP[0], DROP[1], "n-mutant-drop"], Ok("control n-mutant-drop: violation Safe")),
+    ("a control of a projection, at the joined model's path",
+        "join-model", ["quint/joins.qnt", DROP[0], DROP[1], "violation"], Ok("control join-mutant-drop: violation Safe")),
+    ("the control missing: no control declares the mutant's old text",
+        "m-model", [MODEL, "keep(y)", DROP[1], "violation Safe"], Err("no control of the record m-model declares the replacement")),
+    ("the control missing: the control declares another new text",
+        "m-model", [MODEL, DROP[0], "lose(x)", "violation Safe"], Err("no control of the record m-model declares the replacement")),
+    ("the control missing: the replacement the other way round",
+        "m-model", [MODEL, DROP[1], DROP[0], "violation Safe"], Err("no control of the record m-model declares the replacement")),
+    ("the control missing: a record with no control",
+        "m-bare", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("no control of the record m-bare declares the replacement")),
+    ("the control missing: the one control makes a further replacement, another mutant than the row's line",
+        "m-two", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("no control of the record m-two declares the replacement")),
+    ("the control missing: the control's model is another file than the mutant's path",
+        "n-model", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("and no other, in quint/m.qnt")),
+    ("the control missing: a projection's control is no control of a file of its family's name",
+        "join-model", ["quint/join.qnt", DROP[0], DROP[1], "violation Safe"], Err("and no other, in quint/join.qnt")),
+    ("the control doubled: two controls of the record declare the replacement",
+        "m-doubled", [MODEL, DROP[0], DROP[1], "violation Safe"],
+        Err("2 controls of the record m-doubled declare the mutant's replacement in quint/m.qnt, m-mutant-drop and m-mutant-drop-again among them")),
+    ("a control whose case expects no violation rejects nothing",
+        "m-kept", [MODEL, "hold(x)", "held(x)", "ok Safe"], Err("the control m-mutant-kept of the record m-kept declares the mutant's replacement and expects ok, no violation")),
+    ("a control whose case the runner does not list",
+        "m-unlisted", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("which the Quint runner does not list")),
+    ("a control whose case the runner lists twice",
+        "m-listed-twice", [MODEL, "once(x)", "twice(x)", "violation Safe"], Err("which the Quint runner lists more than once")),
+    ("a control that names no case",
+        "m-unnamed", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("a control of the record m-unnamed names no case")),
+    ("an expected text that the rejection's line does not hold",
+        "m-model", [MODEL, DROP[0], DROP[1], "violation Order"], Err("does not stand in the line by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
+    ("a record the catalog lacks",
+        "m-gone", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("holds no record m-gone")),
+];
+
+/// Each row of the table ends as it states, by the plan and by the mutant's verdict alike: a
+/// plan that stands is a mismatch with the control's line and nothing said beside it, and a
+/// refused plan is the same refusal of the mutant's run, so no rejection stands where the plan
+/// refuses. A judge that selects exact tests names no record, so the arm refuses it. The
+/// whole table reads one listing of the runner's cases and starts nothing else.
+#[test]
+fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
+    let scratch = Scratch::new("row-quint-controls");
+    let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
+    let environ = Environ::new();
+    let mut differing = Vec::new();
+    for (shows, record, mutant, ends) in CONTROLS {
+        let judge = judge(Selection::Record(record));
+        let run = run(&checkout, &environ, &judge, *mutant);
+        let said = |fault: super::Fault| fault.reason().to_string();
+        let line = rejection(&run).map_err(said);
+        let planned = Quint.planned(&run).map_err(said);
+        let judged = Quint.mutant(&run).map_err(said);
+        let holds = match (ends, &line, &planned, &judged) {
+            (Ok(ends), Ok(line), Ok(None), Ok(verdict)) => {
+                line == ends
+                    && verdict.outcome == Outcome::Mismatch
+                    && verdict.detail == *ends
+                    && verdict.said.is_empty()
+            }
+            (Err(part), Err(line), Err(planned), Err(judged)) => {
+                line.contains(part) && planned == line && judged == line
+            }
+            _ => false,
+        };
+        if !holds {
+            let judged = judged.map(|verdict| verdict.detail);
+            differing.push(format!("{shows}: {line:?}, {planned:?}, {judged:?}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    let exact = Selection::Exact {
+        package: "m",
+        target: "lib",
+        tests: vec!["m-safe"],
+    };
+    let judge = judge(exact);
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], "Safe"],
+    );
+    let refused = rejection(&run).expect_err("exact tests name no record");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("judges a record"), "{reason}");
+    assert_eq!(starts(&scratch), [start("--fields")], "one listing");
+}
+
+/// The arm runs no recipe of its lane: asked for one in a scratch copy, it refuses, names
+/// `EVIDENCE`, starts no listing and leaves no evidence directory, and the copy's removal
+/// leaves the temporary directory empty. The temporary directory stands beside the test
+/// executable, since a copy is made only under a directory the caller alone controls; where
+/// the build's directory is one another user can write, no copy is made there and the case
+/// ends.
+#[test]
+fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
+    let repository = repository("row-quint-recipe", &[("a.txt", b"a\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Scratch(make_temp_dir("row-quint-tmp-", beside).expect("a directory beside it"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let listed = Scratch::new("row-quint-recipe-listing");
+    let checkout = checkout(top, listing(&listed, &cases()));
+    let judge = judge(Selection::Record("m-model"));
+    let mut run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], "Safe"],
+    );
+    run.commit = &head;
+    let ended = Worktree::within(top, &environ, &head, |copy| {
+        let evidence = copy.beside("evidence");
+        let refused = Quint.recipe(&run, copy, &evidence);
+        assert!(!evidence.exists(), "the arm writes no evidence");
+        refused.map(drop)
+    });
+    let reason = ended.expect_err("no recipe").reason().to_string();
+    assert!(
+        reason.starts_with("the arm of the job quint runs no recipe of its lane")
+            && reason.ends_with("with EVIDENCE"),
+        "{reason}"
+    );
+    assert!(starts(&listed).is_empty(), "the refusal starts no listing");
+    let held = fs::read_dir(&scratch.0).expect("the directory lists");
+    assert_eq!(held.count(), 0, "the copy is removed behind the refusal");
+}
+
+/// One case for each outcome of a row over a record of the lane, each from a judgment of the
+/// lane's run as `credit` returns one. A run that judged the record with no refusal credits
+/// the row, its detail the record's cases with their declared outcomes, each control behind
+/// the word `control`, and each record the row assumes. A case of the record with no `ok`
+/// outcome is a mismatch, behind the refusals the judgment passes over; a lane that timed out
+/// is an incomplete run, whose detail ends at the code; and a run that did not judge the
+/// record, one with passed-over refusals alone and one with refusals under another record
+/// alone are tool failures, so no credit rests on a record the run refused or did not judge.
+/// A credited record with a case that the checkout's runner does not list has no detail.
+#[test]
+fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
+    let scratch = Scratch::new("row-quint-outcomes");
+    let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
+    let environ = Environ::new();
+    let held = |id: &str| {
+        let found = super::record(&checkout.catalog, id);
+        found.ok().flatten().expect("the fixture's record").clone()
+    };
+    let refused = |code: &'static str, record: Option<&str>, reason: &str| Refused {
+        code,
+        record: record.map_or(Value::Null, |record| Value::String(record.into())),
+        reason: Value::String(reason.into()),
+    };
+    let lane = |records: &[&str], refusals: Vec<Refused>| Judged {
+        records: records.iter().map(|id| held(id)).collect(),
+        refusals,
+        receipt: Value::Null,
+        passed: Vec::new(),
+    };
+    let missing = "the control m-mutant-drop has no ok outcome";
+    let credited = format!(
+        "m-model: quint credited at {COMMIT}; m-typecheck: ok None; m-safe: ok Safe; {REJECTION}"
+    );
+    let passed_over = || {
+        vec![
+            refused("selection-refused", None, "the lane's selection"),
+            refused("raw-failed", None, "the raw run failed"),
+        ]
+    };
+    let under = |mut refusals: Vec<Refused>, last: Refused| {
+        refusals.push(last);
+        refusals
+    };
+    let mutant = [MODEL, DROP[0], DROP[1], "Safe"];
+    let own = judge(Selection::Record("m-model"));
+    let own = run(&checkout, &environ, &own, mutant);
+    let ends = |shows: &str, lane: Judged, assumed: &[&str], ends: (Outcome, &str, &str)| {
+        let ended = verdict(&own, &Quint, &lane, assumed);
+        let ended = ended.unwrap_or_else(|fault| panic!("{shows}: {}", fault.reason()));
+        let ended = (ended.outcome, ended.detail.as_str(), ended.said.as_str());
+        assert_eq!(ended, ends, "{shows}");
+    };
+    let none = "no refusal names the row's selection, and a run with a refusal credits none";
+    let judged = lane(&["m-model"], Vec::new());
+    ends("credited", judged, &[], (Outcome::Credited, &credited, ""));
+    ends(
+        "credited, with an assumed record",
+        lane(&["m-bare", "m-model"], Vec::new()),
+        &["m-bare"],
+        (
+            Outcome::Credited,
+            &format!("{credited}; assumes m-bare"),
+            "",
+        ),
+    );
+    let failed = refused("missing-result", Some("m-model"), missing);
+    let detail = format!("m-model: quint missing-result: {missing}");
+    ends(
+        "mismatch, behind the refusals the judgment passes over",
+        lane(&[], under(passed_over(), failed)),
+        &[],
+        (Outcome::Mismatch, &detail, ""),
+    );
+    let stopped = "the lane stopped at its limit";
+    ends(
+        "incomplete",
+        lane(&[], vec![refused("timeout", None, stopped)]),
+        &[],
+        (Outcome::Incomplete, "m-model: quint timeout", stopped),
+    );
+    let detail = "m-model: quint unjudged: the lane's run did not judge the record";
+    ends(
+        "tool failure: a record the run did not judge",
+        lane(&["m-bare"], Vec::new()),
+        &[],
+        (Outcome::Failure, detail, ""),
+    );
+    let detail = format!("m-model: quint selection-refused: the lane's selection; {none}");
+    ends(
+        "tool failure: passed-over refusals alone",
+        lane(&["m-model"], passed_over()),
+        &[],
+        (Outcome::Failure, &detail, ""),
+    );
+    let other = refused("missing-result", Some("m-bare"), missing);
+    let detail = format!("m-model: quint missing-result: {missing}; {none}");
+    ends(
+        "tool failure: a refusal under another record alone",
+        lane(&["m-model"], vec![other]),
+        &[],
+        (Outcome::Failure, &detail, ""),
+    );
+    let judge = self::judge(Selection::Record("m-unlisted"));
+    let run = self::run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], "Safe"],
+    );
+    let unlisted = verdict(&run, &Quint, &lane(&["m-unlisted"], Vec::new()), &[]);
+    let reason = unlisted.err().expect("no detail").reason().to_string();
+    assert!(
+        reason.starts_with("the Quint runner lists no case m-mutant-gone"),
+        "{reason}"
+    );
+}

@@ -42,6 +42,7 @@ use super::pointer_links::{
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
+use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::Workspace;
 use super::values::{members, said};
@@ -185,7 +186,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 1] = [&Workspace];
+const ARMS: [&dyn Arm; 2] = [&Workspace, &Quint];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -382,7 +383,7 @@ fn reported(inventory: &Value, package: &str, target: &str) -> Result<String, Fa
 /// judges it: the inventory binds a record's tests to their targets. With none of these, a run with a refusal of any kind is a tool failure, as is a
 /// record the run did not judge. What is left is credited, its detail the selection's entries
 /// behind `credited at <revision>` and ahead of each record of `assumed`.
-fn verdict(
+pub(super) fn verdict(
     run: &Run<'_>,
     arm: &dyn Arm,
     lane: &Judged,

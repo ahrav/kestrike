@@ -1,7 +1,9 @@
 //! The row command's unit cases: the name under which a lane's run reports the target a judge
-//! names.
+//! names, and the arms' list.
 
-use super::reported;
+use super::super::checker::QUINT;
+use super::super::pointer::WORKSPACE;
+use super::{ARMS, reported};
 use crate::json::{self, Value};
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
@@ -104,5 +106,16 @@ fn an_unknown_or_ambiguous_target_is_refused() {
             reason.contains("lists no target replay for the package replay"),
             "{reason}"
         );
+    }
+}
+
+/// Each lane whose records a row links through the pointer rule has one arm, so a row of the
+/// lane is judged by that lane's own judge and by no other. A job of another lane has none,
+/// and the command refuses it with no fallback judge.
+#[test]
+fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
+    for (job, arms) in [(WORKSPACE, 1), (QUINT, 1), ("loom", 0), ("", 0)] {
+        let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
+        assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
     }
 }
