@@ -115,7 +115,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 
 | Field | Meaning | Refused as `Config`, by the field named |
 | --- | --- | --- |
-| `dataplane.pools` | The arena's pools, each a kind, a count and a buffer length: the packet kinds `PacketReceive` and `PacketHeader`, and the `ReadResponse` buffers that a put's fragments leave from. | `dataplane.pools`: the arena's validator refuses the pools (no pool, a kind twice, a zero count or length, a buffer length that is no power of two of at least 4,096 bytes dividing the page size, a backing that overflows); a packet kind is missing; a receive buffer's data room is shorter than one whole frame; the arena holds no `ReadResponse` buffer. |
+| `dataplane.pools` | The arena's pools, each a kind, a count and a buffer length: the packet kinds `PacketReceive` and `PacketHeader`, and the `ReadResponse` buffers that a put's fragments leave from. | `dataplane.pools`: the arena's validator refuses the pools (no pool, a kind twice, a zero count or length, a buffer length that is no power of two of at least 4,096 bytes dividing the page size, a backing that overflows); a packet kind is missing; a receive buffer's data room is shorter than one whole frame; a packet buffer's room is one the native code does not take; the arena holds no `ReadResponse` buffer of at least one fragment. |
 | `dataplane.page` | The hugepage size that backs the arena: 2 MiB or 1 GiB. | |
 | `dataplane.nodes` | The NUMA nodes the arena binds to. | `dataplane.nodes`: an empty mask. |
 | `dataplane.reserve` | Receive buffers the view keeps from data use. | `dataplane.reserve`: a reserve at or above the receive pool's count. |
@@ -141,7 +141,12 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
-The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the entries against the slots, the entries' bytes against the budget.
+The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
+
+Two of these checks read the pools ahead of any native step. Each names `dataplane.pools`, and a start they refuse spends nothing: a corrected value starts in the same process.
+
+- **No `ReadResponse` buffer a put can send from** (`Sources`). The arena holds no `ReadResponse` buffer, or its buffers are shorter than one fragment of 8,192 bytes. Only a buffer of at least one fragment counts as a source. The engine and the request driver themselves admit a client with no source slot, which can only read; a hosted client puts.
+- **A packet buffer whose room the native code does not take** (`PacketRoom`, with the pool's kind). The native pool states each packet buffer's room to the device, its data room with the native headroom, in 16 bits: a room above 65,535 bytes is refused, for a receive buffer and for a header buffer alike. The port takes a receive buffer only where its data room holds one frame of the port's MTU with its Ethernet header, 9,015 bytes. The check reads the native pool's and the port's own predicates and copies no number, and both native refusals stay in place behind it. In strides, which are the strides of this build's buffer layout and promise nothing of another build's: a receive buffer of 16, 32 or 64 KiB is taken; one of 8 KiB is refused by the endpoint's own validator, whose frame it cannot hold; one of 128 KiB is refused, as is a header buffer of 128 KiB.
 
 ### Refusals behind the reservation
 
@@ -150,7 +155,7 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 - **A zero `dataplane.descriptors`** is refused at the bring-up's payload pool stage. `Config` holds no validator of its own for it.
 - **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
 - **A client's batch outside 1 through 64** is refused as `Config` naming `clients.batch`, ahead of any native step. A zero batch was refused there before; the upper bound stands beside it, read from the request driver's own constant and never from a copied number. The driver's build keeps its own refusal of a larger batch, behind the stages.
-- **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** is refused where the source slots are taken, at `Memory`.
+- **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** and **a packet buffer whose room the native code does not take** are refused as `Config` naming `dataplane.pools`, ahead of any native step. The first was refused where the source slots are taken, at `Memory`, and the second at the bring-up's pool and port stages; those checks stay in place, behind a configuration that passed both.
 - **The engine client's own checks** refuse at `Driver`: a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
 
 ### The table's memory
@@ -198,12 +203,14 @@ For each get, `W` is the smaller of the client's effective fetch window (`fetch.
 
 ### Sizing a put: the source slots
 
-One client's uploads share `N` source slots, with no reservation for a submitter. `N` is the count of source slots the one engine client receives at its build from the arena's `ReadResponse` pool: one for every `ReadResponse` buffer of `dataplane.pools`, up to the 65,536 that a frame's slot index names. `start` takes them at `Memory`. No field of `Config` states `N`: a service sets it only through the count of the `ReadResponse` pool. A hosted client puts, so it needs at least one usable source slot, and `Config` refuses an arena with no `ReadResponse` buffer. The engine itself admits a client with no source slot, which can only read. A count of descriptors is no count of sources.
+One client's uploads share `N` source slots, with no reservation for a submitter. `N` is the count of source slots the one engine client receives at its build from the arena's `ReadResponse` pool: one for every `ReadResponse` buffer of `dataplane.pools`, up to the 65,536 that a frame's slot index names. `start` takes them at `Memory`. No field of `Config` states `N`: a service sets it only through the count of the `ReadResponse` pool. A hosted client puts, so it needs at least one usable source slot, and `Config` refuses an arena with no `ReadResponse` buffer of at least one fragment. The engine itself admits a client with no source slot, which can only read. A count of descriptors is no count of sources.
 
 - For one put, the distinct DATA fragments sent and not yet receipted cannot exceed the smallest of `N`, the owner's put window, the negotiated session window and the object's fragment count. Other uploads, or slots the device still holds, can leave that put fewer.
 - One upload can hold up to `N` supplied fragments in source slots, fragments at or above its current grant among them. The owner's READY permits copying into a free source slot; the grant gates sending, not copying.
 - While one long put holds every source slot, the uploads together move at most a window's fragments in a grant round.
-- The driver supplies puts in entry order. A ready put that takes each free slot can leave a later put without a slot until the earlier one supplies its last fragment. The later put's deadline has to allow for that wait.
+- If the owner admits concurrent puts from your client and an upload served ahead needs more slots than are free, allow for its last copy in your put's deadline: admission reserves no source slot, call order does not choose copy order, and expiry leaves publication uncertain. Where separate objects serve, put one piece at a time, each with its own outcome and at most N fragments counting metadata and body; N is the number of source slots in your client's one uploading engine for that peer, not a configuration field, and slots the device still holds can leave fewer.
+- With the source slots at or above the fragments of all puts that can stand at once, counted together and allowing for slots the device still holds, no put waits for another's copy.
+- At a share of one put per peer, serialize your client's puts to that owner across its threads: if the owner refuses the second put at that cap and its reply decides the put before its deadline, `Failed` with status 7 means that attempt did not publish, not that a fresh put will succeed.
 - Every datagram of one put leaves from the one source port its request's wire slot selects.
 
 ### The polling thread's periods
@@ -293,7 +300,7 @@ Neither `Submitted` nor `admitted_us` orders effects across tickets. A service w
 
 A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
 
-An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime` and every handle are gone. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
+An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime` and every handle are gone. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Free entries are lent in the order they were freed; only the loan that a refused submit returns is lent first again. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
 
 An entry's first generation is 1. "No issued ticket is all zero. Taking or waiting on it returns `Gone`; cancelling it returns false. No real request changes. The pair names no request, validates no other value, proves no runtime identity and marks no absent field."
 
@@ -379,7 +386,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | `end_us()` | The clock read behind the deciding turn; equal to `decided_us()` where a `wait`, a `take`, the stop or a turn's first section wrote the terminal |
 
 - Where present, `attempted_us <= admitted_us <= decided_us <= end_us`. `intended_us` stands in no order.
-- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends unsent, as `Expired` or, for a put, as `NotStarted`; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and counted in `late_results`.
+- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends unsent, as `Expired` or, for a put, as `NotStarted`; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and, where a reply of the owner decided it, counted in `late_results`.
 - "Where present, `admitted_us` is the time the client's engine admitted the request: not its first send, not the owner's admission and not the start of device work. Absent means unknown, never that there was none." It is absent where the terminal came ahead of the polling thread's publication of the admission, and also where the engine never admitted the request.
 - A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds its retries spent or its session ended.
 
@@ -650,7 +657,7 @@ On the native transport, the base flow in each direction runs from the sender's 
 | `refusals: Option<AdmissionRefusals>` | The engine's refusals of a get at admission, by cause: `no_session`, `receive_pressure`, `request_pressure`, `unrouted`; absent until a turn has finished |
 | `entries_in_use: u32` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return |
 | `busy: u64` | Calls refused `Busy` |
-| `late_results: u64` | Answers that came too late for their ticket: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn. It counts no ending that no reply decided |
+| `late_results: u64` | Results that came too late for their ticket, where a reply of the owner decided it: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn. A cancelled put's conclusive answer counts when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not |
 
 - "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
 - The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
