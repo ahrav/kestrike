@@ -377,8 +377,9 @@ impl<'a> Catalog<'a> {
     /// declared outcome, or the reader's item of the one `fn` the test's module path reaches in
     /// `krate`, `*` for any crate: its run of one-line attributes, its header and the text
     /// through the close of the first `{` behind the header. That block is the body where the
-    /// function has one and its signature holds no block; for a declaration with no body it is
-    /// a later item's. A
+    /// function has one and its signature holds no block; a block of the signature, as the
+    /// length of an array, is the function's own, and for a declaration with no body and no
+    /// block in its signature it is a later item's. A
     /// control's violation is judged against that
     /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
     /// test that names one. An unmatched name yields an
@@ -485,8 +486,10 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
 /// whose test no `fn` was read for.
 /// With no expected text the violation is admitted where it stands. With one, it is admitted
 /// where the expected text holds it, whole or as a part, also where the function's text as
-/// written lacks it: the test passes on a panic whose message holds the expected text, so a
-/// violation outside that text names no message the test is held to. An unreadable
+/// written lacks it: a test whose written `should_panic` the build keeps passes on a panic
+/// whose message holds the expected text, so a
+/// violation outside that text names no message the test is held to; the read is of the source
+/// as written and expands no macro. An unreadable
 /// `should_panic` refuses the control whatever its violation. A violation the expected text
 /// holds does not show that the panic is the check the record means.
 fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> Option<Text> {

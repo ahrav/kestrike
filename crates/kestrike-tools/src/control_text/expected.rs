@@ -70,8 +70,9 @@ const SHOULD_PANIC: &str = "should_panic";
 /// One attribute whose path is the word alone: bare, or with `expected` and the blanked place
 /// of its value, which the one group holds, and an optional comma behind it. Between two of its
 /// tokens stands the white space of the compiler's lexer alone, which [`is_white`] of the token
-/// reader states. The mask of a comment or a literal is made of two of those characters, the
-/// space and the line feed.
+/// reader states. The mask blanks a comment and the quoted span of a literal with two of those
+/// characters, the space and the line feed; a literal's prefix and suffix stay as written, so
+/// a prefix such as the `b` of a byte string breaks the shape.
 static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     let class: String = ('\0'..=char::MAX)
         .filter(|c| is_white(*c))
@@ -211,7 +212,8 @@ fn named_fn(code: &str, at: usize) -> bool {
 }
 
 /// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The name
-/// is an identifier, plain or raw. The `!` of the never type follows none: it stands behind an
+/// is a run of characters that continue an identifier, plain or behind `r#`; the test asks no
+/// first character of an identifier. The `!` of the never type follows none: it stands behind an
 /// arrow, behind the `&` of a reference, behind a lifetime, plain or raw, or behind the `const`
 /// or `mut` of a pointer or a reference.
 fn macro_call(head: &str) -> bool {
@@ -226,8 +228,9 @@ fn macro_call(head: &str) -> bool {
     !name.is_empty() && !qualifier && !raw.unwrap_or(ahead).ends_with('\'')
 }
 
-/// Each string and char literal of `source`, as its kind and its span there. The mask blanks a
-/// literal as it blanks a comment, so a gap of the masked code can hold either.
+/// Each string and char literal of `source`, as its kind and its span there. The mask blanks
+/// the quoted span of a literal as it blanks a comment, so a gap of the masked code can hold
+/// either.
 fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
     let lexemes = rust_text::lexemes(source).into_iter();
     lexemes.filter(|(kind, ..)| *kind != Lexeme::Comment)
@@ -308,8 +311,9 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
 /// identifier that holds the word. The word counts at every place of the attribute, since an
 /// attribute inside `cfg_attr` is one of its arguments: so it also counts as an argument of
 /// another attribute, as in `cfg(not(should_panic))`, which the read then calls unreadable. The
-/// test is of the word's edges in the masked text, where a literal's quoted span is blank and
-/// its suffix is not: the word as the suffix of a literal counts as well.
+/// test is of the word's edges in the masked text, where the quoted span of a string or a char
+/// literal is blank and its suffix is not: the word as the suffix of such a literal counts as
+/// well, and behind the digits of a number, which the mask shows, it does not.
 fn names(code: &str) -> bool {
     code.match_indices(SHOULD_PANIC).any(|(at, word)| {
         let head = &code[..at];
