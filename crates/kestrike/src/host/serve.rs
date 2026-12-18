@@ -209,8 +209,9 @@ pub struct Handover<'w> {
     /// `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that writes to it and
     /// left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends the process with
     /// its custody held, and an unblock delivers the signal a refused write left pending. `SIGTTOU` answers a
-    /// background job's write to its controlling terminal while the terminal's `TOSTOP` is set, and its default
-    /// action stops the whole process, the owner's thread with the thread that wrote, until it is continued.
+    /// background job's write to its controlling terminal while the terminal's `TOSTOP` is set, unless the job's
+    /// process group is orphaned, and its default action stops the whole process, the owner's thread with the
+    /// thread that wrote, until it is continued.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -883,8 +884,8 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// writes to it and left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends
 /// the process with its custody held, and an unblock delivers the signal a refused write left pending.
 /// `SIGTTOU` answers a background job's write to its controlling terminal while the terminal's `TOSTOP` is set,
-/// and its default action stops the whole process, the owner's thread with the thread that wrote, until it is
-/// continued.
+/// unless the job's process group is orphaned, and its default action stops the whole process, the owner's
+/// thread with the thread that wrote, until it is continued.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
 /// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The

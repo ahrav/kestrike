@@ -835,8 +835,9 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
     /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
-    /// the terminal's `TOSTOP` is set, is answered with `SIGTTOU`, whose default action stops the whole
-    /// process with its custody held until it is continued: the owner's thread stops with the thread that
+    /// the terminal's `TOSTOP` is set, is answered with `SIGTTOU`, or fails as a write where the job's process
+    /// group is orphaned. The signal's default action stops the whole process with its custody held until it
+    /// is continued: the owner's thread stops with the thread that
     /// wrote, so a handoff drained on another thread keeps no such stop from the owner, and the caller's stop
     /// does not run meanwhile. A caller whose writer reaches a descriptor sets those three signals ignored
     /// for the process, or blocks them on each thread that writes to it, the thread that drains a handoff
