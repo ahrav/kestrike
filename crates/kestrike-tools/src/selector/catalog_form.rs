@@ -11,7 +11,9 @@
 //! document the check loaded. A text out of order or off the layout is refused at the first record
 //! that stands behind a record of a larger id, or at the first line that differs from the writing,
 //! and that refusal holds [`REWRITE`], the line that writes the file in its form, so its reader
-//! needs no other text to cure it.
+//! needs no other text to cure it. The rule gives the line only for a file whose text still reads
+//! as the document the check loaded: a catalog that changed since the load is refused with no line
+//! and is checked again, since no value of the text that took its place has been judged.
 //!
 //! The line is the cure only where it writes every value as the layout does. It keeps a number as
 //! the file spells it, writes a lone surrogate as another character and keeps the last of two
@@ -40,10 +42,18 @@ const NUMBER: &str = "a number, which `jq` keeps as the file spells it where the
 const SURROGATE: &str =
     "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
 
+/// The refusal of a text that is not the text the judged document was read from: the catalog
+/// changed behind the check's load. It holds no line of [`REWRITE`], since no value of that text
+/// has been judged against what the line writes.
+const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
 /// `catalog_form` reads the catalog under the top with no change to its bytes, where the loaders
 /// of [`Loaded`](super::check::Loaded) read `\r\n` and `\r` as `\n`, and judges those bytes against
 /// the document the check loaded: a file that is not the layout of that document is refused, one
-/// replaced since the load included.
+/// replaced since the load included. The refusal holds the line of [`REWRITE`] only where the
+/// file's text still reads as that document, as a file with other line endings does; a text that
+/// reads as another document, or as no JSON, is refused as a catalog that changed since the load,
+/// with no line.
 ///
 /// # Errors
 ///
@@ -83,7 +93,12 @@ pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
     }
 }
 
-/// `judged` is the judgment of [`form_problem`] for `text` and the document read from it.
+/// `judged` is the judgment of [`form_problem`] for `text` and `document`: the document read from
+/// `text`, or the one the check loaded before the rule read `text`. The values that the line of
+/// [`REWRITE`] does not keep are judged in `document`, so a refusal of the order or the layout
+/// holds the line only where a second reading of `text` gives `document`, members in their order.
+/// Where it gives another document or no JSON, `text` is not the text `document` was read from,
+/// and the refusal is [`CHANGED`].
 fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
     let Some(Value::Array(records)) = at(document, &["records"]) else {
         return Ok(Some(Text::from("the catalog holds no list of records")));
@@ -106,7 +121,8 @@ fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
         return Ok(None);
     };
     // A text in the form repeats no member, since the layout writes each member once. A text
-    // outside it is read once more, so that the line's cure is not given for a repeated member.
+    // outside it is read once more: a repeated member is refused for itself, and the line's cure
+    // is given for the judged document alone.
     Ok(Some(match json::try_parse_unique(text).map_err(unfit)? {
         Err(json::UniqueError::Repeated(name, _)) => text!(
             "the catalog repeats the member ",
@@ -114,7 +130,8 @@ fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
             " of one object; keep one of them by hand, since `jq` keeps the last and drops the \
              others"
         ),
-        _ => cured(found),
+        Ok(reread) if reread == *document => cured(found),
+        Ok(_) | Err(json::UniqueError::Syntax(_)) => Text::from(CHANGED),
     }))
 }
 

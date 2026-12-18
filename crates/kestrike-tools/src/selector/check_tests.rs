@@ -140,13 +140,9 @@ fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_
     );
 }
 
-/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
-/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
-/// line. It judges those bytes against the document the check loaded, so a catalog replaced since
-/// the load by another in its form is refused as well.
-#[test]
-fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
-    let scratch = Top::new();
+/// `formed` writes the scratch top's catalog in its form, the records in the order of their ids in
+/// the layout with one final line feed, and returns the document and the text it wrote.
+fn formed(scratch: &Top) -> (Value, String) {
     let path = scratch.scratch.0.join(CATALOG);
     let mut catalog =
         json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
@@ -157,6 +153,22 @@ fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
     records(&mut catalog).sort_by_key(id);
     let formed = format!("{}\n", json::indented_in_order(&catalog));
     fs::write(&path, &formed).expect("the catalog is written");
+    (catalog, formed)
+}
+
+/// The rule's refusal of a catalog that is no longer the one the check loaded.
+const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
+/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
+/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
+/// line, with the line of the cure, since the file still reads as the document the check loaded.
+/// It judges those bytes against that document, so a catalog replaced since the load by another
+/// in its form is refused as well, as one that changed, with no line.
+#[test]
+fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (mut catalog, formed) = formed(&scratch);
     assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
     fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
     let found = rule(&scratch, catalog_form);
@@ -172,8 +184,30 @@ fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
     let shorter = format!("{}\n", json::indented_in_order(&catalog));
     fs::write(&path, &shorter).expect("the catalog is written");
     let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("the catalog's line "), "{found:?}");
+    assert_eq!(found, [CHANGED]);
+}
+
+/// The line of `jq` cures the document the check judged and no other. A text that took the
+/// catalog's place behind the load is one whose values the rule has not judged: it may hold a
+/// lone surrogate or a number, which the line does not write as the layout does, or be no JSON.
+/// Each is refused as a catalog that changed since the load, with no line.
+#[test]
+fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    let surrogate = formed.replacen("\"invariant\": \"", "\"invariant\": \"\\udc00", 1);
+    let number = formed.replacen("{\n", "{\n  \"count\": 1,\n", 1);
+    let cut = formed
+        .strip_suffix("}\n")
+        .expect("the catalog's last line closes its object");
+    let found = [surrogate.as_str(), number.as_str(), cut].map(|replaced| {
+        assert_ne!(replaced, formed);
+        fs::write(&path, replaced).expect("the catalog is written");
+        shown(&catalog_form(&loaded).expect("the rule reads its inputs"))
+    });
+    assert_eq!(found, [[CHANGED], [CHANGED], [CHANGED]]);
 }
 
 /// A writer whose every write fails.
