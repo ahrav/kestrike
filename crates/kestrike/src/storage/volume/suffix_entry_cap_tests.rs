@@ -227,6 +227,11 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
 /// checkpoint are read from that value alone, as a replay takes all three from the one record it mints its warm
 /// source from. A cut of one version beside the checkpoint of another names a key twice or not at all where no
 /// version of the record does.
+///
+/// Of the suffix's records the reading takes the entry of an insert and the new entry of a replacement. It drops
+/// a removal and the old identity of a replacement, so the place it returns says nothing of an entry that a
+/// record of the suffix removes. A history whose judgment rests on the suffix removing none holds the suffix's
+/// records themselves, by [`landed_suffix`].
 fn stored(
     storage: &Storage<TestPlatform>,
     (record, medium): (&ShardRecord, &Media),
@@ -2682,7 +2687,10 @@ fn two_checkpoint_tenure() -> (Storage<TestPlatform>, Shared, Media) {
 /// second pass, fills key 5 while the pass is in flight and publishes the pass. The record's cut then lies past
 /// the block that holds the insert of key 4, and the second checkpoint holds key 4 in a row. A replay reads the
 /// suffix from the cut, so it meets key 4 in that row alone; a reading from the suffix's start would count the
-/// key twice.
+/// key twice. The suffix from the cut holds one record, the insert of key 5, which the second checkpoint did not
+/// take in. The case holds that record itself, and the row of key 4 in the second checkpoint: the places of the
+/// five keys are read from the entries the records insert, and would stand as well under a record past the cut
+/// that inserts key 5 and removes the row of key 4.
 #[test]
 fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
     let (storage, records, medium) = two_checkpoint_tenure();
@@ -2700,6 +2708,19 @@ fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
     assert!(
         matches!(below.as_slice(), [Record::Insert(entry)] if entry.key == key(4)),
         "premise: the blocks below the cut hold one record, the insert of key 4: {below:?}"
+    );
+    let past = landed_suffix(&storage, (&record, &medium));
+    assert!(
+        matches!(past.as_slice(), [Record::Insert(entry)] if entry.key == key(5)),
+        "the suffix from the cut holds one record, the insert of key 5, which the second checkpoint did not take \
+         in: {past:?}"
+    );
+    let named = (record.checkpoint).expect("premise: the record names the second checkpoint");
+    let rows = super::super::sim_tests::checkpoint_entries(&storage, &medium, (shard(), named));
+    assert_eq!(
+        rows.iter().filter(|row| row.key == key(4)).count(),
+        1,
+        "premise: the second checkpoint holds key 4 in one row: {rows:?}"
     );
     for n in 1..=5 {
         let held = located(&storage, n);
