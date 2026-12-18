@@ -11,7 +11,7 @@ use serde_json::json;
 use super::super::dispatch_writes;
 use super::pace::Pace;
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
-use crate::failover::evidence::PREEMPT_ABORTED;
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceStatus, Disk, Refusal, Terminal,
@@ -99,13 +99,32 @@ pub(super) struct Met {
     pub(super) at: u64,
     /// The writes in flight then: accepted, with no terminal seen. The write whose refusal showed the fence counts
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
-    /// the answer to a write that reached the device behind the fence.
+    /// the answer to a write that reached the device behind the fence. The count is a census at that completion,
+    /// when no later terminal's status is known: [`Endings`] says how each of those writes ended.
     pub(super) in_flight: usize,
     /// A write of the trial had ended with success in a round ahead of the one that met it, so the side had said
     /// `READY` ahead of the poll that returned the first refused completion.
     pub(super) ready: bool,
     /// The place in the writer's list, and so the sequence number, of the first write set up behind it.
     behind: usize,
+}
+
+/// How the writes in flight at the meeting ended, as the trial stands: the counts sum to the meeting's count in
+/// flight. A write that ended with a reservation conflict is no witness of a counted trial: the device refused
+/// it, so it is not shown as a write the device had accepted and had not drained when the fence acted. The four
+/// other counts let a reader of the record apply a narrower rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(super) struct Endings {
+    /// Ended with the preempt's abort status.
+    pub(super) aborted: usize,
+    /// Ended with a reservation conflict.
+    pub(super) conflict: usize,
+    /// No terminal with a status was seen: the write is still at the device, or a proven stop ended it.
+    pub(super) none: usize,
+    /// Ended with another status that is no success.
+    pub(super) other: usize,
+    /// Ended with success.
+    pub(super) success: usize,
 }
 
 /// The stamped writes of one trial; a unit of the region holds at most one write in flight.
@@ -349,6 +368,42 @@ impl Writer {
         held.map(|(token, _)| *token).collect()
     }
 
+    /// How the writes in flight at the meeting ended, as the trial stands.
+    pub(super) fn endings(&self) -> Endings {
+        let mut endings = Endings::default();
+        for write in self.writes.iter().filter(|write| write.in_flight) {
+            let code = |status: DeviceStatus| status.generic_code();
+            let count = match write.end.map(|(_, status)| status) {
+                None => &mut endings.none,
+                Some(status) if status.classify(UNIT) == Classification::Success => {
+                    &mut endings.success
+                }
+                Some(status) if code(status) == Some(PREEMPT_ABORTED) => &mut endings.aborted,
+                Some(status) if code(status) == Some(RESERVATION_CONFLICT) => &mut endings.conflict,
+                Some(_) => &mut endings.other,
+            };
+            *count += 1;
+        }
+        endings
+    }
+
+    /// Whether a trial the fence met is counted apart: no write of it had ended with success in a round ahead of
+    /// the meeting's, or no write in flight at the meeting is a witness. A witness ended with the preempt's abort
+    /// status, with success or with another status but a reservation conflict; a write that ended with a
+    /// reservation conflict or that has no end is none. In the restart's form the meeting is the controller's
+    /// disable, which ends the writes in flight with no status, so there a write without an end is the witness.
+    pub(super) fn apart(&self) -> bool {
+        let Some(met) = self.met else {
+            return false;
+        };
+        let endings = self.endings();
+        let stopped = match self.form {
+            Form::Restart => endings.none,
+            Form::OtherKeys => 0,
+        };
+        !met.ready || endings.aborted + endings.success + endings.other + stopped == 0
+    }
+
     /// The first write set up behind the fence that ended with success: the device served a deposed pair.
     pub(super) fn served_behind(&self) -> Option<&Write> {
         let behind = &self.writes[self.met?.behind..];
@@ -414,12 +469,14 @@ impl Serialize for Rows<'_> {
 
 /// The writer's part of its trial's record line: the count of its units, the depth it kept in flight at most;
 /// the fence's meeting, whose `behind` is the sequence number of the first write set up behind the first
-/// refused completion, so every row below it was set up ahead of that completion; and every write as one row.
+/// refused completion, so every row below it was set up ahead of that completion, and whose `endings` count how
+/// the writes in flight at the meeting ended; and every write as one row.
 /// The rows are written from the writes as the line is written: a trial's rows are built in no second form, so
 /// what a trial holds in memory is its writes alone. The members stand in the order of their names.
 impl Serialize for Writer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let met = |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "ready_ahead": met.ready, "behind": met.behind});
+        let endings = self.endings();
+        let met = |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "endings": endings, "ready_ahead": met.ready, "behind": met.behind});
         let columns = [
             "sequence",
             "block",

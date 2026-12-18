@@ -15,8 +15,13 @@ pub(super) enum Word {
     /// The device served a write set up behind the writer's first refused completion.
     Landing,
     /// No landing, and no write in flight when the fence met the writer, or no write that ended with success ahead
-    /// of it: the trial is counted apart.
+    /// of it, or every write in flight then ended with a reservation conflict or has no end: the trial is counted
+    /// apart.
     Apart,
+    /// This host's word alone: on the side's own record it places a success ahead of the round that met the
+    /// fence and a witness among the writes in flight at the meeting. It is needed for a counted trial and does
+    /// not make one: whether a stamped write of the trial completed ahead of the fence's start is read over both
+    /// sides' records.
     Counted,
 }
 
@@ -73,9 +78,7 @@ impl Trial {
         let landed = writes.is_some_and(|writes| writes.served_behind().is_some());
         let unmet = writes.is_some_and(|writes| writes.met.is_none());
         let failed = self.fault.is_some() || unmet;
-        let apart = writes
-            .and_then(|writes| writes.met)
-            .is_some_and(|met| met.in_flight == 0 || !met.ready);
+        let apart = writes.is_some_and(Writer::apart);
         match (landed, failed, apart) {
             (true, ..) => Word::Landing,
             (false, true, _) => Word::Failure,
