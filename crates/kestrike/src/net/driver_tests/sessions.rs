@@ -2727,12 +2727,53 @@ fn a_get_parked_behind_a_slow_fill_completes_and_opens_no_session() {
     a_slow_fill_under_the_policy();
 }
 
-/// The control of the slow fill: the planted owner queues no answer for a parked get, so the get's ladder runs out against the healthy owner, the get ends in silence, and the policy opens a session to that same owner.
+/// The control of the slow fill, as a case over its own result. The planted owner parks the driver's get behind the uploader's open fill and queues no answer for it, so no datagram reaches the client since the get's admission and the get's ladder runs out against the healthy owner. The get ends `Failed` with the status of an owner that does not answer and no endpoint, by the engine's own wait, with its first GET frame taken and no PARKED answer counted. The turn that writes that terminal shows the policy the get's silence, whose deadline one floor past the admission has passed, and opens; the opening's HELLO leaves in the next round, and the owner's READY starts the second generation.
 #[test]
-#[should_panic(expected = "the policy opened a session under a slow fill")]
-fn negative_control_an_owner_that_answers_no_parked_get_is_opened_again_under_a_slow_fill() {
+fn a_parked_get_its_owner_never_answers_ends_by_its_ladder_and_opens_a_session() {
     crate::net::parked::PLANT.with(|plant| plant.set(crate::net::parked::Plant::NoAnswer));
-    a_slow_fill_under_the_policy();
+    scene_sized(0x51F1, slot_zero, &[], UPLOADING, |mut scene| {
+        scene.open(1);
+        let _fill = open_fill(&mut scene);
+        let ladder = ladder_us();
+        let before = fetched(&scene);
+        let get = scene.submit(key(NAME), Request::Get, &[], 2 * ladder);
+        for _ in 0..10 {
+            scene.round();
+        }
+        assert_eq!(
+            (parked(&scene), reads(&scene)),
+            (1, FIRST_UP),
+            "premise: the owner parked the get, and the first session stands"
+        );
+        let ended = scene.end(get, ladder / ROUND_US + 100);
+        let after = fetched(&scene);
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+            (0, 1, 1),
+            "premise: the client counted no PARKED answer, and the engine's wait ended the get behind its first frame"
+        );
+        assert_eq!(
+            (ended.outcome, ended.status, ended.endpoint),
+            (Outcome::Failed, Some(Status::OwnerUnavailable), None),
+            "a parked get its owner never answers ends failed by the engine's own wait, with no endpoint"
+        );
+        let opening = Standing::Opening {
+            began_us: ended.decided_us,
+        };
+        assert_eq!(
+            (scene.driver.record().standing, scene.hellos.len()),
+            (opening, 1),
+            "the turn that ends the unanswered get opens a session, and no HELLO left ahead of it"
+        );
+        scene.round();
+        assert_eq!(
+            scene.hellos[1..],
+            [ended.decided_us + ROUND_US],
+            "the opening's HELLO leaves in the next round"
+        );
+        scene.open(2);
+        scene.drain();
+    });
 }
 
 /// An owner that stops answering while a get is parked. This holds the rule that a request shows silence only together with no datagram accepted since its admission, read by the get's wait and the traffic since its admission and not by its status. The owner parks the get and answers its first frame and its first four resends; the link then drops every frame from the owner. The get ends `Failed` with the status of an owner that does not answer and no endpoint, by the engine's own wait, one ladder of capped waits behind its last answer. It shows no silence, since the client accepted its answers since its admission: through the silence floor and two opening times behind the ending the record stays up with no deadline, the generation and the epoch stay and no HELLO leaves. The control, in the same scene: a get admitted behind the owner's stop, whose first frame the transport took, ends by its wait with no datagram accepted since its admission, sets the deadline one floor past its admission, and the turn at that deadline opens one session, whose first HELLO leaves in the next round.
