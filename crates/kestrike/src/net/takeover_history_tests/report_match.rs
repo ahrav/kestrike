@@ -55,9 +55,11 @@
 //! The legs judge a note whose activation names a cut, at its `Activate` row: the one `Activate` row of the noted
 //! tenure and cut, at the noted index or where a history moved it. A load that named no cut read no
 //! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row lies
-//! among its damage rows, since that row names no unit, and when the load began a warm read and ended with no
-//! verdict of its slot, neither open nor refused as unloadable, since it then counted no failed unit of the units
-//! it read.
+//! among its damage rows, since that row names no unit, and when the load began a warm read and the owner holds
+//! its loss account as undecided (`Volume::warm_decided`): the load ended ahead of the stage that records the
+//! account, or stopped ahead of its commit, so its report holds no count of failed units that its attach decided.
+//! A warm load that recorded its account and then ended refused, as unloadable, collided or with failed metadata,
+//! is decided like one that committed, and the leg judges it.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
@@ -128,10 +130,11 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    /// Whether the load's count of failed units stands: its attach began no warm read, or the load ended with a
-    /// verdict of its slot, open or refused as unloadable. A load that began a warm read and ended otherwise, as
-    /// one stopped ahead of its slot's checks, counted no failed unit of the units it read, and the failed-units
-    /// leg leaves it unjudged.
+    /// Whether the load's count of failed units stands: its attach began no warm read, or the owner holds the
+    /// warm load's loss account as decided (`Volume::warm_decided`), by its commit or by an ending refused as
+    /// unloadable, collided or with failed metadata behind the stage that recorded the account. A load that began
+    /// a warm read and ended ahead of that stage, or stopped ahead of its commit, holds no decided count, and the
+    /// failed-units leg leaves it unjudged.
     staged: bool,
     /// The owner's recovery report at the activation, of which the legs read the warm report.
     report: crate::storage::RecoveryReport,
@@ -225,12 +228,7 @@ impl Load {
         let unread = slot
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&capture, units));
-        let outcome = serving.owner.volume_metadata_outcome();
-        let ended = matches!(
-            outcome,
-            MetadataOutcome::Open | MetadataOutcome::Unloadable(_)
-        );
-        let staged = ended || serving.owner.warm_layout().is_none();
+        let staged = serving.owner.warm_layout().is_none() || serving.owner.warm_decided();
         Self {
             tenure: serving.tenure,
             cut,
@@ -296,7 +294,7 @@ impl Load {
     /// `Activate` row stands at index `at` of `events`, as the module states them: the units the load read of its
     /// checkpoint that a damage row of the load names and that neither a restore read whole nor a noted repair
     /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged: a whole-volume damage row stands among the load's damage rows,
-    /// or the load began a warm read and ended with no verdict of its slot.
+    /// or the load began a warm read whose loss account the owner holds as undecided.
     ///
     /// # Errors
     ///
@@ -1439,6 +1437,92 @@ fn a_load_that_began_no_warm_read_reports_no_failed_unit() {
     );
 }
 
+/// The failed-units leg judges a warm load by the owner's own decision of its loss account, which the note reads
+/// from the owner, and not by the outcome the load ended in, on the row-unit fault: tenure A's cut of 50 objects
+/// with the unit of the last object's row flipped, and C's takeover and bootstrap, each load noted from C's owner.
+///
+/// - The load that opens and the load that the reader of `Plant::AllOrNothing` refuses as unloadable are decided.
+///   So is the load that ends `MetadataFailed` behind the stage that recorded its account: the pool's gate is
+///   poisoned ahead of the attach, so the load reads its slot, records one failed unit and fails at its first
+///   hold of the pool. Each is judged: its own report passes, and with no failed unit counted it fails by the leg.
+/// - The load that ends `MetadataFailed` ahead of that stage, where a slot job of its read panics, recorded no
+///   account and is not decided: the leg leaves it unjudged, whatever failed units its report counts.
+/// - The attach refused at its root probes began no warm read, so the leg asks no decision of it: it is judged
+///   against no unit, and a report of one failed unit fails by the leg.
+#[test]
+fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
+    use crate::storage::RECOVERY_PANIC;
+    use crate::storage::checkpoint::PLANT;
+    // C's load of the row-unit fault over a world and grounds that `spoil` changed ahead of the attach: the world
+    // with the load's note, the outcome, and whether the attach began a warm read and the owner holds the load's
+    // account as decided.
+    let noted = |spoil: fn(&mut World, &Grounds)| {
+        let mut world = World::new(50, false);
+        let last = world.objects.last().expect("an object").n;
+        let (row, _) = world.units(last);
+        world.corrupt(row);
+        let grounds = Grounds::over(storage(1));
+        let pools = Pools::new(&grounds);
+        spoil(&mut world, &grounds);
+        let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        PLANT.with(|planted| planted.set(None));
+        RECOVERY_PANIC.with(|panic| panic.set(false));
+        let outcome = activate(&mut world, &mut serving, Source::Named);
+        let owner = &serving.owner;
+        let decision = (owner.warm_layout().is_some(), owner.warm_decided());
+        (world, outcome, decision)
+    };
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let decided: [(&str, fn(&mut World, &Grounds), MetadataOutcome, u64); 3] = [
+        ("a load that opens", |_, _| {}, MetadataOutcome::Open, 41),
+        (
+            "a load refused as unloadable",
+            |_, _| PLANT.with(|planted| planted.set(Some(Plant::AllOrNothing))),
+            stale,
+            0,
+        ),
+        (
+            "a load that fails behind the stage of its account",
+            |_, grounds| crate::storage::owner_fixture::poison_pool(&grounds.storage),
+            MetadataOutcome::MetadataFailed,
+            0,
+        ),
+    ];
+    for (name, spoil, ending, installed) in decided {
+        let (mut world, outcome, decision) = noted(spoil);
+        assert_eq!((outcome, decision), (ending, (true, true)), "{name}");
+        let warm = world.loads[0].report.warm;
+        let counted = (warm.installed, warm.failed_units);
+        assert_eq!(counted, (installed, 1), "{name}: the load's report");
+        assert!(world.loads[0].staged, "{name}: the note");
+        assert_eq!(broken(&world), [""; 0], "{name}: the load's report");
+        world.loads[0].report.warm.failed_units = 0;
+        assert_eq!(broken(&world), [FAILED_UNITS], "{name}: no failed unit");
+    }
+
+    let name = "a load that fails ahead of the stage of its account";
+    let (mut world, outcome, decision) = noted(|_, _| RECOVERY_PANIC.with(|panic| panic.set(true)));
+    let ending = MetadataOutcome::MetadataFailed;
+    assert_eq!((outcome, decision), (ending, (true, false)), "{name}");
+    assert!(!world.loads[0].staged, "{name}: the note");
+    for failed_units in [0, 1, 5] {
+        world.loads[0].report.warm.failed_units = failed_units;
+        assert_eq!(broken(&world), [""; 0], "{name}: {failed_units}");
+    }
+
+    let name = "an attach refused at its root probes";
+    let (mut world, outcome, decision) = noted(|world, _| {
+        fleet::earlier_format(&world.a.media, false);
+    });
+    let refused = matches!(outcome, MetadataOutcome::ForeignFormat { .. });
+    assert!(refused, "{name}: {outcome:?}");
+    assert_eq!(decision, (false, false), "{name}");
+    assert!(world.loads[0].staged, "{name}: the note");
+    assert_eq!(broken(&world), [""; 0], "{name}: the load's report");
+    world.loads[0].report.warm.failed_units = 1;
+    assert_eq!(broken(&world), [FAILED_UNITS], "{name}: one failed unit");
+}
+
 /// The failed-units leg judges a live load whose bootstrap took a lie, on the unit arm of the lying-read history
 /// under its first pinned root. The note holds the lied unit, whose damage row `activate` wrote directly behind the
 /// `Activate` row, and the true report, one failed unit, passes `World::judged`. With no failed unit counted,
@@ -1590,13 +1674,13 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
         let legs = failed_leg(unit, unread, counts);
         assert_eq!(legs, [false, broken], "unit {unit}, {unread:?}: {counts:?}");
     }
-    let mut stopped = note(tenure, 3);
-    (stopped.staged, stopped.report.warm.failed_units) = (false, 5);
-    let unjudged = stopped.broken(&rows(10)).map(|(_, _, leg)| leg);
+    let mut undecided = note(tenure, 3);
+    (undecided.staged, undecided.report.warm.failed_units) = (false, 5);
+    let unjudged = undecided.broken(&rows(10)).map(|(_, _, leg)| leg);
     assert_eq!(
         unjudged,
         Some(Ok(false)),
-        "a load with no verdict of its slot"
+        "a load whose account the owner holds as undecided"
     );
     let unrecorded = [Event::Activate {
         tenure,
