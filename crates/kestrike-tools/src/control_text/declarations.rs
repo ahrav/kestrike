@@ -13,12 +13,20 @@ use super::generated::attributed;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
-/// Rust permits whitespace and comments between `pub` and a visibility restriction. The
-/// restriction's parentheses hold no parenthesis, as `crate`, `super`, `self` and `in path`
-/// hold none: a search gives up on a `pub(` at the next `(`, where one that took any
-/// character but `)` read on to the text's end behind each `pub(` that nothing closes.
+/// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
+/// which the Rust lexer reads as white space and [`SPACE`] does not hold, as [`blanks`] has
+/// them.
+pub(super) fn blank() -> String {
+    format!(r"(?:{SPACE}|[\u{{200e}}\u{{200f}}])")
+}
+
+/// Rust permits whitespace and comments between `pub` and a visibility restriction, and its
+/// lexer reads U+200E and U+200F as white space there. The restriction's parentheses hold
+/// no parenthesis, as `crate`, `super`, `self` and `in path` hold none: a search gives up on
+/// a `pub(` at the next `(`, where a class of any character but `)` reads on to the text's
+/// end behind each `pub(` that nothing closes.
 pub(super) fn visibility() -> String {
-    format!(r"pub(?:{SPACE}*\([^()]*\))?")
+    format!(r"pub(?:{}*\([^()]*\))?", blank())
 }
 
 fn header_prefix() -> String {

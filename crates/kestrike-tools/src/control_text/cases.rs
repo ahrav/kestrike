@@ -13,7 +13,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
 
-use super::declarations::{module_braces, visibility};
+use super::declarations::{blank, module_braces, visibility};
 use super::generated::attributed;
 use super::items::listed_name;
 use super::roots::LIMIT;
@@ -21,9 +21,10 @@ use super::roots::LIMIT;
 /// The head of the table's declaration in masked code, through its name.
 static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
 
-/// A visibility that ends a text of masked code: the one ahead of the table's `const`.
+/// A visibility that ends a text of masked code: the one ahead of the table's `const`, with
+/// the blanks between the two as the lexer reads them.
 static VISIBLE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\b{}{SPACE}*\z", visibility())));
+    LazyLock::new(|| compiled(&format!(r"\b{}{}*\z", visibility(), blank())));
 
 /// The name that ends a text of masked code, with the `r#` of a raw identifier: the name of
 /// an inline module ahead of the brace that opens it.
@@ -39,11 +40,14 @@ const IDENTIFIER: &str = "[A-Za-z_][A-Za-z0-9_]*";
 static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{IDENTIFIER}\z")));
 
 /// The head of a `const` or `static` declaration in masked code, from its visibility through
-/// its name. Group 1 holds the keyword and group 2 the name.
+/// its name. Group 1 holds the keyword and group 2 the name. The blanks between a visibility
+/// and the keyword are the lexer's, so the item starts at its visibility in each spelling
+/// the build reads as one.
 static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:\b{}{SPACE}*)?\b(const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b",
-        visibility()
+        r"(?:\b{}{}*)?\b(const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b",
+        visibility(),
+        blank()
     ))
 });
 
@@ -625,7 +629,7 @@ mod tests {
     /// gate ahead of it. A `pub(` whose parenthesis holds a further `(` is no visibility of
     /// the declaration behind it: the declaration's item starts behind that `(`, at its own
     /// visibility or at its keyword, so the search for it gives up on the `pub(` there. A
-    /// search that took any character but `)` read on to the text's end for each `pub(`
+    /// pattern that takes any character but `)` reads on to the text's end for each `pub(`
     /// that nothing closes.
     #[test]
     fn a_pub_whose_parenthesis_holds_a_parenthesis_is_no_visibility_of_the_declaration_behind_it() {
@@ -662,6 +666,57 @@ mod tests {
             let text = format!("{spelled} const NAME: &str = \"plain::case\";\n");
             let item = DECLARED.find(&text).map(|found| found.start());
             assert_eq!(item, Some(starts), "{spelled}");
+        }
+    }
+
+    /// The lexer reads U+200E and U+200F as white space, so `pub` with one of them ahead of
+    /// its parenthesis, behind it, or between a bare `pub` and the keyword is the visibility
+    /// of the declaration behind it, as with a space there. A gate ahead of that visibility
+    /// gates the constant and the table, which the build compiles out: each spelling gets
+    /// the refusal that the same text with a space gets. Without a gate the constant binds
+    /// and the table is placed, as behind `pub(crate)`, `pub (crate)`, `pub` and no
+    /// visibility.
+    #[test]
+    fn a_lexer_s_mark_in_or_behind_a_visibility_hides_no_gate_of_a_constant_or_the_table() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let constant = |spelled: &str, gate: &str, case: &str| {
+            table_cases(&format!(
+                "{gate}{spelled} NAME: &str = \"{case}\";\n{table}"
+            ))
+        };
+        let own = |spelled: &str, gate: &str| {
+            modules(&format!("{gate}{spelled} CASES: [Case; 0] = [];\n"))
+        };
+        let held = |spelled: &str, spaced: &str| {
+            let refused = constant(spaced, "#[cfg(any())] ", "phantom::case");
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(refused.as_ref().is_err_and(unbound), "{spaced:?}");
+            let gated = constant(spelled, "#[cfg(any())] ", "phantom::case");
+            assert_eq!(gated, refused, "{spelled:?}");
+            let plain = constant(spelled, "", "plain::case");
+            assert_eq!(plain.unwrap(), ["plain::case"], "{spelled:?}");
+            let refused = own(spaced, "#[cfg(any())]\n");
+            assert!(refused.is_err(), "{spaced:?}");
+            assert_eq!(own(spelled, "#[cfg(any())]\n"), refused, "{spelled:?}");
+            assert_eq!(own(spelled, ""), Ok(Vec::new()), "{spelled:?}");
+        };
+        for mark in ["\u{200e}", "\u{200f}"] {
+            for form in [
+                "pub~(crate) const",
+                "pub(crate)~const",
+                "pub~const",
+                "pub ~~\n(in crate::cases)~ const",
+            ] {
+                held(&form.replace('~', mark), &form.replace('~', " "));
+            }
+        }
+        for spelled in [
+            "pub(crate) const",
+            "pub (crate) const",
+            "pub const",
+            "const",
+        ] {
+            held(spelled, spelled);
         }
     }
 

@@ -704,6 +704,8 @@ const SPACED_FUNCTIONS: &str = concat!(
     "#[cfg(any())]\n#[test]\npub (crate)\nfn phantom() {\n    gated()\n}\n\n",
     "#[test]\n#[cfg(any())]\npub\n(crate)\nfn broken() {\n    gated()\n}\n\n",
     "#[test]\n#[cfg(any())]\npub /* in */ (crate) fn noted() {\n    gated()\n}\n\n",
+    "#[cfg(any())]\n#[test]\npub\u{200e}(crate) fn marked() {\n    gated()\n}\n\n",
+    "#[test]\npub\u{200f}(crate) fn lit() {\n    live()\n}\n\n",
     "#[test]\npub(crate) fn joined() {\n    live()\n}\n\n",
     "#[test]\npub (crate)\nfn open() {\n    live()\n}\n\n",
     "#[test]\npub (in crate) fn pathed() {\n    live()\n}\n",
@@ -712,9 +714,11 @@ const SPACED_FUNCTIONS: &str = concat!(
 #[test]
 fn a_read_from_one_root_gives_a_function_the_run_ahead_of_its_visibility_in_any_spelling() {
     let top = placed_sources("reader-spaced-functions", SPACED_FUNCTIONS);
-    for id in ["phantom", "broken", "noted"] {
+    for id in ["phantom", "broken", "noted", "marked"] {
         assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
     }
+    let lit = "#[test]\npub\u{200f}(crate) fn lit() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "lit"), (true, lit.to_owned()));
     let joined = "#[test]\npub(crate) fn joined() {\n    live()\n}";
     assert_eq!(placed_read(&top.0, "joined"), (true, joined.to_owned()));
     let open = "#[test]\npub (crate)\nfn open() {\n    live()\n}";
@@ -754,6 +758,8 @@ const SPACED_MODULES: &str = concat!(
     "#[cfg(any())]\npub (crate)\nmod inline {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
     "#[cfg(any())]\npub\n(crate)\nmod broken {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
     "#[cfg(any())] pub /* in */ (crate) mod noted {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub\u{200e}(crate) mod marked {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "pub\u{200f}(crate) mod lit {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
     "pub(crate) mod joined {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
     "pub (crate) mod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
     "pub (crate)\nmod filed;\n\n",
@@ -775,11 +781,11 @@ fn a_read_from_one_root_gives_a_module_the_run_ahead_of_its_visibility_in_any_sp
             ("crates/k/tests/filed.rs", live),
         ],
     );
-    for module in ["phantom", "inline", "broken", "noted"] {
+    for module in ["phantom", "inline", "broken", "noted", "marked"] {
         let id = format!("{module}::t");
         assert_eq!(placed_read(&top.0, &id), (false, String::new()), "{id}");
     }
-    for module in ["joined", "open", "filed", "pathed"] {
+    for module in ["joined", "open", "filed", "pathed", "lit"] {
         let (declared, text) = placed_read(&top.0, &format!("{module}::t"));
         assert!(declared && text.contains("live()"), "{module}: {text}");
     }
