@@ -54,11 +54,16 @@ hold.
   `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
   file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
-  the runbook that sets or clears the hold through this step. The run that set a hold is the latest one whose
-  Evidence records the hold's value as read `false` and that the run changed it. A run changes the flag only
+  the runbook that sets or clears the hold through this step. The run that set a hold is the run whose Evidence
+  records the latest change of the flag, by the directory `version` that each change raised, where that record
+  reads the hold's value as read `false`. Where the latest recorded change is a clear, where no Evidence records
+  a change, or where the search of the earlier runs' Evidence fails, no evidence names the reason of the hold
+  now read: record that. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
-  this run itself set, at its start or behind another run's clear, is its own and not inherited. A run leaves an
+  this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
+  is still the run that set it by that rule: where another run changed the flag since, the hold now read is an
+  inherited hold, whatever this run recorded earlier. A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
   and the two persons of this step agree to clear it. The reason is accounted for where the evidence of the run
   that set the hold names the reason and the event that reason names has ended, by a record or a reading that
@@ -83,7 +88,10 @@ hold.
 - **Effect:** READ-ONLY
 - **Precondition:** the hold is set.
 - **Target proof:** the zone's document.
-- **Action:** read every shard row of `status.json` that waits. A row prints `need` only in state `Enrolling`, and
+- **Action:** read every shard row of `status.json` that waits, and under an inherited hold (step 1) read
+  `holds.operator` in the same document at each review: the run that set the hold can clear it, and where it
+  reads false while this run still needs the hold, run step 1 again, which then sets the hold as this run's
+  own. A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose

@@ -98,14 +98,23 @@
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
   attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
+  The three fields are a sample taken when the entry was built, and the last two can change inside one tenure.
+  So take the entry from a report that still advances: a later read of the host's report shows a higher
+  `sequence`, or a new `writer.boot`, than an earlier read. Where the owner's report does not advance, whether
+  the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
+  serve.
   One host's report can hold an entry of an earlier
   tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
   row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. Where the
   report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
   not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
-  reads `entries.withheld` false and `entries.refusal` null. `entries.withheld` reads true while the owner
-  answers every GET as a miss. A label in `entries.refusal` names the last recorded cause, or reads `admission`
+  reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
+  again, take the entry at the owner, active volume and tenure that the record names then, and judge all three
+  fields of the check on that entry: the wait ends only on an entry that passes the whole check, and an entry
+  at a higher tenure than the record read earlier belongs to the record's later tenure and is no missing
+  entry. `entries.withheld` reads true while the owner's
+  read gate answers each new GET as a miss. A label in `entries.refusal` names the last recorded cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate refused reads when the entry was built. The
   check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no
@@ -121,7 +130,8 @@
   owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal` is
   not this deviation: whether its owner serves stays pending, and this step opens no RB-blocker for it
   meanwhile.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** none, but the later reads that the Action states for an owner entry pending on the
+  serving check; the entry and the two fields are recorded as each report read them.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries; and, apart from the serving check, each hit an operator observed,
   with its key and its time.
