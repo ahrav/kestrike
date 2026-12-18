@@ -191,9 +191,17 @@ impl ConfigError {
     }
 }
 
-/// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else.
-#[derive(Debug, Clone)]
+/// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else. ONE DEBIT, ONE TABLE: the three fields are this module's alone and the value is not `Clone`, so nothing changes or copies it between the debit and the build, and [`table`](Self::table), the one way to a table from it, consumes it. The table's own constructor stays callable in the crate; what is held is that a validated value pays for one table of its own entries and caps.
+#[derive(Debug)]
 pub(crate) struct Valid {
+    config: Config,
+    endpoint: ValidEndpointConfig<ClientRequest>,
+    budget: EngineBudget,
+}
+
+/// What a start goes on with once its table is built: the checked configuration, the endpoint's validated shape, and the budget, which holds the debit of the table that was built beside this value and no other charge yet.
+#[derive(Debug)]
+pub(crate) struct Charged {
     pub(crate) config: Config,
     pub(crate) endpoint: ValidEndpointConfig<ClientRequest>,
     pub(crate) budget: EngineBudget,
@@ -209,21 +217,33 @@ thread_local! {
 const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
 
 impl Valid {
-    /// The caps of the completion table and of the driver.
-    pub(crate) fn limits(&self) -> Limits {
-        Limits {
-            metadata_cap: self.config.metadata_cap,
-            body_cap: self.config.body_cap,
-        }
+    /// The checked configuration, for a case's reads.
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &Config {
+        &self.config
     }
 
-    /// The completion table, built from the entries and the caps whose bytes the budget was debited. A start builds its table here alone, behind the debit, and its lock over this table.
-    pub(crate) fn table(&self) -> Table {
-        Table::new(self.config.entries, self.limits())
+    /// The completion table, built from the entries and the caps whose bytes the budget was debited, with what the start goes on with. It consumes the validated value, so one debit stands behind one table. A start builds its table here alone, behind the debit, and its lock over this table.
+    pub(crate) fn table(self) -> (Table, Charged) {
+        let table = Table::new(self.config.entries, self.config.limits());
+        let charged = Charged {
+            config: self.config,
+            endpoint: self.endpoint,
+            budget: self.budget,
+        };
+        (table, charged)
     }
 }
 
 impl Config {
+    /// The caps of the completion table and of the driver.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            metadata_cap: self.metadata_cap,
+            body_cap: self.body_cap,
+        }
+    }
+
     /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads.
     ///
     /// # Errors
