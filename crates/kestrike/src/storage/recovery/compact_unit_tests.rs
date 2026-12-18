@@ -1223,7 +1223,11 @@ fn a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_col
         assert_eq!(load.cause, Some(super::LoadCause::Saved), "{write:?}");
         let (damage, load) = damaged(load);
         assert_eq!(damage.first, UnitDamage::Content { unit: 2 }, "{write:?}");
-        assert_eq!((damage.failed, damage.unread), (vec![2], vec![]), "{write:?}");
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![2], vec![]),
+            "{write:?}"
+        );
         assert!(cold(&load), "{write:?}: {load:?}");
     }
 }

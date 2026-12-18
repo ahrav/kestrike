@@ -1326,7 +1326,8 @@ fn an_empty_slot_decode_holds_within_the_charge_of_its_one_window() {
     assert_eq!(units.len(), 1);
     for shards in [1, 4, 16] {
         let routing = routing(shards);
-        let charge = SlotDecode::bytes((1, 1), &limits(), shards, (1, super::checkpoint::UNIT_LEN)).unwrap();
+        let charge =
+            SlotDecode::bytes((1, 1), &limits(), shards, (1, super::checkpoint::UNIT_LEN)).unwrap();
         let live = crate::instrument::live_bytes();
         let mut decode = SlotDecode::new(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
