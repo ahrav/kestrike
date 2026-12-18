@@ -3603,7 +3603,7 @@ fn free_pages<'r>(
 fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_its_seam() {
     use super::measure::{FREE_PAGES, hugepaged};
     let shape = plan().shape;
-    let arena = shape.pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
+    let arena = shape.cell_pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
     assert!(arena >= 1);
     let unread = |_: &Path| -> Option<u64> { panic!("a free count was read") };
     assert_eq!(hugepaged(None, &shape, unread), Ok(None));
@@ -3651,7 +3651,7 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
         concurrency: 64,
         ..plan().shape
     };
-    let pools = shape.pools().unwrap();
+    let pools = shape.cell_pools().unwrap();
     assert_eq!(pools.nodes().nodes().collect::<Vec<_>>(), [0]);
     let arena = pools.backing_len().div_ceil(2 << 20) as u64;
     assert!(arena >= 2, "{arena}");

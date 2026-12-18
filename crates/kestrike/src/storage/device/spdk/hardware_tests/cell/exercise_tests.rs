@@ -1651,7 +1651,7 @@ fn a_clean_stop_is_read_through_a_refused_gated_open_that_carries_the_fall_back_
     let (dir, base) = (cycle.dir(), &cycle.base);
     let _words = composing(Composition::Cache { named: None });
     let record = |open: Opened, code: &str| super::owner::OpenRecord {
-        warm_reads_peak: None,
+        warm_reads_peak: (open == Opened::Warm).then_some(1),
         open,
         reason: None,
         reason_code: code.to_owned(),
@@ -1758,7 +1758,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open, owner_file| super::owner::OpenRecord {
-        warm_reads_peak: None,
+        warm_reads_peak: (open == Opened::Warm).then_some(1),
         open,
         reason: None,
         reason_code: if owner_file && open == Opened::Cold {
@@ -2512,7 +2512,7 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open| super::owner::OpenRecord {
-        warm_reads_peak: None,
+        warm_reads_peak: (open == Opened::Warm).then_some(1),
         open,
         reason: None,
         reason_code: if open == Opened::Refused {

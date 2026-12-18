@@ -369,7 +369,8 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         volume.block_roots = self.roots()?;
-        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        const GUARDED: usize = 2;
+        let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.
@@ -383,8 +384,7 @@ impl Shape {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
             let reads = values.warm_reads() as usize;
-            let guards =
-                (jobs as usize - crate::storage::checkpoint::WINDOWS).saturating_mul(guard);
+            let guards = GUARDED.saturating_mul(guard);
             let input = window.saturating_mul(reads).saturating_add(guards);
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));

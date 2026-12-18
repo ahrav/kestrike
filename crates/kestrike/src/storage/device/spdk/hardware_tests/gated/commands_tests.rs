@@ -3121,7 +3121,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
     let opened = |cycle: &custody::Cycle, ordinal: u64, open: Opened| {
         let accepted = open != Opened::Refused;
         let record = super::super::cell::owner::OpenRecord {
-            warm_reads_peak: None,
+            warm_reads_peak: (open == Opened::Warm).then_some(1),
             open,
             reason_code: if accepted { OPENED_COLD } else { "Unloadable" }.to_owned(),
             reason: None,

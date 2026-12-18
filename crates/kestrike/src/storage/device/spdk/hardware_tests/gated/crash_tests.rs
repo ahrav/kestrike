@@ -4280,7 +4280,7 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
         std::fs::create_dir(made).unwrap();
     }
     let former = OpenRecord {
-        warm_reads_peak: None,
+        warm_reads_peak: Some(1),
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
         reason: None,
