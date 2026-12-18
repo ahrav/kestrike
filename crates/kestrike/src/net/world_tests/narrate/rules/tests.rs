@@ -6764,6 +6764,26 @@ fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
             &[][..],
         ),
         (
+            "fixture.rs",
+            "impl Failure { fn own() { trait Action { fn Violation(_: usize, _: &'static str) {} fn run() { <Self>::Violation(0, \"decoy\"); } } } }",
+            &[],
+        ),
+        (
+            "fixture.rs",
+            "impl Failure { fn own() { trait Action { fn Violation(_: usize, _: &'static str) {} fn run() { Self::Violation(0, \"decoy\"); } } } }",
+            &[],
+        ),
+        (
+            "fixture.rs",
+            "impl Failure { fn own() { trait Action { fn Violation(_: usize, _: &'static str) {} fn run() { wrap!(<Self>::Violation(0, \"decoy\")); } } } }",
+            &[],
+        ),
+        (
+            "fixture.rs",
+            "impl Failure { fn own() { mod inner { pub trait Action { fn run() { Self::Violation(0, \"decoy\"); } } } } }",
+            &[],
+        ),
+        (
             "lib.rs",
             "const RULE_TEXT: &str = \"cataloged\";\nmod inner { pub const RULE_TEXT: &str = \"uncataloged\"; }\npub fn run() { mod inner { use crate::inner::RULE_TEXT; pub fn raise() { Failure::Violation(0, RULE_TEXT); } } }",
             &["uncataloged"],
@@ -6897,6 +6917,43 @@ fn a_forwarded_return_reads_the_prelude_and_library_names_alone() {
             "Flag.then_some(\"decoy\")",
             Some(flag),
             "unsupported forwarded return",
+        ),
+        (
+            "macro_rules! unreachable { () => { Some(\"uncataloged\") }; }",
+            "unreachable! {}",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "macro_rules! panic { () => { Some(\"uncataloged\") }; }",
+            "panic! {}",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "macro_rules! unreachable { () => { Some(\"uncataloged\") }; }",
+            "unreachable!()",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "use other::unreachable;",
+            "unreachable! {}",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "struct Option; impl Option { const None: ::core::option::Option<&'static str> = Some(\"uncataloged\"); }",
+            "Option::None",
+            None,
+            "unsupported forwarded return",
+        ),
+        ("", "pick! {};", None, "a macro can return a forwarded rule"),
+        (
+            "",
+            "pick!(); None",
+            None,
+            "a macro can return a forwarded rule",
         ),
         (
             "",
