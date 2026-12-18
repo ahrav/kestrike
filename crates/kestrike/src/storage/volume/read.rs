@@ -678,6 +678,8 @@ pub(super) struct Verifying<'a> {
     pub(super) cursor: u32,
     /// Bytes of the item in progress already folded into `running`.
     pub(super) fed: usize,
+    /// Leading bytes of `done` that far hints have requested, a whole number of lines.
+    pub(super) hinted: usize,
     pub(super) running: RunningCrc,
 }
 

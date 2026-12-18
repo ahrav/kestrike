@@ -36,9 +36,22 @@ use super::read::{
     Verifying,
 };
 
-/// Bytes one burst of far hints asks for, and bytes one verification step folds: 64 lines.
+/// Bytes of an arrival's first far-hint request: 64 lines.
 /// On a Neoverse V2 a burst of 96 second-level requests lands whole and a burst of 131 lands in part, and a burst of first-level requests lands whole up to 16 lines.
-const ARRIVAL_BURST: usize = 64 * LINE;
+pub(super) const ARRIVAL_BURST: usize = 64 * LINE;
+
+/// Bytes beyond a verification step's end that the step's far hints reach: 128 lines.
+const ARRIVAL_AHEAD: usize = 2 * ARRIVAL_BURST;
+
+/// Far hints from the current verification continue into the arrived bytes at the serve pass's next ready slot.
+#[derive(Clone, Copy)]
+struct Beyond {
+    slot: u32,
+    /// Far hints use `start` as the base address of the next slot's arrived bytes.
+    start: *const u8,
+    len: usize,
+    hinted: usize,
+}
 
 /// `WithdrawOnUnwind` withdraws readiness while the call it guards unwinds.
 pub(super) struct WithdrawOnUnwind<'w>(pub(super) &'w super::super::readiness::Word);
@@ -95,11 +108,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.stale += picked.stale as u64;
             self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
-            if !self.scratch.is_empty() {
+            let taken = !self.scratch.is_empty();
+            if taken {
                 self.authority_deadlines();
             }
             while let Some(terminal) = self.scratch.pop() {
                 self.apply(terminal, now);
+            }
+            if taken {
+                self.hint_first();
             }
         }
         withdrawal.returned();
@@ -269,6 +286,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             terminals += 1;
             self.apply(terminal, now);
         }
+        if terminals > 0 {
+            self.hint_first();
+        }
         // After a proven stop every mapped terminal was applied once the scratch vector is empty, so a command whose submit unwound came back unmapped.
         let stopped = self.quiesced && self.scratch.is_empty();
         if stopped {
@@ -326,6 +346,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // The lowest deadline of the live records this scan leaves outside the ready set, exact only when the scan visits every live record.
         let mut bound = if every { u64::MAX } else { self.next_deadline };
         let mut finished = true;
+        // `carried` holds the hinted count a verification reached in the next ready slot's arrival until the pass visits that slot.
+        let mut carried: Option<(u32, usize)> = None;
         // Slots from the cursor to the end, then from the start up to the cursor.
         let (mut from, mut end) = (first, count);
         loop {
@@ -352,6 +374,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .and_then(|generation| self.reads.get(slot, generation))
                 .filter(|record| matches!(record.stage, Stage::Verifying(_)))
                 .map(|record| record.authority);
+            let mut beyond = verifying.and_then(|_| self.arrival_after(from, end, first));
             let authorized = verifying.is_none_or(|authority| {
                 self.admit_authority(crate::failover::serving::Operation::Read, authority)
                     .is_ok()
@@ -361,6 +384,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 continue;
             };
             unvisited -= 1;
+            if let Some((to, hinted)) = carried
+                && to == slot
+            {
+                carried = None;
+                if let Stage::Verifying(ref mut verifying) = record.stage {
+                    verifying.hinted = verifying.hinted.max(hinted);
+                }
+            }
             let deadline = record.deadline;
             if matches!(record.stage, Stage::Reading) && deadline > now {
                 debug_assert!(
@@ -409,10 +440,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         &mut tables,
                         &self.record,
                         self.crc,
-                        &mut budget,
+                        (&mut budget, &mut beyond),
                         op,
                         out,
                     );
+                    if let Some(beyond) = beyond {
+                        carried = Some((beyond.slot, beyond.hinted));
+                    }
                 }
                 _ => {}
             }
@@ -425,11 +459,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 record.stage = match ahead.arrived {
                     Some(Ok(done)) => {
                         // Promotion asks for the first burst when an arrived command ahead becomes the read's next command to verify.
-                        hint_arrived(done.bytes(), 0..ARRIVAL_BURST);
+                        let mut hinted = 0;
+                        request(done.bytes(), &mut hinted, ARRIVAL_BURST);
                         Stage::Verifying(Verifying {
                             done,
                             cursor: ahead.command.first,
                             fed: 0,
+                            hinted,
                             running: self.crc.start(),
                         })
                     }
@@ -734,12 +770,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 self.ready.set(slot, true);
             }
             (Stage::Reading, Terminal::Read { done, .. }) => {
-                // The terminal requests the first device-written burst so fetching can overlap the remaining terminals. Verification requests later bursts.
-                hint_arrived(done.bytes(), 0..ARRIVAL_BURST);
+                // After the tick applies its terminals, `hint_first` requests the first burst for the arrival the serve pass verifies first. Verification extends hint coverage as the fold advances.
                 record.stage = Stage::Verifying(Verifying {
                     done,
                     cursor: record.command.first,
                     fed: 0,
+                    hinted: 0,
                     running: self.crc.start(),
                 });
                 self.ready.set(slot, true);
@@ -897,7 +933,7 @@ fn verify<'a>(
     tables: &mut ChunkTables<'_>,
     config: &ValidRecordConfig,
     crc: Crc32c,
-    budget: &mut usize,
+    (budget, beyond): (&mut usize, &mut Option<Beyond>),
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
 ) {
@@ -922,21 +958,25 @@ fn verify<'a>(
         done,
         cursor,
         fed,
+        hinted,
         running,
     } = verifying;
     let bytes = done.bytes();
     // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
-    // Each one-burst fold step requests the burst two steps ahead so fetching can overlap folding. At byte zero, the fold also requests the second burst.
+    // Each step folds up to `ARRIVAL_BURST` bytes and requests unrequested lines up to `ARRIVAL_AHEAD` bytes past the step's end. Requests start in the arrival being folded and continue into `beyond` when the lookahead crosses the arrival boundary.
     let mut fold = |range: Range<usize>, header: bool| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
         let mut at = piece.start;
         while at < piece.end {
             let step = at..(at + ARRIVAL_BURST).min(piece.end);
-            if at == 0 {
-                hint_arrived(bytes, ARRIVAL_BURST..2 * ARRIVAL_BURST);
+            let ahead = step.end + ARRIVAL_AHEAD;
+            request(bytes, hinted, ahead);
+            if ahead > bytes.len()
+                && let Some(beyond) = beyond.as_mut()
+            {
+                beyond.request(ahead - bytes.len());
             }
-            hint_arrived(bytes, at + 2 * ARRIVAL_BURST..step.end + 2 * ARRIVAL_BURST);
             at = step.end;
             if header {
                 feed_header(running, &bytes[..range.end], step);
@@ -1052,12 +1092,52 @@ fn verify<'a>(
     }
 }
 
-/// Asks for the lines of `bytes` that `range` covers, by far hints; the part of `range` beyond `bytes` asks for nothing.
-fn hint_arrived(bytes: &[u8], range: Range<usize>) {
-    let end = range.end.min(bytes.len());
-    let at = range.start - range.start % LINE;
-    if at < end {
-        hint_read_far(bytes.as_ptr().wrapping_add(at), end - at);
+/// Far hints cover the lines intersecting `*hinted..upto.min(bytes.len())`. Each request advances `*hinted` to the byte offset just past the requested line.
+fn request(bytes: &[u8], hinted: &mut usize, upto: usize) {
+    let end = upto.min(bytes.len());
+    if *hinted < end {
+        hint_read_far(bytes.as_ptr().wrapping_add(*hinted), end - *hinted);
+        *hinted = end.next_multiple_of(LINE);
+    }
+}
+
+impl Beyond {
+    fn request(&mut self, upto: usize) {
+        let end = upto.min(self.len);
+        if self.hinted < end {
+            hint_read_far(self.start.wrapping_add(self.hinted), end - self.hinted);
+            self.hinted = end.next_multiple_of(LINE);
+        }
+    }
+}
+
+impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
+    /// Requests the first burst of the arrived bytes at the first ready slot in the next serve pass's order.
+    /// The tick calls `hint_first` after applying its terminals so fetching can overlap work before the serve pass.
+    fn hint_first(&mut self) {
+        let (cursor, count) = (self.cursor, self.reads.len());
+        let slot = (self.ready.next(cursor, count)).or_else(|| self.ready.next(0, cursor));
+        if let Some((_, record)) = slot.and_then(|slot| self.reads.slot_mut(slot))
+            && let Stage::Verifying(ref mut verifying) = record.stage
+        {
+            request(verifying.done.bytes(), &mut verifying.hinted, ARRIVAL_BURST);
+        }
+    }
+
+    fn arrival_after(&self, from: u32, end: u32, first: u32) -> Option<Beyond> {
+        let wrapped = || (end != first).then(|| self.ready.next(0, first)).flatten();
+        let slot = self.ready.next(from, end).or_else(wrapped)?;
+        let generation = self.reads.generation_of(slot)?;
+        let Stage::Verifying(verifying) = &self.reads.get(slot, generation)?.stage else {
+            return None;
+        };
+        let bytes = verifying.done.bytes();
+        Some(Beyond {
+            slot,
+            start: bytes.as_ptr(),
+            len: bytes.len(),
+            hinted: verifying.hinted,
+        })
     }
 }
 

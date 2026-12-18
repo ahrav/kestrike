@@ -948,8 +948,9 @@ fn a_flipped_chunk_byte_hands_off_only_earlier_chunks_and_an_unfinished_buffer_e
 #[test]
 fn an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks_for_none() {
     use super::super::prefetch::{FAR_LOG, LINE};
+    use super::tick::ARRIVAL_BURST;
     let take_log = || FAR_LOG.with(|log| log.borrow_mut().replace(Vec::new()));
-    for storage in [storage(2), storage_reading_ahead_by(2, 1)] {
+    for (storage, ahead) in [(storage(2), false), (storage_reading_ahead_by(2, 1), true)] {
         let arena = arena();
         let tick = TickConfig {
             validate_bytes: 320,
@@ -964,6 +965,7 @@ fn an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks
         let mut out = Vec::with_capacity(8);
         let mut status = None;
         let mut verified = Vec::new();
+        let mut logged_at_first_chunk = None;
         for _ in 0..256 {
             turn(&mut volume, &control, 8, &mut out);
             for event in out.drain(..) {
@@ -977,14 +979,31 @@ fn an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks
                     ReadEvent::Done { status: ended, .. } => status = Some(ended),
                 }
             }
+            if !verified.is_empty() && logged_at_first_chunk.is_none() {
+                logged_at_first_chunk = FAR_LOG.with(|log| log.borrow().as_ref().map(Vec::len));
+            }
             if status.is_some() {
                 break;
             }
         }
         assert_eq!(status, Some(ReadStatus::Complete));
         assert_eq!(submits(&control), 2);
-        let asked: std::collections::BTreeSet<usize> = take_log()
-            .expect("the log this case started")
+        let log = take_log().expect("the log this case started");
+        assert_eq!(
+            log[0].1, ARRIVAL_BURST,
+            "the terminal's tick requests one burst"
+        );
+        if ahead {
+            let second = verified.last().map(|(start, _)| start / PAGE * PAGE);
+            let logged = logged_at_first_chunk.expect("a handed-off chunk");
+            assert!(
+                log[..logged]
+                    .iter()
+                    .any(|&(start, _)| Some(start) == second),
+                "the promotion requests the arrived command's first burst in the tick that hands off the chunks before it"
+            );
+        }
+        let asked: std::collections::BTreeSet<usize> = log
             .into_iter()
             .flat_map(|(start, len)| (start..start + len).step_by(LINE))
             .collect();
@@ -1016,6 +1035,100 @@ fn an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks
         let after_failure = FAR_LOG.with(|log| log.borrow_mut().take());
         assert_eq!(after_failure, Some(Vec::new()));
     }
+}
+
+/// Both read commands finish in one tick. Folding the first arrival consumes the tick's full `CHUNK`-byte budget.
+/// The tick's first request is `ARRIVAL_BURST` bytes of the first arrival. That tick requests every line of the first arrival and the other arrival's first lines. Each line of both arrivals receives exactly one request.
+#[test]
+fn two_arrivals_of_one_tick_are_asked_for_as_one_run_of_lines_each_line_once() {
+    use super::super::prefetch::{FAR_LOG, LINE};
+    use super::tick::ARRIVAL_BURST;
+    let logged = || FAR_LOG.with(|log| log.borrow().as_ref().map_or(0, Vec::len));
+    let budget = CHUNK as usize;
+    let storage = storage(3);
+    let arena = arena();
+    let tick = TickConfig {
+        validate_bytes: budget,
+        ..TICK
+    };
+    let (mut volume, control) = attach(&storage, &arena, tick);
+    let first = record(0, 0, CHUNK, SESSION, 4);
+    let second = record(10, 0, CHUNK, SESSION, 5);
+    place(&storage, &control, &first);
+    place(&storage, &control, &second);
+    let ops =
+        [&first, &second].map(|record| volume.read_raw(&record.read, u64::MAX).expect("admitted"));
+    FAR_LOG.with(|log| log.borrow_mut().replace(Vec::new()));
+    let mut out = Vec::with_capacity(8);
+    let mut chunks: [Vec<(usize, usize)>; 2] = Default::default();
+    let (mut after_first_turn, mut first_handed_off, mut complete) = (None, None, 0);
+    for _ in 0..512 {
+        let report = turn(&mut volume, &control, 8, &mut out);
+        if after_first_turn.is_none() {
+            assert_eq!(report.terminals, 2, "both commands end in the first tick");
+            after_first_turn = Some(logged());
+        }
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } => {
+                    let at = ops
+                        .iter()
+                        .position(|&of| of == op)
+                        .expect("a read of this case");
+                    first_handed_off.get_or_insert(at);
+                    chunks[at].push((chunk.bytes().as_ptr().addr(), chunk.bytes().len()));
+                    let _ = volume.grant_read(op);
+                }
+                ReadEvent::Done { status, .. } => {
+                    assert_eq!(status, ReadStatus::Complete);
+                    complete += 1;
+                }
+            }
+        }
+        if complete == 2 {
+            break;
+        }
+    }
+    assert_eq!(complete, 2);
+    let log = FAR_LOG
+        .with(|log| log.borrow_mut().take())
+        .expect("the log this case started");
+    let lines = |runs: &[(usize, usize)]| -> Vec<usize> {
+        let run = |&(start, len): &(usize, usize)| (start..start + len).step_by(LINE);
+        runs.iter().flat_map(run).collect()
+    };
+    let asked: std::collections::BTreeSet<usize> = lines(&log).into_iter().collect();
+    assert_eq!(asked.len(), lines(&log).len(), "a line was requested twice");
+    for (start, len) in chunks.iter().flatten().copied() {
+        for byte in (start..start + len).step_by(LINE).chain([start + len - 1]) {
+            let line = asked.range(..=byte).next_back();
+            assert!(
+                line.is_some_and(|line| byte - line < LINE),
+                "byte {} of the chunk at {start:#x} lies on a line no hint asked for",
+                byte - start
+            );
+        }
+    }
+    let earlier = first_handed_off.expect("a handed-off chunk");
+    let head = chunks[earlier][0].0 / PAGE * PAGE;
+    assert_eq!(
+        log[0],
+        (head, ARRIVAL_BURST),
+        "the tick's first request is the first burst of the arrival verified first"
+    );
+    let first_turn = lines(&log[..after_first_turn.expect("a first turn")]);
+    let (start, len) = chunks[earlier][0];
+    assert!(
+        (head..start + len)
+            .step_by(LINE)
+            .all(|line| first_turn.contains(&line)),
+        "the first tick folds one budget of the first arrival and requests every line of it"
+    );
+    let other = chunks[1 - earlier][0].0 / PAGE * PAGE;
+    assert!(
+        first_turn.contains(&other),
+        "the first arrival's verification requests the other arrival's first lines in the first tick"
+    );
 }
 
 #[test]
