@@ -870,13 +870,19 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// tenure's where the cycle began at a wipe, which removes the store: the cycle's first tenure then seeds
 /// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
 /// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
-/// ([`Writes::laid`]). The unit's park returns only with the process's end. Every other arming, and a
+/// ([`Writes::laid`]). `park` runs once the hold stands: the owner's command passes the unit's, which
+/// returns only with the process's end. Every other arming, and a
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
-fn holding(mut arming: Arming, shape: &Shape, pattern: Pattern) -> Arming {
+pub(super) fn holding(
+    mut arming: Arming,
+    shape: &Shape,
+    pattern: Pattern,
+    park: Box<dyn FnMut()>,
+) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
         && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
     {
-        writes.arm(&sized.layout, instants::parked());
+        writes.arm(&sized.layout, park);
     }
     arming
 }
@@ -937,7 +943,8 @@ fn tenure(
     }
     // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
     let begun = |limits| {
-        let arming = recorded(base, ordinal, armed).map(|arming| holding(arming, shape, pattern));
+        let held = |arming| holding(arming, shape, pattern, instants::parked());
+        let arming = recorded(base, ordinal, armed).map(held);
         arming.map(|arming| (Direct::new(limits), limits, arming))
     };
     let placed = match arena(shape, TestPlatform::linux()) {

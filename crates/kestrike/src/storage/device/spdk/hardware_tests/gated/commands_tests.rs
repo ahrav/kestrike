@@ -307,11 +307,16 @@ fn judge_behind(
     let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
     // A cycle whose hold stood in its first start has no fill and no ledger: the cell's check then
-    // creates an empty one, and so does the copy.
-    if dir.join(ledger).exists() {
-        std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
-    } else {
-        drop(Book::create(&copy, &header()).unwrap());
+    // creates an empty one, and so does the copy. Only an absent entry reads so: an entry of another
+    // kind than a regular file, a link among them, is no ledger the cell's check would take.
+    match std::fs::symlink_metadata(dir.join(ledger)) {
+        Ok(entry) if entry.is_file() => {
+            std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            drop(Book::create(&copy, &header()).unwrap());
+        }
+        other => panic!("the ledger's entry is no regular file: {other:?}"),
     }
     let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
     let scene = Scene {

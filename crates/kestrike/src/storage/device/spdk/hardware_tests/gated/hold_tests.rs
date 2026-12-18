@@ -1636,8 +1636,10 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let begun = at("recorded(base, ordinal, armed).map(|arming| holding(arming, shape, pattern))");
-    let arms = "writes.arm(&sized.layout, instants::parked());";
+    let parked = at("let held = |arming| holding(arming, shape, pattern, instants::parked());");
+    let begun = at("recorded(base, ordinal, armed).map(held)");
+    assert!(parked < begun, "{body}");
+    let arms = "writes.arm(&sized.layout, park);";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
     let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
@@ -2847,5 +2849,76 @@ fn a_command_under_a_landed_write_s_token_is_refused_where_the_arming_s_end_does
         let reached = case.control.driver_calls() - calls;
         assert_eq!(reached, 0, "reserves {reserves}: no call of the driver");
         case.stopped();
+    }
+}
+
+/// The command's own arming, as the owner's tenure runs it: `holding` arms a record the tenure begins by
+/// the layout the owner sizes for its shape and pattern, and passes every other arming on as it is. A
+/// write on each side of the sized layout's payload edge shows whose regions the hold has: under
+/// `segment-write`, with the driver refusing the read at the hold, the write of the last unit below the
+/// payload passes on with no line of an arming, and the write of the payload's first unit ends the arming
+/// behind an `unheld` line at its start. An arming of no record comes back as it went in, and over a
+/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line.
+#[test]
+fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
+    use super::hold::Arming;
+    use super::sizing::{self, Pattern};
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let sizes = Run::of(1).pattern;
+    let unfit = Pattern {
+        fills: u64::MAX,
+        invalidations: 1,
+    };
+    assert!(sizing::sized(&shape(), unfit, &super::owner::BOUNDS).is_err());
+    let edge = sizing::sized(&shape(), sizes, &super::owner::BOUNDS);
+    let edge = edge.expect("the cases' shape sizes").layout.units;
+    let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("no hold stands")) };
+    let plain = super::commands::holding(Arming::Plain, &shape(), sizes, unparked());
+    assert!(matches!(plain, Arming::Plain), "an arming of no record");
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for (pattern, armed) in [(sizes, true), (unfit, false)] {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant: Instant::SegmentWrite,
+            ..header()
+        };
+        let writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let arming = Arming::Recorded(writes);
+        let arming = super::commands::holding(arming, &shape(), pattern, unparked());
+        let Arming::Recorded(writes) = arming else {
+            panic!("a record's arming comes back as one");
+        };
+        let (disk, control) = attached(config_for(29));
+        let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { held.submit_write(token(1), units(edge - 1, 1), memory(0)) }.unwrap();
+        // The driver refuses its next submit: the read at the hold where a hold is armed, else the write.
+        control.refuse_next(full);
+        // SAFETY: as above.
+        let named = unsafe { held.submit_write(token(2), units(edge, 1), memory(1)) };
+        assert_eq!(
+            named.is_ok(),
+            armed,
+            "armed {armed}: the read is what is refused"
+        );
+        let lines = lines_behind(scratch.path());
+        let unheld: Vec<Option<u64>> = (stated(&lines, "unheld").iter())
+            .map(|line| line["start"].as_u64())
+            .collect();
+        let ended = if armed {
+            vec![Some(edge * UNIT)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(unheld, ended, "armed {armed}: {lines:?}");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
     }
 }
