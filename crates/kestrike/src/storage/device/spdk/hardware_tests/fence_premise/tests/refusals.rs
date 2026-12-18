@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::session::{Inputs, hold, holding, pair, take};
+use super::super::session::{Inputs, REGION_MOST, hold, holding, pair, take};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::Writer;
 use super::{MS, PLAN, Rig, status};
@@ -92,6 +92,19 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
     assert_eq!(inputs(&wrapping).err().as_deref(), Some(wrapped));
     let unset = "set KESTRIKE_FENCE_RECORD; see the module documentation";
     assert_eq!(Inputs::read(|_| None).err().as_deref(), Some(unset));
+}
+
+/// A region of 268,435,456 bytes is taken and a region one unit longer is refused by its variable's name, ahead
+/// of any attach: a scanning side keeps two scans of a region in memory, and the writer reads the same inputs.
+#[test]
+fn a_region_longer_than_its_bound_is_refused_by_its_name() {
+    let bytes = |bytes: u64| inputs(&[("REGION_BYTES", bytes.to_string().into())]);
+    let most = bytes(REGION_MOST).map(|inputs| inputs.region_bytes);
+    assert_eq!((most, REGION_MOST), (Ok(1 << 28), 1 << 28));
+    let refusal = "KESTRIKE_FENCE_REGION_BYTES is at most 268435456: a scanning side keeps two scans of a \
+                   region in memory";
+    let longer = bytes(REGION_MOST + u64::from(UNIT));
+    assert_eq!(longer.err().as_deref(), Some(refusal));
 }
 
 /// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last
@@ -374,7 +387,11 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
             (fenced.entries, fenced.rtype) = (vec![issuer], 2);
         }
     });
-    holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of both trials has its terminal"
+    );
     assert!(side.end(), "two counted trials end the side at status 0");
     let (_, lines) = rig.record("holder");
     let [_, first, second, _] = lines.as_slice() else {
@@ -395,9 +412,13 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     assert_eq!(steps, [&json!("first"), &json!("held")]);
     assert_eq!(shown["registrants"][0]["holder"], json!(true));
     let log = &rig.registry.borrow().log;
-    let handed_back =
-        |command: &ReservationCommand| matches!(command, ReservationCommand::PreemptLineage(_));
-    assert_eq!(log.iter().filter(|command| handed_back(command)).count(), 1);
+    // The run's one Preempt-and-Abort is the hand-back, and the key it preempts is the issuer's.
+    let preempted = |command: &ReservationCommand| match command {
+        ReservationCommand::PreemptLineage(lineage) => Some(lineage.preempted()),
+        _ => None,
+    };
+    let preempted: Vec<_> = log.iter().filter_map(preempted).collect();
+    assert_eq!(preempted, [pair(2).key]);
     // Trial 1's region starts nine units into the volume.
     assert_eq!(second["region"], json!(9 * u64::from(UNIT)));
     let stamped = Stamp::at(&rig.pace.devices[0].device(9 * UNIT as usize, BLOCK), 0);

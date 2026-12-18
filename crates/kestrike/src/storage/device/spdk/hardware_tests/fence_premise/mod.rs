@@ -24,7 +24,8 @@
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
-//! (1,048,576), the bytes of each trial's region; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
+//! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
+//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
 //! for its fence, the window and a minute, and how soon its next trial starts, the window and five seconds
 //! behind the fence's meeting; and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. The
@@ -39,7 +40,12 @@
 //! and the sequence number of a write the device
 //! served behind the first refused completion. A side's word speaks for what that side recorded, the holder's for
 //! its writes and the issuer's for its fence and its scans: the cell joins the two sides' lines by trial. A side
-//! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. No
+//! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. A
+//! holder's trial that ends with a command still owed its terminal, a write silent past the collection's thirty
+//! seconds among them, is written into the record as it stands under `ahead_of_stop`. The holder's stop then
+//! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
+//! what the stop returned: a write set up behind the first refused completion that the device served only there
+//! reads as a landing, and a stop the controller's reset proves gives a write no end. No
 //! case sends a clear, removes a file, joins two hosts' lines or compares their clocks, and a run leaves the
 //! volume reserved by its last holder: behind a run the cell releases both bindings, clears the reservation
 //! through the kernel's driver and reads both hosts' Reports with no registrant.
