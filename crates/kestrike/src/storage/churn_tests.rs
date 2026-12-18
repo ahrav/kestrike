@@ -3764,6 +3764,63 @@ fn an_extent_returned_ahead_of_the_reading_s_pass_fails_the_return_reading() {
     churn.returned_behind_last_terminal(id);
 }
 
+/// A fresh churn on which a later fill took a returned slot: the first
+/// fill, of the churn's largest body, was aborted with its writes held,
+/// one write failed, the others ended and the return reading passed for
+/// it, which the fixture holds under a text of its own; a second fill of
+/// the same body then took that slot at another incarnation, was aborted
+/// with its writes held, and its writes ended written. The slot is
+/// retired with no right, at the later fill's incarnation. Returns the
+/// churn and the two allocations, the first fill's and the later one's.
+fn later_fill_on_a_returned_slot() -> (Churn, AllocationId, AllocationId) {
+    let (mut churn, first, held) = failed_beside_held_writes();
+    churn.end_last_writes(held, false);
+    assert!(
+        catch_unwind(AssertUnwindSafe(
+            || churn.returned_behind_last_terminal(first)
+        ))
+        .is_ok(),
+        "the return reading must pass for the first fill ahead of the plant"
+    );
+    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
+    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
+    let (later, held) = churn.abort_holding_writes(fill, &bytes);
+    assert_eq!(
+        later.slot_index(),
+        first.slot_index(),
+        "the later fill took the first fill's slot"
+    );
+    assert_ne!(
+        later.incarnation(),
+        first.incarnation(),
+        "the later fill holds the slot at another incarnation"
+    );
+    churn.end_last_writes(held, false);
+    (churn, first, later)
+}
+
+/// The sibling of the incarnation's control: behind the later fill's last
+/// terminal the return reading passes for that fill's own allocation.
+#[test]
+fn a_later_fill_on_a_returned_slot_passes_the_return_reading_for_its_own_allocation() {
+    let (churn, _first, later) = later_fill_on_a_returned_slot();
+    churn.returned_behind_last_terminal(later);
+}
+
+/// The return reading's incarnation. On the same fixture the reading is
+/// handed the first fill's allocation: the slot counts no right, is
+/// charged ahead of the pass and free behind it, so the reading's three
+/// earlier assertions hold, and the incarnation it reads ahead of the pass
+/// and behind it is the later fill's. The reading fails by the
+/// incarnation: the return of a slot that a later allocation took does
+/// not stand for the return of the first fill's extent.
+#[test]
+#[should_panic(expected = "the service pass left the slot at another incarnation")]
+fn a_slot_that_a_later_fill_took_fails_the_return_reading_by_its_incarnation() {
+    let (churn, first, _later) = later_fill_on_a_returned_slot();
+    churn.returned_behind_last_terminal(first);
+}
+
 /// Arms the gate-busy chaos point on this thread for one firing. The
 /// chooser is fed one decision, which fires the point, and refuses every
 /// decision past its input's end, which fires nothing: the first gate
@@ -4616,6 +4673,7 @@ fn each_geometry_derives_its_bounds_from_its_shape() {
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal,
+    a_later_fill_on_a_returned_slot_passes_the_return_reading_for_its_own_allocation,
     a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_terminal,
     a_short_fault_on_a_multi_unit_read_ends_short_with_no_bytes,
     a_short_fault_on_a_one_unit_read_completes_without_a_short_witness,
