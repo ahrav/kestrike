@@ -68,6 +68,34 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
+/// The premise of each case that goes through `aliased_input` or `probing`. Those read the listing of the cell's device directory on the host that runs the case, and where that directory stands and cannot be listed they refuse by the state's variable, whatever the case put in its own directories. So where the directory stands and this case's user cannot list it, as the driver lists it, through one descriptor opened with no link followed, the case fails here, with the directory's name and the kind of the listing's error. A directory that does not stand has no entry to compare and holds the premise.
+fn device_dir_listed() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = super::super::cell::device::DEVICE_DIR;
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir);
+    let listed = opened.and_then(|held| {
+        let through = Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string());
+        for entry in std::fs::read_dir(through)? {
+            let read = entry?.metadata();
+            if read.as_ref().is_err_and(|error| !absent(error)) {
+                return read.map(drop);
+            }
+        }
+        Ok(())
+    });
+    let unlisted = listed.err().filter(|error| !absent(error));
+    assert_eq!(
+        unlisted.map(|error| error.kind()),
+        None,
+        "premise: the cell's device directory {dir} stands on this host and this case's user cannot list it"
+    );
+}
+
 /// The five ids the arm "none" of a run of the kind `made` owes, in the order of that arm's measures, which is the order of their rows in [`TARGETS`].
 pub(super) const OWED_NONE: [&str; 5] = [
     "made.hit-latency-p50",
@@ -1197,6 +1225,7 @@ fn the_hold_by_path_names_the_state_it_cannot_resolve_and_the_input_it_cannot_lo
 fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
     use super::super::cell::record::{RECORD, SAMPLES};
     use super::measure::aliased_input;
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let own = |name: &str| {
         let path = outside.path().join(name);
@@ -1451,6 +1480,7 @@ fn probing_once_free(
     refused: &Cell<Option<&'static str>>,
     device: impl Fn(&OwnerLock) -> Result<Device, String> + Copy,
 ) -> Result<Admission, String> {
+    device_dir_listed();
     let admission = || {
         let probe = probing(&unset, given, refused, device);
         admitted_held(&given.base(), owner(&given.state), probe)
@@ -1465,6 +1495,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     use super::super::cell::record::IDENTITY;
     use super::super::cell::state::{OWNER, SCOPE};
     use super::measure::aliased_input;
+    device_dir_listed();
     let (state, clear, outside) = (Dir::new(), Dir::new(), Dir::new());
     let input = outside.path().join("workload.json");
     std::fs::write(&input, "an operator's input\n").unwrap();
@@ -1566,6 +1597,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
 fn an_input_that_is_an_entry_of_the_handoff_directory_by_device_and_inode_is_refused() {
     use super::super::cell::binding::HANDOFF;
     use super::measure::aliased_input;
+    device_dir_listed();
     let source = include_str!("../cell/binding.rs");
     let listed =
         "const HANDOFF_ENTRIES: [&CStr; 3] = [c\"mappings\", c\"mappings.tmp\", c\"bind.lock\"];";
@@ -1617,6 +1649,7 @@ fn an_input_below_a_reserved_directory_is_refused_by_the_directory_s_numbers_ahe
     use super::super::cell::binding::HANDOFF;
     use super::measure::aliased_input;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let held = state.path();
     let store = crate::soak::STORE_DIR;
@@ -1690,6 +1723,7 @@ fn an_input_reached_through_a_link_at_a_staging_name_is_refused_by_the_link_s_nu
     use super::super::cell::record::{RECORD, SAMPLES};
     use super::measure::aliased_input;
     use std::os::unix::fs::symlink;
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let held = state.path();
     let real = outside.path().join("real");
@@ -1727,6 +1761,7 @@ fn an_input_reached_through_a_link_at_a_staging_name_is_refused_by_the_link_s_nu
 fn an_input_through_a_second_name_of_a_link_at_a_staging_name_is_refused_inside_the_probe() {
     use super::measure::aliased_input;
     use std::os::unix::fs::{MetadataExt, symlink};
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let held = state.path();
     let real = outside.path().join("real");
@@ -1828,6 +1863,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
     use super::super::cell::state::{OWNER, SCOPE};
     use super::super::cell::tools::{MEASURES, TAPE as TOOL_TAPE};
     use super::measure::aliased_input;
+    device_dir_listed();
     let source = include_str!("../cell/measure.rs");
     let mut owned = source.split("fn owned(state: &Path, entry: &Path) -> bool {\n");
     let owned = owned.nth(1).expect("the cell's reserved names");
@@ -1891,6 +1927,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
 fn the_input_checks_behind_the_admission_leave_a_run_cut_as_identity_unsynced_to_its_cut() {
     use super::super::cell::record::SAMPLES;
     use super::measure::{held_input, retired_input};
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let input = outside.path().join("workload.json");
     std::fs::write(&input, "an operator's input\n").unwrap();
@@ -2831,6 +2868,7 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
 fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_the_entry_it_was() {
     use super::super::cell::record::IDENTITY;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    device_dir_listed();
     let root = Dir::new();
     let private = |path: &Path| {
         std::fs::create_dir_all(path).unwrap();
@@ -3345,6 +3383,7 @@ fn a_stop_mark_in_the_locked_directory_refuses_the_run_with_the_device_unread() 
 /// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.
 #[test]
 fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admission_s_probe() {
+    device_dir_listed();
     let state = Dir::new();
     let free = inputs(state.path(), false);
     let user = owner(state.path());
