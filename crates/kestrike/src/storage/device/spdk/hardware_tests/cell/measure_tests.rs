@@ -2938,17 +2938,22 @@ fn the_usage_states_the_install_tick_of_the_record_the_lines_and_the_measure_exe
     let [member] = keys(&line["members"]).try_into().unwrap();
     let sentences = [
         format!(
-            "RECORD's warm.{key} is the warm load's install tick the test executable was built with: the entries a \
+            "RECORD's warm.{key} is the warm load's install tick the executable was built with: the entries a \
              lane installs, and the pairs a destination publishes, in one tick."
         ),
         format!(
-            "A measured run starts the cell recipe's measure executable, built with {variable}={value}, whose RECORD \
-             reads {SHIPPED_INSTALL_RUN} there; the publication's run of {publish} and the group bits of {bits} stay \
-             the test build's, so the result is no timing of a shipped build."
+            "A measured run of the start form starts the cell recipe's measure executable, built with \
+             {variable}={value}, whose RECORD reads {SHIPPED_INSTALL_RUN} there; the publication's run of {publish} \
+             and the group bits of {bits} stay the test build's, so that result is no timing of a shipped build."
+        ),
+        format!(
+            "A measured run of a later build starts the recipe's copy of the binary as <binary> measure: the binary \
+             is built outside tests with the shipped tick, publication run and group bits, and its RECORD reads \
+             {SHIPPED_INSTALL_RUN} there."
         ),
         format!(
             "Each MEASURE line carries the same number as members.{member}, its last member: {SHIPPED_INSTALL_RUN} \
-             from the measure executable and {tick} from any other test executable."
+             from the measure executable or the binary and {tick} from any other test executable."
         ),
     ];
     let lines: Vec<&str> = USAGE.lines().collect();
