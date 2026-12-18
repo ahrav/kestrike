@@ -105,11 +105,17 @@ fn abandon_opening_ends_a_pending_opening_and_leaves_every_other_client_as_it_is
     );
     client.abandon_opening();
     let ended = client.state();
+    let before = client.sessions_mut().view(PeerId(0));
     client.abandon_opening();
     assert_eq!(
         (ended, client.state()),
         (SessionState::Failed, SessionState::Failed),
         "a pending opening ends failed, and a failed client is left as it is"
+    );
+    assert_eq!(
+        client.sessions_mut().view(PeerId(0)),
+        before,
+        "a call on a failed client draws no bootstrap sequence and leaves the session table as it was"
     );
     owner.silent = false;
     turn = drive(
