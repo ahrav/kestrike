@@ -67,7 +67,9 @@
 //! whole-volume row, stands between the places a record could stand, a warm read under another layout than
 //! the fixture's, under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's
 //! units, a checkpoint whose range of units ends past the last unit a `u32` names, or other damage rows behind its `Activate` row than those
-//! of its lies, which `activate` wrote there first, ahead of the tenure's restores. Each is a fault of the history's own bookkeeping, as a row
+//! of its lies, which `activate` wrote there first: the first damage rows, a whole-volume row among them, ahead
+//! of the next `Activate`, `Restore` or `Read` row of any tenure and of the first row the tenure wrote behind its
+//! load, its own `Dropped` row or a `Publish` or `Invalidate` row tagged with it. Each is a fault of the history's own bookkeeping, as a row
 //! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs the note's one
 //! `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
 //! a load's installed count.
@@ -342,16 +344,21 @@ impl Load {
         if events[differ].iter().any(counts) {
             return Err(format!("{NO_RECORD}: {tenure:?} of {cut:?}"));
         }
-        // The rows of the tenure behind its `Activate` row and ahead of its first restore or read; the damage
-        // rows among them open with the noted lies, which `activate` writes ahead of the tenure's restores. A
-        // whole-volume row is a damage row here as it is in the window: it names no unit, so one in a lie's place
-        // is not that lie's row.
+        // The rows behind the `Activate` row, up to the first that ends the load's bootstrap: an `Activate`,
+        // `Restore` or `Read` row of any tenure, or a row the tenure wrote behind its load, its own `Dropped` row
+        // or a `Publish` or `Invalidate` row tagged with it. The damage rows among them open with the noted lies,
+        // which `activate` writes ahead of them all. A whole-volume row is a damage row here as it is in the
+        // window: it names no unit, so one in a lie's place is not that lie's row.
         let behind = events.iter().enumerate().skip(at + 1);
         let behind = behind.take_while(|(_, event)| {
-            let later = matches!(
-                event,
-                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. }
-            );
+            let later = match event {
+                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. } => true,
+                Event::Dropped { tenure: by, .. } => *by == tenure,
+                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
+                    *by == Some(tenure)
+                }
+                _ => false,
+            };
             !later
         });
         let mut lied = behind.filter_map(|(row, event)| match event {
@@ -1009,7 +1016,10 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// there: in a lie's place it stops the judgment, and behind the matched lie rows it changes nothing. The lie rows
 /// are asked for ahead of the look at the window, so a note whose lie row is missing stops the judgment where a
 /// whole-volume row in the window would leave the leg unjudged, and with the lie row found that row leaves it
-/// unjudged.
+/// unjudged. The rows the lie rows are looked for in end at an `Activate`, `Restore` or `Read` row of any tenure
+/// and at a row the load's tenure wrote behind its load, its own `Dropped` row or a `Publish` or `Invalidate` row
+/// tagged with it: with the lie row taken out, a later damage row of the lied unit behind such a row stops the
+/// judgment. The same rows of another tenure and an untagged row are passed over.
 ///
 /// A noted repair shows the unit whole where the history's next row at the repair stands behind the unit's last
 /// damage row, with or without an entry on the unit. A repair ahead of the damage row, one ahead of the unit's
@@ -1107,6 +1117,21 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     // the matched lie row it changes nothing, and with the lie row found the one in the window leaves the leg
     // unjudged.
     let lost = || Event::VolumeLost;
+    // A row the tenure wrote behind its load ends the rows the lie rows are looked for in: its own `Dropped` row
+    // and a `Publish` or `Invalidate` row tagged with it. With the lie row taken out, a later damage row of the
+    // lied unit behind such a row is not the lie's row. The same rows of another tenure, and an untagged row, are
+    // rows of another kind and are passed over.
+    let dropped = |tenure| Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    };
+    let published = |tenure| Event::Publish {
+        n: 1,
+        label: first(1),
+        tenure,
+    };
+    let invalidated = |tenure| Event::Invalidate { n: 1, tenure };
     let unmatched = [
         (
             "a whole-volume row in the lie's place",
@@ -1115,6 +1140,22 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         (
             "a whole-volume row in the window and no lie row",
             [vec![], vec![lost()], vec![]],
+        ),
+        (
+            "a damage row behind the tenure's own Dropped row",
+            [vec![], vec![], vec![dropped(tenure), damaged(unit)]],
+        ),
+        (
+            "a damage row behind a Publish row of the tenure",
+            [vec![], vec![], vec![published(Some(tenure)), damaged(unit)]],
+        ),
+        (
+            "a damage row behind an Invalidate row of the tenure",
+            [
+                vec![],
+                vec![],
+                vec![invalidated(Some(tenure)), damaged(unit)],
+            ],
         ),
     ];
     for (name, rows) in unmatched {
@@ -1133,6 +1174,25 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
             "a whole-volume row in the window and the lie row",
             [vec![], vec![lost()], vec![damaged(unit)]],
             None,
+        ),
+        (
+            "another tenure's Dropped row ahead of the lie row",
+            [vec![], vec![], vec![dropped(earlier), damaged(unit)]],
+            Some(1),
+        ),
+        (
+            "another tenure's Publish row ahead of the lie row",
+            [
+                vec![],
+                vec![],
+                vec![published(Some(earlier)), damaged(unit)],
+            ],
+            Some(1),
+        ),
+        (
+            "an untagged Invalidate row ahead of the lie row",
+            [vec![], vec![], vec![invalidated(None), damaged(unit)]],
+            Some(1),
         ),
     ];
     for (name, rows, units) in matched {
