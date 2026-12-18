@@ -412,6 +412,7 @@ fn input() -> Result<Vec<u8>, String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }

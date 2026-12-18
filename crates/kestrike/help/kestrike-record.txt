@@ -24,9 +24,13 @@ val from one reply, as in
         --query 'Item.[ver.N, val.B]' --output text) || { echo 'read failed'; exit 2; }
     [ "$reply" != None ] || { echo 'no item'; exit 2; }
     IFS=$'\t' read -r ver val <<< "$reply"
-    case $ver in ''|*[!0-9]*|0*) echo 'item unreadable'; exit 2;; esac
-    printf '%s' "$val" | base64 -d > record.bin || { echo 'item unreadable'; exit 2; }
-    echo "ver: $ver"; kestrike-record "$pk" < record.bin
+    case $ver in ''|*[!0-9]*|0*|?????????????????????*) echo 'item unreadable'; exit 2;; esac
+    [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] || { echo 'item unreadable'; exit 2; }
+    case $val in ''|None) echo 'item unreadable'; exit 2;; esac
+    raw=$(mktemp) || exit 2
+    trap 'rm -f -- "$raw"' EXIT
+    printf '%s' "$val" | base64 -d > "$raw" || { echo 'item unreadable'; exit 2; }
+    echo "ver: $ver"; kestrike-record "$pk" < "$raw"
   )
 
 `read failed` leaves the record unread. `no item` is a reading: the strongly

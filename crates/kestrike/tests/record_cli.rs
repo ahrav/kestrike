@@ -644,5 +644,102 @@ fn a_write_past_the_file_size_limit_exits_2_with_the_usage() {
         assert!(text(&output.stderr).contains("writing standard output: "));
         assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");
     }
+    let other = shard_record().encode();
+    for (name, args, status) in [("usage", &[][..], 2), ("refused", &["shard#8"][..], 1)] {
+        let path = Path::new(&dir).join(name);
+        let errors = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let mut child = capped(command(args).stdin(Stdio::piped()).stderr(errors))
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(&other);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{name}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn example() -> String {
+    let lines: Vec<&str> = HELP
+        .lines()
+        .skip_while(|line| *line != "  pk='shard#7'")
+        .collect();
+    let end = lines.iter().position(|line| *line == "  )").unwrap();
+    lines[..=end]
+        .iter()
+        .map(|line| line.strip_prefix("  ").unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("<profile>", "read")
+        .replace("<region>", "r")
+        .replace("<table>", "t")
+}
+
+#[test]
+fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = scratch("example");
+    let bin = Path::new(&dir).join("bin");
+    fs::create_dir(&bin).unwrap();
+    let record = Path::new(&dir).join("record");
+    fs::write(&record, shard_record().encode()).unwrap();
+    let decoder = Path::new(env!("CARGO_BIN_EXE_kestrike-record"))
+        .parent()
+        .unwrap();
+    let cases = [
+        (
+            "printf '5\\t'; base64 -w0 < \"$RECORD\"; echo",
+            0,
+            "ver: 5\nkey: shard#7\nformat: 2\n",
+        ),
+        ("echo None", 2, "no item\n"),
+        ("echo denied >&2; exit 254", 2, "read failed\n"),
+        ("printf '5\\t\\n'", 2, "item unreadable\n"),
+        ("printf '5\\tNone\\n'", 2, "item unreadable\n"),
+        ("printf '0\\tAAAA\\n'", 2, "item unreadable\n"),
+        (
+            "printf '18446744073709551616\\tAAAA\\n'",
+            2,
+            "item unreadable\n",
+        ),
+        ("printf '5\\t!!!!\\n'", 2, "item unreadable\n"),
+    ];
+    for (reply, status, printed) in cases {
+        let aws = bin.join("aws");
+        let _ = fs::remove_file(&aws);
+        let mut stub = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&aws)
+            .unwrap();
+        writeln!(stub, "#!/bin/bash\n{reply}").unwrap();
+        drop(stub);
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(example())
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:{}:/usr/bin:/bin", bin.display(), decoder.display()),
+            )
+            .env("RECORD", &record)
+            .env("TMPDIR", &dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{reply}: {stdout} {}",
+            text(&output.stderr)
+        );
+        assert!(stdout.starts_with(printed), "{reply}: {stdout}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
