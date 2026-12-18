@@ -62,6 +62,9 @@
 //!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
 //!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
+//!   A write's submit that unwinds in the driver ahead of the hold's write voids the arming: the driver may
+//!   hold that write, the hold's count of the writes ahead of its own cannot place it, and the write the
+//!   hold would take then passes on behind the arming's line.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -614,6 +617,10 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
     code: None,
 };
 
+/// Why an arming is void behind a write's submit that unwound in the driver, as the arming's `unheld`
+/// line states it.
+const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
+
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
 struct Passed {
@@ -829,8 +836,10 @@ pub(crate) struct Hold {
     /// The first byte of the delta region and the first byte of the payload.
     delta: u64,
     payload: u64,
-    /// Why the arming is void, where the tenure's layout is not the one the regions were told by
-    /// ([`Writes::laid`]): the write the hold would take passes on behind an `unheld` line.
+    /// Why the arming is void: the tenure's layout is not the one the regions were told by
+    /// ([`Writes::laid`]), or the submit of a write ahead of the hold's unwound, so that the driver may
+    /// hold a write the hold's count lacks ([`UNWOUND`]). The write the hold would take passes on behind
+    /// an `unheld` line that states the reason.
     void: Option<&'static str>,
     /// The start of the first write into the root area that a driver of the tenure took, and the start of
     /// the last payload write one took.
@@ -903,7 +912,8 @@ impl Hold {
 
     /// `passed` counts the write at `start` among the writes ahead of the hold's. The wrapper calls it once
     /// a driver took the write's submit: a write the driver refused reached no device, and counts for
-    /// nothing.
+    /// nothing. A write whose submit unwound may be with the driver or not and is not counted: the
+    /// wrapper voids the arming there.
     fn passed(&mut self, start: u64) {
         let unit = IO_UNIT as u64;
         if start < ROOT_UNITS * unit {
@@ -1158,7 +1168,8 @@ impl<D: Disk> HoldAt<D> {
     /// back. A kept write's hold then stands: its line, the trip record and the park ([`HoldAt::tripped`]).
     /// A landed write is noted with the trip record its completion leaves, and passes on behind its line.
     /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
-    /// not the one the hold was armed by, where an earlier write over the range is still with a driver,
+    /// not the one the hold was armed by, where the submit of an earlier write unwound in the driver,
+    /// where an earlier write over the range is still with a driver,
     /// where the driver refuses the read or the device fails it, and where the trip record's line would
     /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
@@ -1556,8 +1567,25 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         // line owed.
         let len = device.byte_len();
         self.passed.push(Passed { token, number, len });
+        let disk = &mut self.disk;
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let submitted = unsafe { self.disk.submit_write(token, device, memory) };
+        let inner = || unsafe { disk.submit_write(token, device, memory) };
+        let submitted = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner)) {
+            Ok(submitted) => submitted,
+            Err(unwound) => {
+                // The driver may hold a write whose submit unwound (I10), and the wrapper cannot tell:
+                // the write may count among the writes ahead of the hold's or not, so the hold can no
+                // longer name its write by them. An arming that has taken no write is void; the unwind
+                // is the caller's, unchanged, and the write's entry stays for its completion's line.
+                let mut writes = self.writes.borrow_mut();
+                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
+                if let Some(hold) = armed {
+                    hold.void.get_or_insert(UNWOUND);
+                }
+                drop(writes);
+                std::panic::resume_unwind(unwound);
+            }
+        };
         match submitted {
             // The driver took the write: it counts among the writes ahead of a hold that is still armed.
             Ok(()) => {

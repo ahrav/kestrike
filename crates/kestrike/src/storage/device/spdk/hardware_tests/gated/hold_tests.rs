@@ -968,15 +968,22 @@ fn a_line_that_unwinds_latches_the_record_and_loses_no_completion() {
 /// The payload of the unwind an armed [`Unwinding`] raises.
 const UNWOUND: &str = "a pick that unwinds behind its pushes";
 
+/// The payload of the unwind an [`Unwinding`] armed at its submit raises.
+const ACCEPTED: &str = "a submit that unwinds behind the device's acceptance";
+
 /// A driver that forwards to the simulated device inside it and, once armed, unwinds behind one pick the device
-/// answered, with that pick's pushes standing in the sink.
+/// answered, with that pick's pushes standing in the sink. Armed at its submit, it unwinds behind one write's
+/// submit that the device accepted, with the command queued.
 struct Unwinding {
     disk: SimDisk,
     armed: Rc<Cell<bool>>,
+    submits: Rc<Cell<bool>>,
 }
 
 // SAFETY: every call reaches the simulated device unchanged, whose contract covers it, and an armed pick unwinds
-// behind the device's pushes, which changes nothing the device reported.
+// behind the device's pushes, which changes nothing the device reported. A submit armed to unwind does so behind
+// the device's acceptance, which the contract lets a submit that unwinds have had (I10): the device holds the
+// command and reports its completion as it would behind a return.
 unsafe impl Disk for Unwinding {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -999,7 +1006,11 @@ unsafe impl Disk for Unwinding {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller holds the simulated device's `submit_write` preconditions for the unchanged arguments.
-        unsafe { self.disk.submit_write(token, device, memory) }
+        let submitted = unsafe { self.disk.submit_write(token, device, memory) };
+        if submitted.is_ok() && self.submits.take() {
+            std::panic::panic_any(ACCEPTED);
+        }
+        submitted
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -1090,6 +1101,7 @@ fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
         let unwinding = Unwinding {
             disk,
             armed: Rc::clone(&armed),
+            submits: Rc::default(),
         };
         (unwinding, control, armed)
     };
@@ -1137,6 +1149,7 @@ fn an_inner_pick_s_unwind_reaches_the_caller_where_a_line_of_its_pushes_unwinds_
     let inner = Unwinding {
         disk,
         armed: Rc::clone(&armed),
+        submits: Rc::default(),
     };
     let kept = Rc::new(Kept::default());
     let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
@@ -2430,6 +2443,94 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
     case.stopped();
 }
 
+/// A write whose submit unwinds in the driver may be with the driver: the driver's contract lets a submit
+/// that unwinds have been accepted. The hold names its write by the writes a driver took ahead of it, so
+/// behind such a submit it can no longer name it, and the arming is void. Under `suffix-write` the
+/// tenure's first payload write goes through a driver whose submit queues the command and unwinds. The
+/// caller gets that driver's own unwind, and the write's completion is stated and handed on. The delta
+/// region's first unit, written next, passes on, as it would with no payload write ahead of it; behind
+/// a second payload write, which the driver takes, the region's next unit is the write the hold would
+/// take, and passes on behind an `unheld` line that states the unwound submit. No trip record stands, no
+/// park is called and the record does not latch: held there, the hold would stand at the second suffix
+/// block behind a fill, which its state does not name. The control: with the first payload write's
+/// submit returned, the write of the delta region's first unit is held.
+#[test]
+fn a_write_s_submit_that_unwinds_behind_the_driver_s_acceptance_voids_the_arming() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for unwinds in [true, false] {
+        let submits = Rc::new(Cell::new(unwinds));
+        let arms = Rc::clone(&submits);
+        let inner = |disk: SimDisk| Unwinding {
+            disk,
+            armed: Rc::default(),
+            submits: arms,
+        };
+        let mut case = holding_over(Instant::SuffixWrite, inner, |device| device.tick(64));
+        let fill = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(32, 1), memory(0)) }
+        }));
+        let handed = fill
+            .as_ref()
+            .map_err(|unwound| unwound.downcast_ref::<&str>());
+        let expected = if unwinds {
+            Err(Some(&ACCEPTED))
+        } else {
+            Ok(&Ok(()))
+        };
+        assert_eq!(handed, expected, "the driver's own unwind, or its answer");
+        assert!(!submits.get(), "the driver's submit ran");
+        assert_eq!(
+            case.picked(),
+            [1],
+            "the device took the first payload write"
+        );
+        // SAFETY: as above.
+        let first = unsafe { case.held.submit_write(token(2), units(21, 1), memory(1)) };
+        if !unwinds {
+            assert!(
+                first.is_err(),
+                "the first suffix block behind the fill is held"
+            );
+            assert_eq!(case.trip().map(|trip| trip.start), Some(21 * UNIT));
+            assert_eq!(case.stands(), (true, true, 1));
+            case.stopped();
+            continue;
+        }
+        assert_eq!(
+            first,
+            Ok(()),
+            "the hold's count lacks the write that unwound"
+        );
+        // SAFETY: as above.
+        let second = unsafe { case.held.submit_write(token(3), units(44, 1), memory(2)) };
+        assert_eq!(second, Ok(()), "a payload write the driver takes");
+        // SAFETY: as above.
+        let named = unsafe { case.held.submit_write(token(4), units(22, 1), memory(3)) };
+        assert_eq!(
+            named,
+            Ok(()),
+            "the write the void arming would take passes on"
+        );
+        let mut picked = case.picked();
+        picked.sort_unstable();
+        assert_eq!(picked, [2, 3, 4], "each later write completes");
+        let lines = case.lines();
+        let unheld = stated(&lines, "unheld");
+        let why = unheld.first().and_then(|line| line["why"].as_str());
+        let unwound = "the submit of an earlier write unwound, and the driver may hold that write";
+        assert_eq!(why, Some(unwound), "{lines:?}");
+        let completed = stated(&lines, "completed").len();
+        assert_eq!(completed, 4, "each write's completion is stated: {lines:?}");
+        assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+        case.stopped();
+    }
+}
+
 /// The read at the hold goes out under the held write's token. Where the write's submit unwinds with that
 /// read outstanding, at a pick ahead of the read's completion, at a pick behind that completion's push or
 /// in the turn between two looks, the completion stays the wrapper's own: a later pick hands nothing on
@@ -2450,7 +2551,11 @@ fn the_read_at_the_hold_that_an_unwind_left_is_never_handed_on_as_the_write_s() 
     for at in [At::Pick, At::Pushed, At::Turn, At::Stop] {
         let armed = Rc::new(Cell::new(false));
         let (arms, turned) = (Rc::clone(&armed), Cell::new(false));
-        let inner = |disk: SimDisk| Unwinding { disk, armed };
+        let inner = |disk: SimDisk| Unwinding {
+            disk,
+            armed,
+            submits: Rc::default(),
+        };
         let turn = move |device: &SimControl| {
             device.tick(64);
             match at {

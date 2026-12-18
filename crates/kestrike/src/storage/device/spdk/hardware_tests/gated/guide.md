@@ -205,7 +205,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
-| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
 
 A reader takes the record by these rules.
 
@@ -313,7 +313,10 @@ sized. A store that an earlier cycle left with a longer prefix puts the payload 
 into its delta region would count as a payload write; over such a store the arming is void. The owner tells
 the wrapper the layout of the volume record its sizing read, ahead of the tenure's first driver, and where
 that is not the sized layout the hold takes no write: the first write it would take passes on behind an
-`unheld` line that says so, and the tenure runs on as one that holds nothing. The two segment states hold
+`unheld` line that says so, and the tenure runs on as one that holds nothing. The arming is void as well
+behind a write's submit that unwound in the driver ahead of the hold's write: the driver may hold that
+write, which the hold's count of the writes ahead of its own then lacks, so the first write the hold would
+take passes on behind an `unheld` line that says so. The two segment states hold
 the tenure's first payload write, so they need every class of the workload to give a record longer than the
 shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
 held as a later segment. The two header states need a fill of more than one write command. No command of
