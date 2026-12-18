@@ -250,14 +250,24 @@ fn stored(
 }
 
 /// The records of the suffix of the tenure that ran over `storage` that a replay of `record`, one version of the
-/// store's record, reads, decoded from the media: those of the landed blocks of the record's last suffix, the
-/// tenure's own, from the record's cut, where it lies past the suffix's start, to the tenure's durable prefix. A
-/// replay reads no block below the cut, whose changes the named checkpoint holds, so a key that the checkpoint
-/// took in from such a block stands in its row alone. No row of the checkpoint is among the records.
+/// store's record, reads, decoded from the media. A replay reads the record's last suffix, the tenure's own, over
+/// the range of [`lsns`](crate::storage::recovery::delta_replay::lsns): from the record's cut, where it lies past
+/// the suffix's start, to the suffix's recorded end, bounded by the delta region. It reads no block below the
+/// cut, whose changes the named checkpoint holds, so a key that the checkpoint took in from such a block stands
+/// in its row alone. No row of the checkpoint is among the records.
+///
+/// The records are those of the landed blocks from the range's start to the tenure's durable prefix, which the
+/// helper holds at or below the range's end. The durable prefix is the tenure's observation of its own writes,
+/// and a replay does not stop at it, so the helper asserts that the rest of the range holds no block: no unit from
+/// the durable prefix to the range's end decodes as the block of the suffix's session at its LSN. Each unit is
+/// decoded on its own, so a block that continues no record below it, or ends inside one, is found as well.
 fn landed_suffix(
     storage: &Storage<TestPlatform>,
     (record, medium): (&ShardRecord, &Media),
 ) -> Vec<Record> {
+    use super::super::sim_tests::{block_unit, range_records, whole_block_records};
+    use crate::storage::IO_UNIT;
+    use crate::storage::recovery::delta::{Block, decode};
     assert_eq!(
         layout(),
         super::super::sim_tests::layout(),
@@ -272,8 +282,30 @@ fn landed_suffix(
         (log.session, log.start),
         "premise: the record's last suffix is the tenure's own"
     );
-    let replayed = own.start.max(record.cut).min(durable);
-    super::super::sim_tests::range_records(&medium.borrow(), own.session, replayed..durable)
+    let replayed = crate::storage::recovery::delta_replay::lsns(&own, record.cut, &layout());
+    assert!(
+        durable <= replayed.end,
+        "premise: the tenure's durable prefix {durable} lies at or below the end of the range a replay reads, \
+         {replayed:?}"
+    );
+    let media = medium.borrow();
+    for lsn in replayed.start.max(durable)..replayed.end {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        let unit = &media[at..at + IO_UNIT];
+        let block = Block {
+            shard: shard(),
+            session: own.session,
+            lsn,
+        };
+        assert!(
+            decode(Crc32c::detect(), block, own.session, unit, Vec::new()).is_err(),
+            "no unit from the tenure's durable prefix to the end of the range a replay reads decodes as a block \
+             of the tenure's suffix: the unit of block {lsn} does, past the durable prefix {durable} in \
+             {replayed:?}, and holds whole {:?}",
+            whole_block_records(unit, own.session, lsn)
+        );
+    }
+    range_records(&media, own.session, replayed.start.min(durable)..durable)
 }
 
 /// The slot and the device units of the one extent that `entry`, an entry of a stored record, names under
@@ -2203,6 +2235,79 @@ struct Capacity {
     medium: Media,
 }
 
+/// A planted defect of a history of the unit capacity, for a negative control. Behind the second tenure, whose
+/// device is gone, the plant writes one unit of the media with no device command, so that the tenure's suffix
+/// holds a well-formed record the tenure never appended, at the sequence number behind the tenure's one record:
+/// the removal of an identity of [`STRAY`], which no entry holds. A replay of that removal excludes no entry, so
+/// the third tenure's load ends as it does in the history without the plant, and the tenure's own count of the
+/// records it appended stays one.
+#[derive(Clone, Copy)]
+enum Plant {
+    /// The one landed block of the tenure's suffix, the block below its durable prefix, is written again with the
+    /// record it holds and the removal behind it.
+    Beside,
+    /// The unit of the next block of the tenure's reservation, the block at its durable prefix, is written as that
+    /// block of the tenure's session, which holds the removal alone.
+    Past,
+}
+
+/// The key of the identity a [`Plant`] removes. No tenure of a history of the unit capacity fills it.
+const STRAY: u8 = 63;
+
+impl Plant {
+    /// Writes the plant over `medium` behind the tenure that ran over `storage`, which appended one record to its
+    /// suffix, in a block that landed.
+    fn write(self, storage: &Storage<TestPlatform>, medium: &Media) {
+        use super::super::sim_tests::{block_records_at, block_unit};
+        use crate::storage::IO_UNIT;
+        use crate::storage::recovery::delta::{Block, Cause, Identity};
+        use crate::storage::recovery::delta_tests::packed_at;
+        let (log, durable, next) = storage
+            .with_suffix(|log| (log.recorded(), log.durable(), log.next_seq()))
+            .expect("premise: the capture mutex");
+        assert_eq!(
+            (durable, next),
+            (log.start + 1, 1),
+            "premise: the tenure appended one record to its suffix, in the one block that landed"
+        );
+        let removal = Record::Remove {
+            identity: Identity {
+                key: key(STRAY),
+                allocation: 0,
+                session: log.session,
+                version: 0,
+            },
+            cause: Cause::Invalidate,
+        };
+        // The tenure's one record holds sequence number 0, and the removal takes 1, in the block of that record or
+        // alone in the next.
+        let (lsn, held) = match self {
+            Self::Beside => {
+                let unit = block_unit(log.start) as usize;
+                let held = block_records_at(&medium.borrow(), unit, log.session, log.start);
+                assert_eq!(
+                    held.len(),
+                    1,
+                    "premise: the landed block holds the tenure's one record"
+                );
+                (log.start, held)
+            }
+            Self::Past => (durable, Vec::new()),
+        };
+        let first = Block {
+            shard: shard(),
+            session: log.session,
+            lsn,
+        };
+        let packed = packed_at(first, (0..).zip(&held).chain([(1, &removal)]));
+        let [block] = packed.as_slice() else {
+            panic!("premise: the plant fits one block");
+        };
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        medium.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block[..]);
+    }
+}
+
 /// A history of the unit capacity, three tenures over [`capacity_storage`] under an entry cap of 82, which covers
 /// the pool's 64 slots, so no bound on entries refuses a fill. The first tenure publishes a checkpoint of `before`
 /// fills of one unit each and runs `first`. The second loads under a coverage that holds `covered`, misreads
@@ -2215,11 +2320,14 @@ struct Capacity {
 /// store's coverage pages hold version 0 of each key of `covered` under the first tenure's fence, so a host that
 /// restarts over the store fences the coverage the two loads ran under. `covered` holds no key or `absent` alone:
 /// one key saturates neither a stored page nor the coverage of a load, so the pages and that coverage hold the
-/// same versions, and the history refuses any other list.
+/// same versions, and the history refuses any other list. With a `plant`, the media gain a record the second tenure
+/// never appended ([`Plant`]), behind that tenure and ahead of the reading of its landed suffix and of the third
+/// tenure's load.
 fn capacity_history(
     (before, first): (u8, First),
     (covered, misread): (&[u8], u32),
     absent: u8,
+    plant: Option<Plant>,
 ) -> Capacity {
     assert!(
         covered.is_empty() || covered == [absent],
@@ -2277,6 +2385,9 @@ fn capacity_history(
          key the first tenure acknowledged"
     );
     let (recorded, placed) = (membership(&storage).2, located(&storage, WIDE_KEY));
+    if let Some(plant) = plant {
+        plant.write(&storage, &medium);
+    }
     let landed = landed_suffix(&storage, (&restart_tests::shard_now(&records), &medium));
     let written = match landed.as_slice() {
         [Record::Insert(entry)] if entry.key == key(WIDE_KEY) => Ok(place_of(&storage, entry)),
@@ -2441,7 +2552,7 @@ fn judge_served(seen: &Capacity, (installed, omitted): (u64, u64)) {
 /// acknowledges a wide fill of 16 units. A later load counts 49 + 16 units against the capacity of 64.
 #[test]
 fn a_successor_that_omitted_an_entry_acknowledges_a_fill_the_next_load_refuses_for_its_units() {
-    let seen = capacity_history((49, First::default()), (&[1], 0), 1);
+    let seen = capacity_history((49, First::default()), (&[1], 0), 1, None);
     assert_eq!(
         seen.second.report.omitted, 1,
         "the second tenure's conversion omits the covered entry"
@@ -2455,11 +2566,38 @@ fn a_successor_that_omitted_an_entry_acknowledges_a_fill_the_next_load_refuses_f
 /// refusal the registered history pins rests on its one unit past the capacity.
 #[test]
 fn a_fill_beside_an_omitted_entry_that_brings_the_next_load_to_the_unit_capacity_is_served() {
-    let seen = capacity_history((48, First::default()), (&[1], 0), 1);
+    let seen = capacity_history((48, First::default()), (&[1], 0), 1, None);
     assert_eq!(
         seen.second.report.omitted, 1,
         "the second tenure's conversion omits the covered entry"
     );
+    judge_served(&seen, (48, 1));
+}
+
+/// Planted defect: behind the second tenure of the history that ends at the unit capacity, the landed block of
+/// its suffix holds a second record behind the insert of the wide fill, the removal of an identity no entry
+/// holds. The tenure's count of the records it appended stays one and the third tenure's load ends as in the
+/// history without the plant. The landed blocks hold two records, which fails the judgment of the one record.
+#[test]
+#[should_panic(
+    expected = "the landed blocks of the second tenure's suffix hold one record, the insert of the wide fill's key"
+)]
+fn negative_control_a_second_record_in_the_landed_block_fails_the_judgment_of_the_one_record() {
+    let seen = capacity_history((48, First::default()), (&[1], 0), 1, Some(Plant::Beside));
+    judge_served(&seen, (48, 1));
+}
+
+/// Planted defect: behind the second tenure of the history that ends at the unit capacity, the unit of the next
+/// block of its reservation holds a block of its session, whose one record is the removal of an identity no entry
+/// holds. The block lies at the tenure's durable prefix, inside the range a replay of the record reads, so the
+/// landed blocks below the prefix are not every record a replay reads, which fails the reading of the landed
+/// suffix.
+#[test]
+#[should_panic(
+    expected = "no unit from the tenure's durable prefix to the end of the range a replay reads decodes as a block"
+)]
+fn negative_control_a_block_past_the_durable_prefix_fails_the_reading_of_the_landed_suffix() {
+    let seen = capacity_history((48, First::default()), (&[1], 0), 1, Some(Plant::Past));
     judge_served(&seen, (48, 1));
 }
 
@@ -2482,7 +2620,7 @@ fn a_successor_that_misread_a_suffix_block_acknowledges_a_fill_the_next_load_ref
         after: 1,
         ..First::default()
     };
-    let seen = capacity_history((48, first), (&[], 1), 49);
+    let seen = capacity_history((48, first), (&[], 1), 49, None);
     let load = seen.second.report;
     assert_eq!(
         (
@@ -2509,7 +2647,7 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
         after: 1,
         ..First::default()
     };
-    let seen = capacity_history((47, first), (&[], 1), 48);
+    let seen = capacity_history((47, first), (&[], 1), 48, None);
     assert_eq!(
         seen.second.report.omitted, 0,
         "the second tenure's conversion omits no entry"
