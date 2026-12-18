@@ -44,10 +44,11 @@
 //!   [`begin`] builds for it. The other ends ahead of a tenure and of serving carry no value of their own, and
 //!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused, a
 //!   volume read that returned another volume's record, records the caller's vetting step refused, serving
-//!   periods that pass their window, a lane that failed to start or that started with a job outstanding, and a
-//!   capture policy that was refused; and a rerun, which holds no text, for a role read that failed and for an
-//!   unwind of the role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the
-//!   lane's start, of the reading behind it or of the duties' build.
+//!   periods that pass their window, a lane that started with a job outstanding and a capture policy that was
+//!   refused; a fault that holds the kind of the start's error alone, and none of its text, for a lane that
+//!   failed to start; and a rerun, which holds no text, for a role read that failed and for an unwind of the
+//!   role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start or
+//!   of its error's drop, of the reading behind it or of the duties' build.
 //! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
 //!   `opened`, and no other code of the crate writes one. A role that waits opens nothing and is offered no
