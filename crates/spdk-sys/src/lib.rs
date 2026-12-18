@@ -47,12 +47,8 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! Of the patches the build checks the first alone: it refuses an install
-//! whose NVMe archive still names the PCI uevent listener. The ENA patch
-//! changes no symbol and no header, so the build tells an install made
-//! without it only by the archive digests of a record that carries a
-//! lineage. A change of the patch set reaches a host only behind a new build
-//! of its install and a new link of each binary.
+//! The build checks the installed NVMe and environment archives for
+//! patch-specific symbols.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -209,6 +205,9 @@ mod generated_tests;
 
 #[cfg(test)]
 mod generators_tests;
+
+#[cfg(test)]
+mod heap;
 
 #[cfg(test)]
 #[path = "../native/layout_table.rs"]
