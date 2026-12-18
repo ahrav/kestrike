@@ -174,7 +174,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
         let current = read(&mut host);
         let recorded = suffix(SESSION, 0, 0, 4);
         let current =
-            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+            reserve_unbound(&mut host, &mut possible, (&current, own()), recorded).unwrap();
         let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
         let mut log = SuffixLog::default();
         let limits = SuffixLimits {
@@ -228,7 +228,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             store.schedule(Arm::Unavailable);
             let extension = suffix(SESSION, 0, 0, 5 + u64::from(round % 8));
             assert_eq!(
-                reserve_suffix(&mut host, &mut possible, (&current, own()), extension).map(|_| ()),
+                reserve_unbound(&mut host, &mut possible, (&current, own()), extension).map(|_| ()),
                 Err(WriteRefused::Store(StoreError::Unknown)),
                 "the extension's outcome is unknown, so the log's reserved end stays"
             );
@@ -609,6 +609,9 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let layout = wide();
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let bound = crate::storage::volume_fixture::prefix_layout(&s);
+    s.set_attached_layout(bound).unwrap();
+    (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
     let members: Vec<_> = (1..=3)
         .map(|n| {
             let (bound, _) = observed_completed(&s, key(n));
@@ -861,7 +864,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
         let current = read(&mut host);
         let start = suffix_start(current.value());
         let own_suffix = suffix(session(attempts), start, start, start + 3);
-        reserve_suffix(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
+        reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
         chain.push(own_suffix);
         // The tenure appends two inserts, which reach the medium before it fails.
         let limits = SuffixLimits {
@@ -920,7 +923,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
         let mut log = SuffixLog::default();
         for attempt in 0..100u64 {
             let fifth = suffix(session(attempts), start, start, start + 1 + attempt % 4);
-            let reserved = reserve_suffix(&mut host, &mut possible, (&current, own), fifth);
+            let reserved = reserve_unbound(&mut host, &mut possible, (&current, own), fifth);
             // The log opens only over a suffix the store recorded.
             if reserved.is_ok() {
                 let limits = SuffixLimits {
@@ -975,7 +978,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
         );
         let own_suffix = suffix(session(attempts), start, start, start + 3);
         let extended =
-            reserve_suffix(&mut host, &mut possible, (&committed, own), own_suffix).unwrap();
+            reserve_unbound(&mut host, &mut possible, (&committed, own), own_suffix).unwrap();
         let pressure = Pressure::recorded(Some(extended.value()), Some(&layout), false);
         assert_eq!(
             (pressure.ancestry, pressure.frontier, pressure.full),

@@ -14,7 +14,7 @@ use crate::quint_check::{Case, DISPATCH, End, LoadedCases};
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("loss_run_recorded.json");
-const CASES: usize = 158;
+const CASES: usize = 159;
 const ROWS: usize = CASES + CONTROL_LABELS.len();
 const CONTROL_LABELS: &[&str] = &[
     "self-test-76-loss-replay",
@@ -64,7 +64,7 @@ const UNSTARTED: &[&str] = &[
     "mutation-target-missing",
     "mutation-target-repeated",
 ];
-const MODEL: (&str, &str) = ("quint/loss.qnt", "e053180de18c8f7d23685331719eb6c6ba670652");
+const MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
 const BASE: &str = "adfcc54988a85e8ee29c842a6f4edcae1a692f75";
 const PINS: &[(&str, &str)] = &[
     ("quint/check.py", "8747df080ea10438b2836b802fe1524cc37038d0"),
@@ -79,7 +79,7 @@ const PINS: &[(&str, &str)] = &[
     MODEL,
     (
         "crates/kestrike/src/failover/loss_replay_fixtures",
-        "2afd50f344762b4a3b8d90e72b23df1a4d8ce806",
+        "8a6f72835452616a84d5cee96d20926509b0cb52",
     ),
     ("judge_recorded", "969952eb696fb1dce854043dbdac268e125daf13"),
     ("run_recorded", "5edd6a6ef2344811dd49d5088162e3f5a0a1f322"),
@@ -312,7 +312,7 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     }
     assert_eq!(
         replay(&omitted, unstarted),
-        Err("expected 195 rows, got 194".into())
+        Err("expected 196 rows, got 195".into())
     );
     assert_eq!(
         replay(&substituted, unstarted),
@@ -336,7 +336,7 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     );
     assert_eq!(
         replay(DOCUMENT, |_, _| None),
-        Err("executed 0 of 195 loss rows".into())
+        Err("executed 0 of 196 loss rows".into())
     );
 }
 
@@ -493,6 +493,6 @@ fn loss_native_cases_match_frozen_python_verdicts_and_files() {
     }
     assert_eq!(
         replay(DOCUMENT, |_, start| Some(start())),
-        Ok((ROWS, 159, 36))
+        Ok((ROWS, 160, 36))
     );
 }

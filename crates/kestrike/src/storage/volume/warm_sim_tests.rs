@@ -42,6 +42,7 @@ use super::super::clock_tests::pair_of;
 use super::super::gate_fixture::{self, Reserving, ZeroClock};
 pub(crate) use super::super::helpers::OVER_RESERVE;
 use super::super::helpers::PARK;
+pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
 pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
@@ -69,13 +70,24 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
     uncertified: 16,
 };
 
-/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
+/// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
+/// authority that carries [`layout`], which the attach binds.
 pub(in crate::storage::volume) fn cold<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
 ) -> Device<'s, 'a> {
+    cold_under(storage, buffers, layout())
+}
+
+/// [`cold`] whose attach binds `bound` in place of [`layout`].
+pub(in crate::storage::volume) fn cold_under<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    bound: Layout,
+) -> Device<'s, 'a> {
     let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(predecessor_session()).laid_out(bound);
     let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
     bootstrap(&mut volume, &control);
     Device { volume, control }
@@ -366,7 +378,7 @@ fn tenure_on(
     let storage = storage(1);
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();
-    let authority = crate::storage::ServingAuthority::fixture_under(session);
+    let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
     let (clock, readings) = ScriptedClock::with_script();
     readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     let (mut volume, control) = super::super::super::volume_fixture::attach_under_clock(
@@ -633,7 +645,7 @@ pub(crate) struct Appended {
 }
 
 /// The owner the shard record names records a suffix of `records.len()` blocks from `start` through
-/// `checkpoint::reserve_suffix`, opens its `SuffixLog` over the record's floor, and appends each record as one sealed
+/// `checkpoint::reserve_unbound`, opens its `SuffixLog` over the record's floor, and appends each record as one sealed
 /// block, stopping at the first the log refuses. With `certify` it then takes every block as written and certifies the suffix to its durable end through
 /// `checkpoint::certify`. The caller lands the blocks' bytes on the media.
 pub(crate) fn append_suffix(
@@ -666,7 +678,7 @@ pub(crate) fn append_suffix_to(
     certified: Option<u64>,
 ) -> Appended {
     use super::super::super::checkpoint::{
-        certify as certify_suffix, reserve_suffix, settled_floor,
+        certify as certify_suffix, reserve_unbound, settled_floor,
     };
     use super::super::super::recovery::suffix::{SuffixLimits, SuffixLog};
     use crate::failover::records::Suffix;
@@ -690,7 +702,7 @@ pub(crate) fn append_suffix_to(
         unreserved: None,
         blocks: Vec::new(),
     };
-    let reserved = match reserve_suffix(&mut client, &mut possible, (&read, own), suffix) {
+    let reserved = match reserve_unbound(&mut client, &mut possible, (&read, own), suffix) {
         Ok(reserved) => reserved,
         Err(refused) => {
             appended.unreserved = Some(refused);
@@ -1829,7 +1841,10 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
     clock
 }
 
-/// The checkpoint the bootstrap leaves at slot 0, which the stored record names.
+/// The checkpoint the stored record names: one unit at slot 0. No run wrote that unit: the bootstrap writes no
+/// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
+/// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
+/// suffix alone.
 fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
@@ -1941,7 +1956,8 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
     let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
     let (disk, control) = crate::storage::device::sim::sim_attached(
         config_for(7),
         std::rc::Rc::clone(&store),
@@ -1994,7 +2010,7 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
     let recorded = {
         let live = storage.live_pool().unwrap();
-        let capture = live.capture_membership_lock().unwrap();
+        let capture = live.capture_membership_guard().unwrap();
         capture.suffix.recorded()
     };
     let predecessor = Suffix {
