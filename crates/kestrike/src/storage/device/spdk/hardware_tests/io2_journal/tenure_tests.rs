@@ -13,6 +13,8 @@ use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::io2::tenure::held_path;
+// A state directory of the calling case alone: the io2 cases' fixture, which holds the directory's root by a descriptor, removes what the case left through that descriptor, and removes the root's name only where that name still holds the root.
+pub(super) use super::super::io2::tenure_tests::Dir;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured};
@@ -29,29 +31,6 @@ use crate::storage::{
 
 /// The fill records the cases' plan holds journal blocks for.
 pub(super) const RECORDS: u64 = 64;
-
-/// A state directory of the calling case alone, removed at its drop.
-pub(super) struct Dir(PathBuf);
-
-impl Dir {
-    pub(super) fn new() -> Self {
-        let base = std::env::current_dir().unwrap().join(std::env::temp_dir());
-        Self(crate::scratch::own_dir(&base, "io2-journal", 0o700))
-    }
-
-    pub(super) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.0);
-        if !std::thread::panicking() {
-            removed.unwrap();
-        }
-    }
-}
 
 /// A shape of two classes, the second above a buffer's length, with room for twenty-four keys.
 pub(super) fn shape() -> Shape {
@@ -383,6 +362,33 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
+/// The cases' state directory is removed through the descriptor its fixture holds on its root, and the root's name only where that name still holds the root. The case moves its fixture's root to another name and puts a directory with a file at the root's name. The fixture's drop empties the root it holds, at the name the case moved it to, leaves the directory at the root's name and the file in it as they stand, and ends with an error for the name it left, which the case reads as the drop's unwind.
+#[test]
+fn the_cases_directory_leaves_what_took_its_roots_name() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = Dir::new();
+    let root = dir.path().parent().expect("the fixture's root").to_owned();
+    let mut moved = root.clone().into_os_string();
+    moved.push("-moved");
+    let moved = PathBuf::from(moved);
+    state::publish(dir.path(), state::OWNER, b"the case's own\n").unwrap();
+    std::fs::rename(&root, &moved).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let sentinel = root.join("another");
+    std::fs::write(&sentinel, b"another's bytes\n").unwrap();
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(dir)));
+    assert!(dropped.is_err(), "the drop names the root's name it left");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"another's bytes\n");
+    let left = std::fs::read_dir(&moved).unwrap().count();
+    assert_eq!(left, 0, "the held root is emptied");
+    std::fs::remove_file(&sentinel).unwrap();
+    std::fs::remove_dir(&root).unwrap();
+    std::fs::remove_dir(&moved).unwrap();
+}
+
 /// The open removes an owner file of the state directory and the device's authorization ahead of the driver's attach: at the attach neither stands, so an open of the device by the cell that finds what this open left is not warm.
 #[test]
 fn the_open_retires_the_owner_file_ahead_of_its_attach() {
@@ -419,7 +425,7 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     shut(&mut rig, tenure.unwrap().volume).unwrap();
 }
 
-/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, the tenure borrows the lock the case handed, and the tenure's directory is the path through the lock's descriptor, closed by the directory itself, which still leads to the held directory once that directory is renamed again. A directory the lock does not hold is refused by the cell's words with no session drawn, by the open and through the frame, which hands the lock on. The held directory, the other one and the names they move to are children of one directory that stays in place and that the case's guard removes, whatever names they stand at when the case ends. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
+/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, the tenure borrows the lock the case handed, and the tenure's directory is the path through the lock's descriptor, closed by the directory itself, which still leads to the held directory once that directory is renamed again. A directory the lock does not hold is refused by the cell's words with no session drawn, by the open and through the frame, which hands the lock on. The held directory, the other one and the names they move to are children of the fixture's state directory, which stays in place in a root that the fixture holds by a descriptor, under a base its check takes: the fixture's drop removes them through that descriptor, whatever names they stand at when the case ends. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
 #[test]
 fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_file() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
