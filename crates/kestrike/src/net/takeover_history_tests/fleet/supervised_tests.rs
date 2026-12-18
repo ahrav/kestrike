@@ -1091,6 +1091,43 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
     assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
 }
 
+/// A replacement keeps what the link side took for a host's agent that runs on, and a host's boot drops it, on
+/// a seeded fleet. An incarnation of H0's process for s1 publishes `Starting`, and the link side takes the
+/// status ahead of the agent's turn. Where the cell's supervisors then end with a displaced volume
+/// ([`Fleet::retire_supervisors`]), the supervisor starts again on a new link, and the agent's next turn still
+/// receives the status the link side took for it. Where the host boots instead
+/// ([`Fleet::reset_supervisors`]), the agent that would have received the status is gone with it, and the turn
+/// receives none.
+#[test]
+fn a_retirement_keeps_the_statuses_the_link_side_took_for_the_agent_and_a_boot_drops_them() {
+    let config = Config::supervised_kill(1);
+    for boots in [false, true] {
+        let mut fleet = hosted(&config);
+        let placement = fleet.cells[KILLED].placement;
+        let (_, run, ended, wire) = fleet.start(0, KILLED);
+        let starting = Status {
+            ended,
+            ..Status::idle(placement.shard, placement.volume, run, Phase::Starting)
+        };
+        assert!(wire.link.status.publish(starting));
+        assert_eq!(wire.take(), Some(starting));
+        drop(wire);
+        match boots {
+            true => fleet.reset_supervisors(0),
+            false => fleet.retire_supervisors(KILLED),
+        }
+        let expected = match boots {
+            true => Vec::new(),
+            false => vec![(run, Phase::Starting)],
+        };
+        assert_eq!(
+            taken(&mut fleet, 0, placement.volume),
+            expected,
+            "boots {boots}"
+        );
+    }
+}
+
 /// A newer run's `Starting` status reaches the agent behind the `Withdrawn` status of the run ahead of it, on a
 /// seeded fleet. H0's process for s1 holds, and the agent's turn receives its `Held` status. The hold ends and
 /// the process's next incarnation starts: it publishes `Starting` to the volume's cell, and the link side takes

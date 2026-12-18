@@ -756,11 +756,16 @@ impl Fleet<'_> {
     /// supervisor for the cell starts again ([`Supervisor::restart`]) and reads no end, so the replacement's first
     /// start comes from a core that assigned no incarnation, carries no exit label of a process of the displaced
     /// volume, and no process of the replacement publishes under a displaced child's run (ONE-CORE-A-VOLUME).
+    /// The hosts' agents run on across the replacement: the statuses the link side already took for an agent's
+    /// next turn ([`Wire::take`]) stand on the new link and reach that turn ([`Fleet::announced`]). A host's boot
+    /// alone drops them, with the agent that would have received them ([`Fleet::reset_supervisors`]).
     pub(super) fn retire_supervisors(&self, at: usize) {
         let mut supervisors = self.supervisors.borrow_mut();
         let own = supervisors.iter_mut().filter(|((_, of), _)| *of == at);
         for (_, supervisor) in own {
+            let taken = std::mem::take(&mut *supervisor.wire.taken.borrow_mut());
             supervisor.restart();
+            *supervisor.wire.taken.borrow_mut() = taken;
         }
     }
 
