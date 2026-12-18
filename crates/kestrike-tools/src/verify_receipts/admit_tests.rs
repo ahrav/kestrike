@@ -439,12 +439,12 @@ fn quint_workflow(paths: &[&str]) -> String {
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
 /// alone: the leading run of lines that open with an expression, which every planted list is.
 /// It answers that the list names the shard runs' directory where a line names the directory
-/// `shards` directly behind its leading expression once the blanks and the separators behind
-/// it are dropped, as the upload action drops them: the blanks at the line's end first, so a
-/// blank ahead of a separator stays part of the name. A directory `shards` under another
-/// parent, a second expression among them, a name in another case, the expression with
-/// `shards` appended behind no separator, and a glob answer false, a glob the action would
-/// expand to the shard runs among them.
+/// `shards` directly behind its leading expression, behind one separator or more, once the
+/// blanks and the separators behind it are dropped, as the upload action drops them: the
+/// blanks at the line's end first, so a blank ahead of a separator stays part of the name. A
+/// directory `shards` under another parent, a second expression among them, a name in another
+/// case, the expression with `shards` appended behind no separator, and a glob answer false, a
+/// glob the action would expand to the shard runs among them.
 /// Under every other list the admission names, under `saved-join-only` and sorted, the two
 /// Quint records that no gate withholds, and neither the record a gate withholds, the record
 /// of another job nor the Quint record that lacks the members of a record.
@@ -478,9 +478,10 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
     // Each shape lists its paths below the join's evidence directory.
-    let shapes: [(&[&str], bool); 16] = [
+    let shapes: [(&[&str], bool); 17] = [
         (&["receipt.json", "shards"], true),
         (&["shards", "receipt.json"], true),
+        (&["receipt.json", "/shards"], true),
         (&["receipt.json", "shards "], true),
         (&["receipt.json", "shards/ "], true),
         (&["receipt.json", "shards//"], true),
@@ -564,6 +565,8 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         }
     }
     fs::remove_file(&declaration).expect("the declaration is removed");
-    fs::write(&workflow, quint_workflow(lists[0])).expect("the workflow is written");
-    assert_eq!(named(&scratch.0), Ok(Vec::new()));
+    for paths in [lists[0], &["receipt.json", "/shards"]] {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
+    }
 }

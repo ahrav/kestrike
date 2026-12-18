@@ -324,16 +324,17 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 
 /// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
 /// directory of the join's raw shard runs: a line whose text behind its leading `${{ ... }}`
-/// expression is `/shards` once the blanks and the separators behind it are dropped, as the
-/// upload action drops them from a listed line. Every other line answers false: a file below
-/// the directory, a name that only opens or only ends with `shards`, a directory `shards`
-/// under another parent, and a glob.
+/// expression is the name `shards` behind one separator or more, once the blanks and the
+/// separators behind the name are dropped. The upload action drops those from a listed line
+/// and reads a run of separators as one. Every other line answers false: a file below the
+/// directory, a name that only opens or only ends with `shards`, the name behind no separator,
+/// a directory `shards` under another parent written behind the expression, and a glob.
 ///
 /// The answer is of the list's text and not of the artifact. It reads the leading run of lines
 /// that open with `${{` and no line behind the first that opens otherwise, a blank or a
-/// comment among them, and it expands no glob. False therefore means that those lines name no
-/// such directory, and an upload whose list a glob or a later line completes can still carry
-/// the shard runs.
+/// comment among them, it expands no glob, and it leaves unread which directory the leading
+/// expression names. False therefore means that those lines name no such directory, and an
+/// upload whose list a glob or a later line completes can still carry the shard runs.
 ///
 /// # Errors
 ///
@@ -349,8 +350,9 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     })?;
     Ok(found[1].lines().any(|listed| {
         let path = listed.trim_end().trim_end_matches('/');
-        path.split_once("}}")
-            .is_some_and(|(_, behind)| behind == "/shards")
+        path.split_once("}}").is_some_and(|(_, behind)| {
+            behind.starts_with('/') && behind.trim_start_matches('/') == "shards"
+        })
     }))
 }
 
