@@ -5206,6 +5206,8 @@
             "storage::volume::write_guard_tests::an_unarmed_thread_records_nothing",
             "storage::volume::write_guard_tests::idle_slots_count_nothing_whatever_their_locator",
             "storage::volume::write_guard_tests::own_free_and_sequence_slots_raise_nothing",
+            "storage::volume::write_room_read_share_tests::a_failed_write_in_a_lent_slot_fails_its_set_and_returns_the_slot",
+            "storage::volume::write_room_read_share_tests::a_live_read_between_commands_keeps_the_room_to_the_write_and_metadata_shares",
             "storage::volume::write_room_read_share_tests::reads_behind_delayed_lent_writes_take_the_kept_slot_in_arrival_order",
             "storage::volume::write_room_read_share_tests::writes_take_every_idle_read_slot_but_one_and_a_live_read_ends_the_lending",
             "storage::volume::write_tests::a_first_submit_of_a_second_interval_on_a_nonzero_count_panics_before_the_driver_call",

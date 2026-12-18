@@ -2175,15 +2175,19 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// [`Volume::write_room`] gives the number of additional writes the volume can admit: the write share plus free metadata slots and lent read slots, minus slots that writes hold (WRITE-ROOM).
+    /// [`Volume::write_room`] includes unclaimed metadata slots and lent read slots in the available write capacity (WRITE-ROOM).
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
         u64::from(volume.write_room())
     }
 
     /// Commands `peer` may still take within its share.
     fn below_share(&self, peer: PeerId) -> u64 {
-        let share = self.write_cap / self.peers.len().max(1) as u64;
-        share.saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
+        self.peer_share()
+            .saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
+    }
+
+    pub(super) fn peer_share(&self) -> u64 {
+        self.write_cap / self.peers.len().max(1) as u64
     }
 
     /// Notes a PUT of `peer` that has a write to submit, or an object to prime, and finds no command it may take: the volume admits none, the turn's budget is spent, or the turn lends nothing and the peer holds its share. A peer below its share makes the next turn lend nothing. The note stands for the rest of the turn, whatever the PUT does after it, because [`begin_turn`](Self::begin_turn) alone clears it: a submit the same turn accepts on a retry, or a PUT the same turn ends, leaves the next turn lending nothing.

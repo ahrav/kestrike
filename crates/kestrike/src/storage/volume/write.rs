@@ -138,7 +138,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// A metadata cell claims its slot from staging to its command's end, so the room falls as soon as a command is staged.
-    /// When reads and metadata cells are idle, writes may borrow free read slots beyond the first, preserving the last free slot for an arriving read.
+    /// When no read operation is live and no metadata cell is claimed, writes may borrow free read slots beyond the first, preserving one for an arriving read.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
@@ -148,6 +148,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             0
         };
         (self.write_commands + unclaimed + lent).saturating_sub(self.write_held)
+    }
+
+    /// Read slots the writes hold: the writes above the write and metadata shares.
+    /// Metadata submission requires `write_held + outstanding` to stay below `write_commands + metadata_commands`, so borrowing read slots requires an outstanding metadata count of zero.
+    pub(super) fn borrowed_read_slots(&self) -> u32 {
+        let borrowed =
+            (self.write_held).saturating_sub(self.write_commands + self.storage.metadata_commands);
+        debug_assert!(
+            borrowed <= self.read_free
+                && (borrowed == 0
+                    || self
+                        .metadata
+                        .commands
+                        .iter()
+                        .flatten()
+                        .all(|c| c.buffer.is_some())),
+            "borrowed read slots stand beside a free read slot count and no outstanding metadata command"
+        );
+        borrowed
     }
 
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.

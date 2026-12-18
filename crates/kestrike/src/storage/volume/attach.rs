@@ -284,7 +284,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
     /// The read slots of an open volume whose operation holds a kept grant and whose last submit was [`Submission::Busy`] or [`Submission::Deferred`], or which a tick left waiting with no submit: a `Stage::Next` read, outside the ready set with its deadline under `next_deadline`, or a read whose command ahead found no room, which may also be in the ready set while it verifies.
-    /// The set marks the members that wait for a command of the read share, and a read's first submit and a grant's submit, and in the tick's scan a kept grant's next command and a hand-off's command ahead, wait behind the marked members alone; a member whose last submit found the share with room and waits for its sequence locator, a response buffer, the table or the device queue carries no mark until a tick, or a terminals call about to take terminals, finds every command of the share held.
+    /// The set marks the members that wait for a command of the read share, and a read's first submit and a grant's submit, and in the tick's scan a kept grant's next command and a hand-off's command ahead, wait behind the marked members alone; a member whose last submit found the share with room and waits for its sequence locator, a response buffer, the table or the device queue carries no mark until a tick, or a terminals call about to take terminals, finds the read share full (`share_full`).
     pub(super) waiting: WaitingSet,
     /// Each read slot's copy of its header's chunk table, `max_chunks` entries per slot.
     pub(super) crcs: Box<[u32]>,
@@ -1250,13 +1250,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Whether reads hold every slot of the read share that the writes left them.
-    /// Writes that exceed the combined write and metadata shares borrow read slots. The read share is full when `read_free <= borrowed`.
+    /// Writes that exceed the combined write and metadata shares borrow read slots.
     #[inline]
     pub(super) fn share_full(&self) -> bool {
-        let borrowed = self
-            .write_held
-            .saturating_sub(self.write_commands + self.storage.metadata_commands);
-        self.read_free <= borrowed
+        self.read_free <= self.borrowed_read_slots()
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.

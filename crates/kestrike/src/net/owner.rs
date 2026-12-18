@@ -1848,8 +1848,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
-    pub(crate) fn volume_write_room(&self) -> (u32, u32) {
-        (self.volume.write_room(), self.volume.write_share())
+    pub(crate) fn volume_write_room(&self) -> u32 {
+        self.volume.write_room()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_peer_share(&self) -> usize {
+        self.put.peer_share() as usize
     }
 
     #[cfg(test)]

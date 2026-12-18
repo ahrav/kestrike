@@ -104,16 +104,7 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
 
-/// [`sequence_storage_with_body`] whose one index shard keeps `fills` fill records, so the volume holds two receive-write buffers for each.
-pub(crate) fn sequence_storage_filling(
-    body_cap: usize,
-    shape: Shape,
-    fills: usize,
-) -> Storage<TestPlatform> {
-    sequence_storage_for_puts(body_cap, shape, (4, PUTS, fills))
-}
-
-/// [`sequence_storage_filling`] with `read_ops` read records, whose `low_units` covers one largest-object promise per PUT the owner's cap `puts` allows.
+/// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT.
 pub(crate) fn sequence_storage_for_puts(
     body_cap: usize,
     shape: Shape,
