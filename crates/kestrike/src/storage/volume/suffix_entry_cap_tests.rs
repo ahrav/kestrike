@@ -63,11 +63,12 @@
 //! fewer ends at the capacity itself: the next load counts 64 units, ends `Open` and serves the fill of 16 units
 //! with every judged key.
 //!
-//! The sibling histories run the same steps and end within the entry cap: 41 fills and none after the checkpoint;
-//! 40 fills and one through the suffix; a successor that omits an entry and publishes nothing; a successor that
-//! publishes a checkpoint of its own members, runs one store step of its suffix and then fills to the cap; a
-//! successor whose load misreads the block and which publishes nothing; and, under a layout whose entry cap of 82
-//! covers the 64 slots, a successor that fills before any checkpoint of its own.
+//! The histories of the entry-cap list have siblings that run the same steps and end within the entry cap: 41
+//! fills and none after the checkpoint; 40 fills and one through the suffix; a successor that omits an entry and
+//! publishes nothing; a successor that publishes a checkpoint of its own members, runs one store step of its
+//! suffix and then fills to the cap; a successor whose load misreads the block and which publishes nothing; and,
+//! under a layout whose entry cap of 82 covers the 64 slots, a successor that fills before any checkpoint of its
+//! own.
 //!
 //! After 40 fills, the first tenure fills key 41 during capture, which releases the pass, and its replacement pass
 //! checkpoints the 41 keys. Replacing key 41 through the suffix keeps the recorded set at the entry cap.
@@ -2383,7 +2384,7 @@ fn a_fill_beside_an_omitted_entry_that_brings_the_next_load_to_the_unit_capacity
 ///
 /// The first tenure holds the lowest unit reserved, publishes a checkpoint of 48 fills of one unit each above it,
 /// opens its suffix, returns the reserved unit and acknowledges the fill of key 49 into that one-unit hole; the
-/// fill's record lands in the first block of the suffix, above its certified end. The second tenure's read of that
+/// fill's record lands in the first block of the suffix, at its certified end. The second tenure's read of that
 /// block gets `Fault::CorruptSuccess`: its load reads the block as the suffix's tail, reports no damage, omits
 /// nothing and installs 48 entries, and the tenure acknowledges a wide fill of 16 units. A later load, with no
 /// fault, reads the block and counts 48 + 1 + 16 units against the capacity of 64.

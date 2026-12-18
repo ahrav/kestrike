@@ -129,10 +129,16 @@ impl<'w> Host<'w> {
     /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns how the load ended,
     /// the cause its report names and how the fallback ended. `storage` is fresh: no volume was attached over it.
     ///
+    /// The reservation is `own_holds`: the restart fixture's pair holds it and C's recorded pair is registered. So
+    /// `store` is a restart fixture's whose volume record records C's pair, as `with_c` builds it, and `media` is a
+    /// fixture volume of `MEDIA` bytes.
+    ///
     /// # Panics
     ///
-    /// When the bring-up reaches `Live`, since a fallback runs only over a bring-up that ended short of it, or ends
-    /// with no owner in custody, as it does over a storage that a volume was attached over before.
+    /// When the restart acquires no tenure, as it does over a `store` whose volume record neither records C's pair
+    /// nor ended an attach under its key, since the restart refuses such a registrant. When the bring-up reaches
+    /// `Live`, since a fallback runs only over a bring-up that ended short of it, or ends with no owner in custody,
+    /// as it does over a storage that a volume was attached over before.
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
