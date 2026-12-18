@@ -4,9 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::super::cell::binding::{
-    Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
-};
+use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
@@ -783,11 +781,8 @@ pub(crate) fn served(
         return usage(&why);
     }
     let _composed = composing(Composition::Cache { named: None });
-    // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
-    let held = unsafe { HeldLog::begin() };
-    let serving = Serving::start(std::time::Duration::MAX);
     let watching = instants::watching(watch);
-    let exit = commands::owned(&exercise.base, ordinal, |lock| {
+    let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
         tenure(
             exercise,
             (ordinal, lock),
@@ -799,8 +794,6 @@ pub(crate) fn served(
         )
     });
     drop(watching);
-    drop(held);
-    drop(serving);
     exit
 }
 
