@@ -168,40 +168,60 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
 /// each write one 4096-byte unit.
 #[test]
 fn a_run_of_one_at_join_size_zero_is_the_unit_command() {
-    let storage = storage(0);
-    let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::new(&storage, &buffers);
-    published(&storage, &mut dev, 1..=3);
-    assert_eq!(dev.volume.checkpoint_run(), 1);
-    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
-    let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
-    let slot = stage.slot();
-    dev.control.clear_capture();
-    assert_eq!(
-        dev.volume.stage_unit_run(&possible, &mut stage, (0, 2)),
-        Err(UnitRefused::Range)
-    );
-    for (unit, staging) in [(0, true), (1, false)] {
-        match staging {
-            true => dev.volume.stage_unit_run(&possible, &mut stage, (unit, 1)),
-            false => dev.volume.stage_unit_write(&possible, &mut stage, unit),
-        }
-        .unwrap();
+    for control in [false, true] {
+        let storage = storage(0);
+        let buffers = arena_maintaining(2, JOIN);
+        let mut dev = Device::new(&storage, &buffers);
+        published(&storage, &mut dev, 1..=3);
+        assert_eq!(dev.volume.checkpoint_run(), 1);
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+        let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+        let slot = stage.slot();
+        dev.control.clear_capture();
         assert_eq!(
-            finish(&mut dev),
-            UnitDone::Written {
-                slot,
-                unit,
-                count: 1
+            dev.volume.stage_unit_run(&possible, &mut stage, (0, 2)),
+            Err(UnitRefused::Range)
+        );
+        assert!(dev.volume.metadata.commands[JOURNAL].is_none());
+        let staging: &[(u32, bool)] = if control {
+            &[(0, true), (1, false)]
+        } else {
+            &[]
+        };
+        for &(unit, staging) in staging {
+            match staging {
+                true => dev.volume.stage_unit_run(&possible, &mut stage, (unit, 1)),
+                false => dev.volume.stage_unit_write(&possible, &mut stage, unit),
             }
+            .unwrap();
+            assert_eq!(
+                finish(&mut dev),
+                UnitDone::Written {
+                    slot,
+                    unit,
+                    count: 1
+                }
+            );
+        }
+        for _ in 0..8 {
+            poll(&mut dev);
+        }
+        let start = slot_start(slot);
+        let unit = UNIT_LEN as u32;
+        let expected: &[(u64, u32)] = if control {
+            &[(start, unit), (start + u64::from(unit), unit)]
+        } else {
+            &[]
+        };
+        assert_eq!(slot_writes(&dev, slot), expected, "control {control}");
+        stage.abandon(&mut possible);
+        let quarantined: &[u32] = if control { &[slot] } else { &[] };
+        assert_eq!(
+            possible.quarantined(),
+            quarantined,
+            "control {control}: a written unit's abandon quarantines the slot and a refused run's leaves it free"
         );
     }
-    let start = slot_start(slot);
-    let unit = UNIT_LEN as u32;
-    assert_eq!(
-        slot_writes(&dev, slot),
-        [(start, unit), (start + u64::from(unit), unit)]
-    );
 }
 
 /// The fifth unit belongs to the stage but lies beyond the four-unit slot. A run past the slot or the stage, with a
@@ -678,21 +698,86 @@ fn the_checkpoint_run_is_the_least_of_the_join_the_maintenance_buffer_and_the_sh
 
 #[test]
 fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
+    for control in [false, true] {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, JOIN);
+        let mut dev = Device::new(&storage, &buffers);
+        published(&storage, &mut dev, 1..=3);
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+        let (shard, session) = dev.pair();
+        let checkpoint = Checkpoint {
+            shard,
+            session,
+            capture: 2,
+        };
+        let units = vec![Box::new([0x5A; UNIT_LEN]); 3];
+        let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 0, units);
+        dev.control.clear_capture();
+        for run in [(2, 2), (3, 1)] {
+            assert_eq!(
+                dev.volume.stage_unit_run(&possible, &mut stage, run),
+                Err(UnitRefused::Range),
+                "{run:?}"
+            );
+            assert!(dev.volume.metadata.commands[JOURNAL].is_none(), "{run:?}");
+        }
+        for _ in 0..8 {
+            poll(&mut dev);
+        }
+        assert_eq!(slot_writes(&dev, 0), []);
+        let runs: &[((u32, u32), u64)] = if control {
+            &[((2, 1), 2), ((0, 3), 0)]
+        } else {
+            &[]
+        };
+        for &(run, at) in runs {
+            dev.volume
+                .stage_unit_run(&possible, &mut stage, run)
+                .unwrap();
+            let written = UnitDone::Written {
+                slot: 0,
+                unit: run.0,
+                count: run.1,
+            };
+            assert_eq!(finish(&mut dev), written);
+            let last = slot_writes(&dev, 0).last().copied();
+            let range = (
+                slot_start(0) + at * UNIT_LEN as u64,
+                run.1 * UNIT_LEN as u32,
+            );
+            assert_eq!(last, Some(range), "{run:?}");
+        }
+        stage.abandon(&mut possible);
+        let quarantined: &[u32] = if control { &[0] } else { &[] };
+        assert_eq!(
+            possible.quarantined(),
+            quarantined,
+            "control {control}: a staged run of the short stage exposes its slot and a refused run's leaves it free"
+        );
+    }
+}
+
+/// The maintenance buffer can limit `checkpoint_run` below the join size.
+#[test]
+fn a_run_above_a_nonzero_join_inside_the_stage_and_the_slot_is_refused_and_a_later_run_lands_at_its_units()
+ {
     let storage = storage(JOIN);
-    let buffers = arena_maintaining(2, JOIN);
+    let buffers = arena_maintaining(2, JOIN / 2);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
+    assert_eq!(dev.volume.checkpoint_run(), 2, "premise: a run of two");
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
-    let (shard, session) = dev.pair();
-    let checkpoint = Checkpoint {
-        shard,
-        session,
-        capture: 2,
-    };
-    let units = vec![Box::new([0x5A; UNIT_LEN]); 3];
-    let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 0, units);
+    let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+    let slot = stage.slot();
+    assert_eq!(stage.units().len(), RUN as usize, "premise: four units");
+    let start = slot_start(slot);
+    let before = dev.control.device(start as usize, JOIN as usize);
+    assert!(
+        before[UNIT_LEN..3 * UNIT_LEN] != joined(&stage, 1..3),
+        "premise: units 1 and 2 of the slot hold other bytes"
+    );
     dev.control.clear_capture();
-    for run in [(2, 2), (3, 1)] {
+    for run in [(0, 3), (1, 3)] {
         assert_eq!(
             dev.volume.stage_unit_run(&possible, &mut stage, run),
             Err(UnitRefused::Range),
@@ -700,33 +785,129 @@ fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
         );
         assert!(dev.volume.metadata.commands[JOURNAL].is_none(), "{run:?}");
     }
-    for _ in 0..8 {
-        poll(&mut dev);
-    }
-    assert_eq!(slot_writes(&dev, 0), []);
-    for (run, at) in [((2, 1), 2), ((0, 3), 0)] {
+    assert_eq!(slot_writes(&dev, slot), []);
+    let unit = u64::from(UNIT_LEN as u32);
+    for (run, at) in [
+        ((0, 1), start),
+        ((1, 2), start + unit),
+        ((3, 1), start + 3 * unit),
+    ] {
         dev.volume
             .stage_unit_run(&possible, &mut stage, run)
             .unwrap();
         let written = UnitDone::Written {
-            slot: 0,
+            slot,
             unit: run.0,
             count: run.1,
         };
-        assert_eq!(finish(&mut dev), written);
-        let last = slot_writes(&dev, 0).last().copied();
-        let range = (
-            slot_start(0) + at * UNIT_LEN as u64,
-            run.1 * UNIT_LEN as u32,
+        assert_eq!(finish(&mut dev), written, "{run:?}");
+        let last = slot_writes(&dev, slot).last().copied();
+        assert_eq!(last, Some((at, run.1 * UNIT_LEN as u32)), "{run:?}");
+        let (from, to) = (run.0 as usize, (run.0 + run.1) as usize);
+        let landed = dev.control.device(at as usize, (to - from) * UNIT_LEN);
+        assert!(
+            landed == joined(&stage, from..to),
+            "{run:?}: the run's bytes in order"
         );
-        assert_eq!(last, Some(range), "{run:?}");
     }
-    stage.abandon(&mut possible);
-    assert_eq!(
-        possible.quarantined(),
-        [0],
-        "a staged run of the short stage exposes its slot"
-    );
+    assert_eq!(slot_writes(&dev, slot).len(), 3);
+    assert!(dev.control.device(start as usize, JOIN as usize) == joined(&stage, 0..4));
 }
 
-
+/// A run's write, or a read-back of one unit, held until after a planned withdrawal, a storage withdrawal, a loss
+/// or a close fails the test if it yields `Written` or `Read`. The serving control accepts `Written` for a write and
+/// `Read` for a read-back.
+#[test]
+fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lost_fails_whole() {
+    use crate::failover::serving::{Cause, Event as Serving};
+    for read in [false, true] {
+        for case in [
+            "serving",
+            "withdrawn",
+            "storage withdrawn",
+            "lost",
+            "closed",
+        ] {
+            let storage = storage(JOIN);
+            let buffers = arena_maintaining(2, JOIN);
+            let mut dev = Device::new(&storage, &buffers);
+            published(&storage, &mut dev, 1..=3);
+            let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+            let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+            let slot = stage.slot();
+            dev.volume
+                .stage_unit_run(&possible, &mut stage, (0, RUN))
+                .unwrap();
+            let operation = if read {
+                assert_eq!(
+                    finish(&mut dev),
+                    UnitDone::Written {
+                        slot,
+                        unit: 0,
+                        count: RUN
+                    },
+                    "{case}: premise: the run is written"
+                );
+                dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+                Operation::Read
+            } else {
+                Operation::Write
+            };
+            poll(&mut dev);
+            let (token, at) = *submitted(&dev.control, operation).last().unwrap();
+            assert_eq!(at, slot_start(slot), "{case}: premise: the held command");
+            dev.control.hold(token);
+            match case {
+                "withdrawn" => {
+                    let _ = (dev.volume).authority_event(Serving::Withdraw(Cause::Planned));
+                }
+                "storage withdrawn" => {
+                    let _ = storage.withdraw();
+                    poll(&mut dev);
+                }
+                "lost" => dev.volume.lost = true,
+                "closed" => {
+                    let _ = dev.volume.close();
+                }
+                _ => {}
+            }
+            assert_eq!(
+                dev.volume.take_unit(),
+                None,
+                "{case}: premise: the command is outstanding"
+            );
+            dev.control.release(token);
+            let mut ended = Vec::new();
+            for _ in 0..16 {
+                step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
+                ended.extend(dev.volume.take_unit());
+                if case == "closed" {
+                    let _ = dev.volume.close();
+                }
+            }
+            let expected = match (case, read) {
+                ("serving", false) => UnitDone::Written {
+                    slot,
+                    unit: 0,
+                    count: RUN,
+                },
+                ("serving", true) => UnitDone::Read { slot, unit: 0 },
+                (_, false) => UnitDone::Failed {
+                    slot,
+                    unit: 0,
+                    count: RUN,
+                },
+                (_, true) => UnitDone::Failed {
+                    slot,
+                    unit: 0,
+                    count: 1,
+                },
+            };
+            assert_eq!(
+                ended,
+                [expected],
+                "{case}, read {read}: a late success of a unit command"
+            );
+        }
+    }
+}
