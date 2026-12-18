@@ -15,21 +15,25 @@ Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
 file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
-item's ver and val from one reply, as in
+item's ver, val and wid from one reply, as in the commands below. Run their
+first line alone and paste the key, as shard#7, at the prompt it waits on:
+the key enters as data, and the command's key check reads it as written.
 
-  pk='shard#7'
+  IFS= read -r pk
   (
-    probe=0; printf x | kestrike-record "$pk" > /dev/null 2>&1 || probe=$?
+    LC_ALL=C
+    probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     case $probe in
       1) ;; 0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
     esac
-    reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb get-item \
-        --profile <profile> --region <region> --table-name <table> \
+    reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+        get-item --profile <profile> --region <region> --table-name <table> \
         --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-        --query 'Item.[ver.N, val.B]' --output text && echo .) ||
+        --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
       { echo 'read failed'; exit 2; }
     [ "$reply" != $'None\n.' ] || { echo 'no item'; exit 2; }
-    row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})\n\\.$'
+    row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
+    row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
     [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
       { echo 'item unreadable'; exit 2; }
     ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
@@ -37,31 +41,34 @@ item's ver and val from one reply, as in
       { echo 'item unreadable'; exit 2; }
     printf '%s' "$val" | base64 -d > /dev/null ||
       { echo 'item unreadable'; exit 2; }
-    raw=$(mktemp) || { echo 'not staged'; exit 2; }
-    trap 'rm -f -- "$raw"' EXIT
-    printf '%s' "$val" | base64 -d >| "$raw" || { echo 'not staged'; exit 2; }
-    echo "ver: $ver"; kestrike-record "$pk" < "$raw"
+    echo "ver: $ver"; set -o pipefail
+    printf '%s' "$val" | base64 -d | kestrike-record "$pk" ||
+      { s=$?; echo "val: $val"; exit "$s"; }
   )
 
 `key refused` leaves the record unread: the command takes no such key, and
 no read is made. `no decoder` leaves it unread too: the command did not run,
-or its key check ended with another status, and no read is made.
-`read failed` leaves the record unread. `no item` is a reading of the key as
-written: the strongly consistent read shows that no item stands under that
-key. `item unreadable` leaves the record unread as well: the reply is not
-the one line of a version and a value that the store writes. `not staged`
-leaves it unread too: the host could not write the value's bytes to a
-temporary file. Each ends with exit 2 before the value is decoded. The read
-ignores the endpoint URLs that the shell's environment and the profile's
+or its key check ended with another status, and no read is made. The key
+check runs the command on one byte and keeps its message in a variable, with
+no redirection to open, so its status of 1 is the command's refusal of that
+byte. `read failed` leaves the record unread. `no item` is a reading of the
+key as written: the strongly consistent read shows that no item stands under
+that key. `item unreadable` leaves the record unread as well: the reply is
+not the one line of a version, a value and a 16-byte write ID that the store
+writes. Each ends with exit 2 before the value is decoded. The read ignores
+the endpoint URLs that the shell's environment and the profile's
 configuration set, so it goes to the Region's own endpoint; that selects the
-endpoint and authenticates no table. The example checks the item's ver and
-val alone, and the store client also refuses an item whose wid is not 16
-bytes, so a decoded value shows what the item holds and not what the
-reconciler accepts. The value's bytes pass through a file that mktemp makes
-under TMPDIR, which must name a directory where no other user can rename or
-replace the operator's files, as a sticky /tmp is: mktemp makes the file's
-name exclusive and relies on the directory's permissions to keep the file
-from replacement.
+endpoint and authenticates no table. The example checks the item's ver, val
+and wid as the store client reads them, and a wid that does not decode to 16
+bytes reads `item unreadable`. The example's exit status is the command's:
+the printed fields show the record only where it is 0, and where the command
+ends with another status, or a signal ends it, the example prints the item's
+val in a `val:` line for the record of the value it refused. The value
+converts twice: once into /dev/null, which shows that the whole of it
+converts, and once into the command under pipefail, so a conversion that
+fails there ends the example with a status other than 0. The example calls
+`command aws`, so an alias or a function named aws runs no part of the read,
+and sets LC_ALL=C, so its checks of the reply match ASCII characters alone.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
