@@ -54,6 +54,8 @@ impl Runtime {
 
 `Runtime` is the one owner and is not `Clone`. `Runtime::stop` closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`. It then ends the polling thread's loop, which returns from the bring-up's body so that the ordered release runs, joins the thread, ends each request that has no terminal behind the proven port stop, as `Stopped`, or as `NotStarted` for a put that still waits in its entry, and returns the report. The driver has no closing call of its own and needs none: the transport is lent to the driver by a mutable borrow, so the port goes back to the bring-up's release whatever the driver holds or answers.
 
+An orderly stop proves the port's stop and releases locally, and it gives the owner no notice: the turn that reads the close runs the driver no more and the driver is dropped with no closing call, so no frame goes out for a request the stop ends, neither a CANCEL for a get nor a frame of an upload. Each such request ends in the table alone, as `Stopped` or `NotStarted`, and the owner learns nothing of that ending from the stop.
+
 Dropping a `Runtime` stops it the same way and discards the report. A service that wants to see the report calls `stop`. `stop` resumes a panic of the polling thread on its caller; the drop leaves it with that thread.
 
 Behind a stop, completions, the clock and the counters stay readable through any handle. A `Lent` and a `Completion` held across the stop stay valid, and a `put` through that `Lent` is refused `Stopped`.
@@ -158,6 +160,12 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 - **A client's batch outside 1 through 64** is refused as `Config` naming `clients.batch`, ahead of any native step. A zero batch was refused there before; the upper bound stands beside it, read from the request driver's own constant and never from a copied number. The driver's build keeps its own refusal of a larger batch, behind the stages.
 - **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** and **a packet buffer whose room the native code does not take** are refused as `Config` naming `dataplane.pools`, ahead of any native step. The first was refused where the source slots are taken, at `Memory`, and the second at the bring-up's pool and port stages; those checks stay in place, behind a configuration that passed both.
 - **The engine client's own checks** refuse at `Driver`: a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
+
+### The arena's extent and what a host supplies
+
+The arena's validator carves the pools in the order of the pool kinds (`PoolKind::ALL`, the `ReadResponse` kind ahead of the two packet kinds): each present pool starts at the next multiple of its buffer length and adds its span, its count times that length, and the last pool's end is rounded up to the page size of `dataplane.page`. The arena's backing is that figure of the validated configuration (`ValidatedBufferConfig::backing_len`), not the raw sum of the pools' bytes and not the arena's charge to the budget, which adds the pools' heap metadata: 1,024 receive buffers of 16,384 bytes with two response buffers of 8,192 and 508 header buffers of 4,096 back nine pages of 2 MiB, and one response buffer with 510 header buffers, the same sum of bytes, backs ten.
+
+A host supplies that backing and, apart from it, room in the hugepage pool under `dataplane.hugepage_dir` for the native environment's initialization, the native pools' structures and the port's queues. The client program's counts of free hugepages are read at a start's boundaries and hold no peak between them, so a start and a release that pass its `check` are no provisioning recipe, and this guide names no minimum.
 
 ### The table's memory
 
