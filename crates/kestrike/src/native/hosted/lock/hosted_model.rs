@@ -267,10 +267,7 @@ impl Actor {
         }
         // The table takes each report of a polling actor that answers each start once.
         let refused = match self.polling {
-            Polling::WithoutWake => {
-                publish_without_wake(shared, &mut self.reports);
-                0
-            }
+            Polling::WithoutWake => publish_without_wake(shared, &mut self.reports),
             _ => shared.publish(&mut self.reports),
         };
         assert_eq!(refused, 0, "the table refused a terminal of the turn");
@@ -290,10 +287,11 @@ impl Actor {
     }
 }
 
-/// The [`Shared::publish`] control applies reports with waiter signaling disabled.
-fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) {
+/// The [`Shared::publish`] control applies reports with waiter signaling disabled. It differs from the production call in the signal alone: it returns the count of the reports the table refused, so the turn's check that the table took each report holds this path too, and the control's deadlock is a missed wake and no request left without its terminal.
+fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> usize {
     let mut table = shared.lock();
     let end_us = shared.timer.now_us();
+    let mut refused = 0;
     for report in reports.drain(..) {
         match report {
             Report::Admitted {
@@ -301,13 +299,12 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) {
                 admitted_us,
             } => table.admitted(started, admitted_us),
             Report::Ended { started, terminal } => {
-                let _ = table.publish(started, terminal, end_us);
+                refused += usize::from(table.publish(started, terminal, end_us).is_err());
             }
-            Report::Retired { started } => {
-                table.retired(started);
-            }
+            Report::Retired { started } => refused += usize::from(!table.retired(started)),
         }
     }
+    refused
 }
 
 /// The [`Shared::wait`] control uses `u64::MAX` as the deadline for each timer wait.
