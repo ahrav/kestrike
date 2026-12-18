@@ -1403,8 +1403,9 @@ fn a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_
     }
 }
 
-/// Each blocked-read row in RB-activation cites a marked line within the named step or header row, and the cited
-/// lines and the hand row's `others` together account for each mark exactly once.
+/// Each blocked-read row in RB-activation cites a marked line within the named step or header row, and within the
+/// named check where the row names one check; the cited lines and the hand row's `others` together account for each
+/// mark exactly once.
 #[test]
 fn a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks() {
     let words = words("RB-activation", BLOCKED, "marks");
@@ -1416,41 +1417,76 @@ fn a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_st
         .iter()
         .position(|line| *line == head)
         .unwrap_or_else(|| panic!("{path} holds no line {head:?}"));
+    let first_step = lines
+        .iter()
+        .position(|line| line.starts_with("### Step 1: "))
+        .unwrap_or_else(|| panic!("{path} holds no step 1"));
+    let marked = |held: usize, place: &str, row: &str| {
+        let line = held
+            .checked_sub(1)
+            .and_then(|at| lines.get(at))
+            .unwrap_or_else(|| panic!("{path}: {row} names a line the file lacks"));
+        assert!(
+            line.contains(mark),
+            "{path}: line {held} holds no mark, as {row} says"
+        );
+        let within = match place.strip_prefix("Step ") {
+            Some(number) => lines[..held]
+                .iter()
+                .rev()
+                .find(|line| line.starts_with('#'))
+                .is_some_and(|heading| heading.starts_with(&format!("### Step {number}: "))),
+            None if place == "Ahead of step 1" => held <= first_step && !line.starts_with('|'),
+            None => line.starts_with(&format!("| {place} | ")),
+        };
+        assert!(
+            within,
+            "{path}: line {held} stands outside {place}, as {row} says"
+        );
+    };
     let mut cited = Vec::new();
     for row in lines[start + 2..]
         .iter()
         .take_while(|line| line.starts_with("| "))
     {
         let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
-        let [_, step, at_line, _] = cells[..] else {
+        let [_, step, at_line, read] = cells[..] else {
             panic!("{path}: the row {row:?} holds no four cells");
         };
         let held: usize = at_line
             .parse()
             .unwrap_or_else(|_| panic!("{path}: the row {row:?} names no line"));
-        let line = held
-            .checked_sub(1)
-            .and_then(|at| lines.get(at))
-            .unwrap_or_else(|| panic!("{path}: the row {row:?} names a line the file lacks"));
-        assert!(
-            line.contains(mark),
-            "{path}: line {held} holds no mark, as the row {row:?} says"
-        );
-        let within = match step.strip_prefix("Step ") {
-            Some(number) => lines[..held]
+        marked(held, step, &format!("the row {row:?}"));
+        if let Some(check) = read
+            .strip_suffix(')')
+            .and_then(|read| read.rsplit_once("(check "))
+            .map(|(_, check)| check)
+        {
+            let opening = format!("  - {check} ");
+            let item = lines[..held]
                 .iter()
                 .rev()
-                .find(|line| line.starts_with('#'))
-                .is_some_and(|heading| heading.starts_with(&format!("### Step {number}: "))),
-            None => line.starts_with(&format!("| {step} | ")),
+                .find(|line| line.starts_with("  - 12."))
+                .is_some_and(|line| line.starts_with(&opening));
+            assert!(
+                item,
+                "{path}: line {held} stands outside check {check}, as the row {row:?} says"
+            );
+        }
+        cited.push(held);
+    }
+    for other in items(at(&words, "others")) {
+        let [place, held] = items(other) else {
+            panic!("{path}: {} is no place and line", json::line(other));
         };
-        assert!(
-            within,
-            "{path}: line {held} stands outside {step}, as the row {row:?} says"
+        let held = number(held);
+        marked(
+            held,
+            string(place),
+            &format!("the hand row's other {}", json::line(other)),
         );
         cited.push(held);
     }
-    cited.extend(items(at(&words, "others")).iter().map(number));
     cited.sort_unstable();
     let every: Vec<usize> = lines
         .iter()

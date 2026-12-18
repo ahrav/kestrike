@@ -83,21 +83,21 @@ that a change of an input of step 12's retake rule bears on.
 | Step 11's descriptor reads | Step 11 | 787 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 861 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
 | Step 12's time source | Step 12 | 971 | the read of a host's time source and its leap-second policy (check 12.6) |
-| Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature |
+| Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.10 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
 | Step 12's clock contract | Step 12 | 965 | the read of the contract's record across the lineage (check 12.5) |
 | Step 12's clock contract | Step 12 | 986 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 998 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1012 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's clock contract | Step 12 | 999 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1013 | the read of a source for a host's suspends (check 12.9) |
 | Step 12's preflight reads | Step 12 | 921 | the probe's command of the three reads (check 12.2) |
 | Step 12's preflight reads | Step 12 | 935 | the read of an owner reader's own reading (check 12.3) |
-| Step 12's preflight reads | Step 12 | 1158 | the bound of read 3's wait, which the Timeout names |
+| Step 12's preflight reads | Step 12 | 1159 | the bound of read 3's wait, which the Timeout names |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1024 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1029 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1043 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1064 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1074 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1025 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1030 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1044 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1065 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1075 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -994,7 +994,8 @@ that a change of an input of step 12's retake rule bears on.
     that state's lineage as a carried pair can survive, and on each recovering host, the step passes only beside
     that recorded decision, and without it the line reads blocked.
     - Pass: a source shows that the error bound and the drift rate each host's daemon declares hold so, or the
-      record holds the maintainers' decision for those values.
+      record holds the maintainers' decision to accept late service under a stated clock-fault budget for those
+      values.
     - Blocked: the read of a source for a daemon's declared values: `TBD - BLOCKS EXECUTION`.
   - 12.9 The suspend premise takes the same form: the reader detects a suspend only where it lasts longer than
     twice the suspend-bracket limit the owner passes to `SegmentV2::open`, and behind a shorter one it can keep
@@ -1007,8 +1008,8 @@ that a change of an input of step 12's retake rule bears on.
     read is not made and is no blocked read of this step, at this take and at the reread; where no decision is
     recorded, the source's read is owed, and its mark blocks.
     - Pass: a source shows that each such host does not suspend or that each of its suspends lasts longer than
-      twice the suspend-bracket limit its owner processes pass to their readers, or the record holds that
-      decision for the suspend premise.
+      twice the suspend-bracket limit its owner processes pass to their readers, or the record holds the
+      maintainers' decision to accept late service under a stated clock-fault budget for the suspend premise.
     - Blocked: the read of a source for a host's suspends: `TBD - BLOCKS EXECUTION`.
   - 12.10 The hosts outside both lists: a host of a zone's directory, short of `retired`, whose launch record
     shows an owner process and that the configuration does not list is a host of this step all the same: the

@@ -109,9 +109,12 @@
 - **Timeout:** none.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
   row the records leave undecided between the two needs is recorded undecided, as that guide's row states, and so
-  is a row whose shard record or volume record cannot be read or decoded, with the item's `ver` and the
-  decoder's message; it
-  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well.
+  is a row whose volume record alone cannot be read or decoded, with the item's `ver` and `val` and the decoder's
+  message; it
+  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
+  whose shard record cannot be read or decoded names no owner: record the item's `ver` and `val` with the
+  decoder's message, take no owner from it, and follow
+  [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries.

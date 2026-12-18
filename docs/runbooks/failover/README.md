@@ -421,17 +421,21 @@ record's own decoder accepts it: `Record::decode` of
 coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
-Four outcomes leave the record unread or undecoded, and a step takes each as
-unknown and never as evidence of what the record holds. A read that fails
-prints `read failed` beside the CLI's error, and a reply that holds no item
-prints `ver: None`; in both the decoder then reads no byte and exits 2. A value
-that names another shard, volume or zone than the key exits 1 and names both
-keys, and a value that does not decode as the key's kind exits 1 and names the
-decoder's refusal; neither prints a field. Build the decoder from the revision
-the zone's reconciler runs, as
-`cargo build --release -p kestrike --bin kestrike-record`, and record that
-revision with each decode: a decoder older than a record's writer refuses a
-later format with `Length` or `Version`. A
+Three outcomes leave the record unread or undecoded, and a step takes each as
+unknown and never as evidence of what the record holds: a read that fails
+prints `read failed` beside the CLI's error, and the decoder then reads no byte
+and exits 2; a value that names another shard, volume or zone than the key
+exits 1 and names both keys; a value that does not decode as the key's kind
+exits 1 and names the decoder's refusal. None of them prints a field. A reply
+that holds no item prints `ver: None`, and the decoder then reads no byte and
+exits 2: the strongly consistent read shows that no item stands under the key,
+and the step that reads the key says what that absence means there. Build the
+decoder in a checkout of this repository with
+`cargo build --release -p kestrike --bin kestrike-record`, run it as
+`target/release/kestrike-record` or from a directory on `PATH`, and record the
+checkout's commit (`git rev-parse HEAD`) with each decode: a decoder older than
+a record's writer refuses a later format with `Length` or `Version`, and such a
+refusal shows no damage of the record. A
 coverage page holds no shard or page number of its own, so a page value read
 under another page's key decodes and prints as that key's page: only the key
 says which page the value is.
