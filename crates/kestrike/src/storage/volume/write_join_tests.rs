@@ -799,6 +799,42 @@ fn a_full_queue_seals_the_runs_queued_behind_the_refused_one() {
     held_matches_census(&volume, "the terminals");
 }
 
+/// For segments longer than `write_join`, `write_at` samples the serving clock and returns `Err(Refusal::Closed)` at the window end even when the turn's earlier sample still admits the fill.
+#[test]
+fn a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let time = Rc::new(Cell::new(0));
+    volume.authority.clock = Box::new(Clock(Rc::clone(&time)));
+    let (reservation, set) = write_set(&storage, &mut volume, 3);
+    let end = volume
+        .authority
+        .machine
+        .window_end()
+        .expect("premise: the serving window has an end");
+    time.set(end - 1);
+    let out = Vec::with_capacity(8);
+    volume.poll_terminals(0, &out);
+    time.set(end);
+    assert!(
+        volume
+            .admit_authority_at_sample(Admitted::Fill, volume.serving_token())
+            .is_ok(),
+        "premise: the turn's deadline sample still admits"
+    );
+    control.clear_capture();
+    assert_eq!(
+        segment(&mut volume, &arena, set, 0, 3),
+        Err(Refusal::Closed),
+        "the fresh reading at write_at refuses"
+    );
+    assert_eq!(accepted_writes(&control), []);
+    let progress = volume.write_progress(set).expect("live");
+    assert_eq!(progress.outstanding_commands, 0);
+    assert_eq!(slot_refs(&storage, &reservation), 0);
+}
+
 fn joined_pair<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
