@@ -35,7 +35,7 @@ use std::sync::{Arc, Barrier};
 use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::device::sim::{Event, Fault, Unwind};
+use super::device::sim::{Fault, Unwind};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation};
 use super::evict::Commit;
 use super::extent::ExtentLocator;
@@ -57,8 +57,9 @@ use super::volume_fixture::{
     read_back, settle, step,
 };
 use super::{
-    Admitted, AllocationId, Decision, ExtentLease, FillAttempt, FillReserveError, HeaderMismatch,
-    Maintained, RetireOutcome, ReturnError, ServiceError, ServiceReport, WritableFill,
+    Admitted, AllocationId, Decision, ExtentLease, FillAttempt, FillReserveError, GateError,
+    HeaderMismatch, Maintained, RetireOutcome, ReturnError, ServiceError, ServiceReport,
+    WritableFill,
 };
 use crate::index::{IndexConfig, Key};
 use crate::oracle::{
@@ -751,14 +752,17 @@ fn spend<T>(f: impl FnOnce(&mut WorkBudget) -> T) -> T {
     out
 }
 
-/// Judges one slot service call: it ran, and its passes covered every
-/// position, so no slot's state behind it is one that service never
-/// judged.
-fn covered_every_slot(served: Result<ServiceReport, ServiceError>) {
+/// Judges one slot service call over a storage of `slots` slots: it ran,
+/// and each of its two passes covered all `slots` positions, the count the
+/// call holds its passes to when it sets its exhaustion flag. Coverage is
+/// of positions: a state read behind the call stands behind passes that
+/// reached every slot's position, and what a pass did at a position is
+/// the pass's own rule.
+fn covered_every_slot(served: Result<ServiceReport, ServiceError>, slots: usize) {
     let report = served.expect("slot service refused its call");
     assert!(
-        !report.budget_exhausted,
-        "slot service stopped short of a slot"
+        !report.budget_exhausted && (report.covered, report.park_covered) == (slots, slots),
+        "slot service stopped short of a slot: {report:?} over {slots} slots"
     );
 }
 
@@ -1527,14 +1531,17 @@ impl Churn {
     /// failed terminal arrives beside the held ones; the extent then stays
     /// charged behind that terminal and behind each later one that leaves
     /// a write held, and service returns it once the last terminal arrived.
-    /// In the even actions that last terminal is a failed one as well.
+    /// In the even actions that last terminal is a failed one as well and
+    /// in the others a written one, which both of the volume's counters
+    /// show.
     fn abort_with_held_write(
         &mut self,
         fill: WritableFill<'static, 'static, TestPlatform>,
         bytes: &[u8],
         w: &mut Witnesses,
     ) {
-        let (slot, mut held) = self.abort_holding_writes(fill, bytes);
+        let (id, mut held) = self.abort_holding_writes(fill, bytes);
+        let slot = id.slot_index();
         let failed = held.len() >= 2 && self.below(2) == 0;
         if failed {
             let at = self.below(held.len() as u64) as usize;
@@ -1559,48 +1566,39 @@ impl Churn {
         // no draw: the right is released at a failed last terminal as at a
         // written one, and the seed's later draws stay as they are.
         let last_fails = failed && self.action.is_multiple_of(2);
-        let failures = self.dev.volume.report().writes_failed;
-        for token in held {
-            if last_fails {
-                self.dev.control.fault(token, FAILED_WRITE);
-            }
-            self.dev.control.release(token);
-        }
-        settle(&mut self.dev.volume, &self.dev.control);
+        self.end_last_writes(held, last_fails);
         // Only a failed terminal adds the service pass below. An abort
         // without one leaves its extent retired until a later action calls
         // service: a pass here would return the units ahead of that action
         // and shift the occupancy every later draw of the seed meets.
         if failed {
-            assert_eq!(
-                self.dev.volume.report().writes_failed,
-                failures + u64::from(last_fails),
-                "the fill's last terminal ended in its scripted status"
-            );
-            self.returned_behind_last_terminal(slot);
+            self.returned_behind_last_terminal(id);
         }
     }
 
-    /// Receives `bytes` into `fill`, holds every write the device accepted
-    /// and aborts the fill. Returns the fill's slot and the held writes.
+    /// Receives `bytes` into `fill`, holds every write the device has
+    /// pending and aborts the fill. Returns the fill's allocation and the
+    /// held writes.
     fn abort_holding_writes(
         &mut self,
         mut fill: WritableFill<'static, 'static, TestPlatform>,
         bytes: &[u8],
-    ) -> (usize, Vec<CommandToken>) {
-        let slot = fill.id().slot_index();
+    ) -> (AllocationId, Vec<CommandToken>) {
+        let id = fill.id();
         let held = self.hold_writes_of(&mut fill, bytes);
         fill.abort();
-        (slot, held)
+        (id, held)
     }
 
-    /// Receives `bytes` into `fill` and holds every write the device
-    /// accepted. The fill enters with no command outstanding: a write the
-    /// device executed and has not delivered is one the fill counts and
-    /// the hold leaves out, so a pending write of another fill could take
-    /// its place in the count below. The held writes are then the fill's
-    /// own: a write of another owner among them would stand for a sibling
-    /// in the readings of the fill's slot.
+    /// Receives `bytes` into `fill` and holds every write the device has
+    /// pending and unexecuted. The fill enters with no command outstanding:
+    /// a write the device executed and has not delivered is one the fill
+    /// counts and the hold leaves out, so a pending write of another fill
+    /// could take its place in the count below. The hold then compares
+    /// counts and reads no token's owner: it took as many writes as the
+    /// fill counts outstanding. A pending write of another fill adds to the
+    /// held ones, where it would stand for a sibling in the readings of the
+    /// fill's slot, and fails the comparison.
     fn hold_writes_of(
         &mut self,
         fill: &mut WritableFill<'static, 'static, TestPlatform>,
@@ -1617,7 +1615,7 @@ impl Churn {
         assert_eq!(
             held.len(),
             fill.outstanding_commands(&self.dev.volume) as usize,
-            "a held write is not the aborted fill's"
+            "the held writes differ in count from the fill's outstanding commands"
         );
         held
     }
@@ -1655,6 +1653,33 @@ impl Churn {
         );
     }
 
+    /// Ends the writes of a fill that are still held, its last ones: gives
+    /// each the failed status where `fails`, releases it and settles the
+    /// device. Each then reached its terminal in the scripted status, which
+    /// both of the volume's counters show: the written count rose by the
+    /// writes ended and the failed count by none, or the reverse.
+    fn end_last_writes(&mut self, held: Vec<CommandToken>, fails: bool) {
+        let before = self.dev.volume.report();
+        let ended = held.len() as u64;
+        for token in held {
+            if fails {
+                self.dev.control.fault(token, FAILED_WRITE);
+            }
+            self.dev.control.release(token);
+        }
+        settle(&mut self.dev.volume, &self.dev.control);
+        let after = self.dev.volume.report();
+        let (written, failed) = if fails { (0, ended) } else { (ended, 0) };
+        assert_eq!(
+            (
+                after.writes_done - before.writes_done,
+                after.writes_failed - before.writes_failed
+            ),
+            (written, failed),
+            "the fill's last terminal ended in its scripted status"
+        );
+    }
+
     /// While a write of an aborted fill is outstanding, service leaves the
     /// fill's extent charged and the slot counts the fill's write right.
     /// The count is sampled ahead of service, which consults it, and
@@ -1674,19 +1699,22 @@ impl Churn {
         );
     }
 
-    /// Once the last write of an aborted fill reached its terminal, written
-    /// or failed, the slot counts no right and one service pass returns
-    /// the fill's extent. The slot's state and incarnation are read ahead
-    /// of that pass: the extent is still charged there and the pass leaves
-    /// the slot free at the same incarnation, so a pass over a slot that
-    /// was free already does not stand for the return.
-    fn returned_behind_last_terminal(&self, slot: usize) {
+    /// Once the last write of the aborted fill `id` reached its terminal,
+    /// written or failed, the slot counts no right and one service pass
+    /// returns the fill's extent. The slot's state and incarnation are read
+    /// ahead of that pass and behind it, and both incarnations are the
+    /// fill's own: the extent is still charged to that fill ahead of the
+    /// pass and the pass leaves the fill's slot free, so neither a pass
+    /// over a slot that was free already nor a slot that a later allocation
+    /// took stands for the return.
+    fn returned_behind_last_terminal(&self, id: AllocationId) {
+        let slot = id.slot_index();
         assert_eq!(
             self.storage.live_pool().unwrap().refs(slot),
             0,
             "a write right outlived its fill's last terminal"
         );
-        let (charged, incarnation) = self.storage.slot_state(SlotIndex(slot)).unwrap();
+        let (charged, ahead) = self.storage.slot_state(SlotIndex(slot)).unwrap();
         assert_ne!(
             charged,
             SlotState::Free,
@@ -1700,16 +1728,19 @@ impl Churn {
             "an extent stayed charged behind its fill's last terminal"
         );
         assert_eq!(
-            behind, incarnation,
+            (ahead, behind),
+            (id.incarnation(), id.incarnation()),
             "the service pass left the slot at another incarnation"
         );
     }
 
-    /// One service call that ran and covered every position, so a slot
-    /// state read behind it is of a slot that service judged.
+    /// One service call that ran and whose two passes each covered every
+    /// slot position of the churn's storage. A slot state read behind it
+    /// stands behind passes that reached the slot's position.
     fn service_every_slot(&self) {
         let storage = self.storage;
-        covered_every_slot(spend(|b| storage.service(b)));
+        let slots = storage.live_pool().unwrap().records().len();
+        covered_every_slot(spend(|b| storage.service(b)), slots);
     }
 
     /// One demand for `key`, with the payload's sizes fixed or drawn when
@@ -1845,22 +1876,26 @@ impl Churn {
         panic!("the fill never submitted its payload");
     }
 
-    /// Holds every write the device accepted and has not completed.
+    /// Holds every write the device has pending and unexecuted, and returns
+    /// them in the device's acceptance order. The list is of the device's
+    /// live commands: a write that executed, or whose completion posted and
+    /// waits for a poll, is pending no longer and takes no hold, whatever
+    /// the device's event log still shows of it.
     fn hold_writes(&mut self) -> Vec<CommandToken> {
-        let mut submitted = Vec::new();
-        for event in self.dev.control.events() {
-            match event {
-                Event::Submitted(token, Operation::Write) => submitted.push(token),
-                Event::Executed { token, .. } | Event::Delivered(token) => {
-                    submitted.retain(|t| *t != token)
-                }
-                _ => {}
-            }
-        }
-        for &token in &submitted {
+        let pending: Vec<CommandToken> = self
+            .dev
+            .control
+            .held()
+            .into_iter()
+            .filter(|command| {
+                command.operation == Operation::Write && !command.moved && !command.posted
+            })
+            .map(|command| command.token)
+            .collect();
+        for &token in &pending {
             self.dev.control.hold(token);
         }
-        submitted
+        pending
     }
 
     fn draw_read_fault(&mut self) -> ReadFault {
@@ -3237,22 +3272,43 @@ fn held_writes_of_the_largest_fill() -> (
 
 /// A fresh churn with one aborted fill of the churn's largest body: every
 /// write the device accepted was held, and one of them failed beside the
-/// two still held. Returns the churn, the fill's slot and the held writes.
-fn failed_beside_held_writes() -> (Churn, usize, Vec<CommandToken>) {
+/// two still held. Returns the churn, the fill's allocation and the held
+/// writes.
+fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
     let (mut churn, fill, mut held) = held_writes_of_the_largest_fill();
-    let slot = fill.id().slot_index();
+    let id = fill.id();
     fill.abort();
     churn.fail_held_write(&mut held, 0);
-    (churn, slot, held)
+    (churn, id, held)
 }
 
-/// Releases every write still held and settles the device, so each
-/// reaches its terminal.
-fn end_held_writes(churn: &mut Churn, held: Vec<CommandToken>) {
-    for token in held {
-        churn.dev.control.release(token);
-    }
-    settle(&mut churn.dev.volume, &churn.dev.control);
+/// One more round, a device tick and a volume poll, while `held` writes
+/// stay held: the device has no terminal to deliver, and the round ends
+/// no write.
+fn idle_round(churn: &mut Churn, held: usize) {
+    let ended = churn.dev.volume.write_ends();
+    let mut out = Vec::with_capacity(4);
+    step(&mut churn.dev.volume, &churn.dev.control, &mut out);
+    assert_eq!(
+        (
+            churn.dev.volume.write_ends(),
+            churn.dev.control.outstanding()
+        ),
+        (ended, held),
+        "a round beside the held writes ended no write\n{}",
+        churn.dev.control.describe()
+    );
+}
+
+/// The device's held writes by stage: those pending and unexecuted, and
+/// those executed and undelivered.
+fn held_writes_by_stage(churn: &Churn) -> (usize, usize) {
+    let held = churn.dev.control.held();
+    let writes = held
+        .iter()
+        .filter(|command| command.operation == Operation::Write);
+    let pending = writes.clone().filter(|command| !command.moved).count();
+    (pending, writes.count() - pending)
 }
 
 /// Plants the count of `slot` to zero, as a release of the write right
@@ -3278,23 +3334,97 @@ fn custody_passes_unplanted(churn: &Churn, slot: usize) {
 
 /// The history the controls plant into, with no plant: one write of an
 /// aborted fill fails beside its two held siblings, one sibling then ends
-/// alone, and the custody reading passes behind each of the two terminals;
-/// the return reading passes behind the last terminal, a written one and a
-/// failed one in turn.
+/// alone, and the custody reading passes behind each of the two terminals
+/// and once more behind a round that delivers nothing while the last write
+/// stays held, where a right released at an idle poll would fail it; the
+/// return reading passes behind the last terminal, a written one and a
+/// failed one in turn, each shown by both of the volume's counters.
 #[test]
 fn a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal() {
     for last_fails in [false, true] {
-        let (mut churn, slot, mut held) = failed_beside_held_writes();
+        let (mut churn, id, mut held) = failed_beside_held_writes();
+        let slot = id.slot_index();
         churn.custody_under_held_writes(slot);
         let token = held.pop().unwrap();
         churn.end_held_write(token, held.len());
         churn.custody_under_held_writes(slot);
-        if last_fails {
-            churn.fail_held_write(&mut held, 0);
-        }
-        end_held_writes(&mut churn, held);
-        churn.returned_behind_last_terminal(slot);
+        idle_round(&mut churn, held.len());
+        churn.custody_under_held_writes(slot);
+        churn.end_last_writes(held, last_fails);
+        churn.returned_behind_last_terminal(id);
     }
+}
+
+/// Two failed terminals in turn beside a held sibling: the fill's second
+/// write fails beside the last held one, as its first did beside two, and
+/// the custody reading passes behind each failed terminal; the return
+/// reading passes behind the last terminal, a written one and a failed one
+/// in turn.
+#[test]
+fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_terminal() {
+    for last_fails in [false, true] {
+        let (mut churn, id, mut held) = failed_beside_held_writes();
+        let slot = id.slot_index();
+        churn.custody_under_held_writes(slot);
+        churn.fail_held_write(&mut held, 0);
+        assert_eq!(held.len(), 1, "one write stays held");
+        churn.custody_under_held_writes(slot);
+        churn.end_last_writes(held, last_fails);
+        churn.returned_behind_last_terminal(id);
+    }
+}
+
+/// A failed write that posted and waits for a poll is no write a later
+/// hold takes. One fill's write fails at the device and its completion
+/// posts with no volume poll behind it, so the device still holds it and
+/// its event log shows a submit with neither an execution nor a delivery;
+/// a second fill then goes through the hold, which takes that fill's three
+/// pending writes alone. The posted failure reaches the volume with them.
+#[test]
+fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
+    let mut churn = Churn::new(0, false, false);
+    let mut first = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
+    let small = super::writable_tests::bytes(SMALL.1, 1);
+    first
+        .receive(&mut churn.dev.volume, &small, &mut ample_io())
+        .unwrap();
+    let [write] = churn.dev.control.held()[..] else {
+        panic!(
+            "the first fill's one write\n{}",
+            churn.dev.control.describe()
+        );
+    };
+    churn.dev.control.fault(write.token, FAILED_WRITE);
+    churn.dev.control.tick(64);
+    assert_eq!(
+        held_writes_by_stage(&churn),
+        (0, 1),
+        "the failed write posted and no poll took it"
+    );
+    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
+    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
+    let (id, held) = churn.abort_holding_writes(fill, &bytes);
+    assert_eq!(held.len(), 3, "the second fill's held writes");
+    assert!(
+        !held.contains(&write.token),
+        "the hold took the posted failure"
+    );
+    churn.custody_under_held_writes(id.slot_index());
+    let before = churn.dev.volume.report();
+    for token in held {
+        churn.dev.control.release(token);
+    }
+    settle(&mut churn.dev.volume, &churn.dev.control);
+    let after = churn.dev.volume.report();
+    assert_eq!(
+        (
+            after.writes_done - before.writes_done,
+            after.writes_failed - before.writes_failed
+        ),
+        (3, 1),
+        "the second fill's writes ended written and the first fill's failed"
+    );
+    churn.returned_behind_last_terminal(id);
 }
 
 /// The control of the write right across a failed terminal: one write of
@@ -3305,9 +3435,9 @@ fn a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal
 #[test]
 #[should_panic(expected = "an extent freed under an outstanding write")]
 fn a_count_planted_to_zero_beside_held_writes_fails_the_custody_reading() {
-    let (churn, slot, _held) = failed_beside_held_writes();
-    plant_zero_count(&churn, slot);
-    churn.custody_under_held_writes(slot);
+    let (churn, id, _held) = failed_beside_held_writes();
+    plant_zero_count(&churn, id.slot_index());
+    churn.custody_under_held_writes(id.slot_index());
 }
 
 /// The same plant one terminal later: behind the failed terminal a second
@@ -3317,13 +3447,28 @@ fn a_count_planted_to_zero_beside_held_writes_fails_the_custody_reading() {
 #[test]
 #[should_panic(expected = "an extent freed under an outstanding write")]
 fn a_count_planted_to_zero_behind_a_sibling_s_terminal_fails_the_custody_reading() {
-    let (mut churn, slot, mut held) = failed_beside_held_writes();
+    let (mut churn, id, mut held) = failed_beside_held_writes();
+    let slot = id.slot_index();
     let token = held.pop().unwrap();
     churn.end_held_write(token, held.len());
     assert_eq!(held.len(), 1, "one write stays held");
     custody_passes_unplanted(&churn, slot);
     plant_zero_count(&churn, slot);
     churn.custody_under_held_writes(slot);
+}
+
+/// The guard's own control: with the count planted to zero beside the
+/// held writes the custody reading fails, and the guard fails by its own
+/// text, which shares no word with the reading's. A control that reads the
+/// custody through the guard ahead of its plant therefore fails by that
+/// text where the reading fails early, and its expected panic stays the
+/// plant's.
+#[test]
+#[should_panic(expected = "the custody check must pass ahead of the plant")]
+fn a_custody_reading_that_fails_ahead_of_a_plant_fails_the_guard() {
+    let (churn, id, _held) = failed_beside_held_writes();
+    plant_zero_count(&churn, id.slot_index());
+    custody_passes_unplanted(&churn, id.slot_index());
 }
 
 /// The count's own control. A fill that has not ended leaves service no
@@ -3347,16 +3492,16 @@ fn a_count_planted_to_zero_on_a_live_fill_fails_the_custody_reading_by_its_count
 #[test]
 #[should_panic(expected = "a write right outlived its fill's last terminal")]
 fn a_right_planted_behind_the_last_terminal_fails_the_return_reading() {
-    let (mut churn, slot, held) = failed_beside_held_writes();
-    end_held_writes(&mut churn, held);
+    let (mut churn, id, held) = failed_beside_held_writes();
+    churn.end_last_writes(held, false);
     let pool = churn.storage.live_pool().unwrap();
     assert_eq!(
-        pool.refs(slot),
+        pool.refs(id.slot_index()),
         0,
         "the last terminal released the write right"
     );
-    pool.set_refs(slot, 1);
-    churn.returned_behind_last_terminal(slot);
+    pool.set_refs(id.slot_index(), 1);
+    churn.returned_behind_last_terminal(id);
 }
 
 /// The return reading's state: a fill that never ended keeps its extent,
@@ -3367,57 +3512,137 @@ fn a_right_planted_behind_the_last_terminal_fails_the_return_reading() {
 fn an_extent_of_a_fill_that_never_ended_fails_the_return_reading() {
     let (mut churn, fill, mut held) = held_writes_of_the_largest_fill();
     churn.fail_held_write(&mut held, 0);
-    end_held_writes(&mut churn, held);
-    churn.returned_behind_last_terminal(fill.id().slot_index());
+    churn.end_last_writes(held, false);
+    churn.returned_behind_last_terminal(fill.id());
 }
 
 /// The return reading's state ahead of its pass: behind the fill's last
 /// terminal a service pass returns the extent before the reading runs, so
 /// the reading's own pass is an idle one over a free slot, and the reading
-/// fails by the state it reads ahead of that pass.
+/// fails by the state it reads ahead of that pass. The slot is charged
+/// ahead of the planted pass, which the control asserts by a text of its
+/// own, so the planted pass is what frees it.
 #[test]
 #[should_panic(expected = "an extent was free ahead of the service pass that returns it")]
 fn an_extent_returned_ahead_of_the_reading_s_pass_fails_the_return_reading() {
-    let (mut churn, slot, held) = failed_beside_held_writes();
-    end_held_writes(&mut churn, held);
+    let (mut churn, id, held) = failed_beside_held_writes();
+    churn.end_last_writes(held, false);
+    assert_ne!(
+        churn
+            .storage
+            .slot_state(SlotIndex(id.slot_index()))
+            .unwrap()
+            .0,
+        SlotState::Free,
+        "the plant needs a slot still charged ahead of its pass"
+    );
     churn.service_every_slot();
-    churn.returned_behind_last_terminal(slot);
+    churn.returned_behind_last_terminal(id);
 }
 
-/// A service call that the pool gate refuses fails the custody reading:
-/// the slot state behind it would be of a slot that service never judged.
-/// The gate-busy chaos point scripts the refusal and leaves the gate open,
-/// so a reading that dropped the refusal would read the slot's state and
-/// return, and the control would fail by its missing panic.
-#[test]
-#[should_panic(expected = "slot service refused its call")]
-fn a_refused_service_call_fails_the_custody_reading() {
-    use crate::sim::chaos::{acting, arm, sites};
+/// Arms the pool gate's gate-busy chaos point on this thread for one
+/// reach. The chooser is fed one decision, which fires the point, and
+/// refuses every decision past its input's end, which fires nothing: one
+/// gate attempt inside `acting` finds the gate busy, and a caller that
+/// asks again takes the gate.
+fn gate_busy_for_one_reach() -> crate::sim::chaos::Arming {
+    use crate::sim::chaos::{arm, sites};
     use crate::sim::choice::Chooser;
-    use std::rc::Rc;
-    let (churn, slot, _held) = failed_beside_held_writes();
-    let chooser = Rc::new(RefCell::new(Chooser::record(7, &sites(1))));
+    let chooser = std::rc::Rc::new(RefCell::new(Chooser::fed(&sites(1), vec![0])));
     let incarnation = chooser.borrow_mut().launch(1);
-    let _armed = arm(&chooser, (1, incarnation), [1, 0, 0]);
+    arm(&chooser, (1, incarnation), [1, 0, 0])
+}
+
+/// A service call that the pool gate refuses as contended fails the
+/// custody reading by that refusal: no pass ran, so the slot's state
+/// behind the call would stand behind no coverage. The gate-busy chaos
+/// point scripts the refusal for one reach and leaves the gate open.
+#[test]
+#[should_panic(expected = "slot service refused its call: Gate(Contended)")]
+fn a_refused_service_call_fails_the_custody_reading() {
+    let (churn, id, _held) = failed_beside_held_writes();
+    let _armed = gate_busy_for_one_reach();
+    crate::sim::chaos::acting(|| churn.custody_under_held_writes(id.slot_index()));
+}
+
+/// What the refusal's control rests on. Under its arming one service call
+/// is refused as contended and changes nothing the custody reading reads:
+/// the slot stays charged and counts its write right, so the control's
+/// panic is the refusal's and no later assertion's. The arming is spent
+/// with that one reach: the custody reading then runs under it and passes,
+/// its service call taking the gate, so a reading that asked again behind
+/// a refusal would end.
+#[test]
+fn a_gate_refusal_scripted_for_one_reach_changes_no_reading_and_lets_the_next_call_run() {
+    use crate::sim::chaos::acting;
+    let (churn, id, _held) = failed_beside_held_writes();
+    let (storage, slot) = (churn.storage, id.slot_index());
+    let _armed = gate_busy_for_one_reach();
+    assert_eq!(
+        acting(|| spend(|b| storage.service(b))),
+        Err(ServiceError::Gate(GateError::Contended))
+    );
+    assert_eq!(
+        (
+            storage.slot_state(SlotIndex(slot)).unwrap().0,
+            storage.live_pool().unwrap().refs(slot)
+        ),
+        (SlotState::Retired, 1),
+        "the refused call left the slot retired under its one write right"
+    );
     acting(|| churn.custody_under_held_writes(slot));
 }
 
 /// A service call whose passes stopped short of a position fails the
-/// service reading: a slot behind the stop was never judged.
+/// service reading: no pass reached a slot behind the stop. The reading
+/// fails a report by its exhaustion flag with both counts full, by either
+/// pass's count one short with the flag clear, and by both counts at half
+/// the positions with the flag clear; the report that differs from them in
+/// those members alone passes.
 #[test]
 #[should_panic(expected = "slot service stopped short of a slot")]
 fn a_service_call_that_stopped_short_fails_the_service_reading() {
-    covered_every_slot(Ok(ServiceReport {
-        budget_exhausted: true,
+    const SLOTS: usize = 16;
+    let full = ServiceReport {
+        covered: SLOTS,
+        park_covered: SLOTS,
         ..ServiceReport::default()
-    }));
+    };
+    covered_every_slot(Ok(full), SLOTS);
+    let flagged = ServiceReport {
+        budget_exhausted: true,
+        ..full
+    };
+    let short = [
+        ServiceReport {
+            covered: SLOTS - 1,
+            ..full
+        },
+        ServiceReport {
+            park_covered: SLOTS - 1,
+            ..full
+        },
+        ServiceReport {
+            covered: SLOTS / 2,
+            park_covered: SLOTS / 2,
+            ..full
+        },
+    ];
+    for report in short {
+        assert!(
+            catch_unwind(|| covered_every_slot(Ok(report), SLOTS)).is_err(),
+            "a report short of full coverage passed the service reading: {report:?}"
+        );
+    }
+    covered_every_slot(Ok(flagged), SLOTS);
 }
 
-/// A write of another fill among the held ones fails the hold: the action
-/// reads the aborted fill's slot alone, so every held write has to be a
-/// write of that fill.
+/// A pending write of another fill fails the hold: the device then holds
+/// more pending writes than the fill counts outstanding, and the action
+/// reads the fill's slot alone, where that write would stand for a
+/// sibling.
 #[test]
-#[should_panic(expected = "a held write is not the aborted fill's")]
+#[should_panic(expected = "the held writes differ in count from the fill's outstanding commands")]
 fn a_held_write_of_another_fill_fails_the_hold() {
     let mut churn = Churn::new(0, false, false);
     let bytes = super::writable_tests::bytes(BODY_CAP, 1);
@@ -3430,7 +3655,8 @@ fn a_held_write_of_another_fill_fails_the_hold() {
 }
 
 /// A fresh churn and a fill on it whose one write the device executed and
-/// has not delivered: the fill counts the write and a hold leaves it out.
+/// has not delivered, which the fixture asserts of the device's held
+/// commands: the fill counts the write and a hold leaves it out.
 fn executed_write_of_a_small_fill() -> (Churn, WritableFill<'static, 'static, TestPlatform>) {
     let mut churn = Churn::new(0, false, false);
     let mut fill = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
@@ -3438,6 +3664,14 @@ fn executed_write_of_a_small_fill() -> (Churn, WritableFill<'static, 'static, Te
     fill.receive(&mut churn.dev.volume, &bytes, &mut ample_io())
         .unwrap();
     churn.dev.control.tick(64);
+    assert_eq!(
+        (
+            held_writes_by_stage(&churn),
+            fill.outstanding_commands(&churn.dev.volume)
+        ),
+        ((0, 1), 1),
+        "the fill's one write is executed and undelivered"
+    );
     (churn, fill)
 }
 
@@ -3453,12 +3687,17 @@ fn a_fill_with_an_outstanding_command_fails_the_hold_beside_another_fill_s_write
     other
         .receive(&mut churn.dev.volume, &bytes, &mut ample_io())
         .unwrap();
+    assert_eq!(
+        held_writes_by_stage(&churn),
+        (1, 1),
+        "the other fill's write is pending beside the executed one"
+    );
     churn.abort_holding_writes(fill, &[]);
 }
 
 /// The same fill with no write of another fill fails the hold at its entry
-/// as well, by the entry's text and not by the text of a held write that
-/// is not the fill's.
+/// as well, by the entry's text and not by the text of the count
+/// comparison behind it.
 #[test]
 #[should_panic(expected = "the hold needs a fill with no command outstanding")]
 fn a_fill_with_an_outstanding_command_fails_the_hold_at_its_entry() {
@@ -4129,6 +4368,7 @@ fn each_geometry_derives_its_bounds_from_its_shape() {
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal,
+    a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_terminal,
     a_short_fault_on_a_multi_unit_read_ends_short_with_no_bytes,
     a_short_fault_on_a_one_unit_read_completes_without_a_short_witness,
     always_miss_control_fails_progress_at_the_recovery_lookup,

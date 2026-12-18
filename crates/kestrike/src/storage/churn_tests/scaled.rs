@@ -133,6 +133,23 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// The situations the geometry run requires of each geometry's own
+/// members.
+const GEOMETRY_SITUATIONS: [Situation; 4] = [
+    Situation::ReserveEquality,
+    Situation::ReserveOneShortRefusal,
+    Situation::FragmentedNoFitAboveReserve,
+    Situation::WriteCustodyAcrossFailedTerminal,
+];
+
+/// The fault members of which the geometry run requires an affected
+/// operation among each geometry's own members.
+const GEOMETRY_MEMBERS: [Member; 3] = [
+    Member::F1ExactBound,
+    Member::F1OneShortBound,
+    Member::F1Fragmentation,
+];
+
 /// Checks the witnesses `w` of the geometry `name`'s own members.
 ///
 /// # Errors
@@ -141,22 +158,13 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
 /// failed terminal that never fired, by its table name, or a reserve or
 /// fragmentation fault member that never affected an operation.
 fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
-    for situation in [
-        Situation::ReserveEquality,
-        Situation::ReserveOneShortRefusal,
-        Situation::FragmentedNoFitAboveReserve,
-        Situation::WriteCustodyAcrossFailedTerminal,
-    ] {
+    for situation in GEOMETRY_SITUATIONS {
         if w.situations[situation as usize] == 0 {
             let situation = SITUATIONS[situation as usize].1;
             return Err(format!("{name}: {situation} never fired"));
         }
     }
-    for member in [
-        Member::F1ExactBound,
-        Member::F1OneShortBound,
-        Member::F1Fragmentation,
-    ] {
+    for member in GEOMETRY_MEMBERS {
         if w.affected[member as usize] == 0 {
             return Err(format!("{name}: {member:?} never affected an operation"));
         }
@@ -174,10 +182,32 @@ fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
 /// across a failed terminal that a geometry never fired, each named, a
 /// situation by its table name.
 pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
+    geometries_by(scaled, members)
+}
+
+/// The geometry run of `scaled` with `run` in the place of [`members`]:
+/// `run` churns one geometry's seeds into the witnesses and lines it is
+/// handed and returns that geometry's checks at the fixture occupancy and
+/// all its checks. Every geometry starts from empty witnesses, so the
+/// checks behind `run` read what that geometry's own members fired and
+/// nothing an earlier geometry did.
+///
+/// # Errors
+///
+/// As for [`geometries`], with a refusal of `run` as it stands.
+fn geometries_by(
+    scaled: Scaled,
+    mut run: impl FnMut(
+        Scaled,
+        Geometry,
+        &mut Witnesses,
+        &mut Vec<String>,
+    ) -> Result<(usize, usize), String>,
+) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for geometry in Geometry::LARGER {
         let mut w = Witnesses::default();
-        let (occupied, checks) = members(scaled, geometry, &mut w, &mut lines)?;
+        let (occupied, checks) = run(scaled, geometry, &mut w, &mut lines)?;
         let name = label(geometry);
         sustained(&name, occupied, checks)?;
         geometry_witnesses(&name, &w)?;
@@ -209,26 +239,26 @@ fn a_short_run_fails_by_its_first_member() {
     );
 }
 
+/// Fires into `w` every witness the geometry run requires of a geometry
+/// but the write custody across a failed terminal.
+fn fire_all_but_the_failed_terminal(w: &mut Witnesses) {
+    for situation in GEOMETRY_SITUATIONS {
+        if !matches!(situation, Situation::WriteCustodyAcrossFailedTerminal) {
+            w.saw(situation);
+        }
+    }
+    for member in GEOMETRY_MEMBERS {
+        w.fault(member);
+    }
+}
+
 /// A geometry whose members fired every required witness but the write
 /// custody across a failed terminal fails by that situation's table name,
 /// and passes once a member fired it.
 #[test]
 fn a_geometry_that_never_fired_the_failed_terminal_witness_fails_by_its_name() {
     let mut w = Witnesses::default();
-    for situation in [
-        Situation::ReserveEquality,
-        Situation::ReserveOneShortRefusal,
-        Situation::FragmentedNoFitAboveReserve,
-    ] {
-        w.saw(situation);
-    }
-    for member in [
-        Member::F1ExactBound,
-        Member::F1OneShortBound,
-        Member::F1Fragmentation,
-    ] {
-        w.fault(member);
-    }
+    fire_all_but_the_failed_terminal(&mut w);
     let name = label(Geometry::LARGER[1]);
     assert_eq!(
         geometry_witnesses(&name, &w).unwrap_err(),
@@ -236,4 +266,36 @@ fn a_geometry_that_never_fired_the_failed_terminal_witness_fails_by_its_name() {
     );
     w.saw(Situation::WriteCustodyAcrossFailedTerminal);
     assert_eq!(geometry_witnesses(&name, &w), Ok(()));
+}
+
+/// The geometry run requires each witness of each geometry's own members.
+/// Under a runner whose first geometry fires every required witness and
+/// whose second fires all but the write custody across a failed terminal,
+/// the run fails by the second geometry's label with that situation's
+/// table name: what the first geometry fired does not stand for the
+/// second. The run passes once the second geometry's runner fires it too.
+#[test]
+fn a_geometry_run_requires_the_failed_terminal_witness_of_each_geometry_s_own_members() {
+    let [first, second] = Geometry::LARGER;
+    let run_with = |fired_by_second: bool| {
+        let mut ran = Vec::new();
+        let outcome = geometries_by(RUN, |_, geometry, w, _| {
+            ran.push(geometry);
+            fire_all_but_the_failed_terminal(w);
+            if geometry == first || fired_by_second {
+                w.saw(Situation::WriteCustodyAcrossFailedTerminal);
+            }
+            Ok((1, 1))
+        });
+        assert_eq!(ran, [first, second], "the run reached both geometries");
+        outcome
+    };
+    assert_eq!(
+        run_with(false).unwrap_err(),
+        format!(
+            "{}: write custody across a failed terminal beside held writes never fired",
+            label(second)
+        )
+    );
+    assert_eq!(run_with(true).map(|lines| lines.len()), Ok(2));
 }
