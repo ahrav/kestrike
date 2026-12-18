@@ -300,13 +300,14 @@ fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
             (ShardState::Initial, None, Class::Fresh),
         ]);
     for (state, records, expected) in table {
+        let read = records.is_some();
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
         let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
-        assert_eq!(part.classes, counted, "{state:?}");
-        assert_eq!(returned, [expected], "{state:?}");
+        assert_eq!(part.classes, counted, "{state:?}, records read: {read}");
+        assert_eq!(returned, [expected], "{state:?}, records read: {read}");
     }
 }
 
