@@ -1044,7 +1044,7 @@ fn one_waiter<T>(reused: impl FnOnce(&Starts, u32) -> T) -> T {
 const PARENT_NS: &str = "KESTRIKE_MEASURE_RAW_CHILDREN_PARENT_NS";
 
 fn renumbered(name: &str) -> bool {
-    const UNSHARE: &str = "unshare -Urpf --kill-child --mount-proc --";
+    const UNSHARE: &str = "unshare -Urpf --kill-child --";
     let here = fs::read_link("/proc/self/ns/pid").expect("the pid namespace has a link");
     if let Some(parent) = std::env::var_os(PARENT_NS) {
         assert_ne!(
@@ -1100,9 +1100,9 @@ fn decoy_at(id: u32, program: &str, arguments: &[&str]) -> Bystander {
 }
 
 #[test]
-fn the_last_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped() {
+fn one_waiter_s_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped() {
     const NAME: &str =
-        "the_last_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped";
+        "one_waiter_s_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped";
     if !renumbered(NAME) {
         return;
     }
@@ -1115,7 +1115,7 @@ fn the_last_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread
         decoy
     });
     let status = decoy.0.wait();
-    let status = status.expect("the last wait left the decoy to its holder");
+    let status = status.expect("the case's wait left the decoy to its holder");
     assert!(status.success(), "{status}");
 }
 
