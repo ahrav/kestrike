@@ -617,7 +617,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
 }
 
 fn journaled(storage: &Storage<TestPlatform>) -> Option<bool> {
-    let capture = storage.pool().capture_membership_lock().ok()?;
+    let capture = super::binding::membership(storage).ok()?;
     Some(capture.suffix.is_open())
 }
 

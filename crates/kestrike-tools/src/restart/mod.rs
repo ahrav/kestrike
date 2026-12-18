@@ -536,6 +536,47 @@ pub(crate) fn rerun_failed(
     (stdout, stderr, report)
 }
 
+/// `quiet` runs the test executable in a child with `filter` as libtest's name filter and `own`
+/// as its skip filter. [`bounded`] collects the child's stdout and stderr and enforces the time
+/// limit of [`RERUN`]. `quiet` removes `RUST_TEST_NOCAPTURE` from the child's environment, so
+/// libtest captures what a case prints.
+///
+/// # Panics
+///
+/// `quiet` panics unless the child passes every case it runs, prints exactly one libtest summary
+/// line and that line reports a passed run, reports each of `cases` as passed, and leaves its
+/// standard error empty. Each assertion failure includes the stdout and stderr blocks from
+/// [`reported`].
+#[cfg(target_os = "linux")]
+pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
+    let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+    child.args([filter, "--skip", own]).env_remove(CAPTURE);
+    let output = bounded(child, RERUN);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = reported(own, &stdout, &stderr);
+    assert!(output.status.success(), "the child's cases pass:\n{report}");
+    let summaries: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("test result: "))
+        .collect();
+    assert!(
+        matches!(summaries.as_slice(), [summary] if summary.starts_with("test result: ok. ")),
+        "the child printed one summary, of a passed run:\n{report}"
+    );
+    for case in cases {
+        let passed = format!("test {case} ... ok");
+        assert!(
+            stdout.lines().any(|line| line == passed),
+            "the child passed {case}:\n{report}"
+        );
+    }
+    assert_eq!(
+        stderr, "",
+        "the child's cases wrote to its standard error:\n{report}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 const CAPTURE: &str = "RUST_TEST_NOCAPTURE";
 

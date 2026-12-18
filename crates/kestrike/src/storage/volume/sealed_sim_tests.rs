@@ -202,7 +202,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     let held = tenure.get();
     let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
     let buffers = arena(16);
-    let authority = ServingAuthority::fixture_under(tenure);
+    let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
     let (mut volume, control) = attach_under(&storage, &buffers, &store, authority)
         .map_err(|refused| format!("the sealed attach refused {refused:?}"))?;
     bootstrap(&mut volume, &control);
@@ -1434,7 +1434,7 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
         let held = tenure.get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(tenure);
+        let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1500,7 +1500,7 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(predecessor_session());
+    let authority = ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
@@ -1546,7 +1546,7 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
         let held = session_at(3, 1).get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let authority = ServingAuthority::fixture_under(session_at(3, 1)).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1652,7 +1652,8 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
             let store = media(MEDIA);
-            let authority = ServingAuthority::fixture_under(predecessor_session());
+            let authority =
+                ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
             let (mut volume, control) =
                 attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
             bootstrap(&mut volume, &control);

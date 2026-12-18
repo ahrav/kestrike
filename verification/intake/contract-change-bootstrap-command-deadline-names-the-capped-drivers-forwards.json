@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-bootstrap-command-deadline-names-the-capped-drivers-forwards",
+  "kind": "contract-change",
+  "changed": "The invariant of bootstrap-command-deadline-holds-without-deciding in verification/obligations.json; no test, control, rule text or model changes. The invariant named the measurement cell's capped driver among the drivers that state nothing, since that driver kept the default of Disk::drained. The capped driver (Capped in crates/kestrike/src/storage/device/spdk/hardware_tests/cell/cap.rs) now forwards Disk::drained, Disk::lost and Disk::loss_word of its inner driver, through the head arm of forward_single_reach! in cell/binding.rs. The invariant now states that a driver that states nothing reads no expiry, that the measurement cell's capped driver forwards its inner driver's statement, latched loss and loss word, and that no run of the measurement cell measures the deadline.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property, transition, tests and control are unchanged, and no production code changes: Capped compiles in the cache crate's test build alone. The changed clause follows what the capped driver does on this tree, which two cases of hardware_tests::cell::binding::forward_tests hold over the simulated disk: the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches and the_capped_driver_and_its_table_read_the_drain_word_of_the_inner_driver_s_latest_pick. The record's own cases run no measurement cell, so the forwards add no evidence of the bound, and the bound of 30,000,000 microseconds stays assumed and unmeasured."
+  }
+}
