@@ -172,7 +172,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
     /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
     /// `checkpoint_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
-    /// from `stage_unit`. Every error leaves `staged` unchanged.
+    /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order, as
+    /// [`stage_unit_read`](Self::stage_unit_read) returns them.
     pub(crate) fn stage_unit_run(
         &mut self,
         possible: &PossiblyNamed,

@@ -10,7 +10,7 @@
 //! the part's drain over `1 / SLACK` of an interval, or over one tick of an interval shorter than `SLACK` ticks, so
 //! an owner whose capacity is below its part and whose polls fall at most that far apart charges at the part's rate
 //! under demand above it, for charges of at most the largest bulk charge; a checkpoint run's charge can take the slack
-//! too. An empty bucket admits the checkpoint run's full charge. One poll charges at most the capacity, so an owner whose polls fall more than
+//! too. One poll charges at most the capacity, so an owner whose polls fall more than
 //! `capacity * interval / part` ticks apart, the time the capacity takes to drain, charges less than its part. While
 //! the host runs at most `owners` owners under one `HostShare`, and no owner attaches again within one interval of
 //! its previous attach's last charge, the charges all its owners make in any span of one interval sum to at most
