@@ -65,7 +65,10 @@ publishes nothing in that directory and ends with exit 1. An earlier record of t
 stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
 takes its RESULT for a measure only where that measure exited 0 and its MEASURE and RECORD lines were captured.
 A clearing of the state directory or of its identity record from outside the cell's commands during a run is
-not guarded: the run's tenure then retires and zeroes in that directory while the run's own output is withheld.
+not guarded. Behind its admission a run reads the identity record and its identity claim once, behind the
+tenure and ahead of the publication of its samples: a clearing ahead of that read withholds the run's own
+output, while the run's tenure retires and zeroes in that directory, and a clearing of the record or of the
+directory's entries behind that read withholds nothing.
 Over the start form of the cell, whose own measure takes no lifecycle lock, the one guard is that an operator
 runs one command at a time on a state directory.
 Beside the checks of an input's spelling, a run compares the device and inode of each level of each input
