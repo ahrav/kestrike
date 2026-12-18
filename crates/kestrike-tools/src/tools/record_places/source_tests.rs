@@ -70,6 +70,7 @@ fn a_tree_file_is_read_through_directories_alone() {
         "src/binary",
         "src/socket",
         "src/pipe",
+        "src/pipe/below",
         long.as_str(),
         ".git/config",
         ".GIT/config",
@@ -122,13 +123,21 @@ fn a_directory_of_the_walk_needs_search_permission_alone() {
         read.map(|body| body.map(|body| body.to_vec())),
         Ok(Some(b"text\n".to_vec()))
     );
-    match listed {
-        Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
-        Ok(()) => eprintln!("this user lists a directory of mode 100, so the case shows no walk"),
-    }
     let file = sealed.join("a.rs");
     let refused = in_tree(&file, "src/a.rs", WHOLE).expect_err("the top is no directory");
     assert_eq!(refused, "src/a.rs: Not a directory (os error 20)");
+    match listed {
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+        Ok(()) => {
+            eprintln!("this user lists a directory of mode 100, so the case shows no walk");
+            return;
+        }
+    }
+    mode(0o000);
+    let closed = in_tree(top, "src/sealed/a.rs", WHOLE);
+    mode(0o700);
+    let denied = "src/sealed/a.rs: Permission denied (os error 13)".to_owned();
+    assert_eq!(closed, Err(denied));
 }
 
 const ID: &str = "0123456789abcdef0123456789abcdef01234567";
