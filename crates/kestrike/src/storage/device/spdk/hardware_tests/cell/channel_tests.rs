@@ -10,12 +10,12 @@ use std::time::Duration;
 use super::channel::{
     BLOCK, Call, Desk, Ids, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
 };
+use super::commands_tests::{private_scratch, state_scratch};
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
 use super::measure::clock_us;
 use super::ops::{Op, Ops, Outcome, Request, Verified};
 use super::owner::{FORM, Opened, Storages, open};
-use super::owner_tests::Scratch;
 use super::rules_tests::{SEED, pattern};
 use super::sim::Sim;
 use super::state;
@@ -34,7 +34,7 @@ fn asked(op: Op, key: u64, version: u64) -> Request {
 
 #[test]
 fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let base = base(&dir);
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -133,7 +133,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
 
 #[test]
 fn a_remote_read_the_owner_judged_no_hit_settles_mismatched_and_keeps_its_bytes_for_a_call() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let base = base(&dir);
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -188,7 +188,7 @@ fn a_remote_read_the_owner_judged_no_hit_settles_mismatched_and_keeps_its_bytes_
 
 #[test]
 fn an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_client_drops() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let base = base(&dir);
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -391,7 +391,7 @@ fn ticking(step: u64) -> impl FnMut() -> Option<u64> {
 
 #[test]
 fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let foreign = format!("{}\n", told(0, 9, "foreign")).into_bytes();
     let peer = peer(scratch.path(), vec![foreign.clone(), foreign]);
     let mut stepped = remote(scratch.path());
@@ -412,7 +412,7 @@ fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
 
 #[test]
 fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let replies = [0, 1].map(|id| format!("{}\n", told(id, 9, "acked")).into_bytes());
     let peer = answering(scratch.path(), replies.to_vec(), |_| {});
     let mut remote = remote(scratch.path());
@@ -440,7 +440,7 @@ fn the_id_sequence_ends_below_the_session_check_s_id() {
 
 #[test]
 fn each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let replies = [0, 1, 1].map(|id| format!("{}\n", told(id, 9, "acked")).into_bytes());
     let peer = answering(scratch.path(), replies.to_vec(), |_| {});
     let mut remote = remote(scratch.path());
@@ -463,7 +463,7 @@ fn each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone
 
 #[test]
 fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let acked = told(0, 9, "acked");
     let padded = format!("{acked}{}\n", " ".repeat(2048)).into_bytes();
     let twice = format!("{acked}\n{acked}\n").into_bytes();
@@ -511,7 +511,7 @@ fn probed_under(listener: &UnixListener, session: u64) -> (UnixStream, BufReader
 /// `Remote` detects the queued unsolicited reply before sending the second request, so the peer receives only the first request.
 #[test]
 fn a_reply_line_written_behind_an_answered_request_is_refused_ahead_of_the_next_send() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let (go, gone) = std::sync::mpsc::channel::<()>();
     let (tell, written) = std::sync::mpsc::channel::<()>();
@@ -557,7 +557,7 @@ fn a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused() 
     let first = format!("{acked}{}\n", " ".repeat(BLOCK - 1 - acked.len()));
     let second = format!("{}\n", told(1, 9, "acked"));
     for (behind, outcome) in [("", Outcome::Acked), (second.as_str(), Outcome::Error)] {
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
         let (tell, written) = std::sync::mpsc::channel::<()>();
         let reply = format!("{first}{behind}").into_bytes();
@@ -585,7 +585,7 @@ fn a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused() 
 /// `Ops` and `Call` share a wire id sequence: the `Ops` request uses id 0 and the later call uses id 1. `settle` pairs the outcome for wire id 0 with the caller's tag.
 #[test]
 fn an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_caller_s_tag() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
     let peer = answering(scratch.path(), vec![acked.clone(), acked.clone()], |_| {});
     let mut remote = remote(scratch.path());
@@ -603,7 +603,7 @@ fn an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_cal
     let sent =
         [(0, 1), (1, 2)].map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
     assert_eq!(heard[1..], sent, "{heard:?}");
-    let tagged = Scratch::new();
+    let tagged = state_scratch();
     let peer = answering(tagged.path(), vec![acked], |_| {});
     let mut remote = self::remote(tagged.path());
     assert_eq!(remote.start(7, asked(Op::Fill, 1, 1)), None);
@@ -616,7 +616,7 @@ fn an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_cal
 
 #[test]
 fn a_connect_dials_a_missing_or_stale_socket_again_until_its_limit() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let stale = scratch.path().join("stale");
     std::fs::create_dir(&stale).unwrap();
     drop(UnixListener::bind(stale.join(SOCKET)).unwrap());
@@ -657,7 +657,7 @@ fn a_connect_dials_a_missing_or_stale_socket_again_until_its_limit() {
 #[test]
 fn a_socket_path_too_long_or_holding_a_nul_is_refused_before_a_dial() {
     use std::os::unix::ffi::OsStringExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let mut nul = scratch.path().join(SOCKET).into_os_string().into_vec();
     nul.extend_from_slice(b"\0/x");
@@ -678,7 +678,7 @@ fn a_socket_path_too_long_or_holding_a_nul_is_refused_before_a_dial() {
 
 #[test]
 fn each_wait_of_a_remote_ends_at_its_limit() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let called = Remote::connect(
         scratch.path(),
@@ -776,7 +776,7 @@ fn answering(
 /// The two clock shifts put the call past the connect deadline. The peer holds each answer until the client reads the clock again, so a read retry checks the call's own deadline.
 #[test]
 fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (clock, shift) = shifted();
     let step = u64::try_from(LIMIT.as_micros()).unwrap() / 10 * 9;
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
@@ -791,7 +791,7 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
 
 #[test]
 fn a_step_past_its_limit_ends_the_remote_for_a_later_call() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (clock, shift) = shifted();
     let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
@@ -817,7 +817,7 @@ fn a_step_past_its_limit_ends_the_remote_for_a_later_call() {
 /// A reply of the request's own id after the deadline leaves the call timed out, and `Remote` rejects the later call locally.
 #[test]
 fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (clock, shift) = shifted();
     let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
@@ -1016,7 +1016,7 @@ fn drain_answer(told: &std::sync::mpsc::Receiver<usize>, until: std::time::Insta
 /// The owner pauses reads after the probe, so the oversized request fills the socket buffers. When the send times out mid-line, `Remote` rejects the next call locally.
 #[test]
 fn a_send_that_ends_part_written_ends_the_remote() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let (tell, told) = std::sync::mpsc::channel();
     let (begin, begun) = std::sync::mpsc::channel();
@@ -1058,7 +1058,7 @@ fn a_send_that_ends_part_written_ends_the_remote() {
 #[test]
 fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading_at_its_end_ends_it()
  {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let (tell, told) = std::sync::mpsc::channel();
     let (begin, begun) = std::sync::mpsc::channel();
@@ -1113,7 +1113,7 @@ fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading
 
 #[test]
 fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_timed_out_write() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path().to_owned();
     let (tell, told) = std::sync::mpsc::channel();
     let (begin, begun) = std::sync::mpsc::channel();
@@ -1171,7 +1171,7 @@ fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_tim
 fn an_operation_on_a_silent_owner_ends_at_its_own_limit() {
     let span = u64::try_from(LIMIT.as_micros()).unwrap();
     let (tell, told) = std::sync::mpsc::channel();
-    let scratch = Scratch::new();
+    let scratch = private_scratch();
     let dirs = ["waited", "expired"].map(|name| scratch.path().join(name));
     for dir in &dirs {
         std::fs::create_dir(dir).unwrap();
@@ -1207,7 +1207,7 @@ fn an_operation_on_a_silent_owner_ends_at_its_own_limit() {
 
 #[test]
 fn a_connect_to_a_full_backlog_ends_at_its_limit() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
@@ -1288,7 +1288,7 @@ fn the_session_check_s_request_and_answer_keep_their_bytes() {
         Ok(Some(format!("{answer}\n")))
     );
     assert!(held.1.is_empty());
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let owner = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -1348,7 +1348,7 @@ fn a_get_that_ended_mismatched_is_told_error_with_the_owners_bytes_and_mismatche
 
 #[test]
 fn a_get_the_owner_judged_mismatched_ends_mismatched_at_the_remote_with_or_without_its_bytes() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let read = request_line(0, "run", 4, asked(Op::Get, 1, 0));
     let told = |outcome: Outcome, verified: Option<Verified>| {
         let mut desk = Desk::new("run", 4, 9);
@@ -1457,7 +1457,7 @@ fn the_owner_answers_another_run_or_cycle_foreign_and_refuses_another_form_or_op
 
 #[test]
 fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     drop(server);
@@ -1473,7 +1473,7 @@ fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
 #[test]
 fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let named = std::fs::symlink_metadata(scratch.path().join(SOCKET)).unwrap();
     assert_eq!(named.permissions().mode() & 0o777, 0o600);
@@ -1510,7 +1510,7 @@ fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refuse
 fn socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened()
  {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (path, other) = (scratch.path().join(SOCKET), scratch.path().join("other"));
     let listener = UnixListener::bind(&path).unwrap();
     let mode = |path: &Path| {
@@ -1549,7 +1549,7 @@ fn socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_t
 #[test]
 fn a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name() {
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let path = scratch.path().join(SOCKET);
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     std::fs::rename(&path, scratch.path().join("moved.sock")).unwrap();
@@ -1591,7 +1591,7 @@ fn client(dir: &Path) -> UnixStream {
 
 #[test]
 fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let mut held = Held(Some(Outcome::Acked), Vec::new());
     let line = request_line(3, "run", 4, filled());
@@ -1624,7 +1624,7 @@ fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
 
 #[test]
 fn a_reply_for_a_client_that_left_reaches_only_that_client() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let mut held = Held(None, Vec::new());
     let mut left = client(scratch.path());
@@ -1661,7 +1661,7 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
 
 #[test]
 fn a_client_of_another_session_starts_no_operation() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let ended = Arc::clone(&done);
@@ -1685,7 +1685,7 @@ fn a_client_of_another_session_starts_no_operation() {
 
 #[test]
 fn the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let ended = Arc::clone(&done);
@@ -1710,7 +1710,7 @@ fn the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation()
 
 #[test]
 fn adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replies_to_it() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, ACTIVATED)).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let ended = Arc::clone(&done);
@@ -1730,7 +1730,7 @@ fn adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replie
         Ok((ACTIVATED, Replied::Acked))
     );
     assert_eq!(owner.join().unwrap(), vec![0]);
-    let other = Scratch::new();
+    let other = state_scratch();
     let listener = UnixListener::bind(other.path().join(SOCKET)).unwrap();
     let peer = std::thread::spawn(move || {
         let (stream, mut reader) = probed_under(&listener, ACTIVATED);
@@ -1745,7 +1745,7 @@ fn adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replie
     let another = format!("the reply is of session {}", ACTIVATED + 1);
     assert_eq!(mixed.err(), Some(another));
     assert_eq!(peer.join().unwrap(), 0);
-    let unactivated = Scratch::new();
+    let unactivated = state_scratch();
     let peer = self::peer(unactivated.path(), vec![Vec::new()]);
     let adopted = Remote::adopt(unactivated.path(), ("run", 4), 8, (clock_us, LIMIT)).err();
     assert_eq!(
@@ -1763,7 +1763,7 @@ const ACTIVATED: u64 = (3 << 32) + 2;
 
 #[test]
 fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let late = format!("{}\n", told(7, 9, "acked")).into_bytes();
     let peer = peer(scratch.path(), vec![late]);
     let mut remote = remote(scratch.path());
@@ -1788,7 +1788,7 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 
 #[test]
 fn each_reply_to_a_get_and_to_a_write_ends_through_ops_by_its_outcome_version_and_bytes() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let read = |outcome: &str, bytes: &str| {
         let line = told(0, 9, outcome).replace('}', "");
         format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
@@ -1830,7 +1830,7 @@ fn each_reply_to_a_get_and_to_a_write_ends_through_ops_by_its_outcome_version_an
 
 #[test]
 fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
     let miss = format!("{}\n", told(0, 9, "miss")).into_bytes();
     let peer = peer(scratch.path(), vec![acked.clone(), miss, acked]);
@@ -1852,7 +1852,7 @@ fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_thr
 #[test]
 fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let peer = std::thread::spawn(move || {
         let (stream, mut reader) = probed_under(&listener, ACTIVATED);
@@ -1904,7 +1904,7 @@ pub(super) fn unlistened(path: &Path) {
 
 #[test]
 fn turn_returns_every_listener_error_but_an_empty_queue() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let mut held = Held(None, Vec::new());
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
@@ -1917,7 +1917,7 @@ fn turn_returns_every_listener_error_but_an_empty_queue() {
 #[test]
 fn a_line_past_its_bound_with_no_line_feed_is_refused_at_once_and_the_failed_remote_closes_its_stream()
  {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let (tell, closed) = std::sync::mpsc::channel::<usize>();
     let bound = 2 * 8 + 1024;
@@ -1951,7 +1951,7 @@ fn a_line_past_its_bound_with_no_line_feed_is_refused_at_once_and_the_failed_rem
 
 #[test]
 fn a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     for largest in [usize::MAX, usize::MAX / 2, (usize::MAX - 1024) / 2 + 1] {
         let span = Duration::from_micros(1_000);
         let refused =
@@ -1975,7 +1975,7 @@ fn a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial() {
 fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request() {
     let _quiet = super::binding::spawn_quiet();
     for ops_first in [false, true] {
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
         let peer = std::thread::spawn(move || {
             let (stream, mut reader) = probed_under(&listener, ACTIVATED);
@@ -2021,7 +2021,7 @@ fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_t
 #[test]
 fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error() {
     for (unread, held) in [(false, true), (true, true), (true, false)] {
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
         let (go, gone) = std::sync::mpsc::channel::<()>();
         let (tell, left) = std::sync::mpsc::channel::<()>();
@@ -2081,7 +2081,7 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
 
 #[test]
 fn a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_entry() {
-    let scratch = Scratch::new();
+    let scratch = private_scratch();
     let dirs = ["missing", "link", "file", "socket"].map(|name| scratch.path().join(name));
     for dir in &dirs {
         std::fs::create_dir(dir).unwrap();
@@ -2181,7 +2181,7 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
     let unhooked = || assert!(RETIRING.with_borrow_mut(|slot| slot.take().is_some()));
     let aside = format!("{SOCKET}.{}.aside", std::process::id());
     for socket in [false, true] {
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
         let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
         let seen = hooked(dir, (Some(socket), None));
@@ -2191,7 +2191,7 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
         assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
         assert_eq!(entries(dir), ["moved.sock", SOCKET], "{row}");
 
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
         let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
         let seen = hooked(dir, (None, Some(socket)));
@@ -2205,7 +2205,7 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
             "{row}: the server's own socket is gone"
         );
 
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
         let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
         let seen = hooked(dir, (Some(socket), Some(!socket)));
@@ -2224,7 +2224,7 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
             "{row}"
         );
 
-        let scratch = Scratch::new();
+        let scratch = state_scratch();
         let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
         drop(UnixListener::bind(&path).unwrap());
         let seen = hooked(dir, (Some(socket), None));
@@ -2242,7 +2242,7 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
             }
         }
     }
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
     assert!(server.is_ok(), "a stale socket is replaced");

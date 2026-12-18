@@ -6,6 +6,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_line};
+use super::commands_tests::state_scratch;
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
     last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
@@ -127,14 +128,21 @@ struct Cycle {
 
 impl Cycle {
     fn new() -> Self {
+        Self::under(Scratch::new())
+    }
+
+    fn under(scratch: Scratch) -> Self {
         Self {
             _quiet: Some(super::binding::spawn_quiet()),
-            ..Self::beside()
+            ..Self::made(scratch)
         }
     }
 
     fn beside() -> Self {
-        let scratch = Scratch::new();
+        Self::made(Scratch::new())
+    }
+
+    fn made(scratch: Scratch) -> Self {
         let base = base(scratch.path());
         let line = super::record::identity(&base, super::sim::SERIAL, "nvme1n1");
         state::publish(
@@ -2203,7 +2211,7 @@ fn a_refused_refill_or_a_ledger_off_the_pattern_ends_check_with_no_result() {
 
 #[test]
 fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let storages = Storages::default();
     let (_, tenure) = open(
@@ -2689,7 +2697,7 @@ fn one_request(dir: &Path, request: Request) -> impl FnMut() -> bool {
 
 #[test]
 fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
     let storages = Storages::default();
@@ -2716,7 +2724,7 @@ fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
 
 #[test]
 fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape) = (scratch.path(), shape());
     let storages = Storages::default();
@@ -2792,7 +2800,7 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
         (None, Some(0), 60, undrained),
         (Some(0), Some(0), u64::MAX, undrained),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2814,7 +2822,7 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
         assert_eq!(checkpointed, what.is_none(), "{seen:?} then {later:?}");
     }
     let admitted = |last: Option<u32>| {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2869,7 +2877,7 @@ fn the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_o
             Some("the checkpoint's deadline passed"),
         ),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2903,7 +2911,7 @@ fn the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_o
 fn a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut() {
     let quarter = 15_000_000;
     let served = |last: Option<(u32, u64)>| {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
         let storages = Storages::default();
@@ -2968,7 +2976,7 @@ fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_ran
         (Some(u64::MAX - quarter + 1), Some(0), 60),
         (Some(0), Some(0), u64::MAX),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -3013,19 +3021,20 @@ fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_ran
 
 #[test]
 fn a_listener_error_cuts_serve_behind_its_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape) = (scratch.path(), shape());
     let storages = Storages::default();
     let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
     let socket = dir.join(super::channel::SOCKET);
-    let mut asked = 0u32;
+    let asked = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&asked);
     let requested = move || {
-        asked += 1;
-        if asked == 1 {
+        counted.set(counted.get() + 1);
+        if counted.get() == 1 {
             super::channel_tests::unlistened(&socket);
         }
-        asked > 64
+        counted.get() > 64
     };
     assert_eq!((rig.stops, rig.attached()), (0, true));
     let served = super::exercise::serve(
@@ -3041,6 +3050,10 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
     assert!(
         cut.as_ref().is_some_and(|what| what.starts_with("socket ")),
         "{cut:?}"
+    );
+    assert!(
+        asked.get() > 0,
+        "serve bound its listener and asked: {cut:?}"
     );
     assert_eq!((rig.stops, rig.attached()), (1, false));
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
@@ -4350,7 +4363,7 @@ fn an_owner_s_class_of_no_byte_is_refused_by_local_new() {
 
 #[test]
 fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
-    let (cycle, arena) = (Cycle::new(), arena());
+    let (cycle, arena) = (Cycle::under(state_scratch()), arena());
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
     let pattern = pattern();
@@ -4419,7 +4432,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     use std::collections::BTreeSet;
     const BOOT: &str = super::binding::BOOT;
     let _quiet = super::binding::spawn_quiet();
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape, base) = (scratch.path(), shape(), base(scratch.path()));
     let start = start_record(&base, 1, BOOT, (1, None, None), true);
