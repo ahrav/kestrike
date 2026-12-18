@@ -164,72 +164,211 @@ pub fn check_inputs(
     ctx: &Context,
     ids: &BTreeSet<Text>,
 ) -> Result<(), Refusal> {
-    let inputs = match inputs {
-        Value::Object(inputs) if known_keys_with_revision(inputs) => inputs,
-        _ => {
-            return ok(false, || {
-                text!("keys within ", bracketed("{", texts_of(&INPUT_KEYS), "}"))
-            });
+    match misplaced(inputs, record, ctx, ids)? {
+        None => Ok(()),
+        Some(found) => ok(false, || found.sentence),
+    }
+}
+
+/// What the first failed rule of [`check_inputs`] refuses: the rule's sentence, and the place of
+/// the member that fails it.
+#[derive(Debug)]
+pub struct Misplaced {
+    sentence: Text,
+    place: Text,
+}
+
+impl Misplaced {
+    /// The member at fault as a path from the file's top, such as `reviews[0].grade`, with what
+    /// it holds and what it takes. A list's entries count from 0, and a quoted text is cut at
+    /// [`SHOWN`] code points.
+    pub fn place(&self) -> &Text {
+        &self.place
+    }
+}
+
+/// The longest quoted text of a place, in code points of its [`Text::repr`].
+pub const SHOWN: usize = 64;
+
+const COMMIT_FORM: &str = "40 digits of 0-9 and a-f";
+
+const DIGEST_FORM: &str = "64 digits of 0-9 and a-f";
+
+const DAY_FORM: &str = "a day as YYYY-MM-DD";
+
+/// `misplaced` applies the ten rules of [`check_inputs`] in its order and returns the first
+/// failed rule's sentence with the place of the first member that fails that rule, or `None`
+/// where every rule holds.
+///
+/// # Errors
+///
+/// Returns the faults of [`check_inputs`], each at the rule that gives it there.
+pub fn misplaced(
+    inputs: &Value,
+    record: &Object,
+    ctx: &Context,
+    ids: &BTreeSet<Text>,
+) -> Result<Option<Misplaced>, Refusal> {
+    let found = |sentence: Text, place: Text| Ok(Some(Misplaced { sentence, place }));
+    let inputs = match keys_misplaced(inputs) {
+        Ok(inputs) => inputs,
+        Err(place) => {
+            let sentence = text!("keys within ", bracketed("{", texts_of(&INPUT_KEYS), "}"));
+            return found(sentence, place);
         }
     };
-    ok(revision(at(inputs, "revision")), || {
-        Text::from("no 40-hex revision")
-    })?;
-    ok(given(inputs.get("date")).is_none_or(dated), || {
-        Text::from("date is no YYYY-MM-DD")
-    })?;
-    ok(
-        ["acceptance", "hit_gate"]
-            .iter()
-            .all(|key| given(inputs.get(key)).is_none_or(text)),
-        || Text::from("acceptance and hit_gate name files"),
-    )?;
-    ok(lanes_held(inputs.get("lanes")), || {
-        Text::from("lanes are no distinct {job, module, evidence}")
-    })?;
-    ok(fis_held(inputs.get("fis"), ctx)?, || {
-        Text::from(
-            "fis maps fault-injection profile names to {episode, lane} receipt files, the lane null \
-             only before a launch",
-        )
-    })?;
-    ok(gamedays_held(inputs.get("gamedays")), || {
-        text!(
-            "gamedays are no distinct {id, package_sha256, catalog_sha256, record} of GD-1 to \
-             GD-14, a ",
-            PACKAGE,
-            " entry with its seal_sha256 and its evidence directory or null"
-        )
-    })?;
+    if !revision(at(inputs, "revision")) {
+        let place = holds("revision", at(inputs, "revision"), COMMIT_FORM);
+        return found(Text::from("no 40-hex revision"), place);
+    }
+    if let Some(date) = given(inputs.get("date")).filter(|date| !dated(date)) {
+        return found(
+            Text::from("date is no YYYY-MM-DD"),
+            holds("date", date, DAY_FORM),
+        );
+    }
+    for key in ["acceptance", "hit_gate"] {
+        if let Some(file) = given(inputs.get(key)).filter(|file| !text(file)) {
+            return found(
+                Text::from("acceptance and hit_gate name files"),
+                holds(key, file, "a file's path"),
+            );
+        }
+    }
+    if let Some(place) = lanes_misplaced(inputs.get("lanes")) {
+        return found(
+            Text::from("lanes are no distinct {job, module, evidence}"),
+            place,
+        );
+    }
+    if let Some(place) = fis_misplaced(inputs.get("fis"), ctx)? {
+        return found(
+            Text::from(
+                "fis maps fault-injection profile names to {episode, lane} receipt files, the lane \
+                 null only before a launch",
+            ),
+            place,
+        );
+    }
+    if let Some(place) = gamedays_misplaced(inputs.get("gamedays")) {
+        return found(
+            text!(
+                "gamedays are no distinct {id, package_sha256, catalog_sha256, record} of GD-1 to \
+                 GD-14, a ",
+                PACKAGE,
+                " entry with its seal_sha256 and its evidence directory or null"
+            ),
+            place,
+        );
+    }
     let runbooks = inputs.get("runbooks");
     let unknown = unknown_runbooks(runbooks, ids);
-    ok(unknown.is_empty() && runbooks_held(runbooks), || {
-        text!(
-            "runbooks map runbook index ids to rehearsal record files; ",
-            bracketed("[", unknown.iter().copied().cloned(), "]"),
-            " are no index ids"
-        )
-    })?;
+    if let Some(place) = runbooks_misplaced(runbooks, &unknown) {
+        return found(
+            text!(
+                "runbooks map runbook index ids to rehearsal record files; ",
+                bracketed("[", unknown.iter().copied().cloned(), "]"),
+                " are no index ids"
+            ),
+            place,
+        );
+    }
     let reviewed = reviewed(record)?;
-    ok(reviews_held(inputs.get("reviews"), &reviewed)?, || {
-        text!(
-            "reviews are no distinct ",
-            bracketed("[", texts_of(&REVIEW_KEYS), "]"),
-            " of items whose source is review, each with a named reviewer and reason, a 40-hex \
-             revision and a grade of ",
-            bracketed("[", texts_of(&REVIEW_GRADES), "]")
-        )
-    })?;
-    ok(exceptions_held(inputs.get("exceptions")), || {
-        Text::from("exceptions are no list of objects naming an item")
+    if let Some(place) = reviews_misplaced(inputs.get("reviews"), &reviewed)? {
+        return found(
+            text!(
+                "reviews are no distinct ",
+                bracketed("[", texts_of(&REVIEW_KEYS), "]"),
+                " of items whose source is review, each with a named reviewer and reason, a \
+                 40-hex revision and a grade of ",
+                bracketed("[", texts_of(&REVIEW_GRADES), "]")
+            ),
+            place,
+        );
+    }
+    if let Some(place) = exceptions_misplaced(inputs.get("exceptions")) {
+        return found(
+            Text::from("exceptions are no list of objects naming an item"),
+            place,
+        );
+    }
+    Ok(None)
+}
+
+/// A text as [`Text::repr`] writes it, cut at [`SHOWN`] code points with `...` behind the cut.
+fn quoted(text: &Text) -> String {
+    let mut quoted = text.repr_prefix(SHOWN + 1);
+    if quoted.chars().count() > SHOWN {
+        quoted.pop();
+        quoted.push_str("...");
+    }
+    quoted
+}
+
+/// What a place says `value` is: a text [`quoted`], and the kind of every other value.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(text) => quoted(text),
+        Value::Null => "null".to_owned(),
+        Value::Bool(_) => "a boolean".to_owned(),
+        Value::Integer(_) | Value::Float(_) => "a number".to_owned(),
+        Value::Array(_) => "a list".to_owned(),
+        Value::Object(_) => "an object".to_owned(),
+    }
+}
+
+/// The place `<path> holds <shown>, where it takes <taken>`.
+fn holds(path: &str, value: &Value, taken: &str) -> Text {
+    text!(path, " holds ", shown(value), ", where it takes ", taken)
+}
+
+/// `None` where the keys of `object` are exactly `keys`; else the place of the first of `keys`
+/// that `object` lacks, or of its first key outside `keys`.
+fn miskeyed(path: &str, object: &Object, keys: &[&str]) -> Option<Text> {
+    if keyed(object, keys) {
+        return None;
+    }
+    if let Some(key) = keys.iter().find(|key| object.get(key).is_none()) {
+        return Some(text!(path, " lacks the key ", Text::from(*key).repr()));
+    }
+    let outside = object
+        .iter()
+        .map(|(key, _)| key)
+        .find(|key| !keys.iter().any(|name| **key == *name));
+    Some(match outside {
+        Some(key) => text!(
+            path,
+            " holds the key ",
+            quoted(key),
+            ", which it does not take"
+        ),
+        None => text!(
+            path,
+            " holds ",
+            object.len(),
+            " keys, where it takes ",
+            keys.len()
+        ),
     })
 }
 
-fn known_keys_with_revision(inputs: &Object) -> bool {
-    inputs
+/// The top level's members where it is an object of keys within [`INPUT_KEYS`] that holds
+/// `revision`, else the place of what fails that.
+fn keys_misplaced(inputs: &Value) -> Result<&Object, Text> {
+    let Value::Object(members) = inputs else {
+        return Err(holds("the top level", inputs, "an object"));
+    };
+    let outside = members
         .iter()
-        .all(|(key, _)| INPUT_KEYS.iter().any(|name| *key == *name))
-        && inputs.get("revision").is_some()
+        .map(|(key, _)| key)
+        .find(|key| !INPUT_KEYS.iter().any(|name| **key == *name));
+    if let Some(key) = outside {
+        return Err(text!("the key ", quoted(key), " is none of them"));
+    }
+    if members.get("revision").is_none() {
+        return Err(Text::from("the key 'revision' is absent"));
+    }
+    Ok(members)
 }
 
 fn given(member: Option<&Value>) -> Option<&Value> {
@@ -257,53 +396,73 @@ fn is_text(value: &Value, names: &[&str]) -> bool {
     matches!(value, Value::String(found) if names.iter().any(|name| *found == *name))
 }
 
-fn list_of(member: Option<&Value>) -> Option<&[Value]> {
-    match member {
-        None => Some(&[]),
-        Some(Value::Array(items)) => Some(items),
-        Some(_) => None,
-    }
-}
-
-fn lanes_held(lanes: Option<&Value>) -> bool {
-    let Some(lanes) = list_of(lanes) else {
-        return false;
+/// The place of the first entry of `lanes` that is no object of exactly `job`, `module` and
+/// `evidence`, with a job's name, a module that is null or a name, and a path, or that repeats
+/// the job and module of an entry above it; the place of `lanes` itself where it is no list.
+fn lanes_misplaced(lanes: Option<&Value>) -> Option<Text> {
+    let lanes = match lanes {
+        None => return None,
+        Some(Value::Array(lanes)) => lanes,
+        Some(other) => return Some(holds("lanes", other, "a list")),
     };
     let mut pairs = BTreeSet::new();
-    for lane in lanes {
-        let Value::Object(lane) = lane else {
-            return false;
+    for (index, lane) in lanes.iter().enumerate() {
+        let path = format!("lanes[{index}]");
+        let Value::Object(members) = lane else {
+            return Some(holds(&path, lane, "an object"));
         };
-        let (Value::String(job), module) = (at(lane, "job"), given(lane.get("module"))) else {
-            return false;
+        if let Some(place) = miskeyed(&path, members, &["evidence", "job", "module"]) {
+            return Some(place);
+        }
+        let job = match at(members, "job") {
+            Value::String(job) if !job.is_empty() => job,
+            other => return Some(holds(&format!("{path}.job"), other, "a job's name")),
         };
-        let module = match module {
+        let module = match given(members.get("module")) {
             None => None,
             Some(Value::String(module)) if !module.is_empty() => Some(module),
-            Some(_) => return false,
+            Some(other) => {
+                let taken = "null or a module's name";
+                return Some(holds(&format!("{path}.module"), other, taken));
+            }
         };
-        if !(keyed(lane, &["evidence", "job", "module"])
-            && !job.is_empty()
-            && text(at(lane, "evidence"))
-            && pairs.insert((job, module)))
-        {
-            return false;
+        let evidence = at(members, "evidence");
+        if !text(evidence) {
+            return Some(holds(&format!("{path}.evidence"), evidence, "a path"));
+        }
+        if !pairs.insert((job, module)) {
+            return Some(text!(
+                path,
+                " repeats the job and module of an entry above it"
+            ));
         }
     }
-    true
+    None
 }
 
-fn fis_held(fis: Option<&Value>, ctx: &Context) -> Result<bool, Refusal> {
+/// The place of the first member of `fis` that names no profile of the context or holds no
+/// `{episode, lane}` of a receipt file and a lane that is null or a receipt file; the place of
+/// `fis` itself where it is no object.
+fn fis_misplaced(fis: Option<&Value>, ctx: &Context) -> Result<Option<Text>, Refusal> {
     let fis = match fis {
         None => None,
         Some(Value::Object(fis)) => Some(fis),
-        Some(_) => return Ok(false),
+        Some(other) => return Ok(Some(holds("fis", other, "an object"))),
     };
     let profiles = profiles(ctx)?;
-    Ok(fis
-        .into_iter()
-        .flat_map(Object::iter)
-        .all(|(name, files)| profiles.contains(name) && files_held(files)))
+    for (name, files) in fis.into_iter().flat_map(Object::iter) {
+        let path = format!("fis[{}]", quoted(name));
+        if !profiles.contains(name) {
+            return Ok(Some(text!(
+                path,
+                " names no profile of the fault-injection manifest"
+            )));
+        }
+        if let Some(place) = files_misplaced(&path, files) {
+            return Ok(Some(place));
+        }
+    }
+    Ok(None)
 }
 
 /// The names a Python set of the context's `profiles` holds: an object's keys, an array's texts, or
@@ -360,47 +519,110 @@ fn profiles(ctx: &Context) -> Result<Profiles<'_>, Refusal> {
     }
 }
 
-fn files_held(files: &Value) -> bool {
-    matches!(files, Value::Object(files) if keyed(files, &["episode", "lane"])
-        && text(at(files, "episode"))
-        && given(files.get("lane")).is_none_or(text))
+fn files_misplaced(path: &str, files: &Value) -> Option<Text> {
+    let Value::Object(members) = files else {
+        return Some(holds(path, files, "an object"));
+    };
+    if let Some(place) = miskeyed(path, members, &["episode", "lane"]) {
+        return Some(place);
+    }
+    let episode = at(members, "episode");
+    if !text(episode) {
+        let taken = "an episode receipt's path";
+        return Some(holds(&format!("{path}.episode"), episode, taken));
+    }
+    given(members.get("lane"))
+        .filter(|lane| !text(lane))
+        .map(|lane| {
+            let taken = "null or a lane receipt's path";
+            holds(&format!("{path}.lane"), lane, taken)
+        })
 }
 
-fn gamedays_held(gamedays: Option<&Value>) -> bool {
-    let Some(gamedays) = list_of(gamedays) else {
-        return false;
+/// The place of the first entry of `gamedays` that [`gameday_held`] refuses or that repeats the
+/// id of an entry above it; the place of `gamedays` itself where it is no list or holds more
+/// entries than [`GAMEDAYS`] names.
+fn gamedays_misplaced(gamedays: Option<&Value>) -> Option<Text> {
+    let gamedays = match gamedays {
+        None => return None,
+        Some(Value::Array(gamedays)) => gamedays,
+        Some(other) => return Some(holds("gamedays", other, "a list")),
     };
     if gamedays.len() > GAMEDAYS.len() {
-        return false;
+        return Some(text!(
+            "gamedays holds ",
+            gamedays.len(),
+            " entries, where the catalog holds ",
+            GAMEDAYS.len(),
+            " packages"
+        ));
     }
     let mut ids = BTreeSet::new();
-    gamedays
-        .iter()
-        .all(|gameday| gameday_held(gameday).is_some_and(|id| ids.insert(id)))
+    for (index, gameday) in gamedays.iter().enumerate() {
+        let path = format!("gamedays[{index}]");
+        match gameday_held(&path, gameday) {
+            Ok(id) if ids.insert(id) => {}
+            Ok(id) => {
+                return Some(text!(
+                    path,
+                    ".id repeats ",
+                    quoted(id),
+                    " of an entry above it"
+                ));
+            }
+            Err(place) => return Some(place),
+        }
+    }
+    None
 }
 
-fn gameday_held(gameday: &Value) -> Option<&Text> {
-    let Value::Object(gameday) = gameday else {
-        return None;
+/// The id of an entry that is an object of exactly [`GAMEDAY_INPUT_KEYS`], and [`RERUN_KEYS`]
+/// where its id is [`PACKAGE`], with an id of [`GAMEDAYS`], two digests, a record path and, for
+/// [`PACKAGE`], a seal digest and an evidence directory or null; else the place of what fails that.
+fn gameday_held<'a>(path: &str, gameday: &'a Value) -> Result<&'a Text, Text> {
+    let Value::Object(members) = gameday else {
+        return Err(holds(path, gameday, "an object"));
     };
-    let Some(Value::String(id)) = gameday.get("id") else {
-        return None;
+    let id = match members.get("id") {
+        Some(Value::String(id)) if GAMEDAYS.iter().any(|name| *id == *name) => id,
+        Some(other) => return Err(holds(&format!("{path}.id"), other, "one of GD-1 to GD-14")),
+        None => return Err(text!(path, " lacks the key 'id'")),
     };
     let rerun = *id == PACKAGE;
     let added: &[&str] = if rerun { &RERUN_KEYS } else { &[] };
-    (GAMEDAYS.iter().any(|name| *id == *name)
-        && gameday.len() == GAMEDAY_INPUT_KEYS.len() + added.len()
-        && GAMEDAY_INPUT_KEYS
-            .iter()
-            .chain(added)
-            .all(|key| gameday.get(key).is_some())
-        && digest(at(gameday, "package_sha256"))
-        && digest(at(gameday, "catalog_sha256"))
-        && text(at(gameday, "record"))
-        && (!rerun
-            || digest(at(gameday, "seal_sha256"))
-                && given(gameday.get("evidence")).is_none_or(text)))
-    .then_some(id)
+    let keys: Vec<&str> = GAMEDAY_INPUT_KEYS.iter().chain(added).copied().collect();
+    if let Some(place) = miskeyed(path, members, &keys) {
+        return Err(place);
+    }
+    let digests: &[&str] = if rerun {
+        &["package_sha256", "catalog_sha256", "seal_sha256"]
+    } else {
+        &["package_sha256", "catalog_sha256"]
+    };
+    for key in digests {
+        if !digest(at(members, key)) {
+            return Err(holds(
+                &format!("{path}.{key}"),
+                at(members, key),
+                DIGEST_FORM,
+            ));
+        }
+    }
+    let record = at(members, "record");
+    if !text(record) {
+        return Err(holds(
+            &format!("{path}.record"),
+            record,
+            "a run record's path",
+        ));
+    }
+    match given(members.get("evidence")).filter(|evidence| rerun && !text(evidence)) {
+        Some(evidence) => {
+            let taken = "null or the evidence directory's path";
+            Err(holds(&format!("{path}.evidence"), evidence, taken))
+        }
+        None => Ok(id),
+    }
 }
 
 fn unknown_runbooks<'a>(runbooks: Option<&'a Value>, ids: &BTreeSet<Text>) -> BTreeSet<&'a Text> {
@@ -414,11 +636,28 @@ fn unknown_runbooks<'a>(runbooks: Option<&'a Value>, ids: &BTreeSet<Text>) -> BT
     }
 }
 
-fn runbooks_held(runbooks: Option<&Value>) -> bool {
+/// The place of the first id of `unknown`; else of the first member of `runbooks` that names no
+/// file, or of `runbooks` itself where it is no object.
+fn runbooks_misplaced(runbooks: Option<&Value>, unknown: &BTreeSet<&Text>) -> Option<Text> {
+    if let Some(id) = unknown.first() {
+        return Some(text!(
+            "runbooks[",
+            quoted(id),
+            "] names no entry of the runbook index"
+        ));
+    }
     match runbooks {
-        None => true,
-        Some(Value::Object(runbooks)) => runbooks.iter().all(|(_, file)| text(file)),
-        Some(_) => false,
+        None => None,
+        Some(Value::Object(runbooks)) => {
+            runbooks
+                .iter()
+                .find(|(_, file)| !text(file))
+                .map(|(id, file)| {
+                    let taken = "a rehearsal record's path";
+                    holds(&format!("runbooks[{}]", quoted(id)), file, taken)
+                })
+        }
+        Some(other) => Some(holds("runbooks", other, "an object")),
     }
 }
 
@@ -480,49 +719,102 @@ fn reviewed(record: &Object) -> Result<BTreeSet<Member<'_>>, Refusal> {
     Ok(ids)
 }
 
-fn reviews_held(reviews: Option<&Value>, reviewed: &BTreeSet<Member>) -> Result<bool, Refusal> {
-    let Some(reviews) = list_of(reviews) else {
-        return Ok(false);
+/// The place of the first entry of `reviews` that [`review_held`] refuses; else, where every
+/// entry holds, of the first that repeats the item of a review above it; the place of `reviews`
+/// itself where it is no list.
+fn reviews_misplaced(
+    reviews: Option<&Value>,
+    reviewed: &BTreeSet<Member>,
+) -> Result<Option<Text>, Refusal> {
+    let reviews = match reviews {
+        None => return Ok(None),
+        Some(Value::Array(reviews)) => reviews,
+        Some(other) => return Ok(Some(holds("reviews", other, "a list"))),
     };
     let mut items = BTreeSet::new();
-    let mut distinct = true;
-    for review in reviews {
-        let Some(item) = review_held(review, reviewed)? else {
-            return Ok(false);
-        };
-        distinct &= items.insert(item);
+    let mut repeated = None;
+    for (index, review) in reviews.iter().enumerate() {
+        let path = format!("reviews[{index}]");
+        match review_held(&path, review, reviewed)? {
+            ControlFlow::Break(place) => return Ok(Some(place)),
+            ControlFlow::Continue(item) => {
+                if !items.insert(item) && repeated.is_none() {
+                    repeated = Some(text!(path, ".item repeats the item of a review above it"));
+                }
+            }
+        }
     }
-    Ok(distinct)
+    Ok(repeated)
 }
 
+/// The item of a review that is an object of exactly [`REVIEW_KEYS`] whose item is one of
+/// `reviewed`, with a reviewer and a reason that are [`filled`], a 40-hex revision, a day, a
+/// digest and a grade of [`REVIEW_GRADES`]; else the place of what fails that.
 fn review_held<'a>(
+    path: &str,
     review: &'a Value,
     reviewed: &BTreeSet<Member>,
-) -> Result<Option<Member<'a>>, Refusal> {
-    let Value::Object(review) = review else {
-        return Ok(None);
+) -> Result<ControlFlow<Text, Member<'a>>, Refusal> {
+    let Value::Object(members) = review else {
+        return Ok(ControlFlow::Break(holds(path, review, "an object")));
     };
-    if !keyed(review, &REVIEW_KEYS) {
-        return Ok(None);
+    if let Some(place) = miskeyed(path, members, &REVIEW_KEYS) {
+        return Ok(ControlFlow::Break(place));
     }
-    let item = member(at(review, "item"))
+    let item = member(at(members, "item"))
         .ok_or_else(|| fault("a review names an array or object item"))?;
-    Ok((reviewed.contains(&item)
-        && filled(at(review, "reviewer"))
-        && revision(at(review, "revision"))
-        && dated(at(review, "date"))
-        && digest(at(review, "artifact_sha256"))
-        && is_text(at(review, "grade"), &REVIEW_GRADES)
-        && filled(at(review, "reason")))
-    .then_some(item))
+    let rules: [(&str, bool, &str); 7] = [
+        (
+            "item",
+            reviewed.contains(&item),
+            "the id of an item whose source is review",
+        ),
+        (
+            "reviewer",
+            filled(at(members, "reviewer")),
+            "a reviewer's name",
+        ),
+        ("revision", revision(at(members, "revision")), COMMIT_FORM),
+        ("date", dated(at(members, "date")), DAY_FORM),
+        (
+            "artifact_sha256",
+            digest(at(members, "artifact_sha256")),
+            DIGEST_FORM,
+        ),
+        (
+            "grade",
+            is_text(at(members, "grade"), &REVIEW_GRADES),
+            "one of VERIFIED, FAILED, STALE, MISSING and UNVERIFIED",
+        ),
+        ("reason", filled(at(members, "reason")), "a reason"),
+    ];
+    Ok(match rules.iter().find(|(_, held, _)| !held) {
+        Some((key, _, taken)) => {
+            ControlFlow::Break(holds(&format!("{path}.{key}"), at(members, key), taken))
+        }
+        None => ControlFlow::Continue(item),
+    })
 }
 
-fn exceptions_held(exceptions: Option<&Value>) -> bool {
-    list_of(exceptions).is_some_and(|exceptions| {
-        exceptions
-            .iter()
-            .all(|exception| matches!(exception, Value::Object(exception) if exception.get("item").is_some()))
-    })
+/// The place of the first entry of `exceptions` that is no object or holds no `item`; the place
+/// of `exceptions` itself where it is no list.
+fn exceptions_misplaced(exceptions: Option<&Value>) -> Option<Text> {
+    let exceptions = match exceptions {
+        None => return None,
+        Some(Value::Array(exceptions)) => exceptions,
+        Some(other) => return Some(holds("exceptions", other, "a list")),
+    };
+    exceptions
+        .iter()
+        .enumerate()
+        .find_map(|(index, exception)| {
+            let path = format!("exceptions[{index}]");
+            match exception {
+                Value::Object(members) if members.get("item").is_some() => None,
+                Value::Object(_) => Some(text!(path, " lacks the key 'item'")),
+                other => Some(holds(&path, other, "an object")),
+            }
+        })
 }
 
 /// `graded` inserts `grade`, `reason` and `identity` in that order; callers append further members.

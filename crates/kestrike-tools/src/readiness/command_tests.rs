@@ -2257,12 +2257,18 @@ const EDITED: [&str; 2] = [
 
 /// `TWIN_DIFFERS` holds the entry's own exit and standard error for each twin row on which it
 /// differs from the script.
-const TWIN_DIFFERS: [(&str, u8, &str); 6] = [
+const TWIN_DIFFERS: [(&str, u8, &str); 7] = [
     (
         "judge of an absent inputs file",
         2,
         "readiness: refused: inputs file '<scratch>/inputs.json' is unreadable: No such file or \
          directory\n",
+    ),
+    (
+        "judge of a revision of another form",
+        2,
+        "readiness: refused: malformed inputs file: no 40-hex revision\nreadiness: the inputs \
+         file: revision holds 'x', where it takes 40 digits of 0-9 and a-f\n",
     ),
     (
         "judge of an inputs file that is no JSON",
@@ -2726,7 +2732,16 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     judging.unlogged();
     let (code, _, err) = judging.judge(&["judge", "--inputs", &off]);
     assert_eq!(code, 2);
-    assert!(err.contains("malformed inputs file"), "{err}");
+    let place = "readiness: the inputs file: revision holds 'x', where it takes 40 digits of 0-9 \
+                 and a-f\n";
+    let rule = refusal("malformed inputs file: no 40-hex revision");
+    assert_eq!(err, format!("{rule}{place}"));
+    let blank = case.file("blank.json", &json::parse("{}").expect("JSON"));
+    let (code, _, err) = judging.judge(&["judge", "--record", &blank, "--inputs", &off]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("readiness: refused: "), "{err}");
+    assert_eq!(err.matches('\n').count(), 1, "{err}");
+    assert!(!err.contains("the inputs file: "), "{err}");
     for tag in probes {
         assert!(!judging.attempted(tag), "{tag}");
     }

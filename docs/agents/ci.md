@@ -2118,7 +2118,12 @@ the open gates, the exception register, `recommended_verdict` and `ready`. On
 the committed record with no evidence every applicable item reads MISSING and
 the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
-open gate and no lift the evidence contradicts. Like `check`, it needs the
+open gate and no lift the evidence contradicts. An inputs file that a rule of
+the inputs check refuses ends `judge` at exit 2 with two lines on standard
+error: the rule's sentence, and `readiness: the inputs file: ` with the member
+at fault as a path from the file's top, what it holds and what it takes, as
+`reviews[0].grade holds 'PASS', where it takes one of VERIFIED, FAILED, STALE,
+MISSING and UNVERIFIED`; a list's entries count from 0. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another

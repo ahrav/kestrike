@@ -735,9 +735,9 @@ pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamed
 pub use grades::{grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
-    INPUT_KEYS, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES, REVIEW_KEYS,
-    VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs, dated_source, graded,
-    unusable, worst,
+    INPUT_KEYS, Misplaced, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES,
+    REVIEW_KEYS, SHOWN, VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs,
+    dated_source, graded, misplaced, unusable, worst,
 };
 pub use items::{check_item, check_items, check_launch, item_source};
 pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
@@ -746,7 +746,7 @@ pub use marks::{
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
-pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
+pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, inputs_place, judge, objectives_of};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,

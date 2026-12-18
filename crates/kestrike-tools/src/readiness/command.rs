@@ -448,7 +448,7 @@ fn judged(
         owners: &GAMEDAY_JUDGES,
         confirms: CONFIRMS,
     };
-    let receipt = Value::Object(rd::judge(
+    let receipt = rd::judge(
         &parsed,
         &inputs,
         &committed,
@@ -456,7 +456,9 @@ fn judged(
         &record_sha256,
         &inputs_sha256,
         &mut caller,
-    )?);
+    );
+    let receipt =
+        Value::Object(receipt.map_err(|refusal| placed(refusal, &parsed, &inputs, &committed))?);
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -468,6 +470,19 @@ fn judged(
     let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+fn placed(refusal: Refusal, record: &Value, inputs: &Value, committed: &Committed) -> Refusal {
+    match rd::inputs_place(&refusal, record, inputs, committed) {
+        Some(place) => Refusal::refused(text!(
+            refusal.sentence(),
+            "\n",
+            TOOL,
+            ": the inputs file: ",
+            place
+        )),
+        None => refusal,
+    }
 }
 
 /// The value and its digest come from one read of the file.

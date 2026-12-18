@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use super::{
     Committed, Confirm, DOMAINS, GAMEDAY, Judges, RESOLVED, check, check_inputs, class_cells,
-    grade_item, lift_contradictions, read_index, register, valid_until, verdict,
+    grade_item, lift_contradictions, misplaced, read_index, register, valid_until, verdict,
 };
 use crate::gameday::PACKAGE;
 use crate::hit_gate::{Kind, Refusal};
@@ -287,6 +287,25 @@ fn index_ids(entries: &[Value]) -> Result<std::collections::BTreeSet<Text>, Refu
         ids.insert(word(subscript(entry, "id", "an index entry")?, "an entry's id")?.clone());
     }
     Ok(ids)
+}
+
+/// `inputs_place` returns the path from [`misplaced`] when `refusal` matches the error from
+/// [`check_inputs`] for `inputs` under `record` and the runbook index ids in `ctx`. It returns
+/// `Some(path)` only when `record` is an object, the index yields ids, and [`misplaced`] supplies
+/// a path for the matching refusal. Otherwise it returns `None`.
+pub fn inputs_place(
+    refusal: &Refusal,
+    record: &Value,
+    inputs: &Value,
+    ctx: &Committed,
+) -> Option<Text> {
+    let Value::Object(record) = record else {
+        return None;
+    };
+    let ids = index_ids(&index_entries(ctx).ok()?).ok()?;
+    let own = check_inputs(inputs, record, &ctx.context, &ids).err()?;
+    let found = misplaced(inputs, record, &ctx.context, &ids).ok()??;
+    (own == *refusal).then(|| found.place().clone())
 }
 
 fn lanes(inputs: &Object, revision: &Text, judges: &mut dyn Judges) -> Result<Vec<Value>, Refusal> {
