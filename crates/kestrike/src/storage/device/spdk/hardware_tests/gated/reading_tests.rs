@@ -8512,6 +8512,15 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
     let dir = setup.state.as_path();
     assert!(hung.at_park.is_none(), "{:?}", hung.tenured);
     assert_eq!(Trip::standing(dir), Ok(None), "no hold, no trip record");
+    // The tenure reached the state its instant names: it stated a write into the payload, the first of
+    // which the hold would have taken.
+    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let payload = |line: &Value| {
+        let start = line.get("write").and(line["start"].as_u64());
+        start.is_some_and(|start| region(&sized.layout, start) == Region::Payload)
+    };
+    let reached = lines_behind(dir).iter().any(payload);
+    assert!(reached, "a write into the payload, which the hold skipped");
     restarted(dir);
     let (scratch, medium) = (Scratch::new(), rig.media.borrow().clone());
     let host = hosted(&scratch);
