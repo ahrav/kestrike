@@ -708,12 +708,23 @@ impl Cell {
 
     /// The number of store writes the loop's client made since `from`, an index into the world's event log.
     pub(super) fn writes_since(&self, from: usize) -> usize {
-        let events = self.fixture.world.events();
-        let writes = events[from..].iter();
-        writes
-            .filter(|seen| matches!(seen, Event::Write(_)))
-            .count()
+        charged(&self.fixture.world.events()[from..])
     }
+}
+
+pub(super) fn changed_commits(store: &Shared, key: Key) -> usize {
+    let held = store.0.borrow();
+    let versions = held.versions(&key);
+    let changed = versions.windows(2).filter(|pair| pair[0].value != pair[1].value);
+    usize::from(!versions.is_empty()) + changed.count()
+}
+
+pub(super) fn charged(seen: &[Event]) -> usize {
+    let written_back = |pair: &[Event]| {
+        matches!(pair, [Event::Write(Key::Volume(_)), Event::Write(Key::Shard(_))])
+    };
+    let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+    writes - seen.windows(2).filter(|pair| written_back(pair)).count()
 }
 
 pub(super) fn fence(store: &Shared, number: u32) {
@@ -1300,7 +1311,7 @@ fn converged(cell: &Cell, shard_commits: &BTreeMap<u32, usize>) -> Result<(), St
             return Err(format!("shard {number} listing {listed:?}"));
         }
         let key = Key::Shard(shard(number));
-        let commits = cell.store().0.borrow().commit_count(&key);
+        let commits = changed_commits(cell.store(), key);
         if commits != shard_commits[&number] + 1 {
             return Err(format!("shard {number}: {commits} shard record commits"));
         }
@@ -1318,7 +1329,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
     let commits: BTreeMap<u32, usize> = (1..=2)
         .map(|n| {
             let key = Key::Shard(shard(n));
-            (n, baseline.store().0.borrow().commit_count(&key))
+            (n, changed_commits(baseline.store(), key))
         })
         .collect();
     baseline.run_until(80, Cell::designated);
@@ -2134,7 +2145,7 @@ fn one_tick_makes_at_most_its_write_and_call_budgets_of_effects() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..)))
@@ -2169,7 +2180,7 @@ fn each_tick_stops_its_effects_at_the_write_and_call_caps_and_the_next_tick_cont
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..) | Event::Detach(..)))
@@ -2701,7 +2712,7 @@ fn an_unfenced_record_step_leaves_the_write_to_a_later_shard() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         assert!(writes <= 1, "{writes} writes");
         waited |= outcomes.iter().any(|o| {
             matches!(o.step, Step::RecordAttach { shard: at, .. } if at == shard(1))

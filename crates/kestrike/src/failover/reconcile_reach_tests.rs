@@ -947,7 +947,9 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
         let hook_on = |store: &Shared| {
             let racing = store.clone();
             hooked(store, Key::Volume(active), Point::AfterWrite, move || {
-                rewrite(&racing, |record| ShardRecord { reach, ..record });
+                if reach != Reach::Shared {
+                    rewrite(&racing, |record| ShardRecord { reach, ..record });
+                }
             })
         };
         let store = standby_world(&[], &[]);

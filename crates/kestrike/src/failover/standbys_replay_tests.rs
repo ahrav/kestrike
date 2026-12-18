@@ -1252,12 +1252,12 @@ impl Replay<'_> {
                 "process {r} returned early, the model's reads {next}"
             ));
         }
-        if next != "write" {
+        if !matches!(next, "write" | "back") {
             return run.op.read_of(&self.key_of(next, run.shard)?);
         }
-        let written = match op {
-            "reserve" | "release" => "census",
-            "designate" => "shard",
+        let written = match (op, next) {
+            ("reserve" | "release", _) => "census",
+            ("designate", _) | (_, "back") => "shard",
             _ => "volume",
         };
         run.op.write_of(&self.key_of(written, run.shard)?).map(drop)
@@ -1492,7 +1492,7 @@ fn order(op: &str) -> &'static [&'static str] {
     match op {
         "reserve" | "release" => &["census", "shard", "volume", "write"],
         "designate" => &["volume", "shard", "census", "write"],
-        "record" | "enroll" => &["volume", "shard", "write", "shard"],
+        "record" | "enroll" => &["volume", "shard", "write", "back"],
         _ => &[],
     }
 }
@@ -1876,13 +1876,13 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
             (6, "read", shard),
             (6, "page", page),
             (7, "write", volume),
-            (8, "read", shard),
+            (8, "write", shard),
             (8, "page", page),
             (10, "read", volume),
             (11, "read", shard),
             (11, "page", page),
             (12, "write", volume),
-            (13, "read", shard),
+            (13, "write", shard),
             (13, "page", page),
             (14, "read", volume),
             (15, "read", shard),

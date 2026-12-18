@@ -17,8 +17,8 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
 use super::actuate::{
-    After, Cell, Faults, Hook, Loop, Site, census_of, hosts_of, keeps_volume, order_breaks, owner,
-    shard, take_over,
+    After, Cell, Faults, Hook, Loop, Site, census_of, changed_commits, hosts_of, keeps_volume,
+    order_breaks, owner, shard, take_over,
 };
 use super::config::config_of;
 use super::directory::instance;
@@ -237,7 +237,7 @@ fn designated_once(cell: &Cell, before: &Before) -> Result<(), String> {
     if ours != 1 {
         return Err(format!("shard 6 listing {listed:?}"));
     }
-    let commits = |number| (cell.store().0.borrow()).commit_count(&Key::Shard(shard(number)));
+    let commits = |number| changed_commits(cell.store(), Key::Shard(shard(number)));
     if (commits(OUTSIDE), commits(TAKEN)) != (before.outside + 1, before.taken) {
         return Err(format!(
             "shard record commits {} and {}",
@@ -265,7 +265,7 @@ struct Before {
 }
 
 fn before(cell: &Cell) -> Before {
-    let commits = |number| (cell.store().0.borrow()).commit_count(&Key::Shard(shard(number)));
+    let commits = |number| changed_commits(cell.store(), Key::Shard(shard(number)));
     Before {
         outside: commits(OUTSIDE),
         taken: commits(TAKEN),

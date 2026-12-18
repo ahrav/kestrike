@@ -4208,6 +4208,14 @@ fn the_standby_gate_refuses_store_failures_and_unserved_volumes() {
     }
     assert_eq!(persisted.get(), 4, "each enrollment attempt persists once");
     for reread in [STANDBY_WRITE + 1, STANDBY_WRITE + 2] {
+        let written_back = reread == STANDBY_WRITE + 1;
+        let (recorded, enrolled) = match written_back {
+            true => (StoreError::Unknown, StandbyRefusal::Write(StoreError::Unknown)),
+            false => (
+                StoreError::Unavailable,
+                StandbyRefusal::Records(StoreError::Unavailable),
+            ),
+        };
         let store = activated();
         bump(&store);
         let before = commits(&store, Key::Volume(active));
@@ -4223,7 +4231,7 @@ fn the_standby_gate_refuses_store_failures_and_unserved_volumes() {
                 &wide(),
                 &crate::failover::sim::binding(host(SPARE))
             ),
-            Err(ReconcileError::Store(StoreError::Unavailable)),
+            Err(ReconcileError::Store(recorded)),
             "attach, request {reread}"
         );
         assert_eq!(
@@ -4245,7 +4253,7 @@ fn the_standby_gate_refuses_store_failures_and_unserved_volumes() {
         park(&store, reread, Arm::Unavailable);
         assert_eq!(
             enroll_standby(&gate, sid(), &standby, &wide(), &mut client(&store), local),
-            Err(StandbyRefusal::Records(StoreError::Unavailable)),
+            Err(enrolled),
             "enroll, request {reread}"
         );
         assert_eq!(
@@ -5655,8 +5663,8 @@ fn a_restarted_reconciler_converges_on_one_designation() {
         assert_eq!(retried.value().standby, Some(host(SPARE + 1)), "{arm:?}");
         assert_eq!(
             commits(&store, Key::Shard(sid())),
-            2 + 1,
-            "{arm:?}: creation, the bump and one designation"
+            2 + 1 + 1,
+            "{arm:?}: creation, the bump, the attach record's write-back and one designation"
         );
     }
 }

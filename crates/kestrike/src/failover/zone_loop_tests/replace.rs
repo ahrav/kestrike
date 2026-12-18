@@ -8037,8 +8037,8 @@ fn a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired
     assert_eq!(after, unheld);
     assert_eq!(
         effects_of(&cell).versions,
-        effects.versions,
-        "no write of the receipt follows the request's end"
+        effects.versions + 2,
+        "the receipt takes the fence's two write-backs alone after the request's end"
     );
     replaced_once(&cell, &lost, false).unwrap();
     cell.clean();
@@ -8103,5 +8103,7 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.clean();
 }
 
+#[path = "replace_barrier.rs"]
+mod barrier;
 #[path = "replace_fence.rs"]
 mod fence;

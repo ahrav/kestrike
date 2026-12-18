@@ -1017,7 +1017,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => return (self.failed(error), None),
         };
         if let Some(overdue) = self.fence_owes(tick, shard) {
-            witness = match self.bar(gate, &witness, overdue, budget) {
+            witness = match self.bar(gate, &witness, overdue) {
                 Ok(barred) => barred,
                 Err(verdict) => return (verdict, None),
             };
@@ -1031,7 +1031,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             } => (first, second, timing),
             Fenced::Listed { due, overdue } => {
                 if due.iter().any(|instance| witness.bound(instance.as_str()).is_some()) {
-                    witness = match self.bar(gate, &witness, overdue, budget) {
+                    witness = match self.bar(gate, &witness, overdue) {
                         Ok(barred) => barred,
                         Err(verdict) => {
                             self.fence_waited(tick, shard);
@@ -1107,15 +1107,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         witness: &Displacement,
         overdue: bool,
-        budget: &mut Budget,
     ) -> Result<Displacement, Verdict> {
         let stopped = |verdict| match overdue {
             true => Verdict::Alarm(Reason::Fence),
             false => verdict,
         };
-        if !budget.spend_write() {
-            return Err(stopped(Verdict::Wait(Reason::Budget)));
-        }
         match self.reconciler.bar(gate, witness) {
             Ok(barred) => {
                 self.fence_barred(&barred);

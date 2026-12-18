@@ -20,8 +20,8 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
 use super::actuate::{
-    After, Cell, Faults, Hook, census_of, hosts_of, keeps_volume, owner, plant_volume,
-    reconciler_client, shard,
+    After, Cell, Faults, Hook, census_of, changed_commits, hosts_of, keeps_volume, owner,
+    plant_volume, reconciler_client, shard,
 };
 use super::config::config_of;
 use super::directory::instance;
@@ -961,7 +961,7 @@ fn reclaim_converged(cell: &Cell, lost: Host, commits: usize) -> Result<(), Stri
         return Err(format!("listing {attached:?}"));
     }
     let key = Key::Shard(shard(1));
-    let shard_commits = cell.store().0.borrow().commit_count(&key);
+    let shard_commits = changed_commits(cell.store(), key);
     if shard_commits != commits + 1 {
         return Err(format!("{shard_commits} shard record commits"));
     }
@@ -984,7 +984,7 @@ fn a_crash_at_every_reclaim_effect_with_a_second_loop_releases_the_entry_once() 
         let mut cell = Cell::with(4, 1, true, bounds.clone());
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
         let lost = cell.shard(1).standby.unwrap();
-        let commits = cell.store().0.borrow().commit_count(&Key::Shard(shard(1)));
+        let commits = changed_commits(cell.store(), Key::Shard(shard(1)));
         cell.lose(lost.get());
         cell.faults.borrow_mut().sites.clear();
         (cell, lost, commits)

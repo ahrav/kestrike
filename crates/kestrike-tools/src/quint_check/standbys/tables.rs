@@ -85,7 +85,7 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     // After host 2's takeover of shard 1, host 3 is reserved, recorded, enrolled and designated
     // under the new owner.
     ("reEnrollAfterTakeover", chain(&[&CLAIMED, &attach(0, 1, 3), &designate(0, 1, 3)]),
-        r#"ev.res == "designated" and st.shards.get(1) == {g: 1, owner: 2, e: 2, standby: 3, ver: 3} and st.volumes.get(1).live == Set(1, 2, 3) and st.volumes.get(1).enrolled == Set(1, 2, 3)"#,
+        r#"ev.res == "designated" and st.shards.get(1) == {g: 1, owner: 2, e: 2, standby: 3, ver: 5} and st.volumes.get(1).live == Set(1, 2, 3) and st.volumes.get(1).enrolled == Set(1, 2, 3)"#,
         &[(8, r#"ev.res == "reserved""#), (12, r#"ev.res == "recorded""#), (17, r#"ev.res == "enrolled""#)],
         Some(S2H.clone())),
     // Host 3 takes shard 1 over between a reservation's census read and its volume read: the
@@ -107,7 +107,7 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     // the attach stays charged.
     ("renewedEntryKeptWhileRecording", chain(&[&reserve(0, 1, 3), &op(0, "record", 1, 3, 1), &acts(&["bump(1)"]),
         &reserve(1, 1, 3), &acts(&["bump(1)"]), &op(1, "release", 1, 1, 2), &acts(&["request(0)", "request(0)"])]),
-        r#"ev.res == "recorded" and st.census.get(1).slots.get(1) == {on: true, g: 1, owner: 1, e: 2, host: 3} and st.volumes.get(1).live == Set(1, 3)"#,
+        r#"ev.res == "notServing" and st.census.get(1).slots.get(1) == {on: true, g: 1, owner: 1, e: 2, host: 3} and st.volumes.get(1).live == Set(1, 3)"#,
         &[(11, r#"ev.res == "reserved" and st.census.get(1).slots.get(1).e == 2"#),
         (15, r#"ev.res == "keptRecording""#)], Some(overlay(&S2E, &[("USED", "Map(1 -> 0, 2 -> 0, 3 -> 2)")]))),
     // Shard 1's owner and standby are lost; host 3 is reserved, recorded, enrolled and designated.

@@ -803,9 +803,9 @@ pub enum StandbyRefusal {
 /// instance other than the holder's, `Enrollment(Full)`, `Enrollment(Key)` for an unenrolled host whose key lookup
 /// returns `None`, `Enrollment(Shared)` for an unenrolled host whose derived key a recorded pair holds, `Persist`,
 /// `Binding` for a persisted record whose instance or volume differs from the holder's, the other `Enrollment`
-/// refusals of [`VolumeRecord::enroll`], `Write`, and, with the enrollment written, `Records` and `Tenure` from the
-/// shard record and page 0 read after the write. A full record whose live attach entry binds another instance than
-/// the holder's so refuses `Binding`.
+/// refusals of [`VolumeRecord::enroll`], then `Write`. After enrollment, the shard record and page 0 checks can return
+/// `Records` or `Tenure`. A full record returns `Binding` if its live attach entry binds an instance other than the
+/// holder's.
 pub fn enroll_standby<S: Store, L: WatermarkLog>(
     _gate: &StandbyGate,
     shard: Shard,
@@ -1205,8 +1205,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `bindings_hold`, returns its witness with no write. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
     /// gone entry that `removable_gone` yields for `host` and whose instance is absent from the complete
     /// `binding.listing`; a gone entry with no instance stays. The write preserves live and ended entries.
-    /// After the write, a shard record read must still pass STANDBY-TENURE and `serving`, or the step conflicts with
-    /// the entry written. `bounds` carries the owner's `N_reg`.
     ///
     /// # Errors
     ///
@@ -1449,7 +1447,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             EventKind::Ended => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let after = (self.client.replace(&record, *record.value())).map_err(written_back)?;
+        let after = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let named = match fenced {
             Some(witness) => !deposes(after.value(), witness),
             None => names(after.value(), host),
@@ -3384,10 +3382,6 @@ pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, h
     standby_tenure(tenure, held.volume, host) && owner_recorded(held, tenure)
 }
 
-/// `flip_read` writes the displaced volume's record at most once, before its shard write, and only where the record
-/// reads short of active or names no shard: the write marks it active and names the shard. So a standby's
-/// exact-version volume write can commit across a shard write that lands after the standby's reads.
-/// The shard read a standby step makes after its write observes a flip that committed before that read.
 fn standby_serving<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     shard: Shard,
