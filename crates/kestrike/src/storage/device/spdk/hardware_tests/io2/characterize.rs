@@ -166,11 +166,17 @@ one is refused by its variable, fio's program by KESTRIKE_CELL_FIO, with exit 2,
 there: a hard link, another mount of the state directory and a link at a staging name read the same numbers.
 The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
 cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, soak-store,
-soak-store.kept and soak-store.removed, each also with .tmp behind its name; mappings, mappings.tmp and
-bind.lock inside cell-release; and every entry whose name ahead of its first dot is soak-store. An input with
+soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with .tmp behind
+its name; mappings, mappings.tmp and
+bind.lock inside cell-release; every entry inside soak-store, soak-store.kept and soak-store.removed, the
+store's records; and every entry whose name ahead of its first dot is soak-store. An input with
 a level that cannot be read, otherwise than as a missing entry, or whose path leads through more than forty
 links nested one in another, is refused by its variable as well. A reserved entry that cannot be read, a
 device directory that stands and cannot be listed among them, refuses the run by KESTRIKE_CELL_STATE.
+Under its guard and ahead of that lock, the run compares each shared input and fio's program in the same way
+with the entry at bind.lock in the state directory, the owner lock's file, whose mode the lock's acquisition
+sets to 0600: an input that is that entry or is reached through it is refused by its variable, fio's program
+by KESTRIKE_CELL_FIO, with exit 2, with no lock taken and the entry's mode as it stood.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and the jobs of two more
 sections write there.
 It starts two commands of the sealed tools, each under the command's limit:
