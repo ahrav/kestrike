@@ -209,6 +209,32 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
     );
 }
 
+/// The walk reads an entry's type ahead of its name. Under a directory of the checked helper it
+/// finds the Rust file of a plain subdirectory and passes over a file that is no Rust file, whose
+/// name is no UTF-8 text; a Rust file of such a name fails it, by a text that names the
+/// directory it stands in.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let scratch = crate::paths::tests::Scratch::new("paths-count-walk");
+    let top = scratch.0.as_path();
+    fs::create_dir_all(top.join("crates/plain")).expect("the directories are made");
+    fs::write(top.join("crates/plain/one.rs"), "").expect("the file is written");
+    let odd = |name: &[u8]| top.join("crates").join(std::ffi::OsStr::from_bytes(name));
+    fs::write(odd(b"odd-\xff.txt"), "").expect("the file is written");
+    let mut found = Vec::new();
+    rust_files(top, "crates", &mut found);
+    assert_eq!(found, ["crates/plain/one.rs"]);
+    fs::write(odd(b"odd-\xff.rs"), "").expect("the file is written");
+    let walked = std::panic::catch_unwind(|| rust_files(top, "crates", &mut Vec::new()));
+    let payload = walked.expect_err("a Rust file of such a name fails the walk");
+    let said = payload
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(said.starts_with("crates: the name "), "{said}");
+}
+
 /// The scan takes each form of a definition and no use of the name, and reads a sentence that the
 /// comment wraps over lines and that attributes stand below, one of them wrapped.
 #[test]
