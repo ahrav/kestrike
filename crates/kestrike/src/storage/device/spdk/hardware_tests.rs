@@ -51,6 +51,8 @@ mod batch;
 mod cell;
 mod gated;
 mod io2;
+mod io2_journal;
+mod raw_volume;
 mod warm_cycle;
 
 pub(crate) use cell::owner::cpus_of;
