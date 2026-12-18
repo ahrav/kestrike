@@ -165,11 +165,13 @@ first_recovered_hit and refill_time are the values of the lines of those names a
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
 arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
-the judge's digits. A whole number is stated as the judge wrote it, up to 2^64 - 1. A figure with a point is
-stated only where it is written in digits and one point alone, lies below 2^33 seconds, holds at most six
+the judge's digits and lies at or below 2^32 seconds, the most the case judged takes of a record. A whole
+number is stated as the judge wrote it. A figure with a point is
+stated only where it is written in digits and one point alone, holds at most six
 places behind its point once its trailing zeros are dropped, and is the shortest decimal of its double: one
 that a double would round, of sixteen digits or more, is stated as null. A figure with a sign or an exponent,
-a value that is no number and a whole number past 64 bits are stated as null as well. A value stated
+a value that is no number, a whole number past 64 bits and a figure above 2^32 seconds are stated as null as
+well. A value stated
 is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.

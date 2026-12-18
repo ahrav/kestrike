@@ -854,28 +854,40 @@ fn recovery_stated(text: &str) -> (Value, Value, Value) {
     )
 }
 
-/// With `high` at `u64::MAX` or `u64::MAX + 1`, the record preserves the exact `refill_time` value and sets `seen.refill_time` to `true`, even for a value of `u64::MAX` under the larger bound.
+/// With `high` at `u64::MAX` or `u64::MAX + 1`, the record preserves the exact `refill_time` value and sets `seen.refill_time` to `true`, up to a figure of 2^32 seconds, the most the record's checker takes. A figure above that bound, here `u64::MAX` under the larger bound, is refused by the member's name: the record states null for it and no word of its event. Each record is handed to the checker, which prints its line for all four and restates the figure where the record states one.
 #[test]
-fn a_refill_line_whose_bound_lies_past_64_bits_keeps_its_figure_and_reads_as_seen() {
+fn a_refill_line_whose_bound_lies_past_64_bits_keeps_its_figure_up_to_the_checker_s_bound() {
     let (most, past) = (u64::MAX.to_string(), "18446744073709551616");
     let shown = json!({"first_recovered_hit": null, "refill_time": true});
-    for (value, high) in [("412", most.as_str()), ("412", past), (most.as_str(), past)] {
+    let unknown = json!({"first_recovered_hit": null, "refill_time": null});
+    let read = |value: &str, high: &str| {
         let text = [
             bound_line("hit-throughput", "9", "9"),
             bound_line("refill-time", value, high),
         ]
         .concat();
+        let none = taken(&text);
+        let given: Vec<&str> = none.iter().map(String::as_str).collect();
+        let run = amended(ended(0, &given), None, None, driven(None, 16));
+        let result = checked(&run);
+        let line = line_value(&none, "io2", ("refill-time", "refill_time"));
+        (recovery_stated(&text), line, result["refill_s"].clone())
+    };
+    for (value, high) in [("412", most.as_str()), ("412", past), ("4294967296", past)] {
         let figure: u64 = value.parse().expect("an integer of 64 bits");
-        assert_eq!(
-            recovery_stated(&text),
-            (Value::Null, json!(figure), shown.clone()),
-            "the figure {value} under the bound {high}"
-        );
-        assert_eq!(
-            line_value(&taken(&text), "io2", ("refill-time", "refill_time")),
-            Ok(json!(figure)),
-            "the figure {value} under the bound {high}"
-        );
+        let (stated, line, restated) = read(value, high);
+        let kept = (Value::Null, json!(figure), shown.clone());
+        assert_eq!(stated, kept, "the figure {value} under the bound {high}");
+        assert_eq!(line, Ok(json!(figure)), "the figure {value}");
+        assert_eq!(restated, json!(figure as f64), "the checker's line");
+    }
+    for wide in ["4294967297", most.as_str()] {
+        let (stated, line, restated) = read(wide, past);
+        let refused = (Value::Null, Value::Null, unknown.clone());
+        assert_eq!(stated, refused, "the figure {wide} above the bound");
+        let refusal = line.expect_err("a figure above the checker's bound");
+        assert!(refusal.starts_with("refill_time: ") && refusal.contains(wide));
+        assert_eq!(restated, Value::Null, "the checker's line states none");
     }
 }
 
@@ -1401,7 +1413,7 @@ fn recovery(first: &str, refill: &str) -> [(Value, Result<Value, String>); 2] {
     ]
 }
 
-/// A recovery figure is stated as the number it is where that number restates the judge's token: `60.000000` is the number 60, its trailing zeros and its bare point dropped, a decimal of six places is the number of the same six places, up to sixteen digits just below the bound of a tie, and an integer is that integer, to the last of 64 bits.
+/// A recovery figure is stated as the number it is where that number restates the judge's token and lies at or below 2^32 seconds, the most the record's checker takes: `60.000000` is the number 60, its trailing zeros and its bare point dropped, a decimal of six places is the number of the same six places, up to sixteen digits just below that bound, and an integer is that integer, up to the bound itself.
 #[test]
 fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_number() {
     let stated = |first: &str, refill: &str| {
@@ -1424,22 +1436,25 @@ fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_n
     let (first, refill) = stated("60.250001", "0.000001");
     assert_eq!(first.to_string(), "60.250001", "six places");
     assert_eq!(refill.as_f64(), Some(0.000_001), "six places");
-    let (first, refill) = stated("8589934591.999999", "0.000000");
+    let (first, refill) = stated("4294967295.999999", "0.000000");
     assert_eq!(
         first.to_string(),
-        "8589934591.999999",
+        "4294967295.999999",
         "sixteen digits, just below the bound"
     );
     assert_eq!(refill.as_f64(), Some(0.0));
-    let (first, refill) = stated("3", "18446744073709551615");
+    let (first, refill) = stated("3", "4294967296");
     assert_eq!(
         (first, refill),
-        (json!(3), json!(u64::MAX)),
+        (json!(3), json!(1_u64 << 32)),
         "an integer by its digits"
     );
+    let (first, refill) = stated("4294967296.000000", "0.000001");
+    assert_eq!(first.as_f64(), Some(4_294_967_296.0), "the bound itself");
+    assert_eq!(refill.as_f64(), Some(0.000_001));
 }
 
-/// A recovery figure with a point is stated only below 2^33: from there on two figures of six places can read as one double, and on such a tie the record's writer states another last digit than the check's formatter. `8589934592.007812` and `8589934592.007813` read as one double, 2^33 + 2^-7; each is refused by its member's name and the record states null for it, and so are the bound itself and a larger figure that a double holds exactly. The figure of six places just below the bound is stated as before.
+/// A recovery figure is stated only at or below 2^32 seconds, the most the record's checker takes, which lies below 2^33: from 2^33 on two figures of six places can read as one double, and on such a tie the record's writer states another last digit than the check's formatter. `8589934592.007812` and `8589934592.007813` read as one double, 2^33 + 2^-7; each is refused by its member's name and the record states null for it, and so are 2^33 itself, a larger figure that a double holds exactly, the figures of six places just below 2^33, the figure of six places just above 2^32 and the whole number above it.
 #[test]
 fn a_recovery_figure_at_or_above_the_bound_of_a_tie_is_not_stated() {
     let [low, high] = ["8589934592.007812", "8589934592.007813"]
@@ -1451,21 +1466,20 @@ fn a_recovery_figure_at_or_above_the_bound_of_a_tie_is_not_stated() {
         "8589934592.007812",
         "8589934592.000000",
         "123456789012345.250000",
+        "8589934591.999999",
+        "8589934591.007812",
+        "4294967296.000001",
+        "4294967297",
     ] {
         let [first, refill] = recovery(tied, tied);
         let members = [("first_recovered_hit", first), ("refill_time", refill)];
         for (member, (stated, read)) in members {
             assert_eq!(stated, Value::Null, "{member}: no figure of {tied}");
-            let refusal = read.expect_err("a figure at or above the bound");
+            let refusal = read.expect_err("a figure above the bound");
             let named = refusal.starts_with(&format!("{member}: ")) && refusal.contains(tied);
             assert!(named, "{refusal}");
         }
     }
-    let [first, refill] = recovery("8589934591.999999", "8589934591.007812");
-    assert_eq!(first.1.as_ref(), Ok(&first.0), "just below the bound");
-    assert_eq!(first.0.to_string(), "8589934591.999999");
-    assert_eq!(refill.1.as_ref(), Ok(&refill.0), "just below the bound");
-    assert_eq!(refill.0.to_string(), "8589934591.007812");
 }
 
 /// A recovery figure of more than six places behind its point is not stated, also below the bound of a tie, where two figures of seven places can read as one double. `536870912.0039062` and `536870912.0039063` read as one double, 2^29 + 2^-8, and the record's writer states that double by the first spelling whichever the judge wrote. The text the record is written with is held against the judge's token: for each figure here it states the member as that token, its trailing zeros dropped, or as null. Each figure of seven places is refused by its member's name and written as null. A figure of six places below the bound is stated with its own digits as before, and a figure whose seventh place is a zero is one of six places.

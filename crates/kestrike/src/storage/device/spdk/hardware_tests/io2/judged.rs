@@ -306,9 +306,9 @@ fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> 
     Ok(())
 }
 
-/// The seconds the record states under `member`, as whole microseconds: `None` for null, and the refusal of a value that is no number of seconds from 0 to 2^32. The judge writes a time in seconds with six decimals, so the nearest microsecond is the figure it wrote.
+/// The seconds the record states under `member`, as whole microseconds: `None` for null, and the refusal of a value that is no number of seconds from 0 to 2^32, the bound the measure case's relay states a figure under ([`MOST_S`](super::relay::MOST_S)): the relay states no figure above it, so this refusal meets no record a run writes. The judge writes a time in seconds with six decimals, so the nearest microsecond is the figure it wrote.
 fn micros(record: &Value, member: &str) -> Result<Option<u64>, String> {
-    const MOST_S: f64 = 4_294_967_296.0;
+    const MOST_S: f64 = super::relay::MOST_S as f64;
     match stated(record, member)? {
         Value::Null => Ok(None),
         seconds => (seconds.as_f64())
