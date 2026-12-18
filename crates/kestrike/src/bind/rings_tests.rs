@@ -189,6 +189,51 @@ fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() 
     }
 }
 
+/// A release candidate of Linux 6.15 can precede the change that put the
+/// count under the ring's lock, so a count above zero with no slot line
+/// reads there as a table listed short, whatever the candidate's number
+/// and however a distribution spells it: the ring is read again up to its
+/// bound and the reading refuses under the rings' reads label, where
+/// reading the count as a whole, empty table would admit a table the
+/// kernel listed short. The same record is a whole, empty table on 6.15
+/// itself, on a build of it whose local version holds `rc` ahead of no
+/// digit, and on every later release, a candidate among them.
+#[test]
+fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
+    const COUNT_ALONE: &str = "UserFiles:\t1\nUserBufs:\t0\nPollList:\n";
+    let registered = |osrelease: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.file("proc/sys/kernel/osrelease", &format!("{osrelease}\n"));
+        hold_ring(&fixture, "4242", 5, COUNT_ALONE);
+        fixture.host.registered_through(|_| true, false)
+    };
+    for candidate in [
+        "6.15.0-rc6",
+        "6.15.0-rc1",
+        "6.15.0-rc7",
+        "6.15.0-0.rc6.51.fc43.aarch64",
+        "6.15.0-061500rc6-generic",
+    ] {
+        let refused = registered(candidate);
+        assert_eq!(refused, Err(Unanswered::Reads), "{candidate}");
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned()),
+            "{candidate}"
+        );
+    }
+    for whole in [
+        "6.15.0",
+        "6.15.0-1-aws",
+        "6.15.2-arch1-1",
+        "6.16.1",
+        "6.18.0-rc2",
+        "7.0.0",
+    ] {
+        assert_eq!(registered(whole), Ok(Vec::new()), "{whole}");
+    }
+}
+
 /// The release that tells whether a count alone shows a table whole is read
 /// at `proc/sys/kernel/osrelease`. A mount the mount table lists at that
 /// path shows its own text there, here a release that counts under the

@@ -214,8 +214,9 @@ impl Host {
     /// placeholder included where the kernel prints one. The list can hold
     /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`]; an unreadable or unparsable release reads as
-    /// one that prints the `UserFiles` count outside the ring's lock.
+    /// [`Scan`]; an unreadable or unparsable release, and a release
+    /// candidate of Linux 6.15, reads as one that prints the `UserFiles`
+    /// count outside the ring's lock.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -1045,8 +1046,21 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
 }
 
 /// Whether kernel `release` prints a ring's `UserFiles` count only under
-/// the ring's lock. If either version number is unparseable, an empty table
-/// with a nonzero `UserFiles` count is treated as a short read.
+/// the ring's lock: a release of Linux 6.15 or later that names no release
+/// candidate of 6.15. If either version number is unparseable, an empty
+/// table with a nonzero `UserFiles` count is treated as a short read.
+///
+/// A release candidate of a version can precede a change that the version
+/// holds, and the reading holds no list of the candidates of 6.15 that
+/// print the count under the lock. A release of 6.15 that names a release
+/// candidate therefore answers `false`, whatever the candidate's number: a
+/// count above zero with no slot line then reads as short, where reading
+/// it as a whole, empty table would pass a table the kernel listed short.
+/// A release names a candidate where `rc` stands directly ahead of a digit
+/// anywhere in its text, as in `6.15.0-rc6` and in a distribution's
+/// `6.15.0-0.rc6`. A local version of 6.15 that holds those letters ahead
+/// of a digit reads as a candidate too: a table of empty slots then
+/// refuses the reading, and the answer admits nothing.
 fn counts_under_lock(release: &str) -> bool {
     let number = |part: Option<&str>| -> Option<u32> {
         let part = part?;
@@ -1055,7 +1069,13 @@ fn counts_under_lock(release: &str) -> bool {
     };
     let mut parts = release.split('.');
     let (major, minor) = (number(parts.next()), number(parts.next()));
-    major.zip(minor).is_some_and(|version| version >= (6, 15))
+    let candidate = (release.as_bytes().windows(3))
+        .any(|text| text.starts_with(b"rc") && text[2].is_ascii_digit());
+    match major.zip(minor) {
+        Some((6, 15)) => !candidate,
+        Some(version) => version > (6, 15),
+        None => false,
+    }
 }
 
 /// `read`'s value, for a read under `task`, the procfs directory of a

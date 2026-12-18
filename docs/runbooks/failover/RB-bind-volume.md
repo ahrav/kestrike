@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -468,7 +468,10 @@ What the read does not see:
   through every listing of its table the reading allows; a ring showed no whole listing of its registered
   files at every read, as a ring busy with submissions can; or a task's table showed a sign
   of a moved ring in every pass, a descriptor that vanished or rings at other numbers. Run step 2 and this
-  step again.
+  step again. On a host whose release (`uname -r`) is a release candidate of Linux 6.15, the tool takes a
+  count of registered files with no slot line behind it for a listing that may be short, so a ring whose
+  table holds empty slots alone refuses each run under the reads label while it stands: escalate to
+  `{escalation_owner}` with the output and the release.
   `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
   outside the host's user namespace, or `/proc` does not show which; take the required access and run step 2
   and this step again.
