@@ -4454,7 +4454,7 @@ fn the_driver_s_name_of_the_claim_mark_is_the_cell_s() {
     );
 }
 
-/// A claim keeps each entry it read open while it lives. With a record and a mark in the locked directory, no descriptor of this process stands on either entry ahead of the claim's read, and one stands on each behind it. Behind the removal of both entries the two descriptors still stand on them, so the file system hands their numbers to no other file: a record and a mark made at the names since have other numbers, and the claim does not stand. Behind the claim's drop no descriptor stands on either. A claim that held the numbers alone would let a file made at the name take them.
+/// A claim's descriptors pin the record and mark inodes after unlinking, so replacements at the same paths have distinct (dev, ino) pairs and `claim.stands(&lock)` returns false. At each `open_on` call, a directory entry or a claim descriptor pins the inode being counted.
 #[test]
 fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
     use super::super::cell::record::IDENTITY;
@@ -4472,27 +4472,24 @@ fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
         };
         [numbers(&record), numbers(&mark)]
     };
-    let open_on = |held: [(u64, u64); 2]| {
-        let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
-        let stood: Vec<(u64, u64)> = open
-            .filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok())
-            .map(|entry| (entry.dev(), entry.ino()))
-            .collect();
-        held.map(|entry| stood.iter().filter(|stood| **stood == entry).count())
-    };
     let first = made();
-    assert_eq!(open_on(first), [0, 0], "premise: none ahead of the read");
+    assert_eq!(
+        first.map(open_on),
+        [0, 0],
+        "premise: none ahead of the read"
+    );
     let claim = Claim::under(&lock).expect("the claim is read");
-    assert_eq!(open_on(first), [1, 1], "one descriptor on each entry");
+    assert_eq!(first.map(open_on), [1, 1], "one descriptor on each entry");
+    drop(claim);
+    assert_eq!(first.map(open_on), [0, 0], "none behind the claim's drop");
+    let claim = Claim::under(&lock).expect("the claim is read again");
     assert!(claim.stands(&lock), "premise: the claim as it was read");
     std::fs::remove_file(&record).unwrap();
     std::fs::remove_file(&mark).unwrap();
-    assert_eq!(open_on(first), [1, 1], "behind the entries' removal");
+    assert_eq!(first.map(open_on), [1, 1], "behind the entries' removal");
     let second = made();
     assert!(second[0] != first[0] && second[1] != first[1], "{second:?}");
     assert!(!claim.stands(&lock), "a record and a mark made since");
-    drop(claim);
-    assert_eq!(open_on(first), [0, 0], "none behind the claim's drop");
 }
 
 /// A run whose pin of its three output names was not read is cut ahead of the bind. Every seal of a run is held to that pin, so a run with none could publish nothing behind its arms. A pin that was not read, as below a level that is no directory, cuts the run by the state's variable with the standing that its step leaves ahead of the bind, for each step a mappings file asks of the bind. The run's end over that cut prints the `RECORD` alone, with exit 1 and the cut's words, and for a run with no bind on record the hand-back asks no release. No device-free case can run the driver, so its order is held by its source: the retirement, the pin, this hold, then the limit's check and the bind in one chain, whose refusal goes to the hand-back, so no bind is made and no arm runs.
