@@ -192,7 +192,10 @@ fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
 /// The line of `jq` cures the document the check judged and no other. A text that took the
 /// catalog's place behind the load is one whose values the rule has not judged: it may hold a
 /// lone surrogate or a number, which the line does not write as the layout does, or be no JSON.
-/// Each is refused as a catalog that changed since the load, with no line.
+/// Two documents in one file are no JSON either, whatever the second holds: a second document
+/// that repeats a member is not read, and the catalog in its form with a second document behind
+/// it is no catalog in its form. Each is refused as a catalog that changed since the load, with
+/// no line.
 #[test]
 fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
     let scratch = Top::new();
@@ -204,12 +207,21 @@ fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
     let cut = formed
         .strip_suffix("}\n")
         .expect("the catalog's last line closes its object");
-    let found = [surrogate.as_str(), number.as_str(), cut].map(|replaced| {
+    let repeating = format!("{formed}{{\"records\": [], \"records\": []}}\n");
+    let second = format!("{formed}{{}}\n");
+    let found = [
+        surrogate.as_str(),
+        number.as_str(),
+        cut,
+        repeating.as_str(),
+        second.as_str(),
+    ]
+    .map(|replaced| {
         assert_ne!(replaced, formed);
         fs::write(&path, replaced).expect("the catalog is written");
         shown(&catalog_form(&loaded).expect("the rule reads its inputs"))
     });
-    assert_eq!(found, [[CHANGED], [CHANGED], [CHANGED]]);
+    assert_eq!(found, [[CHANGED]; 5]);
 }
 
 /// The line names the catalog by a path relative to the directory it runs in, so in another tree
