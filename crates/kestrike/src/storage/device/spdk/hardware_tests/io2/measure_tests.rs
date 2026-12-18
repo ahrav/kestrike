@@ -3244,6 +3244,66 @@ fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
     }
 }
 
+/// The test runs in a child process because lowering the process-wide `RLIMIT_NOFILE` soft limit to 0 would affect other tests in the same process.
+#[test]
+fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
+    use super::super::cell::record::RECORD;
+    const CHILD: &str = "KESTRIKE_CELL_CASE_UNOPENED";
+    if std::env::var_os(CHILD).is_none() {
+        let case = "a_regular_record_whose_open_fails_stays_and_the_command_says_so";
+        let said = said_by_a_child(case, CHILD);
+        let kind = std::io::Error::from_raw_os_error(libc::EMFILE).kind();
+        let line = format!(
+            "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name\n"
+        );
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+        return;
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut published = ended.record.clone();
+    published["undelivered"] = Value::Null;
+    assert_eq!(published["exit"], 0, "premise");
+    let name = run.state.path().join(RECORD);
+    let mut open = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `open` is a live `rlimit` of this frame.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut open) };
+    assert_eq!(read, 0, "premise: the descriptor limit is read");
+    let limited = |to: libc::rlimit| {
+        // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `to` lives until the call returns.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const to) };
+        assert_eq!(set, 0, "premise: the descriptor limit is set");
+    };
+    let closed = libc::rlimit {
+        rlim_cur: 0,
+        ..open
+    };
+    let unopened = Cell::new(None);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || limited(closed),
+    };
+    let hold = || {
+        let regular = name.symlink_metadata().is_ok_and(|entry| entry.is_file());
+        let refused = std::fs::File::open(&name).map_err(|error| error.raw_os_error());
+        unopened.set(Some((regular, refused.err())));
+        limited(open);
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, hold);
+    let unopened = unopened.take();
+    let regular_and_refused = Some((true, Some(Some(libc::EMFILE))));
+    assert_eq!(unopened, regular_and_refused, "premise: the open failed");
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let left: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
+}
+
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
 #[test]
 fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
