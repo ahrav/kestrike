@@ -207,6 +207,24 @@ pub(crate) fn fence_owner(store: &Shared) {
     fence_of(store, shard());
 }
 
+/// `marked_for` models the volume record after a takeover fences `host`.
+pub(crate) fn marked_for(mut volume: VolumeRecord, host: Host) -> VolumeRecord {
+    let (seq, _) = volume.latest(host).expect("the fenced host has an entry");
+    let entry = (volume.events.iter_mut())
+        .find(|event| event.seq == seq)
+        .unwrap();
+    entry.kind = EventKind::Ended;
+    entry.instance = entry.instance.or(Some(instance_of(host)));
+    let era = entry.era;
+    volume.push(EventKind::Detach, host, era).unwrap();
+    volume
+}
+
+/// `marked` models the volume record after a takeover fences `owner_host()`.
+pub(crate) fn marked(volume: VolumeRecord) -> VolumeRecord {
+    marked_for(volume, owner_host())
+}
+
 /// The takeover by `host` for the nomination of the target `store`'s shard record holds.
 pub(crate) fn takeover_of(store: &Shared, host: Host) -> Takeover<'static> {
     takeover(Target::of(&shard_now(store)), host)
@@ -259,6 +277,23 @@ pub(crate) fn rewrite(store: &Shared, edit: impl FnOnce(ShardRecord) -> ShardRec
     let write = Write::Exact {
         expect: item.version,
         value: edit(ShardRecord::decode(&item.value).unwrap()).encode(),
+    };
+    let mut raw = store.clone();
+    assert!(matches!(
+        crate::storage::store::Store::write(&mut raw, &key, &write),
+        Outcome::Committed(_)
+    ));
+}
+
+/// The direct `Write::Exact` simulates a volume record update by a writer outside this host.
+pub(crate) fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
+    let key = Key::Volume(volume_id());
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut record = VolumeRecord::decode(&item.value).unwrap();
+    edit(&mut record);
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
     };
     let mut raw = store.clone();
     assert!(matches!(
@@ -620,7 +655,152 @@ fn the_named_standby_takes_over_the_retained_volume() {
             reservation.borrow().entries,
             vec![registrant(c_pair(), if registered { 2 } else { 9 }, true)]
         );
-        assert_eq!(volume_now(&store), with_c());
+        assert_eq!(volume_now(&store), marked(with_c()));
+    }
+}
+
+/// Takeover step 1 requires the predecessor's fence mark.
+fn unfenced_at_step_1(store: &Shared) {
+    let (before, volume) = (stored(store), volume_now(store));
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let path = takeover_of(store, c_host());
+    let recorder = crate::storage::store::sim::Recorder::new(store);
+    let mut traced = Client::open(
+        recorder.clone(),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap();
+    let refused = path.run(&mut traced, &stored_c(), &mut card).unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Unfenced, None)
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert!(card.log.is_empty());
+    assert_eq!(
+        recorder.take(),
+        [
+            Request::Read(Key::Shard(shard())),
+            Request::Read(Key::Volume(volume_id()))
+        ]
+    );
+    assert_eq!((stored(store), volume_now(store)), (before, volume));
+}
+
+/// TAKEOVER-FENCE at step 1: while A's entry is a live attach, C's takeover returns `Unfenced`.
+#[test]
+fn a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach() {
+    let store = restart_tests::store(shard_record(), with_c());
+    assert!(volume_now(&store).live(owner_host()).is_some());
+    unfenced_at_step_1(&store);
+}
+
+/// TAKEOVER-FENCE: when A's latest event is an `Ended` entry bound to A's instance and recording A's pair, C's
+/// takeover returns `Unfenced`.
+#[test]
+fn a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark() {
+    let store = restart_tests::store(shard_record(), with_c());
+    rewrite_volume(&store, |volume| {
+        let at = volume.live(owner_host()).unwrap();
+        let entry = (volume.events.iter_mut())
+            .find(|event| event.seq == at)
+            .unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(owner_host())));
+    });
+    let ended = volume_now(&store);
+    assert!(ended.records_pair_of(owner_host()));
+    assert_eq!(ended.deposed(owner_host()), None);
+    unfenced_at_step_1(&store);
+    let commits = |store: &Shared| store.0.borrow().commit_count(&Key::Volume(volume_id()));
+    let before = commits(&store);
+    fence_owner(&store);
+    assert_eq!(
+        commits(&store),
+        before + 1,
+        "the mark is the fence's one write"
+    );
+    assert_eq!(volume_now(&store), marked(with_c()));
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap();
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// TAKEOVER-FENCE: once the mark stands, C's takeover completes, and A's pair stays recorded on A's ended entry with
+/// the mark as the latest event of A's host.
+#[test]
+fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let fenced = volume_now(&store);
+    let (seq, instance) = fenced.deposed(owner_host()).unwrap();
+    assert_eq!(instance, instance_of(owner_host()));
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    let taken_over = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap();
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    let after = volume_now(&store);
+    assert_eq!(after, fenced);
+    assert_eq!(after.pinned(owner_host(), seq), Some(owner_pair()));
+    let (latest, mark) = after.latest(owner_host()).unwrap();
+    assert!(latest > seq);
+    assert_eq!((mark.kind, mark.instance), (EventKind::Detach, None));
+    let (entry, ended) = after.latest_entry(owner_host()).unwrap();
+    assert_eq!(
+        (entry, ended.kind, ended.instance),
+        (seq, EventKind::Ended, Some(instance))
+    );
+    let (_, _, (recorded, _), _, _, _) = taken_over.into_parts();
+    assert!(recorded.contains(&owner_pair()));
+}
+
+#[test]
+fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
+    for second in [false, true] {
+        let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
+        let reservation = a_holds_c_registered();
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+        let st = store.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            rewrite_volume(&st, |volume| {
+                let unmarked = |event: &crate::failover::records::AttachmentEvent| {
+                    !(event.host == owner_host() && event.kind == EventKind::Detach)
+                };
+                volume.events.retain(unmarked);
+            });
+        });
+        if second {
+            card.on_second = Some(hook);
+        } else {
+            card.on_report = Some(hook);
+        }
+        let path = takeover_of(&store, c_host());
+        let refused = path
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (Check::Unfenced, Some(own_target())),
+            "second: {second}"
+        );
+        let log = if second {
+            FULL.to_vec()
+        } else {
+            TO_REPORT.to_vec()
+        };
+        assert_eq!(card.log, log, "second: {second}");
+        assert!(matches!(path.next(&refused), Next::Restart(_)));
+        let unmarked = volume_now(&store);
+        assert_eq!(unmarked.deposed(owner_host()), None, "second: {second}");
+        let (_, ended) = unmarked.latest(owner_host()).unwrap();
+        assert_eq!(ended.kind, EventKind::Ended, "second: {second}");
     }
 }
 
@@ -630,6 +810,7 @@ fn the_named_standby_takes_over_the_retained_volume() {
 #[test]
 fn of_two_attached_hosts_only_the_named_standby_takes_over() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -673,6 +854,7 @@ fn of_two_attached_hosts_only_the_named_standby_takes_over() {
 #[test]
 fn a_stale_standby_designation_refuses_without_a_device_command() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let st = store.clone();
     let local = hooked(stored_c(), move || designate(&st, Some(b_host())));
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
@@ -706,6 +888,7 @@ fn a_stale_standby_designation_refuses_without_a_device_command() {
     assert_eq!(stored(&store), cleared);
 
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let nominated = takeover_of(&store, c_host());
     let mut owner = client(&store);
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -731,6 +914,7 @@ fn a_stale_standby_designation_refuses_without_a_device_command() {
 #[test]
 fn two_successor_requests_yield_one_tenure() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let winner = Rc::new(RefCell::new(None));
     let (st, rs, won) = (store.clone(), reservation.clone(), winner.clone());
@@ -770,11 +954,16 @@ fn two_successor_requests_yield_one_tenure() {
 
 /// A's same-host restart and C's takeover condition on one version of the shard record. When C's takeover commits
 /// first, the shard-record version condition refuses A's restart bump, which `restart::disposition` classes as a
-/// hold. When A's restart reaches its boundary between C's record read and C's CAS, C's takeover ends at the failed
-/// shard-record condition check, and the record names A at `E + 1` and C as standby. Both orders preserve one session.
+/// hold. When A's restart reaches its bump between C's record read and C's CAS, after the fence's end and mark, the
+/// failed shard-record condition stops C's takeover before C issues a device command. The record then names A at
+/// `E + 1` and C as standby, and A's restart rereads its entry the fence ended after Report #2 and returns
+/// `Local(Ended)`, leaving both `flip` and `recovery` at `None`. If A begins its restart after the fence, between C's
+/// record read and CAS, A finds the ended entry and returns `Local(Ended)` at step 1. C's CAS then commits. Each
+/// order preserves at most one session.
 #[test]
 fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut owner = client(&store);
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -794,30 +983,110 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
 
     let store = restart_tests::store(shard_record(), with_c());
     let reservation = a_holds_c_registered();
-    let mut card = Card::new(c_pair(), &reservation);
+    let (st, rs) = (store.clone(), reservation.clone());
+    let race = move |bump: Box<dyn FnOnce() -> Outcome>| {
+        fence_owner(&st);
+        let outcome = Rc::new(RefCell::new(None));
+        let landed = outcome.clone();
+        let local = hooked(stored_c(), move || *landed.borrow_mut() = Some(bump()));
+        let mut card = Card::new(c_pair(), &rs);
+        let refused = takeover_of(&st, c_host())
+            .run(&mut client(&st), &local, &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::TakeOver(CONDITION), None)
+        );
+        assert!(card.log.is_empty());
+        outcome.borrow_mut().take().unwrap()
+    };
+    let raced = RacedBump {
+        inner: store.clone(),
+        race: Some(Box::new(race)),
+    };
+    let mut restarting = restart_tests::Card::new();
+    let refused = restart_tests::restart()
+        .run(
+            &mut Client::open(raced, crate::storage::store::sim::MemLog::default()).unwrap(),
+            &restart_tests::sample(),
+            &mut restarting,
+        )
+        .unwrap_err();
+    let bumped = ShardRecord {
+        attempts: 5,
+        ..shard_record()
+    };
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            crate::failover::restart::Check::Local(Local::Ended),
+            None,
+            None
+        )
+    );
+    assert_eq!(restarting.log, FULL);
+    assert_eq!(shard_now(&store), bumped);
+
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let reservation = a_holds_c_registered();
     let st = store.clone();
     let local = hooked(stored_c(), move || {
+        let unwritten = stored(&st);
         let mut restarting = restart_tests::Card::new();
-        restart_tests::restart()
+        let refused = restart_tests::restart()
             .run(&mut client(&st), &restart_tests::sample(), &mut restarting)
-            .unwrap();
-        assert_eq!(restarting.log, FULL);
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (
+                crate::failover::restart::Check::Local(Local::Ended),
+                None,
+                None
+            )
+        );
+        assert!(restarting.log.is_empty());
+        assert_eq!(stored(&st), unwritten);
     });
-    let refused = takeover_of(&store, c_host())
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    takeover_of(&store, c_host())
         .run(&mut client(&store), &local, &mut card)
-        .unwrap_err();
-    assert_eq!(
-        (refused.check, refused.recovery),
-        (Check::TakeOver(CONDITION), None)
-    );
-    assert!(card.log.is_empty());
-    assert_eq!(
-        shard_now(&store),
-        ShardRecord {
-            attempts: 5,
-            ..shard_record()
+        .unwrap();
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// A store over [`Shared`] that hands its first shard-record write to `race`, which issues the write at a point of
+/// its choosing and returns the write's outcome.
+struct RacedBump {
+    inner: Shared,
+    race: Option<Race>,
+}
+
+type Race = Box<dyn FnOnce(Box<dyn FnOnce() -> Outcome>) -> Outcome>;
+
+impl Store for RacedBump {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let race = matches!(key, Key::Shard(_)).then(|| self.race.take());
+        match race.flatten() {
+            Some(race) => {
+                let (mut inner, key, write) = (self.inner.clone(), *key, write.clone());
+                race(Box::new(move || inner.write(&key, &write)))
+            }
+            None => self.inner.write(key, write),
         }
-    );
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
 }
 
 /// A takeover replayed after its CAS committed reads a record naming C owner and refuses `Restart` with no device
@@ -825,6 +1094,7 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
 #[test]
 fn a_replayed_takeover_refuses_restart_before_any_device_command() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let nominated = takeover_of(&store, c_host());
     nominated
@@ -877,6 +1147,7 @@ fn absent_records_and_an_exhausted_record_refuse_before_the_cas() {
     assert_eq!(stored(&store), before);
 
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let before = stored(&store);
     let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &Stored(Err(Local::Absent)), &mut card)
@@ -964,19 +1235,24 @@ fn absent_records_and_an_exhausted_record_refuse_before_the_cas() {
 /// Step 2 refuses a successor whose identity the volume record or its local record does not confirm: a volume record
 /// enrolling no pair for C's live attach refuses `Local(Unenrolled)`, one enrolling another pair `Local(Altered)`,
 /// and a local record bound to another instance `Local(Binding)`, each before the CAS with no write, no device call
-/// and no recovery hint.
+/// and no recovery hint. Fencing the owner lets each case reach the step 2 identity check.
 #[test]
 fn an_unconfirmed_successor_identity_refuses_before_the_cas() {
-    let mut missing = with_c();
-    missing.pairs.retain(|entry| entry.host != c_host());
-    let mut altered = with_c();
-    altered.pairs[1].pair = b_pair();
-    for (volume, local, expected) in [
-        (missing, stored_c(), Local::Unenrolled),
+    let missing = |volume: &mut VolumeRecord| volume.pairs.retain(|entry| entry.host != c_host());
+    let altered = |volume: &mut VolumeRecord| volume.pairs[1].pair = b_pair();
+    let kept = |_: &mut VolumeRecord| {};
+    for (edit, local, expected) in [
+        (
+            missing as fn(&mut VolumeRecord),
+            stored_c(),
+            Local::Unenrolled,
+        ),
         (altered, stored_c(), Local::Altered),
-        (with_c(), stored_b(), Local::Binding),
+        (kept, stored_b(), Local::Binding),
     ] {
-        let store = restart_tests::store(shard_record(), volume);
+        let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
+        rewrite_volume(&store, edit);
         let before = stored(&store);
         let mut card = Card::new(c_pair(), &a_holds_c_registered());
         let refused = takeover_of(&store, c_host())
@@ -1037,6 +1313,7 @@ fn a_holder_outside_the_superseded_tenures_refuses_after_the_cas_with_no_preempt
     ];
     for (name, entries, check) in cases {
         let store = restart_tests::store(shard_record(), with_c_and_b());
+        fence_owner(&store);
         let reservation = Rc::new(RefCell::new(Reservation {
             entries: entries.clone(),
             rtype: 2,
@@ -1057,7 +1334,7 @@ fn a_holder_outside_the_superseded_tenures_refuses_after_the_cas_with_no_preempt
             taken(&shard_record(), c_host()),
             "{name}"
         );
-        assert_eq!(volume_now(&store), with_c_and_b(), "{name}");
+        assert_eq!(volume_now(&store), marked(with_c_and_b()), "{name}");
         assert_eq!(reservation.borrow().entries, entries, "{name}");
     }
 }
@@ -1081,6 +1358,7 @@ fn a_successor_restart_after_a_report_with_nobody_holding_keeps_the_volume() {
         ("A unregistered", vec![registrant(c_pair(), 2, false)]),
     ] {
         let store = restart_tests::store(shard_record(), with_c_and_b());
+        fence_owner(&store);
         let reservation = Rc::new(RefCell::new(Reservation {
             entries: entries.clone(),
             rtype: 2,
@@ -1114,7 +1392,7 @@ fn a_successor_restart_after_a_report_with_nobody_holding_keeps_the_volume() {
         );
         assert_eq!(restarting.log, TO_REPORT, "{name}: no self preempt");
         assert_eq!(stored(&store), committed, "{name}: no bump");
-        assert_eq!(volume_now(&store), with_c_and_b(), "{name}");
+        assert_eq!(volume_now(&store), marked(with_c_and_b()), "{name}");
     }
 }
 
@@ -1130,6 +1408,7 @@ fn an_unknown_cas_outcome_issues_no_device_command_and_continues_only_by_restart
     use crate::storage::store::{RecordClass, Tallied};
     for arm in UNKNOWN {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
         for scheduled in [Arm::Pass, Arm::Pass, arm] {
@@ -1177,7 +1456,7 @@ fn an_unknown_cas_outcome_issues_no_device_command_and_continues_only_by_restart
             );
             assert_eq!(restarting.log, restart_tests::ARM, "{arm:?}");
             assert_eq!(restarting.preempted, [owner_pair().key], "{arm:?}");
-            assert_eq!(volume_now(&store), with_c(), "{arm:?}");
+            assert_eq!(volume_now(&store), marked(with_c()), "{arm:?}");
             let mut card = Card::new(c_pair(), &reservation);
             let rerun = takeover(Target::of(&shard_record()), c_host())
                 .run(&mut client(&store), &stored_c(), &mut card)
@@ -1210,6 +1489,7 @@ fn an_unknown_cas_outcome_issues_no_device_command_and_continues_only_by_restart
 fn an_unknown_takeover_cas_then_a_restart_device_failure_keeps_the_volume() {
     for arm in UNKNOWN.into_iter().filter(|arm| committed(*arm)) {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
         for scheduled in [Arm::Pass, Arm::Pass, arm] {
@@ -1250,7 +1530,7 @@ fn an_unknown_takeover_cas_then_a_restart_device_failure_keeps_the_volume() {
                 settled,
                 "{arm:?} {check:?}: no record write"
             );
-            assert_eq!(volume_now(&store), with_c(), "{arm:?} {check:?}");
+            assert_eq!(volume_now(&store), marked(with_c()), "{arm:?} {check:?}");
         }
         let mut restarting = restart_tests::Card::new();
         restarting.entries = reservation.borrow().entries.clone();
@@ -1308,6 +1588,7 @@ fn the_standby_takeover_ends_a_restart_hold_at_the_last_held_epoch() {
         .unwrap_err();
     assert_eq!((stale.check, stale.recovery), (Check::Stale, None));
     assert!(card.log.is_empty());
+    fence_owner(&store);
     let last = shard_now(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let taken_over = takeover_of(&store, c_host())
@@ -1320,7 +1601,7 @@ fn the_standby_takeover_ends_a_restart_hold_at_the_last_held_epoch() {
         (expected.generation, expected.active),
         (shard_record().generation, shard_record().active)
     );
-    assert_eq!(volume_now(&store), with_c());
+    assert_eq!(volume_now(&store), marked(with_c()));
 }
 
 /// The successor dies after its takeover write and before its preempt, and recovery is the fresh-host path. C's
@@ -1335,6 +1616,7 @@ fn the_standby_takeover_ends_a_restart_hold_at_the_last_held_epoch() {
 #[test]
 fn a_fresh_host_recovers_the_volume_after_a_successor_stops_before_its_preempt() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let before = reservation.borrow().entries.clone();
     let mut card_c = Card::new(c_pair(), &reservation);
@@ -1390,6 +1672,7 @@ fn a_fresh_host_recovers_the_volume_after_a_successor_stops_before_its_preempt()
     );
     fence_page_zero(&store);
     let d_record = designate_fresh_host(&store);
+    fence_owner(&store);
     let designated = shard_now(&store);
     assert_eq!(designated.standby, Some(d_host()));
     let enrolled = volume_now(&store);
@@ -1474,6 +1757,7 @@ fn device_refusals_after_the_cas_name_the_own_tenure() {
     ];
     for (stop_at, fault, registered, check, issued) in cases {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         if !registered {
             reservation.borrow_mut().entries.pop();
@@ -1499,7 +1783,7 @@ fn device_refusals_after_the_cas_name_the_own_tenure() {
             taken(&shard_record(), c_host()),
             "{check:?}"
         );
-        assert_eq!(volume_now(&store), with_c(), "{check:?}");
+        assert_eq!(volume_now(&store), marked(with_c()), "{check:?}");
     }
 }
 
@@ -1521,6 +1805,7 @@ fn nominated(store: &Shared) -> Takeover<'static> {
 #[test]
 fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_its_cas() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let arena = crate::storage::gate_fixture::arena();
     let clock = Ticking::default();
     let connects = std::cell::Cell::new(0);
@@ -1565,6 +1850,7 @@ fn nominated_through_the_fencer(
     registry: &Rc<RefCell<Reservation>>,
 ) -> (Result<(), Refused>, Shared) {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let arena = crate::storage::gate_fixture::arena();
     let clock = Ticking::default();
     let (disk, _control) = host_double(registry, c_pair(), 9);
@@ -1660,6 +1946,7 @@ fn a_takeover_of_another_volume_refuses_stale() {
 fn a_successor_restart_after_its_takeover_cas_keeps_the_volume() {
     {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         let mut card = Card::new(c_pair(), &reservation);
         card.fault = Some(Fault::Preempt);
@@ -1694,19 +1981,20 @@ fn a_successor_restart_after_its_takeover_cas_keeps_the_volume() {
             committed.0.next().unwrap(),
             "the bump is the restart's one shard-record write"
         );
-        assert_eq!(volume_now(&store), with_c());
+        assert_eq!(volume_now(&store), marked(with_c()));
     }
 }
 
 /// A successor superseded after its CAS receives no capability. B, designated over C's tenure, takes the record
 /// while C pauses, preempts the holder A, whose tenure B's write superseded through C's, and reaches its capability.
-/// When C paused in Register, C's check before the preempt refuses `Superseded` and C issues no preempt; when C
-/// paused after that check, C's preempt names A's key, which no registrant holds, so B keeps the reservation and C's
-/// Report #2 refuses.
+/// When C resumes from Register, `Superseded` stops C at the check before its preempt. When C resumes after that
+/// check, its preempt targets A's key, which B's preempt already removed, so B keeps the reservation, and the volume
+/// reread after C's Report #2 returns `Local(Ended)` because B's takeover follows the fence of C's tenure.
 #[test]
 fn a_superseded_successor_stops_before_preempt_or_before_admission() {
     for after_check in [false, true] {
         let store = restart_tests::store(shard_record(), with_c_and_b());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         reservation
             .borrow_mut()
@@ -1717,6 +2005,7 @@ fn a_superseded_successor_stops_before_preempt_or_before_admission() {
         let after_b = taken(&taken(&shard_record(), c_host()), b_host());
         let run_b = Box::new(move || {
             designate(&st, Some(b_host()));
+            fence_owner(&st);
             let mut b = card_after_cas(&st, b_pair(), b_host(), &rs);
             let taken_over = takeover_of(&st, b_host())
                 .run(&mut client(&st), &stored_b(), &mut b)
@@ -1737,7 +2026,7 @@ fn a_superseded_successor_stops_before_preempt_or_before_admission() {
             .run(&mut client(&store), &stored_c(), &mut c)
             .unwrap_err();
         let (check, log): (Check, Vec<&str>) = if after_check {
-            (Check::NotSole(NotSole::ForeignHolder), FULL.to_vec())
+            (Check::Local(Local::Ended), FULL.to_vec())
         } else {
             (
                 Check::Superseded,
@@ -1759,92 +2048,63 @@ fn a_superseded_successor_stops_before_preempt_or_before_admission() {
             .map(|e| e.pair)
             .collect();
         assert_eq!(holders, [b_pair()], "after_check: {after_check}");
-        assert_eq!(volume_now(&store), with_c_and_b());
+        assert_eq!(
+            volume_now(&store),
+            marked_for(marked(with_c_and_b()), c_host())
+        );
     }
 }
 
-/// KEY-REUSE-EXPOSURE: C pauses after its tenure check and before its preempt of A's key. A, designated over C's
-/// tenure, takes the record, refuses at Report #1 since its own pair holds, and serves again through its same-host
-/// restart under the same attachment key. C's stale preempt then lands over A's later tenure, and C's final check
-/// refuses `Superseded` with no capability. A's owner poll withdraws with no retirement, and A's next restart, whose
-/// record still names A, preempts C's key through its lineage arm and reaches FB at the next `E`, so the retained
-/// volume stays active under one serving tenure.
 #[test]
 fn a_reused_key_can_be_preempted_after_the_record_check_but_grants_no_capability() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let (st, rs) = (store.clone(), reservation.clone());
     let mut c = Card::new(c_pair(), &reservation);
+    let b_tenure = Target::of(&taken(&taken(&shard_record(), c_host()), b_host()));
     c.before_preempt = Some(Box::new(move || {
-        designate(&st, Some(owner_host()));
-        let mut a = Card::new(owner_pair(), &rs);
-        let refused = takeover_of(&st, owner_host())
-            .run(&mut client(&st), &restart_tests::sample(), &mut a)
+        designate(&st, Some(b_host()));
+        fence_owner(&st);
+        let mut b = Card::new(b_pair(), &rs);
+        b.stop_at = Some(3);
+        let refused = takeover_of(&st, b_host())
+            .run(&mut client(&st), &stored_b(), &mut b)
             .unwrap_err();
-        let a_tenure = Target::of(&taken(&taken(&shard_record(), c_host()), owner_host()));
         assert_eq!(
             (refused.check, refused.recovery),
-            (Check::Holder(HolderRefusal::Own), Some(a_tenure))
+            (Check::FirstReport(Failed(None)), Some(b_tenure))
         );
-        assert_eq!(a.log, TO_REPORT);
-        let mut restarting = restart_tests::Card::new();
-        restarting.entries = rs.borrow().entries.clone();
-        restart_tests::restart()
-            .run(&mut client(&st), &restart_tests::sample(), &mut restarting)
-            .unwrap();
+        assert_eq!(b.log, TO_REPORT);
+        assert!(
+            (rs.borrow().entries.iter()).any(|e| e.holder && e.pair == owner_pair()),
+            "A holds under B's tenure"
+        );
     }));
     let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut c)
         .unwrap_err();
     assert_eq!(
         (refused.check, refused.recovery),
-        (Check::Superseded, Some(own_target()))
+        (Check::Local(Local::Ended), Some(own_target()))
     );
-    assert_eq!(shard_now(&store).owner, owner_host());
+    assert_eq!(c.log, FULL);
+    assert_eq!(Target::of(&shard_now(&store)), b_tenure);
     assert!(
         reservation
             .borrow()
             .entries
             .iter()
             .any(|e| e.holder && e.pair == c_pair()),
-        "the stale preempt landed over A's later tenure"
+        "the stale preempt landed over B's later tenure"
     );
     let current = shard_now(&store);
     let unwritten = stored(&store);
     let volume = volume_now(&store);
-    let entries = reservation.borrow().entries.clone();
-    let report = crate::failover::poll_tests::report_of(&entries);
-    let peers = [b_host(), c_host()].map(|host| crate::failover::attachments::Peer {
-        host,
-        instance: instance_of(host),
-    });
-    let listed: Vec<String> = [owner_host(), b_host(), c_host()]
-        .map(|host| instance_of(host).as_str().to_owned())
-        .to_vec();
-    let reads = crate::failover::poll::Reads {
-        shard: Some(&current),
-        volume: Some(&volume),
-        listed: Some(&listed),
-        peers: &peers,
-    };
-    let verdict = crate::failover::poll::poll(
-        &holder_of(owner_host()),
-        Target::of(&current),
-        owner_pair(),
-        crate::failover::records::attachment_seq(owner_pair().key),
-        Ok(&report),
-        &reads,
-        &crate::storage::gate_fixture::bounds_of(limits()),
-    );
-    assert_eq!(verdict, crate::failover::poll::Verdict::Withdraw);
     let mut restarting = restart_tests::Card::new();
-    restarting.entries = entries;
-    let restarted = restart_tests::restart()
-        .run(
-            &mut client(&store),
-            &restart_tests::sample(),
-            &mut restarting,
-        )
+    restarting.entries = reservation.borrow().entries.clone();
+    let restarted = restart_tests::restart_of(shard(), holder_of(b_host()))
+        .run(&mut client(&store), &stored_b(), &mut restarting)
         .unwrap();
     assert!(restarted.lineage());
     assert_eq!(restarting.preempted, [c_pair().key]);
@@ -1860,31 +2120,35 @@ fn a_reused_key_can_be_preempted_after_the_record_check_but_grants_no_capability
         unwritten.0.next().unwrap(),
         "the bump is the restart's one shard-record write"
     );
-    assert_eq!(volume_now(&store), with_c_and_b());
+    assert_eq!(volume_now(&store), volume);
+    assert_eq!(volume, marked_for(marked(with_c_and_b()), c_host()));
 }
 
-/// C pauses in Register after its CAS while A takes the record back through a designation and its takeover CAS, and
-/// A refuses at Report #1 since its own pair holds; C's check before the preempt refuses `Superseded`, so C issues no
-/// preempt and A keeps holding.
+/// C pauses in Register after its takeover CAS. B receives the designation, fences C's tenure, commits its own
+/// takeover CAS and stops at Report #1. C's tenure check reports `Check::Superseded`, so C stops before preemption
+/// and A keeps holding.
 #[test]
 fn a_pause_before_the_tenure_check_issues_no_stale_preempt() {
-    let store = restart_tests::store(shard_record(), with_c());
+    let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     reservation.borrow_mut().entries.pop();
     let (st, rs) = (store.clone(), reservation.clone());
     let mut c = Card::new(c_pair(), &reservation);
     c.on_register = Some(Box::new(move || {
-        designate(&st, Some(owner_host()));
-        let mut a = Card::new(owner_pair(), &rs);
-        let refused = takeover_of(&st, owner_host())
-            .run(&mut client(&st), &restart_tests::sample(), &mut a)
+        designate(&st, Some(b_host()));
+        fence_owner(&st);
+        let mut b = Card::new(b_pair(), &rs);
+        b.stop_at = Some(3);
+        let refused = takeover_of(&st, b_host())
+            .run(&mut client(&st), &stored_b(), &mut b)
             .unwrap_err();
-        let a_tenure = Target::of(&taken(&taken(&shard_record(), c_host()), owner_host()));
+        let b_tenure = Target::of(&taken(&taken(&shard_record(), c_host()), b_host()));
         assert_eq!(
             (refused.check, refused.recovery),
-            (Check::Holder(HolderRefusal::Own), Some(a_tenure))
+            (Check::FirstReport(Failed(None)), Some(b_tenure))
         );
-        assert_eq!(a.log, TO_REPORT);
+        assert_eq!(b.log, TO_REPORT);
     }));
     let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut c)
@@ -1894,7 +2158,7 @@ fn a_pause_before_the_tenure_check_issues_no_stale_preempt() {
         (Check::Superseded, Some(own_target()))
     );
     assert_eq!(c.log, ["start", "ready", "host", "report", "register"]);
-    assert_eq!(shard_now(&store).owner, owner_host());
+    assert_eq!(shard_now(&store).owner, b_host());
     assert!(
         reservation
             .borrow()
@@ -1919,6 +2183,7 @@ fn report_two_refuses_a_foreign_holder_unknown_registrant_and_torn_bytes() {
         ),
     ] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let mut card = Card::new(c_pair(), &a_holds_c_registered());
         card.fault = Some(fault);
         let refused = takeover_of(&store, c_host())
@@ -1930,18 +2195,19 @@ fn report_two_refuses_a_foreign_holder_unknown_registrant_and_torn_bytes() {
         );
         assert_eq!(card.log, FULL);
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
-        assert_eq!(volume_now(&store), with_c());
+        assert_eq!(volume_now(&store), marked(with_c()));
     }
 }
 
-/// READ-ORDER-ADMISSION: each Report is judged against a volume record read after it. A fence raise that drops C's
-/// pair refuses `Local(Unenrolled)` at either reread; one that drops A's pair during Report #1 refuses `Holder`, since
-/// the predecessor holder is unrecorded, and during Report #2 admits. Both reads follow the CAS.
+/// The admission check rereads the volume record for the selected Report. If a fence raise during that Report drops
+/// C's pair, the admission check returns `Local(Unenrolled)`; if the raise drops A's pair, the check returns
+/// `Unfenced`.
 #[test]
 fn a_report_rereads_enrollment_and_volume_checks() {
     for second in [false, true] {
         for own in [false, true] {
             let store = restart_tests::store(shard_record(), with_c());
+            fence_owner(&store);
             let mut card = Card::new(c_pair(), &a_holds_c_registered());
             let st = store.clone();
             let hook = Box::new(move || {
@@ -1966,18 +2232,13 @@ fn a_report_rereads_enrollment_and_volume_checks() {
                 instance: holder_of(owner_host()).instance,
             }];
             path.restart.peers = &peers;
-            let result = path.run(&mut client(&store), &stored_c(), &mut card);
-            if second && !own {
-                let mut dropped = with_c();
-                dropped.pairs.retain(|p| p.host != owner_host());
-                assert_eq!(result.unwrap().into_parts().2.0, dropped.recorded_pairs());
-                continue;
-            }
-            let refused = result.unwrap_err();
+            let refused = path
+                .run(&mut client(&store), &stored_c(), &mut card)
+                .unwrap_err();
             let check = if own {
                 Check::Local(Local::Unenrolled)
             } else {
-                Check::Holder(HolderRefusal::Unrecorded)
+                Check::Unfenced
             };
             assert_eq!(
                 (refused.check, refused.recovery),
@@ -1999,6 +2260,7 @@ fn a_report_rereads_enrollment_and_volume_checks() {
 fn a_takeover_value_passes_the_attach_gate_without_a_gate_command() {
     use crate::storage::gate_fixture::{ZeroClock, arena, attach_reserving, ticks};
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let path = takeover_of(&store, c_host());
     let taken = path
         .run(
@@ -2044,6 +2306,7 @@ fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record()
     use crate::failover::poll::{Reads, Verdict};
     use crate::storage::gate_fixture::{ZeroClock, arena, attach_reserving};
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let path = takeover_of(&store, c_host());
     let taken = path
         .run(
@@ -2104,6 +2367,7 @@ fn a_takeover_between_restart_records_and_report_deposes_the_restart() {
     let shared = Rc::new(RefCell::new(restarting.entries.clone()));
     let (shared_hook, shared_card) = (shared.clone(), shared.clone());
     restarting.before_report = Some(Box::new(move || {
+        fence_owner(&st);
         path.run(&mut client(&st), &stored_c(), &mut Card::new(c_pair(), &rs))
             .unwrap();
         *shared_hook.borrow_mut() = rs.borrow().entries.clone();
@@ -2180,6 +2444,7 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
     }
     for log_failure in [false, true] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let path = takeover_of(&store, c_host());
         let reservation = a_holds_c_registered();
         let mut card = Card::new(c_pair(), &reservation);
@@ -2223,7 +2488,7 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
                 ..taken
             }
         );
-        assert_eq!(volume_now(&store), with_c());
+        assert_eq!(volume_now(&store), marked(with_c()));
     }
 }
 
@@ -2234,6 +2499,7 @@ fn a_modification_during_either_report_refuses_at_its_reread() {
     use crate::failover::records::Modification;
     for second in [false, true] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let mut card = Card::new(c_pair(), &a_holds_c_registered());
         let st = store.clone();
         let hook = Box::new(move || {
@@ -2281,6 +2547,7 @@ fn a_modification_during_either_report_refuses_at_its_reread() {
 fn a_failed_read_at_each_step_refuses_and_names_the_own_tenure() {
     for (passes, issued) in [(3, 4), (4, 4), (5, 6), (6, 6)] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let path = takeover_of(&store, c_host());
         for _ in 0..passes {
             store.schedule(Arm::Pass);
@@ -2322,6 +2589,7 @@ fn a_failed_read_at_each_step_refuses_and_names_the_own_tenure() {
 #[test]
 fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let nominated = takeover_of(&store, c_host());
     for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
         store.schedule(arm);
@@ -2352,6 +2620,7 @@ fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
         store.schedule(arm);
     }
@@ -2385,12 +2654,15 @@ fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
     assert_eq!(taken_over.session().target(), Target::of(&expected));
 }
 
-/// A predecessor whose detach the volume record records after step 1, during Report #1: the CAS has committed, the
-/// reread still records A's pair on its ended attach, and Report #1 admits A's holding pair, so the preempt names
-/// A's key and C reaches its fencing boundary with A's pair still among the recorded pairs.
+/// The volume record receives a second detach of A during Report #1, after the CAS commits. That detach follows the
+/// fence's mark, so the reread after Report #1 returns `Unfenced` with C's tenure as the recovery, before any
+/// preempt. C's same-host restart follows. The volume record retains A's pair on its ended attach, so the restart's
+/// lineage arm preempts A's key at its Report #1 and reaches its fencing boundary with A's pair among the recorded
+/// pairs.
 #[test]
 fn a_predecessor_detached_after_step_1_is_preempted_at_report_1() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let st = store.clone();
@@ -2403,19 +2675,37 @@ fn a_predecessor_detached_after_step_1_is_preempted_at_report_1() {
         next.push(EventKind::Detach, owner_host(), ERA);
         writer.replace(&read, next).unwrap();
     }));
-    let taken_over = takeover_of(&store, c_host())
+    let path = takeover_of(&store, c_host());
+    let refused = path
         .run(&mut client(&store), &stored_c(), &mut card)
-        .unwrap();
-    assert_eq!(card.log, FULL);
-    assert_eq!(taken_over.session().target(), own_target());
+        .unwrap_err();
     assert_eq!(
-        reservation.borrow().entries,
-        vec![registrant(c_pair(), 2, true)],
-        "the preempt removed A's registration"
+        (refused.check.clone(), refused.recovery),
+        (Check::Unfenced, Some(own_target()))
     );
-    let (_, fenced, (recorded, _), _, _, _) = taken_over.into_parts();
+    assert_eq!(card.log, TO_REPORT, "no preempt");
+    let Next::Restart(restart) = path.next(&refused) else {
+        panic!("a refusal after the CAS continues by the restart");
+    };
+    let mut restarting = restart_tests::Card::new();
+    restarting.entries = reservation.borrow().entries.clone();
+    let restarted = restart
+        .run(&mut client(&store), &stored_c(), &mut restarting)
+        .unwrap();
+    assert!(restarted.lineage());
+    assert_eq!(restarting.log, restart_tests::ARM);
+    assert_eq!(restarting.preempted, [owner_pair().key]);
+    assert_eq!(
+        restarted.session().target(),
+        Target {
+            attempts: own_target().attempts + 1,
+            ..own_target()
+        }
+    );
+    let (_, fenced, (recorded, _), _, _, _) = restarted.into_parts();
     assert_eq!(fenced.own(), c_pair());
     assert_eq!(recorded, volume_now(&store).recorded_pairs());
+    assert!(volume_now(&store).records_pair_of(owner_host()));
     assert!(volume_now(&store).live(owner_host()).is_none());
 }
 
@@ -2449,42 +2739,46 @@ fn a_live_predecessor_with_no_enrolled_pair_refuses_before_the_cas() {
 }
 
 /// A predecessor whose attach the volume record ended still holds the reservation: its pair stays recorded, so step
-/// 1 passes, Report #1 admits the holder, the preempt names A's key and C reaches its fencing boundary. Admitting only
-/// the pairs of live attaches as holders refuses `Holder(NotAdmitted)` at Report #1 after the CAS, with no preempt.
+/// 1 passes, Report #1 admits the holder, the preempt names A's key and C reaches its fencing boundary. The fence
+/// ends a live attach or preserves an already-ended entry, then records its mark in either case.
 #[test]
 fn a_predecessor_recorded_for_an_ended_attach_is_preempted() {
-    for kind in [EventKind::Detach, EventKind::Ended] {
+    for ended_first in [false, true] {
         let mut ended = with_c();
-        if kind == EventKind::Detach {
-            ended.push(kind, owner_host(), ERA);
-        } else {
+        if ended_first {
             let at = ended.live(owner_host()).unwrap();
-            ended
-                .events
-                .iter_mut()
+            let entry = (ended.events.iter_mut())
                 .find(|event| event.seq == at)
-                .unwrap()
-                .kind = kind;
+                .unwrap();
+            entry.kind = EventKind::Ended;
+            entry.instance = Some(instance_of(owner_host()));
         }
-        let store = restart_tests::store(shard_record(), ended.clone());
+        let store = restart_tests::store(shard_record(), ended);
+        fence_owner(&store);
+        let ended = volume_now(&store);
+        assert_eq!(ended, marked(with_c()), "ended first: {ended_first}");
         let reservation = a_holds_c_registered();
         let mut card = Card::new(c_pair(), &reservation);
         let taken_over = takeover_of(&store, c_host())
             .run(&mut client(&store), &stored_c(), &mut card)
             .unwrap();
-        assert_eq!(card.log, FULL, "{kind:?}");
+        assert_eq!(card.log, FULL, "ended first: {ended_first}");
         assert_eq!(
             shard_now(&store),
             taken(&shard_record(), c_host()),
-            "{kind:?}"
+            "ended first: {ended_first}"
         );
         assert_eq!(
             reservation.borrow().entries,
             vec![registrant(c_pair(), 2, true)],
-            "{kind:?}: the preempt removed A's registration"
+            "ended first: {ended_first}: the preempt removed A's registration"
         );
-        assert_eq!(taken_over.session().target(), own_target(), "{kind:?}");
-        assert_eq!(volume_now(&store), ended, "{kind:?}");
+        assert_eq!(
+            taken_over.session().target(),
+            own_target(),
+            "ended first: {ended_first}"
+        );
+        assert_eq!(volume_now(&store), ended, "ended first: {ended_first}");
     }
 }
 
@@ -2649,6 +2943,7 @@ fn standby_c() -> Restart<'static> {
 #[test]
 fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let mut watch = watch_of(&[shard_record()], 3);
     let (published, demand) = silent_owners(&mut watch, 40);
     assert_eq!(demand, None);
@@ -2685,7 +2980,7 @@ fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
         before.spare.is_some(),
         "the record names a spare the flip would activate"
     );
-    assert_eq!(volume_now(&store), with_c());
+    assert_eq!(volume_now(&store), marked(with_c()));
 
     let settled = stored(&store);
     let mut card = Card::new(c_pair(), &reservation);
@@ -2709,6 +3004,7 @@ fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
 fn a_witness_starts_one_takeover_until_it_expires() {
     use crate::failover::detect::host::Revalidated;
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let target = Target::of(&shard_record());
     let witness = Revalidated {
         shard: shard(),
@@ -2850,6 +3146,7 @@ fn a_record_naming_no_standby_or_another_starts_no_takeover() {
 fn an_unknown_takeover_cas_continues_only_by_the_restart_it_names() {
     for arm in UNKNOWN {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
         for scheduled in [Arm::Pass, Arm::Pass, arm] {
@@ -2886,6 +3183,7 @@ fn an_unknown_takeover_cas_continues_only_by_the_restart_it_names() {
     }
 
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let st = store.clone();
     let local = hooked(stored_c(), move || designate(&st, Some(b_host())));
     let path = takeover_of(&store, c_host());
@@ -3018,6 +3316,7 @@ fn a_fresh_host_takes_over_the_retained_volume_after_owner_and_standby_loss() {
     assert_eq!(need(&shard_now(&store), lost), Some(Need::Fresh));
     let target = Target::of(&shard_record());
     let d_record = designate_fresh_host(&store);
+    fence_owner(&store);
     let designated = shard_now(&store);
     assert_eq!(designated.standby, Some(d_host()));
 
@@ -3057,13 +3356,12 @@ fn a_fresh_host_takes_over_the_retained_volume_after_owner_and_standby_loss() {
     );
 }
 
-/// The step-7 tenure check alone stops a preempt of a later tenure: after C's CAS and before C's Report #1, B,
-/// designated over C's tenure, takes over to its capability and preempts A, so C's Report #1 shows B holding under a
-/// pair the volume record enrolls for B's live attach. C refuses `Superseded` at the shard read before its preempt,
-/// with no preempt issued, and B stays the one holder.
+/// Between C's CAS and C's Report #1, the fence ends C's attach and B takes over, so C's Report #1 shows B holding
+/// under the pair for B's live attach, and C stops before its preempt with Report #1 as its last command.
 #[test]
 fn a_later_tenures_holder_at_report_1_stops_at_the_tenure_check() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -3073,6 +3371,7 @@ fn a_later_tenures_holder_at_report_1_stops_at_the_tenure_check() {
     let (st, rs) = (store.clone(), reservation.clone());
     card_c.before_report = Some(Box::new(move || {
         designate(&st, Some(b_host()));
+        fence_owner(&st);
         let mut card_b = card_after_cas(&st, b_pair(), b_host(), &rs);
         takeover_of(&st, b_host())
             .run(&mut client(&st), &stored_b(), &mut card_b)
@@ -3084,7 +3383,7 @@ fn a_later_tenures_holder_at_report_1_stops_at_the_tenure_check() {
         .unwrap_err();
     assert_eq!(
         (refused.check, refused.recovery),
-        (Check::Superseded, Some(own_target()))
+        (Check::Local(Local::Ended), Some(own_target()))
     );
     assert_eq!(card_c.log, TO_REPORT);
     let holders: Vec<Pair> = reservation
@@ -3110,6 +3409,7 @@ fn a_later_tenures_holder_at_report_1_stops_at_the_tenure_check() {
 fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     use crate::failover::detect::tests as detect;
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     fence_page_zero(&store);
     let reservation = a_holds_c_registered();
     let path = takeover_of(&store, c_host());
@@ -3144,6 +3444,7 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     assert_eq!(restarting.log, restart_tests::ARM[..5]);
 
     let d_record = designate_fresh_host(&store);
+    fence_owner(&store);
     let designated = shard_now(&store);
     assert_eq!(
         (designated.owner, designated.standby),
@@ -3198,14 +3499,13 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     assert_eq!(manifest(&shard_now(&store)), manifest(&shard_record()));
 }
 
-/// A chain may revisit an attached host, so its depth is not bounded by the attached hosts: with A holding, C takes
-/// over and stops at Report #1, B, designated over C's tenure, takes over and stops at Report #1, and C, designated
-/// again over B's tenure, takes over a second time. C's Report #1 shows A holding, three takeovers back on three
-/// attached hosts, and C preempts A's key and reaches its capability at the retained generation, checkpoint, cut and
-/// ancestry.
+/// A chain over three attached hosts: with A holding, C takes over and stops at Report #1, then B, designated over
+/// C's tenure, takes over and stops at Report #1. C, designated again over B's tenure, returns `Local(Ended)` at
+/// step 1.
 #[test]
 fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_back() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -3215,6 +3515,7 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
         let own = if host == c_host() { c_pair() } else { b_pair() };
         if host == b_host() {
             designate(&store, Some(b_host()));
+            fence_owner(&store);
         }
         let mut card = Card::new(own, &reservation);
         card.stop_at = Some(3);
@@ -3227,18 +3528,43 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
     let after_b = taken(&taken(&shard_record(), c_host()), b_host());
     assert_eq!(shard_now(&store), after_b);
     designate(&store, Some(c_host()));
-    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
-    let recovered = takeover_of(&store, c_host())
+    let unwritten = stored(&store);
+    let mut card = Card::new(c_pair(), &reservation);
+    let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::Local(Local::Ended), None)
+    );
+    assert!(card.log.is_empty());
+    assert_eq!(stored(&store), unwritten);
+    designate(&store, None);
+    fence_page_zero(&store);
+    let d_record = designate_fresh_host(&store);
+    let designated = shard_now(&store);
+    assert_eq!(
+        (designated.owner, designated.standby),
+        (b_host(), Some(d_host()))
+    );
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, d_record.pair(), d_host(), &reservation);
+    let recovered = takeover_of(&store, d_host())
+        .run(
+            &mut client(&store),
+            &Stored(Ok(d_record.clone())),
+            &mut card,
+        )
         .unwrap();
-    assert_eq!(card.log, FULL);
-    let designated = ShardRecord {
-        standby: Some(c_host()),
-        ..after_b
-    };
-    let after_c = taken(&designated, c_host());
-    assert_eq!(shard_now(&store), after_c);
-    assert_eq!(recovered.session().target(), Target::of(&after_c));
+    assert_eq!(
+        card.log,
+        [
+            "start", "ready", "host", "report", "register", "preempt", "report"
+        ]
+    );
+    let after_d = taken(&designated, d_host());
+    assert_eq!(shard_now(&store), after_d);
+    assert_eq!(recovered.session().target(), Target::of(&after_d));
     let holders: Vec<Pair> = reservation
         .borrow()
         .entries
@@ -3246,9 +3572,9 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
         .filter(|e| e.holder)
         .map(|e| e.pair)
         .collect();
-    assert_eq!(holders, [c_pair()]);
+    assert_eq!(holders, [d_record.pair()]);
     let manifest = |r: &ShardRecord| (r.generation, r.active, r.checkpoint, r.cut, r.ancestry);
-    assert_eq!(manifest(&after_c), manifest(&shard_record()));
+    assert_eq!(manifest(&after_d), manifest(&shard_record()));
 }
 
 /// The takeover fences every coverage page under its new session before the capability returns, and carries the
@@ -3259,6 +3585,7 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
 fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refusal_names_the_own_tenure()
  {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let taken = takeover_of(&store, c_host())
         .run(
             &mut client(&store),
@@ -3284,6 +3611,7 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
         ..shard_record()
     };
     let store = restart_tests::store(narrow, with_c());
+    fence_owner(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -3349,6 +3677,7 @@ fn an_ended_standby_takes_nothing_over() {
     assert_eq!(stored(&store), before);
 
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let st = store.clone();
@@ -3394,6 +3723,7 @@ fn a_holder_under_a_dropped_pairs_key_is_not_preempted() {
     volume.pairs.retain(|recorded| recorded.host != b_host());
     volume.fence = shard_record().generation.get() << 32 | 8;
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let dropped = Pair {
         key: crate::failover::records::attachment_key(b_attach).unwrap(),
         ..b_pair()
@@ -3448,6 +3778,7 @@ fn a_holder_recorded_for_the_own_hosts_earlier_entry_is_not_preempted() {
         (owner_pair(), None),
     ] {
         let store = restart_tests::store(shard_record(), volume.clone());
+        fence_owner(&store);
         let reservation = Rc::new(RefCell::new(Reservation {
             entries: [owner_pair(), c_pair(), earlier]
                 .iter()
@@ -3600,6 +3931,7 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
         volume.pairs.retain(|recorded| recorded.host != b_host());
         volume.fence = shard_record().generation.get() << 32 | 8;
         let store = restart_tests::store(shard_record(), volume.clone());
+        fence_owner(&store);
         let late = Pair {
             key: crate::failover::records::attachment_key(b_attach).unwrap(),
             ..b_pair()
@@ -3701,6 +4033,7 @@ fn a_takeover_registers_into_a_full_table_and_its_restart_completes_after_a_fail
     let (volume, reservation) = a_holds_beside_ended_registrants(ended);
     assert_eq!(reservation.borrow().entries.len(), n_reg);
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let taken_over = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -3723,6 +4056,7 @@ fn a_takeover_registers_into_a_full_table_and_its_restart_completes_after_a_fail
 
     let (volume, reservation) = a_holds_beside_ended_registrants(ended);
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     card.fault = Some(Fault::Preempt);
     let path = takeover_of(&store, c_host());
@@ -3788,6 +4122,7 @@ fn control_a_restart_with_no_beside_parse_requests_the_flip_after_a_takeover_reg
     let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();
     let (volume, reservation) = a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap() - 1);
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     card.fault = Some(Fault::Preempt);
     let refused = takeover_of(&store, c_host())
@@ -3829,6 +4164,7 @@ fn a_fresh_host_designated_over_a_stale_registration_above_the_bound_holds_with_
     let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();
     let (volume, reservation) = a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap() - 1);
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     card.fault = Some(Fault::Preempt);
     let refused = takeover_of(&store, c_host())
@@ -3844,6 +4180,7 @@ fn a_fresh_host_designated_over_a_stale_registration_above_the_bound_holds_with_
 
     fence_page_zero(&store);
     let d_record = designate_fresh_host(&store);
+    fence_owner(&store);
     let designated = shard_now(&store);
     assert_eq!(
         (designated.owner, designated.standby),
@@ -3936,6 +4273,7 @@ fn control_a_fresh_host_with_no_above_parse_requests_the_flip_over_a_stale_regis
     let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();
     let (volume, reservation) = a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap() - 1);
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     card.fault = Some(Fault::Preempt);
     takeover_of(&store, c_host())
@@ -3943,6 +4281,7 @@ fn control_a_fresh_host_with_no_above_parse_requests_the_flip_over_a_stale_regis
         .unwrap_err();
     fence_page_zero(&store);
     let d_record = designate_fresh_host(&store);
+    fence_owner(&store);
     let designated = shard_now(&store);
     let d_target = Target::of(&taken(&designated, d_host()));
     let mut card_d = card_after_cas(&store, d_record.pair(), d_host(), &reservation);
@@ -3975,6 +4314,7 @@ fn control_a_fresh_host_with_no_above_parse_requests_the_flip_over_a_stale_regis
 #[test]
 fn an_end_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let st = store.clone();
@@ -4007,6 +4347,7 @@ fn an_end_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
 #[test]
 fn a_removed_entry_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let st = store.clone();
@@ -4052,6 +4393,7 @@ fn a_removed_entry_seen_at_the_second_takeover_reread_refuses_with_no_capability
 #[test]
 fn a_pair_enrolled_again_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let st = store.clone();
@@ -4170,16 +4512,12 @@ fn end_drop_designate(store: &Shared) {
     designate(store, Some(c_host()));
 }
 
-/// The store before the race: A owns at `E = 4` with page 0 fenced, the record names no standby, and A and C are
-/// attached and enrolled.
+/// Before the race, A owns at `E = 4` with page 0 fenced, the record has `standby: None`, and C is attached and
+/// enrolled.
 fn unnamed_store() -> Shared {
-    let store = restart_tests::store(
-        ShardRecord {
-            standby: None,
-            ..shard_record()
-        },
-        with_c(),
-    );
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    designate(&store, None);
     fence_page_zero(&store);
     store
 }
@@ -4310,6 +4648,7 @@ fn a_takeover_whose_attach_entry_binds_another_instance_refuses() {
         shard_record(),
         c_bound_to(InstanceId::new(OTHER_INSTANCE).unwrap()),
     );
+    fence_owner(&store);
     let before = stored(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let path = takeover_of(&store, c_host());
@@ -4325,6 +4664,7 @@ fn a_takeover_whose_attach_entry_binds_another_instance_refuses() {
     assert_eq!(stored(&store), before);
 
     let store = restart_tests::store(shard_record(), c_bound_to(instance_of(c_host())));
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -4333,6 +4673,7 @@ fn a_takeover_whose_attach_entry_binds_another_instance_refuses() {
 
     for second in [false, true] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         let writer = store.clone();
@@ -4398,6 +4739,7 @@ fn negative_control_a_takeover_step_2_without_the_entry_instance_admits_another_
         Err(Local::Binding)
     );
     let store = restart_tests::store(shard_record(), volume);
+    fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     let path = takeover_of(&store, c_host());
     let result = restart_tests::with_plant(restart_tests::Plant::UnboundStep2, || {
@@ -4449,6 +4791,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         let (volume, b) = with_c_and_bound_b();
         let seq = volume.live(b_host()).unwrap();
         let store = restart_tests::store(shard_record(), volume);
+        fence_owner(&store);
         let gate = StandbyGate::qualified();
         let mut reconciler = Reconciler::new(client(&store));
         let ended = reconciler
@@ -4573,6 +4916,7 @@ fn negative_control_a_recorded_only_takeover_census_refuses_a_late_register() {
 
 fn takeover_over_a_tally(arms: &[Arm], preload: bool, plant: bool) -> restart_tests::Run<Refused> {
     let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
     let mut recording = restart_tests::Recording::open(&store, preload, plant);
     let path = takeover_of(&store, c_host());
     for arm in arms {
@@ -4616,6 +4960,7 @@ fn a_transfer_and_a_takeover_over_one_version_commit_exactly_one() {
     use crate::storage::store::{Outgoing, Refusal, StoreError};
     let prepared = || {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let mut owner = client(&store);
         let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
