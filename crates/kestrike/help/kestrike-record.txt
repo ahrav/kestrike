@@ -16,12 +16,14 @@ most 409600 bytes, the store's item limit. The command reads no store, no
 file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
 item's ver, val and wid from one reply, as in the commands below. Run their
-first line alone and paste the key, as shard#7, at the prompt it waits on:
-the key enters as data, and the command's key check reads it as written.
+first line alone and paste the key, as shard#7, on one line at the prompt
+it waits on: the key enters as data, and the command's key check reads it
+as written. A key of the store holds no newline, so a text that spans lines
+is no key to paste.
 
   IFS= read -r pk
   (
-    LC_ALL=C
+    LC_ALL=C; shopt -u nocasematch
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
@@ -44,8 +46,9 @@ the key enters as data, and the command's key check reads it as written.
     printf '%s' "$val" | base64 -d > /dev/null ||
       { echo 'item unreadable'; exit 2; }
     echo "ver: $ver"; set -o pipefail
-    printf '%s' "$val" | base64 -d | kestrike-record "$pk" ||
+    fields=$(printf '%s' "$val" | base64 -d | kestrike-record "$pk") ||
       { s=$?; echo "val: $val"; exit "$s"; }
+    printf '%s\n' "$fields"
   )
 
 `key refused` leaves the record unread: the command takes no such key, and
@@ -63,15 +66,17 @@ that the shell's environment and the profile's configuration set, so it goes
 to the Region's own endpoint; that selects the endpoint and authenticates no
 table. The example checks the item's ver, val and wid as the store client
 reads them, and a wid that does not decode to 16 bytes reads
-`item unreadable`. The example's exit status is the command's: the printed
-fields show the record only where it is 0, and where the command ends with
-another status, or a signal ends it, the example prints the item's val in a
-`val:` line for the record of the value it refused. The value converts
-twice: once into /dev/null, which shows that the whole of it converts, and
-once into the command under pipefail, so a conversion that fails there ends
-the example with a status other than 0. The example calls `command aws`, so
-an alias or a function named aws runs no part of the read, and sets
-LC_ALL=C, so its checks of the reply match ASCII characters alone.
+`item unreadable`. Behind the `ver:` line the example prints the command's
+fields only where the conversion and the command both exit 0, and its exit
+status is then the command's, or the conversion's where the conversion
+fails; where either ends with another status, or a signal ends it, the
+example prints the item's val in a `val:` line for the record of the value
+it refused, and no field. The value converts twice: once into /dev/null,
+which shows that the whole of it converts, and once into the command under
+pipefail, so a conversion that fails there ends the example with a status
+other than 0. The example calls `command aws`, so an alias or a function
+named aws runs no part of the read, and sets LC_ALL=C with nocasematch off,
+so its checks of the reply match ASCII characters alone and in their case.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
