@@ -59,7 +59,8 @@
 //! units, or other damage rows behind its `Activate` row than those
 //! of its lies, which `activate` wrote there first, ahead of the tenure's restores. Each is a fault of the history's own bookkeeping, as a row
 //! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs none of the
-//! last three, and it is judged ahead of such a stop.
+//! last three: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
+//! a load's installed count.
 //!
 //! The legs reach the loads of a history that `World::judged` judges and no other. `World::judged_history`,
 //! `World::judged_group` and the cycles' own judgment of a window call the oracle without them. A history that
@@ -420,29 +421,29 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
     })
 }
 
-/// Judges each noted load of `loads` against `events`, the world's history rows, in the order `activate` noted
-/// them.
+/// Judges the noted loads of `loads` against `events`, the world's history rows, in two passes, each in the order
+/// `activate` noted the loads: the first holds the installed leg of every load, and the second the failed-units
+/// leg of every load.
 ///
 /// # Errors
 ///
-/// A `Restart` violation whose rule is the first leg that the first failing load breaks, [`INSTALLED`] ahead of
-/// [`FAILED_UNITS`]. Its op is the index of that load's `Activate` row in `events`, which is no row number of the
-/// oracle's history.
+/// A `Restart` violation whose rule is [`INSTALLED`] for the first load that breaks the installed leg, and, where
+/// no load breaks it, [`FAILED_UNITS`] for the first load that breaks the failed-units leg. Its op is the index of
+/// that load's `Activate` row in `events`, which is no row number of the oracle's history.
 ///
 /// # Panics
 ///
 /// When a noted load that names a cut lacks what the legs judge it by, with the sentence that names the lack:
-/// [`NO_ROW`], which stops both legs, and [`NO_RECORD`], [`NO_UNITS`] or [`NO_LIE_ROWS`], which stop the
-/// failed-units leg behind the installed leg's judgment of the same load. The judgment of such a history stops,
-/// so no report passes behind a note the legs cannot judge.
+/// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`] or
+/// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
+/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
-    for load in loads {
-        let Some((at, installed, failed_units)) = load.broken(events) else {
-            continue;
-        };
-        if installed {
-            return Err(violation(at, INSTALLED));
-        }
+    let judged = loads.iter().filter_map(|load| load.broken(events));
+    let judged: Vec<_> = judged.collect();
+    if let Some((at, ..)) = judged.iter().find(|(_, installed, _)| *installed) {
+        return Err(violation(*at, INSTALLED));
+    }
+    for (at, _, failed_units) in judged {
         match failed_units {
             Ok(true) => return Err(violation(at, FAILED_UNITS)),
             Ok(false) => {}
@@ -711,11 +712,12 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     }
 }
 
-/// `judge` judges each noted load and names the first one that fails by the index of its `Activate` row, over rows
+/// `judge` judges each noted load and names the first one that fails a leg by the index of its `Activate` row,
+/// the installed leg of every load ahead of the failed-units leg of any, over rows
 /// built by hand: two tenures that each activate the cut and restore one entry. A report of one install for each
 /// passes; two installs in the second load's report fail at its row; two in both fail at the first load's row; and
 /// one failed unit in the first load's report, with no damage row, fails at that load's row by the failed-units
-/// leg, ahead of the second load's installs. A note whose `Activate` row stands off the noted index is judged where
+/// leg where the second load's installs match, and behind the second load's installs where they do not. A note whose `Activate` row stands off the noted index is judged where
 /// the row stands, and with two rows of its tenure and cut it is judged at the noted index. With two such rows and
 /// neither at the noted index, and with no row of its tenure, the judgment stops for want of the note's one row. A
 /// load that names no cut is left unjudged whatever its report counts.
@@ -764,8 +766,14 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     loads[1].report.warm.installed = 2;
     assert_eq!(
         judge(&events, &loads),
+        failed(3, INSTALLED),
+        "the second load's installs ahead of the first load's failed units"
+    );
+    loads[1].report.warm.installed = 1;
+    assert_eq!(
+        judge(&events, &loads),
         failed(1, FAILED_UNITS),
-        "the first load's failed units ahead of the second load's installs"
+        "the first load's failed units behind the installs of both"
     );
     let mut loads = [note(earlier, 1), note(later, 3)];
     loads[0].retired = u64::MAX;
@@ -813,6 +821,65 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     let mut cold = note(earlier, 0);
     (cold.cut, cold.report.warm.installed) = (None, 5);
     assert_eq!(judge(&events, &[cold]), Ok(()), "a load that names no cut");
+}
+
+/// The installed leg of every noted load is judged ahead of any stop of the failed-units leg, over rows built by
+/// hand: two tenures that each activate the cut and restore one entry, behind a damage row on a unit of the
+/// checkpoint. The earlier load's installed count matches, and its failed-units leg stops in one of its three
+/// ways: its note names no unit of its checkpoint, the rows hold no cut record ahead of the damage row, or the
+/// note holds a lie whose damage row the rows lack. With one install too many in the later load's report, `judge`
+/// returns the installed leg's rule at the later load's `Activate` row in each. With the later load's count
+/// matching, the judgment stops with the sentence of the earlier load's lack.
+#[test]
+fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units_leg() {
+    let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
+    let cut = Some(CUT);
+    let activate = |tenure| Event::Activate { tenure, cut };
+    let restore = |tenure| Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut: CUT,
+    };
+    let recorded = [
+        Event::Cut { cut: CUT },
+        Event::Damaged { unit: 10 },
+        activate(earlier),
+        restore(earlier),
+        activate(later),
+        restore(later),
+    ];
+    let unnamed: fn(&mut Load) = |load| load.slot = None;
+    let lied: fn(&mut Load) = |load| load.lies = vec![11];
+    let whole: fn(&mut Load) = |_| {};
+    let table = [
+        (
+            "no unit of the checkpoint",
+            NO_UNITS,
+            &recorded[..],
+            unnamed,
+        ),
+        ("no cut record", NO_RECORD, &recorded[1..], whole),
+        ("no damage row of the lie", NO_LIE_ROWS, &recorded[..], lied),
+    ];
+    for (name, lack, events, spoil) in table {
+        let first_row = events.len() - 4;
+        let mut loads = [note(earlier, first_row), note(later, first_row + 2)];
+        spoil(&mut loads[0]);
+        loads[0].report.warm.installed = 1;
+        loads[1].report.warm.installed = 2;
+        let raised = Verdict::Violation(Violation {
+            obligation: Obligation::Restart,
+            op: OpId(first_row as u32 + 2),
+            rule: INSTALLED,
+        });
+        assert_eq!(judge(events, &loads), Err(raised), "{name}");
+        loads[1].report.warm.installed = 1;
+        let stop = refusal(|| {
+            let _ = judge(events, &loads);
+        });
+        assert!(stop.starts_with(lack), "{name}: {stop}");
+    }
 }
 
 /// A history that the ownership monitor fails returns the monitor's verdict ahead of a broken leg, on the control
