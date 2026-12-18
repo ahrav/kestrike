@@ -29,7 +29,8 @@
 //!
 //!    Each call is `cargo test` with its row's words, `--no-fail-fast` and the caller's words, and writes
 //!    both of its streams to its stream's file. A call that runs test programs finds them built by the
-//!    build step and builds no further test program, but for one package of this workspace: Cargo runs
+//!    build step where Cargo finds each unit of them fresh, which the tool does not check, and then
+//!    builds no further test program, but for one package of this workspace: Cargo runs
 //!    the index check of `no-python` on every build, so each call that selects that package, the last
 //!    stream's `--tests` call and the second call of each listing, runs the check again and builds the
 //!    package's test target, which holds no case, again. In a `--doc` call rustdoc compiles and runs the
@@ -38,8 +39,10 @@
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
 //!    two selections, both calls into one file. Where the build step ended 0, a listing reads the builds
-//!    the streams ran and builds no further test program, but for `no-python`'s as above; where the
-//!    build step failed, no stream ran, and each listing call builds again what it selects; rustdoc
+//!    the streams ran and, where Cargo finds them fresh, builds no further test program, but for
+//!    `no-python`'s as above; where the
+//!    build step failed, no stream ran, and each listing call builds what its selection's call of the
+//!    build step left unbuilt; rustdoc
 //!    compiles a
 //!    selection's doc tests each time it lists
 //!    them. It gets none of the caller's words behind `--`: a filter on the run is then no

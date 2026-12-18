@@ -499,7 +499,8 @@ caller's words:
 | `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
 | `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --exclude no-python --exclude unit-test-attribute --doc` |
 
-A call that runs test programs finds them built by the build step and
+A call that runs test programs finds them built by the build step where
+Cargo finds each unit of them fresh, which the tool does not check, and then
 builds no further test program, but for `no-python`, whose index check Cargo
 runs on every build: each call that selects that package runs the check and
 builds the package's empty test target again. In a `--doc` call rustdoc
@@ -529,9 +530,10 @@ The suite's status is the first status above 0 among the streams in the
 table's order, a stream's being the first above 0 of its calls: Cargo's 101
 where a test failed. Each listing is two Cargo calls in the build step's two
 selections, joined in one file. Where the build step ended 0, a listing reads
-the builds the streams ran and builds no further test program, but for
+the builds the streams ran and, where Cargo finds them fresh, builds no
+further test program, but for
 `no-python`'s; where the build step failed, no stream ran, and each listing
-call builds again what it selects; rustdoc compiles a
+call builds what its selection's call of the build step left unbuilt; rustdoc compiles a
 selection's doc tests each
 time it lists them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is

@@ -3,7 +3,8 @@
 //!
 //! [`STREAMS`] is the table of the streams, and [`SELECTIONS`] holds the two selections of the build
 //! step and of the listings. Between them the selections select every package of the workspace once, and
-//! each call of a stream selects within one of them, so a call that runs test programs finds them built,
+//! each call of a stream selects within one of them, so a call that runs test programs finds them built
+//! where Cargo finds each unit of them fresh, which the tool does not check,
 //! but for the one package whose check Cargo runs on every build, which the module's documentation
 //! names.
 //! [`Words`] cuts the caller's words and routes them: a word that selects a package goes to the calls that
