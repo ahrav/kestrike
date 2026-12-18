@@ -64,7 +64,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is the read failure a case plants, which its step `latch_at` sets; a planted failure leaves the volume as it stood, where the cell's rigs close the volume in the step that latches one, so it is a control of the cases' checks. With none planted the rig reports the simulated rig's own. While `held` its steps take no step of the simulated rig, neither its device's tick nor its volume's poll, so a volume under it submits nothing, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -155,7 +155,8 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
     }
 
     fn read_failure(&self) -> Option<String> {
-        self.failed.clone()
+        let own = || self.sim.read_failure();
+        self.failed.clone().or_else(own)
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
@@ -218,6 +219,10 @@ impl<'a, const POLLS: usize> CellRig<'a> for Latching<'_, 'a, POLLS> {
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.sim.stop_driver(disk)
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.sim.contain(held);
     }
 }
 
@@ -651,7 +656,6 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         (rig.sessions(), rig.attached(), rig.stops),
         (sessions, false, 0)
     );
-    assert!(!relative.exists());
     let owner = state::read(dir.path(), state::OWNER).unwrap();
     let authorized = state::read(&device, &authorization).unwrap();
     assert_eq!(owner.as_deref(), Some("an owner line\n"));

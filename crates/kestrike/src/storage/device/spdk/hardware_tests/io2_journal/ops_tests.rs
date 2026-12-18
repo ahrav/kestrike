@@ -73,6 +73,15 @@ fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
     stepped(ops, requests).0
 }
 
+/// Whether `outcomes`, those of one fill at a bound, read `Acked`, where the fill's other reading is `Refused`: any other outcome fails the case.
+fn acked(outcomes: &[Outcome]) -> bool {
+    match outcomes {
+        [Outcome::Acked] => true,
+        [Outcome::Refused] => false,
+        other => panic!("a fill at a bound reads {other:?}"),
+    }
+}
+
 /// Steps `ops` once with no operation in flight and holds that the step ended none: an end here arrived behind its batch.
 fn idled(ops: &mut impl Ops) {
     let mut late = Vec::new();
@@ -350,7 +359,9 @@ fn ran<O: Ops>(
     };
     let batches = sequence.iter().enumerate().map(|(at, batch)| {
         ops.fails |= fails == Some(at);
-        stepped(&mut ops, batch)
+        let ended = stepped(&mut ops, batch);
+        assert!(!ops.fails, "premise: batch {at} reaches the read to fail");
+        ended
     });
     let batches = batches.collect();
     assert!(!ops.fails, "premise: the read to fail reached the device");
@@ -380,6 +391,7 @@ fn compared(
     let cell_drained = ops.drained();
     drop(ops);
     stop(&mut rig, tenure).unwrap();
+    assert_eq!((rig.attached(), rig.stops), (false, 1), "one driver");
     let cell_acts = captured(&kept);
 
     let dir = Dir::new();
@@ -397,6 +409,7 @@ fn compared(
     assert_eq!((ops.logged(), ops.drained()), (None, cell_drained));
     drop(ops);
     shut(&mut rig, tenure.volume).unwrap();
+    assert_eq!((rig.attached(), rig.stops), (false, 1), "one driver");
     let own_acts = captured(&kept);
 
     assert_eq!(own, cell, "the outcomes and the steps of each batch");
@@ -612,6 +625,9 @@ fn the_frame_reads_the_volume_behind_the_end_of_the_last_block_write() {
                             }
                             drop(capture);
                             assert!(tenure.volume.journal_settled(), "the write ended");
+                            let open = tenure.volume.metadata_outcome() == MetadataOutcome::Open;
+                            let uncounted = (open, logged(tenure.volume.storage()));
+                            assert_eq!(uncounted, (true, Some(read(1, 1, 0))), "not yet counted");
                             break;
                         }
                     }
@@ -691,7 +707,8 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
             let storage = tenure.volume.storage();
             let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
             assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-            let mut ended = published(&mut ops, 7, fill(2, 1));
+            let own = IDS.fetch_add(1, Ordering::Relaxed);
+            let mut ended = published(&mut ops, own, fill(2, 1));
             assert_eq!(ops.logged(), Some(read(2, 0, 0)));
             let mut capture = storage.pool().capture_membership_lock().unwrap();
             ops.acknowledged(&mut ended);
@@ -699,7 +716,7 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
             capture.poison();
             drop(capture);
             ops.acknowledged(&mut ended);
-            assert_eq!(ended, [(7, Outcome::Error)]);
+            assert_eq!(ended, [(own, Outcome::Error)]);
             assert_eq!(sent(&mut ops, &[fill(4, 1)]), [Outcome::Refused]);
             assert_eq!(
                 sent(&mut ops, &[get(0), get(4)]),
@@ -814,7 +831,7 @@ fn the_frame_counts_every_block_the_logs_queue_holds() {
             let write = write.expect("the first block's write reaches the device");
             control.hold(write);
             let refused = (1..shape.keys).find(|&nth| {
-                let acked = sent(&mut ops, &[fresh(nth)]) == [Outcome::Acked];
+                let acked = acked(&sent(&mut ops, &[fresh(nth)]));
                 storage.with_suffix(|log| log.seal_cut()).unwrap();
                 !acked
             });
@@ -893,7 +910,8 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     let (mut policy, first) = started();
     assert_eq!((allowed(), required()), (Ok(()), false));
     let mut ended = Vec::new();
-    assert_eq!(ops.start(7, fill(0, 1)), None);
+    let own = IDS.fetch_add(1, Ordering::Relaxed);
+    assert_eq!(ops.start(own, fill(0, 1)), None);
     for _ in 0..4096 {
         if allowed().is_err() {
             break;
@@ -908,7 +926,7 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     let (mut policy, second) = started();
     assert_eq!((allowed(), required()), (Ok(()), true));
     ops.acknowledged(&mut ended);
-    assert_eq!(ended, [(7, Outcome::Acked)], "under the second pass");
+    assert_eq!(ended, [(own, Outcome::Acked)], "under the second pass");
     assert_eq!(journal(&storage), Some(Journal::Unopened));
     assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Refused]);
     storage.finish_capture(&mut policy, second).unwrap();
@@ -1050,7 +1068,7 @@ fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     });
 }
 
-/// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region, whose block count is the layout's and at or above the count the plan asked. Each of those units passes the product's own reading of a block: it holds the block of this tenure's session at its place in the suffix, under the header check, the chunk checksum and the block encoding the volume was attached with, and its parts decode to the fills' records in the order of the fills, each an INSERT of its fill's key at version 1, with no record left out between the first block and the last sealed one. The log's open block is not written, and a shut writes nothing more.
+/// In a tenure planned for 120 fill records, over a pool that holds as many new keys and with a writer that keeps up, each of 120 fills of new keys is acknowledged, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region, whose block count is the layout's and at or above the count the plan asked. Each of those units passes the product's own reading of a block: it holds the block of this tenure's session at its place in the suffix, under the header check, the chunk checksum and the block encoding the volume was attached with, and its parts decode to the fills' records in the order of the fills, each an INSERT of its fill's key at version 1, with no record left out between the first block and the last sealed one. The log's open block is not written: behind the shut the log's reading is as it stood and the open block's unit still reads unwritten.
 #[test]
 fn the_volumes_writer_writes_each_block_the_log_seals() {
     const FILLS: u64 = 120;
@@ -1127,8 +1145,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     over(&plan, |rig, tenure| {
         let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
         assert!(ops.keeping(true));
-        let refused =
-            (0..shape.keys).find(|&nth| sent(&mut ops, &[fresh(nth)]) != [Outcome::Acked]);
+        let refused = (0..shape.keys).find(|&nth| !acked(&sent(&mut ops, &[fresh(nth)])));
         let refused = refused.expect("the log's blocks run out ahead of the pool's slots");
         let full = ops.logged().expect("the log is open");
         // The log holds the last of the journal's blocks open or sealed it, so the refusal is the log's and no refusal of the pool's.
@@ -1156,7 +1173,7 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
         }
         let replacements = (2..).flat_map(|version| (0..12).map(move |nth| fill(2 * nth, version)));
         let mut replacements = replacements.take(64);
-        let held = replacements.find(|&request| sent(&mut ops, &[request]) != [Outcome::Acked]);
+        let held = replacements.find(|&request| !acked(&sent(&mut ops, &[request])));
         let held = held.expect("the replaced slots run the pool out");
         let waiting = ops.logged().expect("the log is open");
         assert_eq!((waiting.sealed, waiting.written), (0, 0), "{waiting:?}");

@@ -4,7 +4,7 @@
 //! - AS-THE-CELL: where the log never opened, a fill is acknowledged once its publication returned and the journal cell settled, which is the cell's rule for its fills, also under a capture pass that holds the log required for its own length. That the module's gets and fills then end with the cell's outcomes over the cell's device commands is claimed as far as a case over the simulated rig holds it: the sequences that case runs, each over a plan whose layout is the cell's. Equal layouts alone fix neither, since each storage draws the keys of its index's hash for itself.
 //! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key whose every byte is the pattern's.
 //!
-//! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process.
+//! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process, where the cell's operations end that fill with `Error`.
 
 use super::super::cell::ops::{
     Class, Drained, Op, Ops, Outcome, Pattern, Request, STAGED_LIMIT, TRIES, Verified, budget,
@@ -116,7 +116,7 @@ pub(crate) struct Journaled<'t, 's, 'a, R: Rig<'a>> {
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
-    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes `classes`; `None` where the storage admits no object of a class or registers no reader. `classes` are the classes of the shape the tenure was planned for: the storage's caps and the rig's buffer arena are sized for those classes and for no other.
+    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes `classes`; `None` where a class holds no byte, the storage admits no object of a class or registers no reader. `classes` are the classes of the shape the tenure was planned for, which the caller hands: the storage's caps are the largest metadata and the largest body of that shape's classes and the rig's buffer arena is sized for that shape, and this function holds a class to the storage's admission alone.
     pub(crate) fn new(
         rig: &'t mut R,
         tenure: &'t mut Tenure<'s, 'a, R::Disk>,
@@ -397,7 +397,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         let _ = self.storage.service(&mut budget());
     }
 
-    /// The second half of a settle: ends the published fills with the outcome the module documentation states for the log's state at one try of the capture mutex, or leaves them for the next settle where that try does not take the mutex.
+    /// The second half of a settle: ends the published fills with the outcome that `settled` gives for the volume and for the log's state at one try of the capture mutex. It leaves them for the next settle where that try does not take the mutex or the storage is no longer live, and where `settled` holds them for the journal cell.
     pub(super) fn acknowledged(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         if self.settling.is_empty() {
             return;
@@ -438,7 +438,7 @@ fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
-/// The outcome of the published fills at one settle, or `None` while they wait: `live` is the volume unlost and at `Live`, `journal` the log's state at this settle's try, and `cell` the journal cell settled. A log that is open acknowledges, a log that opened and is no longer open ends the fills with `Error`, and where the log never opened the fills wait for the journal cell, as the cell's do.
+/// The outcome of the published fills at one settle, or `None` while they wait: `live` is the volume unlost and at `Live`, `journal` the log's state at this settle's try, and `cell` the journal cell settled. The order is this: a volume that is lost or away from `Live`, and a log that opened and is no longer open, each end the fills with `Error`; where the log never opened the fills wait while the journal cell is busy, as the cell's do; and else the fills read `Acked` under open metadata and `Error` under any other.
 fn settled(live: bool, journal: Journal, cell: bool, metadata: MetadataOutcome) -> Option<Outcome> {
     match (live, journal, metadata) {
         (false, ..) | (_, Journal::Closed, _) => Some(Outcome::Error),

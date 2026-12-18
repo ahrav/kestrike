@@ -1,6 +1,6 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block passes that bound. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block is admitted. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;
@@ -26,7 +26,7 @@ const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
 /// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry one interval ahead, a reading this clock never gives. That sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
 const FLUSH_NS: u64 = 1;
 
-/// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block passes this bound. A working value.
+/// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block is admitted. A working value.
 const QUEUE_BLOCKS: usize = 64;
 
 /// The age of an unwritten block past which the log refuses an append, above the flush interval. A working value.
@@ -38,6 +38,10 @@ fn extents(shape: &Shape) -> Result<usize, String> {
 }
 
 /// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of [`extents`] extent words, in blocks of the narrower of the two block encodings that seal when they are full, and one block at the least.
+///
+/// # Errors
+///
+/// The cell's refusal of the shape's largest class, or `records: the journal's bytes` for a count whose bytes pass `u64`.
 pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
     let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
     let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
@@ -71,6 +75,10 @@ pub(crate) struct Planned {
 
 impl Planned {
     /// The plan of `shape` with `blocks` journal blocks: the cell's layout of the shape with its prefix set to its floor, `blocks` and the rounding to a root block, and the cold storage plan admitted over it. At the cell's own count of delta units the layout is the cell's.
+    ///
+    /// # Errors
+    ///
+    /// The cell's refusal of the shape's layout, `keys: the prefix floor` where the floor of the prefix is not counted, `blocks: the prefix` where the floor, `blocks` and the rounding pass `u64`, or the refusal of [`Planned::configs`].
     pub(crate) fn new(shape: &Shape, blocks: u64) -> Result<Self, String> {
         let standing = shape.layout()?;
         let (slots, entries) = (u64::from(standing.slots), u64::from(standing.entries));
@@ -106,6 +114,10 @@ impl Planned {
     }
 
     /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`].
+    ///
+    /// # Errors
+    ///
+    /// The cell's refusal of the shape's payload or of its largest class, `keys: past usize`, the refusal of [`arena`], `storage config` or `index config` with the product's refusal of that configuration, or `storage` with the refusal of the engine's charge.
     pub(super) fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
         let (shape, layout) = (&self.shape, self.layout);
         let payload = shape.payload(&layout)?;
@@ -182,6 +194,10 @@ impl Planned {
     }
 
     /// The storage of one tenure, on a clock that stands still at one reading.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Planned::configs`], or `storage` with the error of the storage's initialization.
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let (validated, index) = self.configs()?;
         let placement = PlacementConfig { control_home: 0 };

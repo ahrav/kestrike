@@ -80,7 +80,7 @@ fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     assert_eq!(counted(&shape()).0, (0, 0));
 }
 
-/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, and in the layout of their root and pool images, in which the slots, the sequence arena and the allocator's search each size a field. The case reads both under the cell's own values and under a record that states other values.
+/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values and under a record that states other values.
 #[test]
 fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
     let stated = br#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
@@ -90,11 +90,12 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
     };
     let read = |storage: Storage<TestPlatform>| {
         let root = storage.root_descriptor().expect("a live storage");
+        let index = storage.index_geometry().cloned();
         let commands = (storage.read_ops, storage.read_commands, storage.read_ahead);
         let metadata = (storage.metadata_commands, storage.metadata_retries);
         let images = format!("{:?} {:?}", storage.root_image, storage.pool.image);
         let limits = (storage.recovery, storage.record, storage.fill_records);
-        (root, commands, metadata, limits, images)
+        (root, commands, metadata, limits, images, index)
     };
     for shape in [shape(), recorded] {
         let plan = Planned::new(&shape, 32).unwrap();
