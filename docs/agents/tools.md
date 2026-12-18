@@ -3423,16 +3423,17 @@ name and bytes to `sha256sum`.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
-the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed `rte_build_config.h` holds the
-prefix `configure` got, and a record's header digest covers that header. An install therefore meets
-a record only where `configure` got the prefix of the record's own install: a build at
-`/opt/spdk-v25.05.1-x86-64-v2` meets the record taken there whether or not `/opt` or that name is a
-link. A build whose `configure` got another path than the record's prefix stops in `record` at the
-header digest with the install already made: the same build under the link's target, and one under
-a spelling with an empty component, `.` or `..` whose printed path is not the record's prefix. Such
-a spelling of a path without links, as `/opt/spdk-v25.05.1-x86-64-v2/`, prints that path and meets
-the record. The prefix is one of
-the header bytes the digest covers; a record also needs every other header byte of its install.
+the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed
+`rte_build_config.h` holds the prefix `configure` got, and a record's header digest covers that
+header. `record` compares the install's target line with the record's with the include root
+normalized, and asks the word `digest-prefixes` which header digest to compare: where the install's
+include root is its prefix and `/include` and the record's include root ends in `/include`, the
+digest taken with each quoted lead of a path at the install's prefix replaced by the same lead at the
+record's prefix, its include root without the final `/include`
+(`native/header-digest.sh --prefixes`), and otherwise the digest of the raw bytes. An install at
+another prefix than the record's therefore meets the record where its target line and every other
+header byte match and `record`'s other checks pass. A prefix that leads a path a header holds as a
+fixed literal is the exception that `crates/spdk-sys/src/lib.rs` states under "Prerequisite install".
 Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends with the line
 `prefix PREFIX resolves to PATH`. Neither `build.txt` nor the install record holds such a line, and a
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
