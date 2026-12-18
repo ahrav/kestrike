@@ -1003,18 +1003,50 @@ fn the_scan_places_each_name_of_a_grouped_import() {
     }
 }
 
+/// Returns the helper paths that `docs/agents/ci.md` lists for manual runs of `row`.
+///
+/// # Panics
+///
+/// - If `fs::read_to_string` returns an error for `docs/agents/ci.md`.
+/// - If the guide, after whitespace normalization, holds `selects no row for the <row> cases: `
+///   zero times or more than once.
+fn by_hand(row: &str) -> std::collections::BTreeSet<String> {
+    let guide =
+        fs::read_to_string(super::push::top().join("docs/agents/ci.md")).expect("the guide reads");
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let opening = format!("selects no row for the {row} cases: ");
+    let mut behind = guide.split(opening.as_str()).skip(1);
+    let (Some(sentence), None) = (behind.next(), behind.next()) else {
+        panic!("docs/agents/ci.md holds the words {opening:?} once");
+    };
+    let sentence = sentence
+        .split_once(". ")
+        .map_or(sentence, |(sentence, _)| sentence);
+    sentence
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Each file of another case module that a links case or a host stop case names by a `crate::` path
 /// selects that row, or stands in the row's list here: the files whose change runs the row by hand,
 /// which are the checked scratch helper's place for both rows and three more files for the host stop
 /// row. The helper's place stands in the lists as `tests/paths/mod.rs`, the file the scan resolves
 /// `crate::paths::tests` to; the helper's text is `tests/paths/scratch.rs` beside it, which selects
 /// neither row either.
+/// The pre-push guide names each `mod.rs` by its directory.
 #[test]
 fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     let unheld = Held {
         host_stop: false,
         gameday: false,
         ..Held::default()
+    };
+    let place = |file: &str| match file.strip_suffix("/mod.rs") {
+        Some(directory) => format!("{directory}/"),
+        None => file.to_owned(),
     };
     let links = taken_from(&["links", "model_links"]);
     assert!(
@@ -1026,6 +1058,13 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
         .filter(|path| !selected(path, unheld).contains(&Check::LinksSelfTest))
         .collect();
     assert_eq!(unselected, ["crates/kestrike-tools/tests/paths/mod.rs"]);
+    let places: std::collections::BTreeSet<String> =
+        unselected.iter().map(|file| place(file)).collect();
+    assert_eq!(
+        by_hand("links"),
+        places,
+        "the guide's sentence for the links row"
+    );
     let text = selected("crates/kestrike-tools/tests/paths/scratch.rs", unheld);
     assert!(!text.contains(&Check::LinksSelfTest) && !text.contains(&Check::HostStop));
     let cases = [
@@ -1046,6 +1085,13 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
             "crates/kestrike-tools/tests/pre_push_checks/push.rs",
             "crates/kestrike-tools/tests/scratch_support.rs",
         ]
+    );
+    let places: std::collections::BTreeSet<String> =
+        unselected.iter().map(|file| place(file)).collect();
+    assert_eq!(
+        by_hand("host stop"),
+        places,
+        "the guide's sentence for the host stop row"
     );
 }
 
