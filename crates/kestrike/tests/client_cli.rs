@@ -2,8 +2,8 @@
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, ends a start whose writes meet the file size limit
-//! by its status, refuses a directory named through a process-relative
+//! ahead of any stage, ends a start, a `check` and refused words whose
+//! writes meet the file size limit by their status, refuses a directory named through a process-relative
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
@@ -24,6 +24,13 @@ use std::time::Duration;
     reason = "the program admits a private base alone, so this target makes its directories under the base `scratch()` prepares"
 )]
 mod scratch;
+
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
 
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
@@ -392,7 +399,8 @@ fn lowered(count: &str) -> Option<String> {
 /// is true; where this host has no free hugepage of 2 MiB, so that no
 /// arena's stage can have taken one, the same record reads a start that
 /// did not meet its rule. A first count that differs from the host's makes it false with
-/// its reason. A host that shows no readable count answers every record
+/// its reason, and the record that lost its last line feed alone is no
+/// record. A host that shows no readable count answers every record
 /// with `check:count`, and a state directory that is absent or that
 /// another user can write answers `check:state`.
 #[test]
@@ -445,7 +453,53 @@ fn check_prints_one_result_line_and_exits_zero() {
     let line = check();
     let moved = result(false, "\"check:unequal\"");
     assert!(line == expected || line == moved, "{line}");
+    // The same record without its last line feed is no record, whatever the host's count reads.
+    let cut = fs::read_to_string(&end).unwrap();
+    written(&end, cut.strip_suffix('\n').unwrap());
+    let unended = check();
+    assert_eq!(unended, result(false, "\"check:record\""), "cut: {cut:?}");
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A `bind.lock` entry that is a second name of the state directory's `end` record, left at mode 0666, is no
+/// lock file: `check` answers `check:state`, with the refusal on the error stream, and the record keeps its
+/// mode and both its names, so the step sets no record another user could have written to a mode it then
+/// admits. The control, the same record with no second name, is refused as a record: `check:record`, or
+/// `check:count` on a host that shows no readable count.
+#[test]
+fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_its_mode() {
+    let root = scratch("second-name");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (end, lock) = (dir.join("end"), dir.join("bind.lock"));
+    let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
+    end_record(&end, ("serve", "a"), counts, "none", true);
+    mode(&end, 0o666);
+    let check = || {
+        let output = client(&["check".as_ref(), "--state".as_ref(), dir.as_os_str()]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        let found = fs::metadata(&end).unwrap();
+        let stood = (found.mode() & 0o7777, found.nlink());
+        (String::from_utf8(output.stdout).unwrap(), stderr, stood)
+    };
+    let control = check();
+    fs::remove_file(&lock).unwrap();
+    fs::hard_link(&end, &lock).unwrap();
+    let linked = check();
+    let _ = fs::remove_dir_all(&root);
+    let unread = match host_count() {
+        Some(_) => "\"check:record\"",
+        None => "\"check:count\"",
+    };
+    let (line, _, stood) = control;
+    assert_eq!(line, result(false, unread), "the control");
+    assert_eq!(stood, (0o666, 1), "the control: the record stands");
+    let (line, said, stood) = linked;
+    assert_eq!(line, result(false, "\"check:state\""), "{said}");
+    assert!(said.contains("has 2 names"), "{said}");
+    assert_eq!(stood, (0o666, 2), "the record's mode as it stood");
 }
 
 /// `stop` runs the words behind `--` whatever the records read, so a unit
@@ -455,10 +509,15 @@ fn check_prints_one_result_line_and_exits_zero() {
 /// a served start whose release ran to its end, whose third count equals
 /// the first and whose second is lower, of the run that ready record
 /// named. No ready record ahead of the words, or one the program cannot
-/// have written, a ready record cut behind its run and another record in
+/// have written, a ready record cut behind its run, one cut inside the
+/// digits of its `start_us` or behind them, one cut at the end of a pair
+/// ahead of the last stage's time, one without its last line
+/// feed and another record in
 /// its place among them, an end record
 /// that stands ahead of the words, another run's end record, words that
-/// end otherwise or cannot run, no end record behind them, a failed
+/// end otherwise or cannot run, no end record behind them, an end record
+/// without its last line feed, one whose backing passes the largest
+/// extent an arena's configuration is admitted with, a failed
 /// start's record, a start that reported no ready, a held release, counts
 /// that did not return, an end entry the step cannot look up and a state
 /// directory another user can write each end it at 1.
@@ -492,10 +551,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     );
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
-    // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and a stage's time.
+    // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and the stages' times, the last stage's last.
     let whole = |run: &str| {
         format!(
-            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\n"
+            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
         )
     };
     let is_ready = |run: &str| written(&ready, &whole(run));
@@ -525,6 +584,14 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         other("run=a\n", "run=\n"),
         // Cut behind its run.
         "format=1\nword=serve\nrun=a\n".to_owned(),
+        // Cut inside the digits of `start_us`, and behind them: each ends without the writer's line feed.
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=15"),
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500"),
+        // The whole record without its last line feed.
+        whole("a").strip_suffix('\n').unwrap().to_owned(),
+        // Cut at the end of a pair ahead of its last: behind `start_us` with its line feed, and behind a stage's time ahead of the last stage's.
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500\n"),
+        other("us.Burst=40\n", ""),
         other("word=serve", "word=start-fail"),
         other(&format!("first={ten}\n"), ""),
         other(&format!("second={six}\n"), "second=some\n"),
@@ -595,6 +662,36 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     fs::write(&planted, unready).unwrap();
     let unreported = stop(&ended).0;
     assert_eq!(unreported, Some(1), "a start that reported no ready");
+    fs::remove_file(&end).unwrap();
+    plant("a");
+    // The end record without its last line feed, and with nothing else lost, is no record the writer ended. The control: the same record whole.
+    assert_eq!(stop(&ended).0, Some(0), "the control: the whole end record");
+    fs::remove_file(&end).unwrap();
+    let cut = fs::read_to_string(&planted).unwrap();
+    fs::write(&planted, cut.strip_suffix('\n').unwrap()).unwrap();
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "an end record without its last line feed");
+    assert!(said.contains("no whole end record"), "{said}");
+    fs::remove_file(&end).unwrap();
+    plant("a");
+    // A backing no arena's configuration holds: 2 to the 33rd pages of 1 GiB are 2 to the 63rd bytes, one byte past the largest extent the arena's validator takes. Each record's counts give its backing, so its verdict agrees with its facts. The control backs the arena with one page fewer.
+    let backed = |pages: u64| {
+        let first = format!("2048kB:10,1048576kB:{}", pages + 1);
+        let held = "2048kB:10,1048576kB:1";
+        let none = "2048kB:0,1048576kB:0";
+        format!(
+            "format=1\nword=serve\nrun=a\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={first}\narena={held}\nenvironment={held}\nshare={none}\nsecond={held}\nthird={first}\nstayed={none}\nok=true\n"
+        )
+    };
+    let largest = (1_u64 << 33) - 1;
+    written(&planted, &backed(largest));
+    let fits = stop(&ended);
+    assert_eq!(fits.0, Some(0), "the control: 2^33 - 1 pages: {}", fits.1);
+    fs::remove_file(&end).unwrap();
+    written(&planted, &backed(largest + 1));
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a backing of 2 to the 63rd bytes");
+    assert!(said.contains("no whole end record"), "{said}");
     fs::remove_file(&end).unwrap();
     plant("a");
     // A pair behind the verdict, which the writer puts last: no record the program wrote.
@@ -861,6 +958,62 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
             let took = fs::read(root.join(stream)).unwrap();
             assert_eq!(took, b"", "{step}: the limit refused the lines of {stream}");
         }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A `check` whose standard output is a regular file, and a command line whose words the program refuses and
+/// whose error stream is one, end by their status at the process's file size limit, not by SIGXFSZ. The
+/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, and `serve` with no
+/// further word exits 2 with the usage in the file. Under a limit of zero the line's write and the usage's
+/// write each fail as a write: the `check` exits 1, the refused words exit 2, and each file stays empty.
+#[test]
+fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal() {
+    let root = scratch("limit-check");
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let taken = |name: &str| fs::File::create(root.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(taken("shell"));
+    let premise = ran(limited(&mut shell));
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state.as_os_str()];
+    let refused: [&OsStr; 1] = ["serve".as_ref()];
+    for (words, status, stream, said) in [
+        (&check[..], [0, 1], "out", "RESULT {"),
+        (&refused[..], [2, 2], "err", "usage: kestrike-client "),
+    ] {
+        let step = |under_limit: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(words)
+                .stdin(Stdio::null())
+                .stdout(taken("out"))
+                .stderr(taken("err"));
+            let output = match under_limit {
+                true => ran(limited(&mut command)),
+                false => ran(&mut command),
+            };
+            (
+                output.status,
+                fs::read_to_string(root.join(stream)).unwrap(),
+            )
+        };
+        let (free, limit) = (step(false), step(true));
+        assert_eq!(free.0.code(), Some(status[0]), "{words:?}: the control");
+        assert!(free.1.contains(said), "{words:?}: the control: {}", free.1);
+        assert_eq!(limit.0.signal(), None, "{words:?}: {:?}", limit.0);
+        assert_eq!(limit.0.code(), Some(status[1]), "{words:?}: {:?}", limit.0);
+        assert_eq!(limit.1, "", "{words:?}: the limit refused the line");
     }
     let _ = fs::remove_dir_all(&root);
 }
