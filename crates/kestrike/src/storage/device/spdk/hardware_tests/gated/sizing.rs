@@ -48,8 +48,7 @@ impl Pattern {
 
 /// # Errors
 ///
-/// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little
-/// payload, or the coverage page exceeds `ITEM_LIMIT`.
+/// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.
 pub(crate) fn sized(
     shape: &Shape,
     pattern: Pattern,
