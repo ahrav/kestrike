@@ -674,8 +674,19 @@ mod runs {
     /// directory with the failed check on standard error, a successor version is admitted, and the same version
     /// with another listing reads `Unobserved` from succession with the refusal `Version` and no in-flight or
     /// verdict counts; the run goes on through all three and stops on SIGTERM with exit 0.
+    ///
+    /// Each document's rows carry the classes of its own tick. Shard 2, which has no record, reads `Fresh` under an
+    /// admitted directory and `Silent` on a tick that admits none, so across the three documents its class goes
+    /// `Silent`, `Fresh`, `Silent` while shard 1 stays `Silent`: a class kept from an earlier tick would show on
+    /// the row whose state changed.
     #[test]
     fn each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved() {
+        let classes = |document: &Value| {
+            let rows = document["shards"].as_array().unwrap().iter();
+            rows.map(|row| (row["state"].clone(), row["class"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let unread = (json!("Unobserved"), json!("Silent"));
         let scratch = Scratch::new("directory");
         let mut child = spawn(&scratch, "directory");
         let first = await_line(&scratch, 0, |_| true);
@@ -686,6 +697,11 @@ mod runs {
         let state = scratch.path().join("state");
         let document = read_json(&state.join("status.json"));
         assert_eq!(document["directory_version"], Value::Null, "{document}");
+        assert_eq!(
+            classes(&document),
+            [unread.clone(), unread.clone()],
+            "{document}"
+        );
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert!(
             log.contains("directory.json: missing field `format`"),
@@ -697,6 +713,8 @@ mod runs {
         });
         let document = read_json(&state.join("status.json"));
         assert_eq!(document["directory_version"], json!(2), "{document}");
+        let fresh = (json!("Initial"), json!("Fresh"));
+        assert_eq!(classes(&document), [unread.clone(), fresh], "{document}");
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
@@ -711,6 +729,11 @@ mod runs {
                 &document["shards"][0]["error"]
             ),
             (&json!("Succession"), &json!("Version")),
+            "{document}"
+        );
+        assert_eq!(
+            classes(&document),
+            [unread.clone(), unread.clone()],
             "{document}"
         );
         assert_eq!(document["directory_version"], Value::Null, "{document}");

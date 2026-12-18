@@ -123,11 +123,9 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     assert_eq!(second.part.rows[0].standby, Standby::Named);
 }
 
-/// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
-/// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
-/// put `Silent` first. Each kept class is also the class of the part's exception row for the same shard.
-#[test]
-fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
+/// Three hosts and two shards, warmed: shard 1 holds a replacement of its lost active volume and reads `Cold`, and
+/// shard 2, with no owner entry, reads `Silent`.
+fn cold_and_silent() -> Fixture {
     let mut fixture = Fixture::new(3, 2);
     let lost = (volume(1), Health::Lost);
     reconciler(&fixture.store)
@@ -140,6 +138,15 @@ fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
         )
         .unwrap();
     warm(&mut fixture, 12);
+    fixture
+}
+
+/// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
+/// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
+/// put `Silent` first. Each kept class is also the class of the part's exception row for the same shard.
+#[test]
+fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
+    let mut fixture = cold_and_silent();
     let tick = tick(&mut fixture, START + 200 * S);
     let rows = &tick.survey.status().shards;
     let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
@@ -153,6 +160,42 @@ fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
             .find(|listed| listed.shard == row.shard);
         assert_eq!(listed.map(|listed| listed.class), Some(*kept), "{row:?}");
     }
+}
+
+/// A tick keeps one class for each row of its own survey and none of the tick before's. A loop whose first tick
+/// keeps `Cold` and `Silent` reads no directory on its next tick, which leaves both shards unread: that tick keeps
+/// `Silent` twice. The second tick's list holds a class for each of two rows of one class and for a row the tick
+/// read no records for, and shard 1's class is the unread tick's own, not the `Cold` the loop kept for it before.
+#[test]
+fn a_tick_keeps_a_class_for_each_row_of_its_own_survey_and_none_of_the_tick_before() {
+    use crate::failover::zone_loop::sources::Unreachable;
+    let mut fixture = cold_and_silent();
+    let first = tick(&mut fixture, START + 200 * S);
+    assert_eq!(first.classes, [Class::Cold, Class::Silent]);
+    let second = (fixture.zone).tick(Err(Unreachable), &mut fixture.world, START + 210 * S);
+    let rows = &second.survey.status().shards;
+    let unread: Vec<bool> = (rows.iter())
+        .map(|row| matches!(row.state, ShardState::Unobserved(_)))
+        .collect();
+    assert_eq!(unread, [true, true], "{rows:?}");
+    assert_eq!(second.classes, [Class::Silent, Class::Silent]);
+    assert_eq!(class(&second.part, Class::Silent), 2);
+}
+
+/// A tick keeps a class for every row of its survey, also for a shard whose exception row the part leaves out. Of
+/// two shards more than a part has rows for, none with an owner entry, the part lists the rows it has room for and
+/// counts two omitted, and the tick keeps `Silent` once for each shard: a list drawn from the part's rows would hold
+/// no class of the tick's for the two shards the rows leave out.
+#[test]
+fn a_tick_keeps_a_class_for_a_shard_whose_exception_row_the_part_leaves_out() {
+    use crate::failover::report::status::MAX_ROWS;
+    let shards = MAX_ROWS + 2;
+    let mut fixture = Fixture::new(3, shards as u32);
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    assert_eq!(tick.survey.status().shards.len(), shards);
+    assert_eq!((tick.part.rows.len(), tick.part.omitted), (MAX_ROWS, 2));
+    assert_eq!(tick.classes, vec![Class::Silent; shards]);
 }
 
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
