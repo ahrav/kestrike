@@ -18,7 +18,6 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::super::ledger::EngineBudget;
 use super::super::os::HugepageSize;
@@ -26,6 +25,7 @@ use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::pool::Held;
 use super::{Buffer, BufferArena, BufferConfig, NicHold, PoolKind, PoolSpec, RxPosted};
+use crate::itf::{self, Trace, fixtures, n};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/pool.qnt");
 const STATE: &str = "poolCase::pool::st";
@@ -46,13 +46,7 @@ const CLASSES: [&str; 7] = [
     "Retired",
 ];
 
-macro_rules! fixtures {
-    ($($name:literal),* $(,)?) => {
-        [$(($name, include_str!(concat!("pool_replay_fixtures/", $name, ".itf.json")))),*]
-    };
-}
-
-const FIXTURES: [(&str, &str); 12] = fixtures![
+const FIXTURES: [(&str, &str); 12] = fixtures!["pool_replay_fixtures";
     "heldThroughDrop",
     "olderIncarnation",
     "retire",
@@ -78,29 +72,6 @@ enum Driver {
     StaleNamesCurrent,
     /// The model's `drop` forgets the handle and releases nothing.
     DropForgotten,
-}
-
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) -> Result<(), String> {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .filter(|_| map.len() == 1)
-                .and_then(|text| text.parse::<i64>().ok())
-                .ok_or("fixture number")?
-                .into();
-        }
-        Value::Number(number) if !number.is_i64() => return Err("fixture number".into()),
-        Value::Object(map) => map.values_mut().try_for_each(plain)?,
-        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
-        _ => {}
-    }
-    Ok(())
-}
-
-fn n(v: &Value, key: &str) -> i64 {
-    v[key].as_i64().unwrap()
 }
 
 /// The handles, custody records, postings and holds the replay keeps for the pool's two buffers.
@@ -133,20 +104,7 @@ struct Kept<'a> {
 ///
 /// `replay` panics if a field read by `n` is missing or has a non-integer value, or if `as_i64` returns `None` for a model `stack` entry. A `drop`, `lend`, `give`, `unlend`, `handoff`, `view`, `store`, `restore`, `detach`, `discard`, `complete` or `unpost` panics for a buffer number outside `0..=1`. `view` catches panics from `bytes_mut`; `replay` propagates other production-call panics.
 fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["pool"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace)?;
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
-    if steps.is_none() || steps != trace["#meta"]["pool"]["steps"].as_u64() {
-        return Err("fixture length".into());
-    }
+    let Trace { states, .. } = itf::opened::<i64>(json, MODEL, "pool")?;
     let pools = [PoolSpec {
         kind: KIND,
         count: 2,
@@ -188,7 +146,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
         if taken != act && (taken, act) != ("someRet", "ret") {
             return Err(format!("action {i}: the event names another action"));
         }
-        let (b, inc) = (n(ev, "buf"), n(ev, "inc"));
+        let (b, inc) = (n::<i64>(ev, "buf"), n::<i64>(ev, "inc"));
         let incarnation =
             planted(inc).ok_or_else(|| format!("{act} at {i}: incarnation {inc} overflows"))?;
         let at = b as usize;
@@ -363,12 +321,12 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                 .iter()
                 .position(|class| buffer["set"] == *class)
                 .ok_or("buffer class")?;
-            let inc = n(buffer, "inc");
+            let inc = n::<i64>(buffer, "inc");
             let expected = (
                 class,
                 planted(inc)
                     .ok_or_else(|| format!("buffer {index} at {i}: incarnation {inc} overflows"))?,
-                n(buffer, "nic"),
+                n::<i64>(buffer, "nic"),
             );
             let seen = (
                 snapshot[index].0,
@@ -402,9 +360,9 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
         );
         if counters
             != (
-                n(model, "mismatched"),
-                n(model, "retired"),
-                n(model, "ended"),
+                n::<i64>(model, "mismatched"),
+                n::<i64>(model, "retired"),
+                n::<i64>(model, "ended"),
             )
         {
             return Err(format!("counters at {i}: {counters:?}"));
@@ -649,9 +607,7 @@ fn edited(
     base: u64,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
-    edit(&mut trace);
-    replay(&trace.to_string(), base, Driver::Faithful)
+    replay(&itf::edited(fixture(name), edit), base, Driver::Faithful)
 }
 
 #[test]

@@ -16,7 +16,6 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::super::budget::WorkBudget;
 use super::allocator::ExtentStateError;
@@ -25,6 +24,7 @@ use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, LOCATOR_LEN_LIMIT,
     LOCATOR_START_LIMIT, LocatorError, RunNode, space_words,
 };
+use crate::itf::{self, Trace, fixtures, n};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
 const STATE: &str = "extentCase::extent::st";
@@ -36,13 +36,7 @@ const METADATA_UNITS: u64 = 3;
 /// The full-extent charge, which only the placeable count reads.
 const CHARGE: u64 = 1;
 
-macro_rules! fixtures {
-    ($($name:literal),* $(,)?) => {
-        [$(($name, include_str!(concat!("replay_fixtures/", $name, ".itf.json")))),*]
-    };
-}
-
-const FIXTURES: [(&str, &str); 10] = fixtures![
+const FIXTURES: [(&str, &str); 10] = fixtures!["replay_fixtures";
     "bestFit",
     "fullIndexDrop",
     "fallback",
@@ -68,36 +62,13 @@ enum Driver {
     LengthShortened,
 }
 
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) -> Result<(), String> {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .filter(|_| map.len() == 1)
-                .and_then(|text| text.parse::<u64>().ok())
-                .ok_or("fixture number")?
-                .into();
-        }
-        Value::Number(number) if !number.is_u64() => return Err("fixture number".into()),
-        Value::Object(map) => map.values_mut().try_for_each(plain)?,
-        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
-        _ => {}
-    }
-    Ok(())
-}
-
-fn n(v: &Value, key: &str) -> u64 {
-    v[key].as_u64().unwrap()
-}
-
 /// The model's runs under `key` as `(start, len)` in address order.
 fn modeled(model: &Value, key: &str) -> Result<Vec<(u64, u64)>, String> {
     let mut runs: Vec<(u64, u64)> = model[key]["#set"]
         .as_array()
         .ok_or("model runs")?
         .iter()
-        .map(|run| (n(run, "start"), n(run, "len")))
+        .map(|run| (n::<u64>(run, "start"), n::<u64>(run, "len")))
         .collect();
     runs.sort_unstable();
     Ok(runs)
@@ -153,22 +124,9 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// `replay` propagates allocator panics, including assertion failures in `indexed_runs` and debug assertion failures on visit bounds in `reserve` and `release`. `replay` calls `indexed_runs` before each reservation and after each step.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["extent"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace)?;
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
-    if steps.is_none() || steps != trace["#meta"]["extent"]["steps"].as_u64() {
-        return Err("fixture length".into());
-    }
+    let Trace { states, meta } = itf::opened::<u64>(json, MODEL, "extent")?;
     // An empty recipe marks a trace of the model's own `step`.
-    let seeded = trace["#meta"]["extent"]["recipe"]
+    let seeded = meta["recipe"]
         .as_array()
         .ok_or("fixture recipe")?
         .is_empty();
@@ -218,7 +176,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 "action {i}: a trace of {run} labels this action {label}, not {taken}"
             ));
         }
-        let (start, len) = (n(ev, "start"), n(ev, "len"));
+        let (start, len) = (n::<u64>(ev, "start"), n::<u64>(ev, "len"));
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
         if seeded {
@@ -302,7 +260,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         if indexed != modeled(model, "index")? {
             return Err(format!("indexed runs at {i}: {indexed:?}"));
         }
-        if allocator.drops() != n(model, "drops") {
+        if allocator.drops() != n::<u64>(model, "drops") {
             return Err(format!("drops at {i}: {}", allocator.drops()));
         }
         allocator.check(METADATA_UNITS);
@@ -458,9 +416,7 @@ fn edited(
     driver: Driver,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
-    edit(&mut trace);
-    replay(&trace.to_string(), driver)
+    replay(&itf::edited(fixture(name), edit), driver)
 }
 
 /// With the index empty, a reservation of one unit takes the first fit at unit 0 and indexes the remainder at unit 1; the return of unit 0 joins the two units into one indexed run.

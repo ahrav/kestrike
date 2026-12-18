@@ -35,6 +35,9 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+#[cfg(test)]
+mod itf;
+
 pub mod storage;
 
 pub mod failover;
