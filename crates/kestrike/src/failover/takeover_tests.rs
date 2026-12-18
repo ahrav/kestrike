@@ -659,6 +659,7 @@ fn the_named_standby_takes_over_the_retained_volume() {
     }
 }
 
+/// Takeover step 1 requires the predecessor's fence mark.
 fn unfenced_at_step_1(store: &Shared) {
     let (before, volume) = (stored(store), volume_now(store));
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
@@ -686,6 +687,7 @@ fn unfenced_at_step_1(store: &Shared) {
     assert_eq!((stored(store), volume_now(store)), (before, volume));
 }
 
+/// TAKEOVER-FENCE at step 1: while A's entry is a live attach, C's takeover returns `Unfenced`.
 #[test]
 fn a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -693,6 +695,8 @@ fn a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach() {
     unfenced_at_step_1(&store);
 }
 
+/// TAKEOVER-FENCE: when A's latest event is an `Ended` entry bound to A's instance and recording A's pair, C's
+/// takeover returns `Unfenced`.
 #[test]
 fn a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -725,6 +729,8 @@ fn a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 
+/// TAKEOVER-FENCE: once the mark stands, C's takeover completes, and A's pair stays recorded on A's ended entry with
+/// the mark as the latest event of A's host.
 #[test]
 fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -1054,8 +1060,10 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
 /// its choosing and returns the write's outcome.
 struct RacedBump {
     inner: Shared,
-    race: Option<Box<dyn FnOnce(Box<dyn FnOnce() -> Outcome>) -> Outcome>>,
+    race: Option<Race>,
 }
+
+type Race = Box<dyn FnOnce(Box<dyn FnOnce() -> Outcome>) -> Outcome>;
 
 impl Store for RacedBump {
     fn read(
@@ -3491,11 +3499,9 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     assert_eq!(manifest(&shard_now(&store)), manifest(&shard_record()));
 }
 
-/// A chain may revisit an attached host, so its depth is not bounded by the attached hosts: with A holding, C takes
-/// over and stops at Report #1, B, designated over C's tenure, takes over and stops at Report #1, and C, designated
-/// again over B's tenure, takes over a second time. C's Report #1 shows A holding, three takeovers back on three
-/// attached hosts, and C preempts A's key and reaches its capability at the retained generation, checkpoint, cut and
-/// ancestry.
+/// A chain over three attached hosts: with A holding, C takes over and stops at Report #1, then B, designated over
+/// C's tenure, takes over and stops at Report #1. C, designated again over B's tenure, returns `Local(Ended)` at
+/// step 1.
 #[test]
 fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_back() {
     let store = restart_tests::store(shard_record(), with_c_and_b());
