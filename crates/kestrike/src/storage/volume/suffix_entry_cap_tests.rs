@@ -84,7 +84,8 @@
 //!
 //! Beside each road, a history with one checkpointed fill fewer ends at the capacity itself: the fill is
 //! acknowledged, and the next load counts 64 units, ends `Open` and serves the fill of 16 units with every judged
-//! key.
+//! key. One history runs that fill on the same pool under a reserve of two, a unit capacity of 63 below the 64
+//! slots, and the tenure refuses it.
 //!
 //! The histories of the entry-cap list have siblings that run the same steps and end within the entry cap: 41
 //! fills and none after the checkpoint; 40 fills and one through the suffix; a successor that omits an entry and
@@ -151,6 +152,9 @@ use crate::storage::{
 thread_local! {
     /// The entry cap of the layout of the history that runs: 41 unless a test sets another.
     pub(super) static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(UNIT_ENTRIES as u32) };
+    /// The reserve of the pool of [`capacity_storage`] in the history that runs: the fixture's one unit unless a
+    /// test sets another.
+    static RESERVE: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
 /// The records layout of the volume: three checkpoint slots over the fixture's prefix, each of the units its entry
@@ -199,9 +203,14 @@ const WIDE_KEY: u8 = 62;
 const WIDE: u32 = 16;
 
 /// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, under a body
-/// cap of [`WIDE`] units, which admits the wide fill as one extent.
+/// cap of [`WIDE`] units, which admits the wide fill as one extent. A history that sets [`RESERVE`] runs the same
+/// pool under that reserve.
 fn capacity_storage() -> Storage<TestPlatform> {
-    storage_changed(|config| config.body_cap = WIDE as usize * crate::storage::IO_UNIT)
+    let reserve = RESERVE.with(std::cell::Cell::get);
+    storage_changed(|config| {
+        config.body_cap = WIDE as usize * crate::storage::IO_UNIT;
+        config.volume.reserve_units = reserve;
+    })
 }
 
 /// Where a key is held: a slot, and the device units of that slot's one extent. [`located`] reads it from a
@@ -2710,6 +2719,49 @@ fn a_fill_beside_an_omitted_entry_that_brings_the_next_load_to_the_unit_capacity
         (seen.third.report.installed, seen.third.report.omitted),
         (48, 1),
         "the third tenure's load stands at the unit capacity: the wide fill and 47 entries beside the omitted one"
+    );
+}
+
+/// The unit capacity is the pool's payload units less its reserve, and neither its slot count nor its payload
+/// units less one. The history at the capacity runs with every tenure on the same pool of 65 payload units and 64
+/// slots under a reserve of two, so a unit capacity of 63. The second tenure restores 47 entries, omits the covered
+/// one and attempts the wide fill, which would have a later load count 47 + 1 + 16 units, the slot count itself,
+/// against 63. It refuses the fill `History`, where the tenure of the same history under a reserve of one
+/// acknowledges it. The fill's reservation succeeds, 16 units of the 18 free, which leaves the reserve; the
+/// fixture's fill panics where a reservation is refused, so the refusal is the publication's. The third tenure
+/// loads warm and serves every judged key.
+#[test]
+fn a_fill_at_the_slot_count_is_refused_under_a_reserve_that_leaves_a_unit_capacity_below_it() {
+    RESERVE.with(|reserve| reserve.set(2));
+    let seen = capacity_history((48, First::default()), (&[1], 1), [wide(), Warm::default()]);
+    RESERVE.with(|reserve| reserve.set(1));
+    assert_eq!(
+        seen.second.report.omitted, 1,
+        "the second tenure's conversion omits the covered entry"
+    );
+    assert_eq!(
+        (seen.second.published, seen.second.refusal),
+        (false, Some(FillPublishError::History)),
+        "under a reserve of two the second tenure refuses, ahead of its acknowledgement, the fill that brings a \
+         later load to 64 units"
+    );
+    assert_eq!(
+        (seen.recorded, seen.placed.is_none()),
+        (0, true),
+        "the refused fill is neither recorded in the tenure's suffix nor published in its pool"
+    );
+    assert_eq!(
+        seen.claims,
+        members_alone(47, 47),
+        "the refused fill returned every claim: the pool of 65 payload units and 64 slots holds its 47 members' \
+         and no other"
+    );
+    judge_kept(&seen);
+    assert_eq!(
+        (seen.third.report.installed, seen.third.report.omitted),
+        (47, 1),
+        "the third tenure's load counts 48 units within the capacity of 63, omits the covered entry and installs \
+         47"
     );
 }
 
