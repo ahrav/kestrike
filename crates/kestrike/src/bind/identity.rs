@@ -2102,13 +2102,23 @@ impl Host {
     /// hides it. An entry that is absent is the kernel's own absence only
     /// when this returns it.
     ///
+    /// The base an entry lies under names the rule that judges it, so an
+    /// entry under both bases is refused. Under a host whose `sys` stands
+    /// at or below its `proc`, or whose `proc` stands at or below its
+    /// `sys`, the path of such an entry names no one rule, and the `proc`
+    /// rule passes a bind that shows no `sysfs`. The bases of
+    /// [`Host::system`] stand apart, so no entry lies under both of them.
+    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
-    /// `entry`, so a caller that reads `NotFound` as absence does not read
-    /// a cover as one.
+    /// `entry` or `entry` lies under both bases, so a caller that reads
+    /// `NotFound` as absence does not read a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
         (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
+        if entry.starts_with(&self.proc) && entry.starts_with(&self.sys) {
+            return Err(io::Error::other("the entry lies under both bases"));
+        }
         let debug = self.sys.join("kernel/debug");
         let covered = if entry.starts_with(&self.proc) {
             self.procfs_covered(mounts, entry)

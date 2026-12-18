@@ -8460,6 +8460,100 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
     );
 }
 
+/// An entry under both bases is refused. `Host::shown` takes the rule for an entry from the base its path lies
+/// under, and where one base stands at or below the other an entry under both names no one rule. Read by the
+/// `proc` rule, which passes the admitted bind and the whole `proc`, the IOMMU class under a `sys` base that is
+/// the `proc` base's `sys` directory is an entry of the `proc` instance: absent there, it reads as a host with no
+/// guest IOMMU unit. Under such a host the class gives no answer, with the admitted bind and with the whole
+/// `proc` alone, and an entry a `proc` reader names under both bases does not read. The same holds where the two
+/// bases are one directory, for a class that lists a unit, and where the `proc` base stands below `sys`. An entry
+/// under one base alone reads under each host as it does under a host whose bases stand apart.
+#[test]
+fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let checked = |host: &Host, layout: &str| {
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes, {layout}");
+    };
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    fixture.file("proc/bus/state", "1\n");
+    let bus = host.proc.join("bus/state");
+    let nested = Host {
+        sys: host.proc.join("sys"),
+        ..host.clone()
+    };
+    let merged = Host {
+        sys: host.proc.clone(),
+        ..host.clone()
+    };
+    fs::create_dir_all(merged.sys.join("class/iommu/dmar0")).unwrap();
+    for (rows, table) in [
+        (format!("{OWN_SYS_PROC}{OWN_SYS_BIND}"), "the admitted bind"),
+        (OWN_SYS_PROC.to_owned(), "the whole proc alone"),
+    ] {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        checked(&nested, &format!("sys at proc/sys, with {table}"));
+        checked(&merged, &format!("sys at proc, with {table}"));
+        assert_eq!(
+            (host.kernel_text(&boot).as_deref(), host.guest_iommu()),
+            (Some(BOOT), Some(false)),
+            "premise: the boot ID and the IOMMU class under bases that stand apart, with {table}"
+        );
+        assert_eq!(
+            nested.kernel_text(&bus).as_deref(),
+            Some("1"),
+            "premise: an entry under proc alone, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            nested.guest_iommu(),
+            None,
+            "the IOMMU class, absent, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            nested.kernel_text(&boot),
+            None,
+            "the boot ID, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            merged.guest_iommu(),
+            None,
+            "the IOMMU class, listing a unit, sys at proc, with {table}"
+        );
+    }
+    let inner = Host {
+        proc: host.sys.join("proc"),
+        ..host.clone()
+    };
+    let within = inner.proc.join("sys/kernel/random/boot_id");
+    fixture.file("sys/proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+    let planted = super::identity::PLANTED_ROOT;
+    let root_id = fs::read_to_string(host.proc.join(planted)).unwrap();
+    fixture.file(&format!("sys/proc/{planted}"), &root_id);
+    for (bind, table) in [
+        (
+            "23 22 0:24 /sys /sys/proc/sys ro - proc proc rw\n",
+            "the admitted bind",
+        ),
+        ("", "the whole proc alone"),
+    ] {
+        let rows = format!("{OWN_SYS_ROOT}22 21 0:24 / /sys/proc rw - proc proc rw\n{bind}");
+        fixture.file("sys/proc/thread-self/mountinfo", &rows);
+        checked(&inner, &format!("proc at sys/proc, with {table}"));
+        assert_eq!(
+            inner.guest_iommu(),
+            Some(false),
+            "premise: the IOMMU class under sys alone, proc at sys/proc, with {table}"
+        );
+        assert_eq!(
+            inner.kernel_text(&within),
+            None,
+            "the boot ID, proc at sys/proc, with {table}"
+        );
+    }
+}
+
 /// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
 /// directory that was opened.
 #[test]
