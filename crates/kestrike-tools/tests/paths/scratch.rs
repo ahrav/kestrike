@@ -2,9 +2,10 @@
 //! make theirs through it: a directory the test process made itself, with mode 0700, which it
 //! tries to remove by name on drop. The drop ignores a failed removal, so a case that must show
 //! its tree removed hands its value to [`Scratch::removed`], which returns the removal's error. A
-//! case that takes its directory from its name, by a removal or a rename of its own, hands the
-//! value to one of the two consuming entries, [`Scratch::removed`] and [`Scratch::released`]:
-//! behind either the drop removes nothing.
+//! case that takes its directory from its name hands the value to one of the two consuming
+//! entries, behind either of which the drop removes nothing: [`Scratch::removed`] where its own
+//! tree still stands at the made path and is to go, and [`Scratch::released`] where the case has
+//! renamed or replaced its directory.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
@@ -20,9 +21,11 @@
 //! refuse, ahead of any `mkdir`, a process whose effective user id differs from it: the lineage
 //! would pass for one account and `mkdir` would make the scratch for the other. The id [`root_id`]
 //! returns comes from the kernel alone: it is the owner of the overflow file under
-//! `/proc/sys/kernel`, read from the opened descriptor and only where that descriptor lies on a
-//! procfs, and 0, which adds no id, wherever the file is absent, does not open or lies on another
-//! file system. In a user namespace every unmapped account reads as the overflow id. Where that id
+//! `/proc/sys/kernel`, read from a descriptor that is opened name by name beneath `/proc`, with no
+//! link followed and no wait for a writer, and only where `/proc` is the root of a procfs and the
+//! file is a regular file on it. In every other case it is 0, which adds no id: a link, a FIFO or
+//! an ordinary file at one of those names gives none and holds no caller. In a user namespace
+//! every unmapped account reads as the overflow id. Where that id
 //! is this user's, 0 or the one [`root_id`] returns, as it is where the namespace leaves the
 //! initial root unmapped, the check does not tell such an account from a trusted one.
 //!
@@ -90,42 +93,60 @@ pub(super) fn one_user(real: u32, effective: u32) -> u32 {
 }
 
 /// `root_id` returns the id under which this process reads the initial user namespace's root:
-/// [`kernel_owner`] of the kernel's overflow file, which that root owns, so 0 where the kernel
-/// serves no such file.
+/// [`kernel_owner`] of the kernel's overflow file beneath `/proc`, which that root owns, so 0
+/// where the kernel serves no such file.
 /// In a user namespace that maps this user alone, the directories of root read as the overflow id,
 /// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
 /// ID but still flags group- or other-writable members that lack the sticky bit.
 pub(super) fn root_id() -> u32 {
-    kernel_owner(Path::new("/proc/sys/kernel/overflowuid"))
+    kernel_owner(Path::new("/proc"), &["sys", "kernel", "overflowuid"])
 }
 
-/// `kernel_owner` returns the owner of the file at `path` where the kernel serves that file: it
-/// opens the file and reads the owner from the opened descriptor, and only where [`on_procfs`]
-/// holds for that descriptor. In every other case it returns 0, which adds no id to the ones
-/// [`exposes`] trusts: the file is absent, does not open, or lies on another file system. An
-/// ordinary file that an account placed at the path, in a root directory it can write, is such a
-/// file, and its owner is not read.
-pub(super) fn kernel_owner(path: &Path) -> u32 {
-    let Ok(file) = fs::File::open(path) else {
+/// `kernel_owner` returns the owner of the file that `names` lead to beneath `root`, where the
+/// kernel serves that file. It opens `root` as a directory, following no link, and requires it to
+/// be the root of a procfs: [`on_procfs`] holds for the descriptor and its inode is 1. It opens
+/// each name beneath the descriptor before it, following no link and never waiting for a writer,
+/// and reads the owner from the last descriptor, only where that is a regular file for which
+/// [`on_procfs`] holds. In every other case it returns 0, which adds no id to the ones
+/// [`exposes`] trusts. So a link at the root's place or at a name, which could lead to another
+/// account's object on a procfs, gives no id, and neither does a directory of a procfs below its
+/// root, nor an ordinary file or a FIFO that an account placed at a name in a root directory it
+/// can write; none of them holds the caller.
+pub(super) fn kernel_owner(root: &Path, names: &[&str]) -> u32 {
+    use rustix::fs::{Mode, OFlags, fstat, open, openat};
+    let plain = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let plain = plain | OFlags::CLOEXEC;
+    let Ok(mut held) = open(root, plain | OFlags::DIRECTORY, Mode::empty()) else {
         return 0;
     };
-    if !on_procfs(&file) {
+    if !(on_procfs(&held) && fstat(&held).is_ok_and(|status| status.st_ino == 1)) {
         return 0;
     }
-    file.metadata().map_or(0, |status| status.uid())
+    for name in names {
+        let Ok(beneath) = openat(&held, *name, plain, Mode::empty()) else {
+            return 0;
+        };
+        held = beneath;
+    }
+    let file = fs::File::from(held);
+    match file.metadata() {
+        Ok(status) if status.is_file() && on_procfs(&file) => status.uid(),
+        _ => 0,
+    }
 }
 
 /// `on_procfs` holds where the open `file` lies on a procfs: `fstatfs` on the descriptor reads the
-/// procfs magic as the file system's type. It reads the opened file and no path, so it judges the
-/// file whose owner [`kernel_owner`] then reads.
+/// procfs magic as the file system's type. It reads the opened descriptor and no path, so it
+/// judges the directory beneath which [`kernel_owner`] then opens and the file whose owner it
+/// then reads.
 #[cfg(target_os = "linux")]
-pub(super) fn on_procfs(file: &fs::File) -> bool {
+pub(super) fn on_procfs(file: impl std::os::fd::AsFd) -> bool {
     rustix::fs::fstatfs(file).is_ok_and(|system| system.f_type == rustix::fs::PROC_SUPER_MAGIC)
 }
 
 /// A host that is not Linux serves no procfs this text knows, so no file lies on one.
 #[cfg(not(target_os = "linux"))]
-pub(super) fn on_procfs(_: &fs::File) -> bool {
+pub(super) fn on_procfs(_: impl std::os::fd::AsFd) -> bool {
     false
 }
 
@@ -158,8 +179,14 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
 /// # Panics
 ///
 /// `exposed` panics, naming the member, at the first member from the root whose status does not
-/// read or that is no directory.
+/// read or that is no directory, and, before any read, if `parent` is relative: built from its
+/// components, a relative path names no member from the root, and an empty one names none at all.
 pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+    assert!(
+        parent.is_absolute(),
+        "the scratch parent {} is relative; the lineage is read from the root down",
+        parent.display()
+    );
     let mut parts = parent.components().peekable();
     let mut member = PathBuf::new();
     while let Some(part) = parts.next() {

@@ -74,6 +74,7 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
     set_mode(&open, 0o700);
     assert!(passed.is_ok(), "1777: the lineage check passes {inner:?}");
     drop(passed);
+    drop(listing);
     let root = scratch.0.clone();
     if let Err(error) = scratch.removed() {
         panic!("{} is not removed: {error}", root.display());

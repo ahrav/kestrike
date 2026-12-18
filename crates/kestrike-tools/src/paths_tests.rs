@@ -171,6 +171,13 @@ fn private(path: &Path) {
     }
 }
 
+/// `stranger` is the id of a simulated other user for a case: neither this user's, nor the one
+/// [`root_id`] returns, nor 0.
+fn stranger() -> u32 {
+    let known = [real_uid(), root_id(), 0];
+    (1..).find(|id| !known.contains(id)).expect("an id")
+}
+
 /// `refusal` returns the text of the panic that `call` ends in for `path`. It panics, naming
 /// `path`, where `call` returns and where its panic carries no formatted text.
 #[track_caller]
@@ -1258,6 +1265,19 @@ fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
     assert_eq!(first.ok(), Some(Some(open)));
 }
 
+/// The walk reads a lineage from the root down, so it refuses a relative parent before any read,
+/// by a sentence that names it. Built from the path's components, the walk would otherwise read
+/// such a path's members below the working directory, and return `None` for an empty path.
+#[test]
+fn a_relative_parent_is_refused_by_the_walk_before_any_read() {
+    for relative in ["", "relative/parent"] {
+        let parent = Path::new(relative);
+        let said = refusal(parent, || exposed(parent, real_uid(), root_id()));
+        let sentence = "is relative; the lineage is read from the root down";
+        assert_eq!(said, format!("the scratch parent {relative} {sentence}"));
+    }
+}
+
 /// The walk judges the member that a path names, however the path's end is spelled: it builds its
 /// members from the path's components, so a trailing `/` or `/.` names no member through which a
 /// lookup follows the last one. A link to a private directory is refused as no directory, by
@@ -1272,7 +1292,9 @@ fn a_last_member_that_is_a_link_is_refused_however_the_end_of_the_path_is_spelle
     symlink("private", &link).expect("the link is made");
     let sentence = format!("{} is no directory", link.display());
     for end in ["", "/", "/."] {
-        let spelled = PathBuf::from(format!("{}{end}", link.display()));
+        let mut spelled = link.clone().into_os_string();
+        spelled.push(end);
+        let spelled = PathBuf::from(spelled);
         let followed = fs::symlink_metadata(&spelled).expect("the spelling reads");
         assert_eq!(followed.is_dir(), !end.is_empty(), "{end:?}");
         let said = refusal(&spelled, || exposed(&spelled, uid, root));
@@ -1294,7 +1316,9 @@ fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
     assert_eq!(names_in(&outer.0), ["other"]);
 }
 
-/// A case that removes its scratch ahead of its end hands the value to `removed`. The entry
+/// A case that removes its scratch ahead of its end hands the value to `removed`, the entry for a
+/// holder whose own tree still stands at the made path; a holder that renamed or replaced its
+/// directory hands the value to `released`. The entry
 /// removes the tree and returns the removal's result, and it consumes the value: a directory
 /// made with a file at the name it gave up stands behind the end of the scope that held the
 /// value. Where the directory has left its name, the entry returns the error that the drop
@@ -1486,7 +1510,7 @@ fn the_walk_names_a_member_that_another_account_owns() {
     if uid == 0 {
         return;
     }
-    let other = uid + 1;
+    let other = stranger();
     let member = exposed(&scratch.0, other, other);
     let member = member.expect("the walk names a member for a user that owns none");
     assert!(scratch.0.starts_with(&member), "{}", member.display());
@@ -1496,35 +1520,97 @@ fn the_walk_names_a_member_that_another_account_owns() {
 }
 
 /// The further root id comes from a file that the kernel serves and from no other. An ordinary
-/// file of this user, in a scratch, stands in for the sysctl: its descriptor lies on no procfs,
-/// so its owner is not read and the id is 0, which adds no id to the ones the rule trusts. With
-/// that id in the root's place, a simulated other user still finds this user's directory exposed.
-/// Where the test runs as the id 0, the stand-in's owner is 0, which the rule trusts for itself:
-/// there the two assertions on the id hold for either reading, and the assertion on the predicate
-/// alone shows that the stand-in is not read. An absent file gives 0 as well. The kernel's own
-/// file, where it opens, lies on a procfs, and `root_id` is the owner of that file.
+/// file of mode 0600, in a scratch, stands in for the sysctl, with the scratch as the root: the
+/// root lies on no procfs, so no name is opened beneath it, the stand-in's owner is not read and
+/// the id is 0, which adds no id to the ones the rule trusts. With that id in the root's place, a
+/// simulated other user still finds this user's directory exposed. Where the test runs as the id
+/// 0, the case gives the stand-in to that other user, so a reading that took the stand-in's owner
+/// would differ from 0 there as well. An absent name gives 0. The case then reads the kernel's
+/// own file by itself: where `/proc` is the root of a procfs and the file opens on it, `root_id`
+/// is that file's owner, and in every other case `root_id` is 0.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let scratch = Scratch::new("paths-root-id");
     let stand_in = scratch.0.join("overflowuid");
     fs::write(&stand_in, "65534\n").expect("the stand-in is written");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o600)).expect("set to 0600");
+    let (uid, other) = (real_uid(), stranger());
+    if uid == 0 {
+        std::os::unix::fs::chown(&stand_in, Some(other), None).expect("the owner is set");
+    }
     let opened = fs::File::open(&stand_in).expect("the stand-in opens");
     assert!(!on_procfs(&opened), "an ordinary file lies on no procfs");
-    let read = kernel_owner(&stand_in);
+    let read = kernel_owner(&scratch.0, &["overflowuid"]);
     assert_eq!(read, 0, "an ordinary file's owner is taken as the root");
-    let (uid, other) = (real_uid(), real_uid() + 1);
     let status = fs::symlink_metadata(&scratch.0).expect("the directory reads");
     assert_eq!(
         exposes(&status, other, read),
         uid != 0,
         "the stand-in's owner gains the trust of the root"
     );
-    assert_eq!(kernel_owner(&scratch.0.join("absent")), 0);
-    if let Ok(kernel) = fs::File::open("/proc/sys/kernel/overflowuid") {
-        assert!(on_procfs(&kernel), "the kernel's file lies on a procfs");
-        let owner = kernel.metadata().expect("the kernel's file reads").uid();
-        assert_eq!(root_id(), owner);
-    }
+    assert_eq!(kernel_owner(&scratch.0, &["absent"]), 0);
+    let top = |root: &fs::File| root.metadata().is_ok_and(|status| status.ino() == 1);
+    let root = fs::File::open("/proc").ok();
+    let root = root.filter(|root| on_procfs(root) && top(root));
+    let kernel = root.and_then(|_| fs::File::open("/proc/sys/kernel/overflowuid").ok());
+    let owner = kernel
+        .filter(|kernel| on_procfs(kernel))
+        .map_or(0, |kernel| {
+            let status = kernel.metadata().expect("the kernel's file reads");
+            status.uid()
+        });
+    assert_eq!(root_id(), owner);
+}
+
+/// A FIFO with no writer gives no id and holds no caller, at the root's place and at the last
+/// name beneath an ordinary root: each call returns 0. The calls run on a thread whose answer
+/// the case awaits for five seconds, so an open that waits fails the case where it would
+/// otherwise hang it.
+#[test]
+fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
+    let scratch = Scratch::new("paths-fifo");
+    let fifo = scratch.0.join("overflowuid");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, read) = std::sync::mpsc::channel();
+    let root = scratch.0.clone();
+    std::thread::spawn(move || {
+        let beneath = kernel_owner(&root, &["overflowuid"]);
+        answer.send((kernel_owner(&fifo, &[]), beneath))
+    });
+    let owners = read.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(owners, Ok((0, 0)), "an open waits for a writer");
+}
+
+/// A link gives no id, at the root's place and at a name beneath the root, and neither does a
+/// directory of a procfs below its root. Each path here leads to the `status` file of this
+/// process, which this user owns: through a link to `/proc` as the root, through `/proc/self` as
+/// the root, through the name `self` beneath `/proc`, and through this process's directory as the
+/// root. A reading that followed a link, or took a directory below the root for the root, would
+/// give this user's id as the root's. Where the test runs as the id 0, or where `/proc` is no
+/// procfs, each reading is 0 for another cause and the case shows nothing.
+#[test]
+fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
+    let scratch = Scratch::new("paths-link");
+    let link = scratch.0.join("proc");
+    symlink("/proc", &link).expect("the link is made");
+    let id = std::process::id().to_string();
+    let own = PathBuf::from(format!("/proc/{id}"));
+    assert_eq!(
+        kernel_owner(&link, &[id.as_str(), "status"]),
+        0,
+        "a link as the root"
+    );
+    let linked = kernel_owner(Path::new("/proc/self"), &["status"]);
+    assert_eq!(linked, 0, "the kernel's link as the root");
+    let beneath = kernel_owner(Path::new("/proc"), &["self", "status"]);
+    assert_eq!(beneath, 0, "a link beneath the root");
+    assert_eq!(
+        kernel_owner(&own, &["status"]),
+        0,
+        "a directory below the root"
+    );
 }
 
 /// The directory is this user's, a child of the case's private scratch, so no mode the case sets
@@ -1541,7 +1627,7 @@ fn a_sticky_directory_of_another_account_is_refused() {
     private(&subject);
     fs::set_permissions(&subject, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
     let (uid, root) = (real_uid(), root_id());
-    let other = uid + 1;
+    let other = stranger();
     let first = |uid: u32, root: u32| {
         let status = fs::symlink_metadata(&subject).expect("the directory reads");
         exposes(&status, uid, root)
