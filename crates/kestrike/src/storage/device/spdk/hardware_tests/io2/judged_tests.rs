@@ -1337,6 +1337,33 @@ fn a_printed_capture_arm_s_spans_are_held_to_the_share_in_whole_numbers() {
     }
 }
 
+/// A capture span's time in flight and its time released are disjoint parts of the span, so the checker refuses a capture whose span states more of the two together than its length. For a printed arm a span of length 100 with 101 in flight is refused, where 100 in flight and 0 released stands. For an arm withheld as `share` a span of length 100 with 60 in flight and 41 released is refused, where 60 and 40 read `judged:capture-withheld`, and so is a span whose two parts each state the most a `u64` holds: their sum is taken past 64 bits.
+#[test]
+fn a_capture_span_that_states_more_in_flight_and_released_than_its_length_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let parts = |record: &mut Value, at: usize, (length, flown, released): (u64, u64, u64)| {
+        let span = &mut record["capture"]["spans"][at];
+        (span["length_us"], span["in_flight_us"]) = (length.into(), flown.into());
+        span["released_us"] = released.into();
+    };
+    let most = u64::MAX;
+    for at in [0, 1] {
+        let printed = |stated| changed(state, &|record| parts(record, at, stated));
+        assert_eq!(printed((100, 100, 0)), ok, "{at}: its whole length");
+        assert_eq!(printed((100, 101, 0)), (1, None), "{at}: past its length");
+        let withheld = |stated| shared(&|record| parts(record, at, stated));
+        assert_eq!(withheld((100, 60, 40)), share_withheld(), "{at}: inside");
+        assert_eq!(withheld((100, 60, 41)), (1, None), "{at}: past its length");
+        assert_eq!(
+            withheld((most, most, most)),
+            (1, None),
+            "{at}: past 64 bits"
+        );
+    }
+}
+
 /// At exit 0, `arms.capture.printed == true` triggers the capture check. For a withheld capture arm, `share` yields `judged:capture-withheld`; `judge`, `cut`, and `unrun` yield `judged:lines`. At exit 1, `BrokenPipe` yields `judged:cut` even when `capture.judge` is `made: refused`.
 #[test]
 fn a_withheld_capture_arm_and_a_record_of_another_exit_keep_their_reasons() {

@@ -106,13 +106,15 @@ amendment of the record and its removal both failed, which the measure reports o
 Exit 1 as well for a record of exit 0 that states its capture arm as printed beside a capture that does not
 agree: no capture, a cut, a cut_span or a judge there that is not null, a samples_sha256 that is no digest, a
 pass.intact that is not true, or other spans than steady and saturation, in that order, each with a length_us
-above 0, a released_us of 0 and an in_flight_us of 95 percent of its length_us or more. This rule reads the
-capture of a printed capture arm alone. A digest is a text of 64 lowercase hexadecimal digits.
+above 0, a released_us of 0 and an in_flight_us of 95 percent of its length_us or more and of no more than its
+length_us. This rule reads the capture of a printed capture arm alone. A digest is a text of 64 lowercase
+hexadecimal digits.
 Exit 1 as well for a record of exit 0 and no cut that states its capture arm as withheld with the word share
 beside a capture that does not agree: no capture, a cut, a cut_span or a judge there that is not null, a
 samples_sha256 that is no digest, a pass.intact that is not true, or other spans than steady and saturation, in
-that order and each with its length_us, in_flight_us and released_us as unsigned whole numbers, of which one
-span or both fall short of the printed arm's rule.
+that order and each with its length_us, in_flight_us and released_us as unsigned whole numbers and its
+in_flight_us and released_us together no more than its length_us, of which one span or both fall short of the
+printed arm's rule.
 Exit 1 as well, at every exit, for a record whose capture states a pass.ended that is a text beside a cut of
 its own that is null, a pair no run writes, and at exit 0 for a capture arm stated as printed, or as withheld
 with the word share beside no cut of the record, whose capture states a pass.ended that is not null.
@@ -310,15 +312,16 @@ fn seen(record: &Value, member: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// `spans_held` requires `spans` to list `steady` then `saturation`, each with `u64` values for `length_us`, `in_flight_us` and `released_us`, and returns `None` for any other `spans`. Otherwise it returns whether both spans satisfy [`Spanned::held`](super::tenure::Spanned::held): `length_us` above 0, `released_us` 0 and `in_flight_us` at or above [`SHARE_PERCENT`] of `length_us`. Cross-multiplication in `u128` keeps the inclusive threshold exact across the full `u64` range. A capture tenure with a null `cut` closed both spans, so the measure case writes both for a printed arm and for an arm withheld as `share`.
+/// `spans_held` requires `spans` to list `steady` then `saturation`, each with `u64` values for `length_us`, `in_flight_us` and `released_us` and with `in_flight_us` and `released_us` together at most `length_us`, and returns `None` for any other `spans`: the pass's time in flight and its time released are disjoint parts of one span, so a span that states more of the two than its length was written by no run, and the sum is taken in `u128`, which no two `u64` values overflow. Otherwise it returns whether both spans satisfy [`Spanned::held`](super::tenure::Spanned::held): `length_us` above 0, `released_us` 0 and `in_flight_us` at or above [`SHARE_PERCENT`] of `length_us`. Cross-multiplication in `u128` keeps the inclusive threshold exact across the full `u64` range. A capture tenure with a null `cut` closed both spans, so the measure case writes both for a printed arm and for an arm withheld as `share`.
 fn spans_held(capture: &Value) -> Option<bool> {
     let held = |span: &Value, phase: &str| {
         let us = |member: &str| span[member].as_u64();
         let (length, flight) = (us("length_us")?, us("in_flight_us")?);
         let released = us("released_us")?;
+        let inside = u128::from(flight) + u128::from(released) <= u128::from(length);
         let share = u128::from(flight) * 100;
         let whole = share >= u128::from(length) * u128::from(SHARE_PERCENT);
-        (span["phase"] == phase).then_some(length > 0 && released == 0 && whole)
+        (span["phase"] == phase && inside).then_some(length > 0 && released == 0 && whole)
     };
     match capture["spans"].as_array().map(Vec::as_slice) {
         Some([steady, saturation]) => {
