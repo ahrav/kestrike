@@ -40,9 +40,11 @@ const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
 mod handoff;
+mod issuing;
 mod refusals;
 mod rounds;
 mod stops;
+mod tapping;
 mod waiting;
 
 /// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both

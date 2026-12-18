@@ -19,21 +19,20 @@ use super::super::super::native::Native;
 use super::super::{
     AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound, stop_released,
 };
-use super::issue::{close, fence, recorded};
+use super::issue::issuing;
 use super::pace::Wall;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
-use crate::host::fencer::Release;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
 
 mod restart_form;
 
-pub(super) use restart_form::restart;
+pub(super) use restart_form::{restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;
@@ -206,27 +205,8 @@ pub(super) fn issuer() {
     });
     // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
     let guard = AbortOnUnwind;
-    // The driver between trials, each trial's scans for the closing scans, and whether the last trial took scans.
-    let (mut held, mut watched, mut holds) = (Release::Driver(disk), Vec::new(), false);
-    for number in 0..side.inputs.trials {
-        let Release::Driver(disk) = held else {
-            unreachable!("a trial starts only over a released driver")
-        };
-        // SAFETY: `guard` aborts the process on an unwind; the driver comes from its attach or from the idle table of the trial before, so it holds no command; a failed scan reads `failure`, which ends the trials, and the driver then ends through the proven stop below.
-        let (released, mut trial) = unsafe { fence(&mut side, disk, &arena, number, holder) };
-        held = released;
-        let word = recorded(&mut side, &trial);
-        holds = trial.scans.is_some();
-        watched.extend(trial.scans.take().map(|scans| (number, scans)));
-        if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {
-            break;
-        }
-    }
-    // A last trial that took no scans left the reservation with the holder, whose table refuses the issuer's reads.
-    if let (Release::Driver(disk), true) = (&mut held, holds) {
-        // SAFETY: as for the trials; `close` scans nothing once a read of a scan of the case failed.
-        unsafe { close(&mut side, disk, &arena, &watched) };
-    }
+    // SAFETY: `guard` aborts the process on an unwind; the driver comes from its attach, so it holds no command; and what the trials hand back ends through the proven stop below.
+    let held = unsafe { issuing(&mut side, disk, &arena, holder) };
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
     drop(stop_released(held, registration, STOP).unwrap());

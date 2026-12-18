@@ -262,6 +262,50 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
     word
 }
 
+/// The issuer's trials over `disk`, one behind the other, and then its closing scans. Each trial is fenced,
+/// scanned and recorded, with the issuer's word handed behind it. No trial follows a landing, a failure, a line
+/// the record refused, or a table that still owns a command: at the first block that differs behind a completed
+/// fence the issuer starts no further trial and sends no further reservation command. The closing scans of
+/// every trial's region follow where the driver was released and the last trial took its scans: a last trial
+/// that took none left the reservation with the holder, whose hold refuses the issuer's reads. Returns the
+/// driver, or the table where it still owns a command, for the caller's proven stop.
+///
+/// # Safety
+///
+/// As for [`watch`], over every trial and the closing scans: `disk` holds no outstanding command, on an unwind
+/// out of this call the caller aborts the process or, for a simulated device alone, never again lets a call of
+/// the driver or of a control of that device run a command of it, and it ends the returned driver through a
+/// proven stop before the arena unmaps or, for a simulated device, never again calls the driver or a control
+/// of it behind a failed read.
+pub(super) unsafe fn issuing<'a, D: Disk>(
+    side: &mut Side<'_>,
+    disk: D,
+    arena: &'a BufferArena<TestPlatform>,
+    holder: Pair,
+) -> Release<'a, D> {
+    // The driver between trials, each trial's scans for the closing scans, and whether the last trial took scans.
+    let (mut held, mut watched, mut holds) = (Release::Driver(disk), Vec::new(), false);
+    for number in 0..side.inputs.trials {
+        let Release::Driver(disk) = held else {
+            unreachable!("a trial starts only over a released driver")
+        };
+        // SAFETY: the caller's contract is this function's; the driver comes from the caller or from the idle table of the trial before, so it holds no command; a failed scan reads `failure`, which ends the trials.
+        let (released, mut trial) = unsafe { fence(side, disk, arena, number, holder) };
+        held = released;
+        let word = recorded(side, &trial);
+        holds = trial.scans.is_some();
+        watched.extend(trial.scans.take().map(|scans| (number, scans)));
+        if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {
+            break;
+        }
+    }
+    if let (Release::Driver(disk), true) = (&mut held, holds) {
+        // SAFETY: as for the trials; `close` scans nothing once a read of a scan of the case failed.
+        unsafe { close(side, disk, arena, &watched) };
+    }
+    held
+}
+
 /// A case's last act: one more scan of every trial's region against the trial's last image, each written into
 /// the record. No region is scanned once a read of a scan of the case failed, since its driver then awaits its
 /// proven stop. A trial whose last image does not read back has its closing line with that failure and no scan,

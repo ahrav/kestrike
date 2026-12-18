@@ -147,7 +147,7 @@ fn earlier<'a>(
 
 /// Writes what the restart's device steps showed into `trial`: each Report whole, and the self Preempt-and-Abort
 /// as the trial's fence, confirmed where Report #2 shows the own pair as the one holder.
-fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, taps: &Taps) {
+pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, taps: &Taps) {
     let (own, limits, bounds) = (side.steps.own, side.steps.limits, side.steps.bounds);
     let mut sole_registrant = None;
     for (at, (returned, bytes)) in taps.reports.iter().enumerate() {
