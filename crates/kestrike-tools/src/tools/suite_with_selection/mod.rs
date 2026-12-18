@@ -454,8 +454,12 @@ mod linux {
     /// sent either way, so a refused stop is said once and is not tried again as the stop; the
     /// fault's SIGTERM is a send of its own, made whatever went to the call ahead of it. The tool
     /// waits for the call as it does behind a send that the kernel took. The line is written while
-    /// calls run, and the next pass or the fault's wait reads a stop signal that arrives during
-    /// the write.
+    /// calls run, and the write ends nothing of the tool's reading of the stop record: the next
+    /// pass or the fault's wait reads the record again. The record keeps the first stop signal
+    /// alone, so a stop signal that arrives during the write is read there only where it is the
+    /// first that the tool records. It can be that during the line of a refused SIGTERM of the
+    /// fault. The line of a refused stop signal is written behind the stop it names, and a stop
+    /// signal that arrives during it is read by no step and goes to no call.
     fn signalled(child: &Child, signal: i32, program: &str) {
         if let Err(error) = send(child, signal) {
             say(&format!(
@@ -1412,7 +1416,11 @@ mod linux {
     /// failed removal, the tool has its end: a stop signal that arrives
     /// during such a write is read by no step behind it and leaves the tool's status as it is when the
     /// write returns. Where it writes the line of a signal that the kernel refused, calls still run,
-    /// and the next pass or the fault's wait reads a stop signal that arrives during the write. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
+    /// and the next pass or the fault's wait reads the stop record again. The record keeps the
+    /// first stop signal alone, so a stop signal that arrives during the write is read there only
+    /// where it is the first that the tool records, as it can be during the line of a refused
+    /// SIGTERM of the fault; one that arrives during the line of a refused stop signal is read by
+    /// no step. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
     /// is dropped.
     fn say(line: &str) {
         let mut left = line.as_bytes();
