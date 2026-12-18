@@ -395,7 +395,7 @@ pub(crate) use mappings::{
     sweep, sweep_at,
 };
 #[cfg(test)]
-pub(crate) use mappings::{PROCESS_USER, Unconfirmed, Unsynced};
+pub(crate) use mappings::{PROCFS_USER, Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};

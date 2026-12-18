@@ -89,15 +89,17 @@ pub(crate) struct Family<'a> {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests use `PROCESS_USER` to model a `/proc/self` owner UID that differs from the calling thread's effective UID.
-    pub(crate) static PROCESS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// Tests override the owner UID that `procfs_user` returns for one entry, `/proc/self` or `/proc/thread-self`,
+    /// to model a thread whose effective UID differs from its group leader's.
+    pub(crate) static PROCFS_USER: std::cell::Cell<Option<(&'static str, u32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn procfs_user(entry: &str) -> io::Result<u32> {
     use std::os::unix::fs::MetadataExt;
     #[cfg(test)]
-    if entry == "/proc/self"
-        && let Some(user) = PROCESS_USER.get()
+    if let Some((scripted, user)) = PROCFS_USER.get()
+        && scripted == entry
     {
         return Ok(user);
     }

@@ -427,28 +427,37 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     use std::os::fd::AsFd;
     let _live = super::fixture::Live::enter();
     let user = fs::metadata("/proc/thread-self").unwrap().uid();
-    let leader = user.checked_add(1).unwrap();
+    let other = user.checked_add(1).unwrap();
     let dir = scratch("thread-user");
     private(&dir.join("mappings.tmp"), &mappings_bytes());
-    super::mappings::PROCESS_USER.set(Some(leader));
+    super::mappings::PROCFS_USER.set(Some(("/proc/self", other)));
     let acquired = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
     let removed = listed(&dir);
     private(&dir.join("authority.tmp"), &authority_bytes());
     let opened = fs::File::open(&dir).unwrap();
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
-    super::mappings::PROCESS_USER.set(None);
+    private(&dir.join("mappings.tmp"), &mappings_bytes());
+    super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", other)));
+    let at_thread = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
+    super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(acquired.unwrap(), Vec::<String>::new());
     assert_eq!(removed, ["bind.lock"]);
+    let kept_of = |name: &str| format!("kept the staging entry {name:?}: a file of user {user}");
     assert_eq!(
         at_leader,
-        [format!(
-            "kept the staging entry \"authority.tmp\": a file of user {user}"
-        )],
+        [kept_of("authority.tmp")],
         "`sweep_at` holds a staging file to the leader's user"
     );
-    assert_eq!(kept, ["authority.tmp", "bind.lock"]);
+    let mut at_thread = at_thread.unwrap();
+    at_thread.sort();
+    assert_eq!(
+        at_thread,
+        [kept_of("authority.tmp"), kept_of("mappings.tmp")],
+        "the owner lock's sweep holds a staging file to the calling thread's user"
+    );
+    assert_eq!(kept, ["authority.tmp", "bind.lock", "mappings.tmp"]);
 }
 
 /// The kernel reports every user that the caller's user namespace leaves unmapped as the overflow UID, so a writer
