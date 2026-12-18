@@ -562,7 +562,7 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
     }
 }
 
-/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. Each altered table decodes to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last.
+/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order.
 #[test]
 fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_state() {
     let row = |reader: i64, era: i64| {
@@ -578,6 +578,7 @@ fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_sta
             "[Some(0), Some(0), Some(1)]",
         ),
         (vec![row(0, 2), row(0, 1)], "[Some(0), Some(0)]"),
+        (vec![row(1, 1), row(0, 0)], "[Some(1), Some(0)]"),
     ] {
         let altered = edited("pinnedReaderHolds", |trace| {
             let table = &mut trace["states"][1][STATE]["pins"]["#map"];
@@ -606,20 +607,22 @@ fn negative_control_an_incarnation_past_the_slots_width_fails_at_its_state() {
     }
 }
 
-/// A pass's smallest pin recorded as -1 is refused at its state. As a `u64` it is `u64::MAX`, which the cursor reports while its pass has seen no pin and for which the model records `NOPIN`.
+/// A pass's smallest pin recorded as -1 is refused at its state, outside a pass and inside one. As a `u64` it is `u64::MAX`, which the cursor reports while its pass has seen no pin and for which the model records `NOPIN`.
 #[test]
 fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
-    // State 8 of pinnedReaderHolds is a certify that leaves a pass in progress with no pin seen.
-    let negative = edited("pinnedReaderHolds", |trace| {
-        let pass = &mut trace["states"][8][STATE]["pass"];
-        assert_eq!(pass["on"], true, "premise: state 8 stands inside a pass");
-        assert_eq!(pass["low"]["#bigint"], NOPIN.to_string());
-        pass["low"]["#bigint"] = "-1".into();
-    });
-    assert_eq!(
-        negative,
-        Err("pass at 8: smallest pin -1 does not fit a u64".into())
-    );
+    // State 7 of pinnedReaderHolds is an exit outside a pass; state 8 is a certify that leaves a pass in progress with no pin seen.
+    for (at, on) in [(7, false), (8, true)] {
+        let negative = edited("pinnedReaderHolds", |trace| {
+            let pass = &mut trace["states"][at][STATE]["pass"];
+            assert_eq!(pass["on"], on, "premise: state {at}'s pass");
+            assert_eq!(pass["low"]["#bigint"], NOPIN.to_string());
+            pass["low"]["#bigint"] = "-1".into();
+        });
+        assert_eq!(
+            negative,
+            Err(format!("pass at {at}: smallest pin -1 does not fit a u64"))
+        );
+    }
 }
 
 /// A text of the model whose `step` holds one more choice, ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line.

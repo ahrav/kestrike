@@ -6,7 +6,7 @@
 //! Model era `e` is production era `BASE + e`, with zero kept as zero, so the model's terminal era 3 is the production [`ERA_TERMINAL`] and `Sequential` runs with its own band. The model's absent pin, `NOPIN`, is the cursor's `u64::MAX`.
 //!
 //! `bash scripts/tool.sh grace_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: seven directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
-//! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, and a state whose pin rows name other readers than 0 and then 1 fails at its index.
+//! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, and a state whose pin rows name other readers than 0 and then 1, or whose pass records a negative smallest pin, fails at its index.
 //! The replay is evidence for exactly the schedules these traces record.
 
 use std::collections::BTreeSet;
@@ -121,7 +121,7 @@ impl Words {
 ///
 /// # Errors
 ///
-/// A state whose pin rows name other readers than 0 and then 1, or whose field the replay cannot read.
+/// A state whose pin rows name other readers than 0 and then 1, whose pass records a negative smallest pin, or whose field the replay cannot read.
 fn modelled(model: &Value, i: usize) -> Result<Held, String> {
     let rows = model["pins"]["#map"].as_array().ok_or("model pins")?;
     let readers: Vec<Option<u64>> = rows.iter().map(|row| row[0].as_u64()).collect();
@@ -134,17 +134,23 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
     }
     let pass = &model["pass"];
     let low = n(pass, "low");
+    let smallest = if low == NOPIN {
+        u64::MAX
+    } else if u64::try_from(low).is_ok() {
+        era(low)
+    } else {
+        return Err(format!(
+            "pass at {i}: smallest pin {low} does not fit a u64"
+        ));
+    };
     Ok((
         era(n(model, "era")),
         era(n(model, "certified")),
         pins,
-        pass["on"].as_bool().ok_or("pass flag")?.then(|| {
-            (
-                era(n(pass, "start")),
-                if low == NOPIN { u64::MAX } else { era(low) },
-                n(pass, "next") as usize,
-            )
-        }),
+        pass["on"]
+            .as_bool()
+            .ok_or("pass flag")?
+            .then(|| (era(n(pass, "start")), smallest, n(pass, "next") as usize)),
     ))
 }
 
@@ -152,7 +158,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
+/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
 ///
 /// # Panics
 ///
@@ -449,7 +455,7 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
     }
 }
 
-/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. Each altered table decodes to the words the module holds: a missing row is an inactive reader's, and of a doubled row the true era stands last.
+/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the words the module holds: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order.
 #[test]
 fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_state() {
     let row = |reader: i64, era: i64| {
@@ -465,6 +471,7 @@ fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_sta
             "[Some(0), Some(0), Some(1)]",
         ),
         (vec![row(0, 2), row(0, 1)], "[Some(0), Some(0)]"),
+        (vec![row(1, 1), row(0, 0)], "[Some(1), Some(0)]"),
     ] {
         let altered = edited("readerBeforePass", |trace| {
             let table = &mut trace["states"][1][STATE]["pins"]["#map"];
@@ -472,6 +479,28 @@ fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_sta
             *table = rows.into();
         });
         assert_eq!(altered, Err(format!("pins at 1: the model names {named}")));
+    }
+}
+
+/// A pass's smallest pin recorded as `i64::MIN + 2` is refused at its state, outside a pass and inside one. Its production era is `BASE` plus the value as a `u64`, exactly `u64::MAX`, which the cursor reports while its pass has seen no pin and for which the model records `NOPIN`.
+#[test]
+fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
+    let low = i64::MIN + 2;
+    assert_eq!(BASE + low as u64, u64::MAX, "premise: the alias");
+    // State 4 of readerBeforePass is a retirement outside a pass; state 5 begins a pass, which has seen no pin.
+    for (at, on) in [(4, false), (5, true)] {
+        let negative = edited("readerBeforePass", |trace| {
+            let pass = &mut trace["states"][at][STATE]["pass"];
+            assert_eq!(pass["on"], on, "premise: state {at}'s pass");
+            assert_eq!(pass["low"]["#bigint"], NOPIN.to_string());
+            pass["low"]["#bigint"] = low.to_string().into();
+        });
+        assert_eq!(
+            negative,
+            Err(format!(
+                "pass at {at}: smallest pin {low} does not fit a u64"
+            ))
+        );
     }
 }
 

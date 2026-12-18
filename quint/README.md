@@ -5606,7 +5606,12 @@ state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, and a state
 whose pin rows name other readers than 0 and then 1: a missing row, a
-doubled row and two rows of one reader fail at their state.
+doubled row, two rows of one reader and the two rows in the other order
+fail at their state. It fails as well a state whose pass records a
+negative smallest pin, in a pass or outside one: -9223372036854775806,
+whose production era is `u64::MAX`, does not read as the value that the
+cursor reports while its pass has seen no pin, for which the model records
+1000.
 Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
@@ -5898,10 +5903,12 @@ state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, a state
 whose pin rows name other readers than 0 and then 1 (a missing row, a
-doubled row and two rows of one reader fail at their state), and a state
+doubled row, two rows of one reader and the two rows in the other order
+fail at their state), and a state
 whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
 1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
-records a negative smallest pin: -1 does not read as the `u64::MAX` that
+records a negative smallest pin, in a pass or outside one: -1 does not
+read as the `u64::MAX` that
 the cursor reports while its pass has seen no pin, for which the model
 records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
