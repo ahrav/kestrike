@@ -64,7 +64,9 @@
 //!   returned, and the last successor loads warm and serves every judged key. The same holds for each of two
 //!   tenures in a row that load the first tenure's checkpoint, and behind a store step that a foreign read makes
 //!   refuse. A removal and an invalidation at the refusing bound are not refused, and the fill then fits. Behind
-//!   the store step of the tenure's own checkpoint the bound charges nothing. The bound counts units and neither
+//!   the store step of the tenure's own checkpoint the bound charges nothing. It charges until that step: a fill
+//!   of one unit behind a removal and the fill at the capacity is refused, and so is the fill attempted behind the
+//!   tenure's Publish and ahead of the step. The bound counts units and neither
 //!   extent rows nor entries: a tenure that restored the wide fill refuses a fill of one unit, a refill at the
 //!   bound leaves its incumbent's unit, a removal lowers the membership by the removed member's units, and a
 //!   tenure whose load omitted the wide entry refuses a fill of one unit. A control drops the term
@@ -649,6 +651,21 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
     );
 }
 
+/// Attempts the fill of `key(n)` at a step of a tenure whose unit bound charges the units its load omitted, and
+/// judges that the bound refuses it `History`; `at` names the step. It then lets every write land and runs the
+/// pool's service, as an owner does between its operations, so the refused fill's slot and units return ahead of
+/// the tenure's later fills.
+fn probed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u8, at: &str) {
+    assert_eq!(
+        attempted(storage, dev, n),
+        Err(FillPublishError::History),
+        "a fill {at} is refused ahead of its acknowledgement: the unit bound charges the units the tenure's load \
+         omitted until a store step reads a record of the tenure's checkpoint and suffixes alone"
+    );
+    landed(storage, dev);
+    crate::storage::publication_tests::drain(storage);
+}
+
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
 /// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
@@ -662,6 +679,9 @@ struct Warm {
     misread: u32,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
+    /// With `checkpoint`, the tenure attempts the fill of this key behind its Publish and ahead of the store step,
+    /// where its unit bound still charges the units its load omitted ([`probed`]).
+    unstepped: Option<u8>,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
     foreign_step: bool,
     /// The tenure invalidates this key.
@@ -676,6 +696,9 @@ struct Warm {
     fill: Option<(u8, u8)>,
     /// The tenure attempts the fill of this key with no other fill held, after `fill`.
     alone: Option<u8>,
+    /// The tenure attempts the fill of this key as its last step, behind `alone`, where its unit bound still
+    /// charges the units its load omitted ([`probed`]).
+    last: Option<u8>,
     /// The suffix damage holes the tenure's load reports.
     damaged: u32,
     /// The tenure runs the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place of the
@@ -858,7 +881,7 @@ fn warm_tenure_on(
         }
     }
     drop(reader);
-    let idle = [plan.remove, plan.evict, plan.alone]
+    let idle = [plan.remove, plan.evict, plan.alone, plan.last]
         .iter()
         .all(Option::is_none)
         && plan.fill.is_none();
@@ -898,6 +921,10 @@ fn warm_tenure_on(
             Some(session),
             "premise: the record names the successor's checkpoint"
         );
+        if let Some(n) = plan.unstepped {
+            let at = "behind the tenure's Publish and ahead of the store step of its suffix";
+            probed(storage, &mut dev, n, at);
+        }
         let (stepped, _) = suffix_step(&mut host, &mut possible, (committed, own), storage, bounds);
         stepped.expect("premise: the suffix's store step");
     }
@@ -949,6 +976,9 @@ fn warm_tenure_on(
         let attempt = attempted(storage, &mut dev, n);
         (tenure.published, tenure.refusal) = (attempt.is_ok(), attempt.err());
         landed(storage, &mut dev);
+    }
+    if let Some(n) = plan.last {
+        probed(storage, &mut dev, n, "behind the tenure's earlier steps");
     }
     drop(dev);
     tenure
@@ -2981,6 +3011,56 @@ fn a_successor_charges_its_omitted_units_behind_a_store_step_over_a_foreign_read
     };
     let seen = capacity_history((49, First::default()), (&[1], 1), [second, Warm::default()]);
     judge_refused(&seen);
+    judge_kept(&seen);
+}
+
+/// The omitted units stay charged behind a removal, and behind the tenure's own Publish until the store step of
+/// its suffix. Each of two histories attempts a fill that the bound refuses only while it charges the omitted
+/// unit.
+///
+/// In the first, the second tenure removes key 3, runs its pool's service and acknowledges the wide fill at
+/// 47 + 1 + 16 units, the capacity itself. A fill of one unit then would have a later load count 63 + 1 + 1 units,
+/// so the tenure refuses it `History`; with no omitted unit charged the same fill would stand at 64 and be
+/// acknowledged. In the second, the second tenure publishes a checkpoint of its 48 members and attempts the wide
+/// fill ahead of the store step: the log has read no record of the tenure's own checkpoint yet, so it refuses the
+/// fill at 48 + 16 + 1. Behind the step the tenure acknowledges the same fill at 48 + 16. In both, the refused
+/// fill leaves no record and returns its claims, and the third tenure loads warm and serves every judged key.
+#[test]
+fn a_successor_charges_its_omitted_units_behind_a_removal_and_behind_its_publish_until_the_store_step()
+ {
+    let second = Warm {
+        evict: Some(3),
+        serviced: true,
+        last: Some(50),
+        ..wide()
+    };
+    let seen = capacity_history((49, First::default()), (&[1], 1), [second, Warm::default()]);
+    assert!(
+        seen.second.evicted,
+        "the second tenure's removal is recorded"
+    );
+    judge_acknowledged(&seen, 2);
+    assert_eq!(
+        seen.claims,
+        members_alone(48, 63),
+        "the fill refused behind the removal returned every claim: the pool holds its 48 members' 63 units and \
+         no other"
+    );
+    judge_kept(&seen);
+
+    let second = Warm {
+        checkpoint: true,
+        unstepped: Some(WIDE_KEY),
+        ..wide()
+    };
+    let seen = capacity_history((49, First::default()), (&[1], 1), [second, Warm::default()]);
+    judge_acknowledged(&seen, 1);
+    assert_eq!(
+        seen.claims,
+        members_alone(49, 64),
+        "the fill refused ahead of the store step returned every claim: the pool holds its 49 members' 64 units \
+         and no other"
+    );
     judge_kept(&seen);
 }
 
