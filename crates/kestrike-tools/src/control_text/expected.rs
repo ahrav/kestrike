@@ -37,7 +37,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use unicode_ident::is_xid_continue;
+use unicode_ident::{is_xid_continue, is_xid_start};
 
 use super::cfg::cfg_value;
 use super::items::attribute_run;
@@ -158,10 +158,13 @@ pub(super) fn expected_panic(
 /// The item's span ends with the first block of all, so the body can open behind its end. `None`
 /// where a `;` outside every `(..)` and `[..]` ends a declaration with no body, where a `)`, a
 /// `]` or a `}` that the header did not open closes what holds the declaration, as the input of
-/// a macro call, and where the text ends first.
+/// a macro call, where the header of another named function stands outside every `(..)` and
+/// `[..]` ahead of a body, as behind a declaration of a macro's input that a comma ends, and
+/// where the text ends first.
 fn body_open(code: &str, from: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
+    let mut named = false;
     let mut at = from;
     loop {
         match *bytes.get(at)? {
@@ -171,6 +174,13 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
             // Each `{` of the header is passed over with its block, so this one closes another.
             b'}' => return None,
             b';' if groups == 0 => return None,
+            // The header's own `fn` and name come first; a second names another function.
+            b'f' if groups == 0 && named_fn(code, at) => {
+                if named {
+                    return None;
+                }
+                named = true;
+            }
             b'<' if groups == 0 => angles += 1,
             // The `>` of the arrow ahead of a return type closes no `<`.
             b'>' if groups == 0 && !code[..at].ends_with('-') => angles = angles.saturating_sub(1),
@@ -183,6 +193,21 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
         }
         at += 1;
     }
+}
+
+/// Whether the keyword `fn` stands at `at` of `code` with a name behind it: the word on its
+/// own, plain and not raw, white space, and the first character of an identifier. The type of
+/// a function pointer is `fn` with a `(` behind it and names none.
+fn named_fn(code: &str, at: usize) -> bool {
+    let head = &code[..at];
+    let Some(tail) = code[at..].strip_prefix("fn") else {
+        return false;
+    };
+    let name = tail.trim_start_matches(is_white);
+    !head.ends_with(is_xid_continue)
+        && !head.ends_with('#')
+        && name.len() < tail.len()
+        && name.starts_with(|first| first == '_' || is_xid_start(first))
 }
 
 /// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The name

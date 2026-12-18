@@ -328,6 +328,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "below an interpreter line and code that both masks show alike, which ends the run",
+            "#!/usr/bin/env tool\nuse a::b;\n#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
@@ -471,6 +476,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "in an inner attribute of a block behind a declaration that a bracket ends",
             "decl! {\n    [\n        #[test]\n        fn t()\n    ] other {\n        #![should_panic]\n    }\n}\n",
             NoText,
+        ),
+        (
+            "above a declaration of a macro's input that a comma ends, ahead of a function with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t(),\n    fn other() {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "in an inner attribute of the next function of a macro's input behind a declaration that a comma ends",
+            "decl! {\n    #[test]\n    fn t(),\n    fn other() {\n        #![should_panic]\n    }\n}\n",
+            NoText,
+        ),
+        (
+            "above a declaration that a macro's brace ends, ahead of a function with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t()\n}\nfn other() {\n    #![should_panic]\n}\n",
+            text("own"),
         ),
         (
             "in an inner attribute of a body behind a const argument of the return type",
