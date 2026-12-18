@@ -117,21 +117,24 @@ fn the_line_of_the_cure_names_the_catalog_s_path() {
     );
 }
 
+/// The order's refusal names the record by its index, counted from 0 as the refusal of a record
+/// with no text id counts, and shows its id and the id it stands behind.
 #[test]
 fn records_out_of_order_are_refused_at_the_first_one_out_of_place() {
-    let behind = |record: &str, before: &str| {
+    let behind = |index: usize, record: &str, before: &str| {
         format!(
-            "the catalog's record '{record}' stands behind '{before}', whose id sorts after its own{}",
+            "the catalog's record {index}, '{record}', stands behind '{before}', whose id sorts \
+             after its own{}",
             cure()
         )
     };
     assert_eq!(
         refusal(&catalog(&[FIRST, THIRD, SECOND, FOURTH])),
-        behind("b-second", "c-third")
+        behind(2, "b-second", "c-third")
     );
     assert_eq!(
         refusal(&catalog(&[SECOND, FIRST, FOURTH, THIRD])),
-        behind("a-first", "b-second")
+        behind(1, "a-first", "b-second")
     );
 }
 
@@ -143,7 +146,7 @@ fn the_order_of_the_ids_is_the_order_of_their_bytes() {
     assert_eq!(judged(&catalog(&[&upper, FIRST, SECOND])), None);
     assert!(
         refusal(&catalog(&[FIRST, &upper, SECOND]))
-            .starts_with("the catalog's record 'Z-upper' stands behind 'a-first', "),
+            .starts_with("the catalog's record 1, 'Z-upper', stands behind 'a-first', "),
     );
 }
 
@@ -156,7 +159,7 @@ fn an_escaped_id_is_ordered_by_the_character_it_stands_for() {
     assert_eq!(judged(&catalog(&[&plain, &escaped])), None);
     assert!(
         refusal(&catalog(&[&escaped, &plain]))
-            .starts_with("the catalog's record 'svc-z' stands behind 'svc-\u{e9}', "),
+            .starts_with("the catalog's record 1, 'svc-z', stands behind 'svc-\u{e9}', "),
     );
 }
 
@@ -189,7 +192,7 @@ fn the_order_is_judged_ahead_of_the_layout() {
     let line = r#"    {"id": "c-third", "tests": []}"#;
     assert!(
         refusal(&catalog(&[FIRST, line, SECOND, FOURTH]))
-            .starts_with("the catalog's record 'b-second' stands behind 'c-third', "),
+            .starts_with("the catalog's record 2, 'b-second', stands behind 'c-third', "),
     );
 }
 
@@ -435,4 +438,74 @@ fn a_layout_that_finds_no_room_is_a_fault() {
         "{words}"
     );
     assert!(refusal(&text).starts_with("the catalog's line 1 holds "));
+}
+
+/// What `limited` gives for a text the rule refuses.
+fn refused_within(limit: usize, text: &str) -> String {
+    let found = crate::heap::limited(limit, || form_problem(text));
+    match found {
+        Ok(Some(problem)) => problem.to_string(),
+        other => panic!("the text is refused: {other:?}"),
+    }
+}
+
+/// A refusal shows 48 code points of an id and of a member's name, and three dots behind one it
+/// cut, so its text stays short whatever the catalog holds. Each text here holds 600,000
+/// apostrophes and a quote, which `Text::repr` writes in 1,200,004 bytes: under a limit that the
+/// readings and the layout fit and that text does not, a refusal that wrote the whole id or the
+/// whole name through a request with no way to fail would end the process.
+#[test]
+fn a_refusal_shows_a_long_id_and_a_long_name_cut() {
+    let long = format!("{}\\\"", "'".repeat(600_000));
+    let shown = "'".repeat(47);
+    let order = format!("{{\"records\":[{{\"id\":\"b{long}\"}},{{\"id\":\"a{long}\"}}]}}");
+    assert_eq!(
+        refused_within(1_500_000, &order),
+        format!(
+            "the catalog's record 1, \"a{shown}\"..., stands behind \"b{shown}\"..., whose id \
+             sorts after its own{}",
+            cure()
+        )
+    );
+    let repeated = format!("{{\"records\":[],\"{long}\":\"one\",\"{long}\":\"other\"}}");
+    assert_eq!(
+        refused_within(1_500_000, &repeated),
+        format!(
+            "the catalog repeats the member \"{shown}'\"... of one object; keep one of them by \
+             hand, since `jq` keeps the last and drops the others"
+        )
+    );
+}
+
+/// A repeated member is refused ahead of the order, so the order's refusal is written only where
+/// it is given. Two records out of order hold ids of 40,000 characters and the second repeats a
+/// member: under a limit that each reading fits and the text of two such ids does not, the short
+/// refusal of the repeat comes back.
+#[test]
+fn the_order_s_refusal_is_not_written_where_a_repeated_member_is_refused() {
+    let id = "x".repeat(40_000);
+    let text = format!(
+        "{{\"records\":[{{\"id\":\"b{id}\"}},{{\"id\":\"a{id}\",\"tests\":[],\"tests\":[]}}]}}"
+    );
+    assert_eq!(
+        refused_within(50_000, &text),
+        "the catalog repeats the member 'tests' of one object; keep one of them by hand, since \
+         `jq` keeps the last and drops the others"
+    );
+}
+
+/// The sentence of a fault is built by requests that the allocator may refuse as the judgment's
+/// own was refused. Under a limit of 16 bytes the reading of the smallest catalog finds no room
+/// and neither does the sentence: the fault comes back with the short text that fits, and under a
+/// limit that fits nothing with the empty text, where a sentence built with no way to fail would
+/// end the process.
+#[test]
+fn a_fault_whose_sentence_finds_no_room_is_still_a_fault() {
+    for (limit, sentence) in [(16, "no memory"), (0, "")] {
+        let found = crate::heap::limited(limit, || form_problem("{\"records\":[]}"));
+        let Err(Error::Fault(words)) = found else {
+            panic!("{limit}: {found:?}");
+        };
+        assert_eq!(words.to_string(), sentence, "{limit}");
+    }
 }
