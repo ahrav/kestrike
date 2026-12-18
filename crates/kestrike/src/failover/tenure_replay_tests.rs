@@ -323,7 +323,7 @@ fn record(st: &Value) -> Result<(usize, u64, Option<usize>), String> {
 }
 
 /// For each host, `fenced` returns the state of its newest `rc` attach entry and a boolean indicating the takeover
-/// fence's mark: the entry has `state == "ended"`, `pair == true` and `req == "detached"`.
+/// fence's mark. An entry the takeover fence detaches keeps its pair and stays `ended` until the owner drops the pair.
 fn fenced(st: &Value) -> Result<Vec<(String, bool)>, String> {
     let rows = var(st, "rc")["attaches"]["#map"]
         .as_array()
@@ -338,11 +338,15 @@ fn fenced(st: &Value) -> Result<Vec<(String, bool)>, String> {
     }
     (0..3)
         .map(|h| {
-            let (_, a) = newest.get(&h).ok_or(format!("host {h} has no attach entry"))?;
+            let (_, a) = newest
+                .get(&h)
+                .ok_or(format!("host {h} has no attach entry"))?;
             let text = |field: &str| a[field].as_str().ok_or(format!("host {h}'s entry {field}"));
             let state = text("state")?;
-            let pair = a["pair"].as_bool().ok_or(format!("host {h}'s entry pair"))?;
-            let marked = state == "ended" && pair && text("req")? == "detached";
+            let pair = a["pair"]
+                .as_bool()
+                .ok_or(format!("host {h}'s entry pair"))?;
+            let marked = state == "ended" && pair && text("req")? == "deposed";
             Ok((state.to_owned(), marked))
         })
         .collect()

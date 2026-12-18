@@ -163,7 +163,7 @@ module tenure {
   /// An attach entry of the active volume's record: its host, the reservation key that belongs to that attach alone,
   /// its state (`live`, `ended`, then `gone`), whether the record holds its enrolled pair, and its attach request
   /// (`recorded` before the request, then `landed` or `failed`, `detaching` once its detach is requested, and
-  /// `detached`).
+  /// `detached`; `deposed` once the takeover fence detached it and wrote its mark, until its pair drops).
   type Attach = { host: str, key: str, state: str, pair: bool, req: str }
   /// The reclaim state: the attach entries by sequence number and the next number, the keys registered at the device,
   /// the listing an owner poll read before its record read (empty while none is open) and the owner and `E` of the
@@ -593,14 +593,16 @@ module tenure {
   /// The record-named owner, serving past its FB, active or draining, drops the pair of ended entry `i` after a
   /// Report of its own tenure showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
   /// that absence is the current tenure's, the entry ended, the owner serving and the key unregistered. The step
-  /// stands for the decision at the owner's poll and for the record write that decision queues, as one step.
+  /// stands for the decision at the owner's poll and for the record write that decision queues, as one step. An entry
+  /// behind the takeover fence's mark reads `detached` once its pair drops.
   action dropPair(i: int): bool = {
     val a = rc.attaches.get(i)
     val reported = rc.absent.contains((i, rec.owner, rec.g, rec.e))
     all {
       rc.attaches.keys().contains(i), a.state == "ended", a.pair, servingPastFb(rec.owner), reported,
       advance("dropPair", i), unchangedRestart, unchangedShard,
-      rc' = { ...withEntry(i, { ...a, pair: false }), drops: rc.drops.union(Set((i,
+      rc' = { ...withEntry(i, { ...a, pair: false, req: if (a.req == "deposed") "detached" else a.req }),
+        drops: rc.drops.union(Set((i,
         rc.absent.contains((i, rec.owner, rec.g, rec.e)) and a.state == "ended" and servingPastFb(rec.owner)
         and not(rc.regs.contains(a.key))))) },
       unchangedAttachments,
@@ -629,16 +631,15 @@ module tenure {
       events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
     }
   }
-  /// The reconciler marks ended entry `i` gone once its detach completed, the record holds no pair for it and its
-  /// clean listings no longer show its host's instance. The model's listing is consistent, and its second clean
-  /// listing follows the record read of every owner poll whose listing read showed the instance: the premise that an
-  /// owner poll's two reads take less time than the interval between the reconciler's two clean listings. An entry
-  /// the takeover fence detached keeps its pair, and stays ended until the pair drops.
+  /// The reconciler marks ended entry `i` gone once its detach completed and its clean listings no longer show its
+  /// host's instance. The model's listing is consistent, and its second clean listing follows the record read of
+  /// every owner poll whose listing read showed the instance: the premise that an owner poll's two reads take less
+  /// time than the interval between the reconciler's two clean listings.
   action markGone(i: int): bool = {
     val a = rc.attaches.get(i)
     val clean = a.req == "detached" and not(listed.get(rec.active).contains(a.host)) and not(rc.pollRead.contains(a.host))
     all {
-      rc.attaches.keys().contains(i), a.state == "ended", clean, not(a.pair), advance("markGone", i), unchangedRestart,
+      rc.attaches.keys().contains(i), a.state == "ended", clean, advance("markGone", i), unchangedRestart,
       unchangedShard, rc' = withEntry(i, { ...a, state: "gone" }), unchangedAttachments,
     }
   }
@@ -647,10 +648,10 @@ module tenure {
   /// volume.
   def fenceable: bool = rec.e > 0 and rec.standby != "" and live(rec.standby) and paired(attachKey(rec.standby))
     and not(retired.contains(rec.active))
-  /// TAKEOVER-FENCE: the fence's mark stands behind host `h`'s newest entry, which is ended, keeps its pair and has
-  /// its detach completed (`VolumeRecord::deposed`).
+  /// TAKEOVER-FENCE: the fence's mark stands behind host `h`'s newest entry, which is ended, keeps its pair and whose
+  /// attach request reads `deposed` (`VolumeRecord::deposed`).
   def deposed(h: str): bool = newest(h) > 0 and rc.attaches.get(newest(h)).state == "ended"
-    and rc.attaches.get(newest(h)).pair and rc.attaches.get(newest(h)).req == "detached"
+    and rc.attaches.get(newest(h)).pair and rc.attaches.get(newest(h)).req == "deposed"
   /// The takeover fence's end (`Reconciler::end_deposed`): while the record is fenceable, the reconciler ends the
   /// record-named owner's live newest entry by one write that keeps its pair (END-RECORDED-FIRST). The judgment that
   /// the owner reads lost and the standby does not is the scheduler's choice. The step's id is the entry's number.
@@ -666,14 +667,14 @@ module tenure {
   /// fenceable and names an owner whose newest entry is ended and keeps its pair, the reconciler detaches that
   /// entry's instance at the control plane and, once two settled listings omit the instance, appends the mark behind
   /// the entry. The model's listing is consistent, so the detach, its completion, the two listings and the mark are
-  /// one step: the listing drops the host's instance and the entry's attach request reads `detached`, the state
-  /// `deposed` reads as the mark. The step's id is the entry's number.
+  /// one step: the listing drops the host's instance and the entry's attach request reads `deposed`, the detach
+  /// completed with the mark behind the entry. The step's id is the entry's number.
   action fenceMark = {
     val i = newest(rec.owner)
     val a = rc.attaches.get(i)
     all {
-      fenceable, rc.attaches.keys().contains(i), a.state == "ended", a.pair, a.req != "detached",
-      advance("fenceMark", i), unchangedRestart, unchangedShard, rc' = withEntry(i, { ...a, req: "detached" }),
+      fenceable, rc.attaches.keys().contains(i), a.state == "ended", a.pair, a.req != "deposed",
+      advance("fenceMark", i), unchangedRestart, unchangedShard, rc' = withEntry(i, { ...a, req: "deposed" }),
       listed' = listed.set(rec.active, listed.get(rec.active).exclude(Set(a.host))),
       attaching' = attaching.exclude(Set((rec.active, a.host))), bound' = bound,
       events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
