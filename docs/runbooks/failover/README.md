@@ -390,22 +390,32 @@ the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
 (`--query 'Item.[ver.N, val.B]'`), so the version printed is the version of the
 bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input:
+decodes the `val` that `base64 -d` gives it on standard input, in bash:
 
-```sh
+```bash
 pk='<pk>'
 (
-  reply=$(aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-    --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' --output text) ||
+  probe=0; printf x | kestrike-record "$pk" > /dev/null 2>&1 || probe=$?
+  case $probe in
+    1) ;; 0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+  esac
+  reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb get-item \
+      --profile {store_read_profile} --region {region} --table-name {store_table} \
+      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --query 'Item.[ver.N, val.B]' --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "$reply" != None ] || { echo 'no item'; exit 2; }
-  IFS=$'\t' read -r ver val <<< "$reply"
-  case $ver in ''|*[!0-9]*|0*|?????????????????????*) echo 'item unreadable'; exit 2;; esac
-  [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] || { echo 'item unreadable'; exit 2; }
-  case $val in ''|None) echo 'item unreadable'; exit 2;; esac
-  raw=$(mktemp) || exit 2
+  [ "$reply" != $'None\n.' ] || { echo 'no item'; exit 2; }
+  row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})\n\\.$'
+  [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
+    { echo 'item unreadable'; exit 2; }
+  ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+  [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] ||
+    { echo 'item unreadable'; exit 2; }
+  printf '%s' "$val" | base64 -d > /dev/null ||
+    { echo 'item unreadable'; exit 2; }
+  raw=$(mktemp) || { echo 'not staged'; exit 2; }
   trap 'rm -f -- "$raw"' EXIT
-  printf '%s' "$val" | base64 -d > "$raw" || { echo 'item unreadable'; exit 2; }
+  printf '%s' "$val" | base64 -d >| "$raw" || { echo 'not staged'; exit 2; }
   echo "ver: $ver"; kestrike-record "$pk" < "$raw"
 )
 ```
@@ -432,14 +442,24 @@ record's own decoder accepts it: `Record::decode` of
 coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
-Four outcomes leave the record unread or undecoded, and a step takes each as
-unknown and never as evidence of what the record holds: a read that fails
-prints `read failed`; a reply whose version or value is not one the store
-writes prints `item unreadable`; a value that names another shard, volume or
-zone than the key exits 1 and names both keys; a value that does not decode as
-the key's kind exits 1 and names the decoder's refusal. None of them prints a
-field. A reply that holds no item prints `no item`: the strongly consistent read
-shows that no item stands under the key. A step that states a rule for that
+Seven outcomes leave the record unread or undecoded, and a step takes each as
+unknown and never as evidence of what the record holds: a key the decoder
+refuses prints `key refused` and a decoder that does not run prints
+`no decoder`, each ahead of the read; a read that fails prints `read failed`;
+a reply that is not the one line of a version and a value the store writes
+prints `item unreadable`; a value the host cannot write to a temporary file
+prints `not staged`; a value that names another shard, volume or zone than the
+key exits 1 and names both keys; a value that does not decode as the key's
+kind exits 1 and names the decoder's refusal. None of them prints a field. A
+reply that holds no item prints `no item`: the strongly consistent read shows
+that no item stands under the key as written. The read ignores the endpoint
+URLs that the shell's environment and the profile's configuration set, so it
+goes to the own endpoint of `{region}`; that selects the endpoint and
+authenticates no table. The commands check the item's `ver` and `val` alone,
+and the store client also refuses an item whose `wid` is not 16 bytes, so a
+decoded value shows what the item holds and not what the reconciler accepts.
+The value's bytes pass through a file that `mktemp` makes under `TMPDIR`, a
+directory where no other user can rename or replace the operator's files. A step that states a rule for that
 absence follows it, and every other step takes the reply as it takes a record
 that cannot be read. Build the decoder in a
 clean checkout of `main`'s head with

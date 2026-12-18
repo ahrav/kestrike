@@ -106,7 +106,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
-  return here when reads succeed; the commands print `read failed` for it. They print `no item`: no shard
+  return here when reads succeed; the commands print `read failed` for it. They print `key refused`,
+  `no decoder` or `not staged`: the record is unread; correct the key, the decoder's build or the host's
+  temporary directory, and read again. They print `no item`: no shard
   record stands under the key; record the reply and escalate to `{escalation_store}`. They print
   `item unreadable`, or the decoder exits 1: the record is not decoded. Record the item's `val` and `ver` with the decoder's message, take no `(g, owner, E)`
   from it, and escalate to `{escalation_store}` as

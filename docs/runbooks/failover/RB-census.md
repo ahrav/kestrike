@@ -113,7 +113,9 @@
   message; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
   whose shard record cannot be read names no owner: where the commands print `read failed`, follow
-  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `no item` or
+  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `key refused`,
+  `no decoder` or `not staged`, the record is unread: correct the key, the decoder's build or the host's
+  temporary directory, and read again; where they print `no item` or
   `item unreadable`, or the decoder exits 1, record the reply, the item's `val` and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode).
 - **Retry or reconcile:** none.
