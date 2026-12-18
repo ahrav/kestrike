@@ -1039,6 +1039,132 @@ fn a_record_file_renamed_or_replaced_after_a_write_s_open_refuses_the_write_ahea
     );
 }
 
+/// `contending` starts the second store's writes while the caller's store operation is paused and returns whether
+/// the record file's lock was held then. With the lock free, `run` ends inside the pause. With the lock held, `run`
+/// waits on its own thread, and the returned closure joins that thread once the paused operation has returned.
+fn contending<T: Send + 'static>(
+    record: &Path,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> (bool, Box<dyn FnOnce() -> T>) {
+    let probe = fs::File::open(record).unwrap();
+    let held = matches!(probe.try_lock(), Err(fs::TryLockError::WouldBlock));
+    drop(probe);
+    if held {
+        let waiting = std::thread::spawn(run);
+        return (true, Box::new(move || waiting.join().unwrap()));
+    }
+    let ended = run();
+    (false, Box::new(move || ended))
+}
+
+#[test]
+fn a_settling_read_paused_behind_its_slot_selection_loses_no_commit_of_a_second_store() {
+    let state = state("paused-read");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    let version = |version: u64| Version::new(version).unwrap();
+    let item = |at: u64, text: &str| Item {
+        version: version(at),
+        value: text.as_bytes().to_vec(),
+    };
+    let exact = |expect: u64, text: &str| Write::Exact {
+        expect: version(expect),
+        value: text.as_bytes().to_vec(),
+    };
+    let mut writer = open();
+    assert_eq!(
+        [
+            writer.write(&key, &Write::Create(b"one".to_vec())),
+            writer.write(&key, &exact(1, "two"))
+        ],
+        [1, 2].map(|at| Outcome::Committed(version(at))),
+        "premise: the record stands at version 2"
+    );
+    let (mut reader, mut second) = (open(), Some(open()));
+    let writes = [exact(2, "six"), exact(3, "ten")];
+    let paused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, record) = (std::rc::Rc::clone(&paused), state.join("shard-1"));
+    SLOT_STEPS.set(Some(Box::new(move |_, step| {
+        if matches!(step, SlotStep::Write { .. })
+            && let Some(mut store) = second.take()
+        {
+            let writes = writes.clone();
+            let run = move || writes.map(|write| store.write(&key, &write));
+            noted.set(Some(contending(&record, run)));
+        }
+        Ok(())
+    })));
+    let read = reader.read(&key);
+    drop(SLOT_STEPS.take());
+    let (locked, ended) = paused
+        .take()
+        .expect("premise: the read reached its write-back");
+    let committed = ended();
+    let held = open().read(&key);
+    assert_eq!(
+        (locked, read, committed, held),
+        (
+            true,
+            Ok(Some(item(2, "two"))),
+            [3, 4].map(|at| Outcome::Committed(version(at))),
+            Ok(Some(item(4, "ten")))
+        ),
+        "a second store's two exact writes, started while a settling read stands between its slot selection \
+         and its write-back: whether the record file's lock was held at the pause, the read, the two writes, \
+         and the record behind the read and both writes"
+    );
+    remove(&state);
+}
+
+#[test]
+fn an_exact_write_paused_behind_its_slot_selection_commits_alone_at_its_version() {
+    let state = state("paused-write");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    let second = Version::FIRST.next().unwrap();
+    let exact = |text: &str| Write::Exact {
+        expect: Version::FIRST,
+        value: text.as_bytes().to_vec(),
+    };
+    let mut first = open();
+    assert_eq!(
+        first.write(&key, &Write::Create(b"one".to_vec())),
+        Outcome::Committed(Version::FIRST),
+        "premise: the record stands at version 1"
+    );
+    let mut other = open();
+    let paused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, record, beside) = (
+        std::rc::Rc::clone(&paused),
+        state.join("shard-1"),
+        exact("six"),
+    );
+    LOADED.set(Some(Box::new(move || {
+        let run = move || other.write(&key, &beside);
+        noted.set(Some(contending(&record, run)));
+    })));
+    let written = first.write(&key, &exact("two"));
+    let (locked, ended) = paused.take().expect("premise: the write loaded the record");
+    let contended = ended();
+    let held = open().read(&key);
+    assert_eq!(
+        (locked, written, contended, held),
+        (
+            true,
+            Outcome::Committed(second),
+            Outcome::NotCommitted(Refusal::Condition),
+            Ok(Some(Item {
+                version: second,
+                value: b"two".to_vec()
+            }))
+        ),
+        "a second store's exact write at version 1, started while the first store's exact write at version 1 \
+         stands between its slot selection and its slot write: whether the record file's lock was held at the \
+         pause, the first write, the second store's write, and the record behind both"
+    );
+    remove(&state);
+}
+
 #[test]
 fn a_page_write_denied_for_a_second_name_withdraws_the_tenure_and_commits_no_saturated_page() {
     use crate::storage::CacheVersion;

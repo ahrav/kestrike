@@ -23,9 +23,13 @@
 //! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
 //! watermark file in place at every open and relies on atomic sector writes in the same way.
 //!
-//! SETTLED-READ holds for one store value over a directory at a time: a settling read writes the record file, so
-//! its write-back interleaved with a commit through another store value can replace that commit's slot. Each store
-//! value tracks its own reads and writes in `settled`.
+//! RECORD-LOCK: [`LocalStore::read_settled`] and an exact-version write hold an exclusive `flock` on the record file
+//! they opened, from before [`current`] selects the file's slot through their last data sync. Every store value over
+//! a directory opens the record file for itself, so the stores select, write and sync the slots of one record one
+//! after the other. Under the lock, a write-back targets the current slot and an exact-version write targets the
+//! other slot. Each store value keeps in `settled` the offset and version of the slot it put on the device. When the
+//! current slot differs from `settled` in offset or version, the store writes it back and syncs it before returning
+//! it from a read or overwriting the other slot in an exact-version write.
 //!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
@@ -218,6 +222,7 @@ impl LocalStore {
         let Some(file) = self.open(&path, true)? else {
             return Ok(None);
         };
+        let _locked = Locked::of(&file)?;
         let (at, item) = current(&file)?;
         if !standing(&path, &file) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -253,6 +258,28 @@ impl std::fmt::Display for LinkedRecord {
 }
 
 impl std::error::Error for LinkedRecord {}
+
+/// `Locked` holds an exclusive `flock` on the open record file it borrows and releases the lock on drop.
+struct Locked<'a>(&'a File);
+
+impl<'a> Locked<'a> {
+    /// `of` blocks until the file's lock is free and retries a wait that a signal interrupts.
+    fn of(file: &'a File) -> io::Result<Self> {
+        loop {
+            match file.lock() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                held => return held.map(|()| Self(file)),
+            }
+        }
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        // A failed unlock leaves the lock to end when the caller closes the file.
+        let _ = self.0.unlock();
+    }
+}
 
 /// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
 /// and inode, and both metadata reads report one hard link.
@@ -415,10 +442,13 @@ impl Store for LocalStore {
             }
             Err(_) => return Outcome::NotCommitted(Refusal::Rejected),
         };
+        let Ok(_locked) = file.as_ref().map(Locked::of).transpose() else {
+            return Outcome::NotCommitted(Refusal::Rejected);
+        };
         let Ok(held) = file.as_ref().map(current).transpose() else {
             return Outcome::NotCommitted(Refusal::Rejected);
         };
-        let done = match (write, file, held) {
+        let done = match (write, file.as_ref(), held) {
             (Write::Create(value) | Write::Exact { value, .. }, ..) if value.len() > ITEM_LIMIT => {
                 return Outcome::NotCommitted(Refusal::Rejected);
             }
@@ -445,21 +475,21 @@ impl Store for LocalStore {
                 if let Some(change) = LOADED.take() {
                     change();
                 }
-                if !standing(&path, &file) {
+                if !standing(&path, file) {
                     return Outcome::NotCommitted(Refusal::Denied);
                 }
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write
                 // overwrites the target slot.
                 let based = kept == Some((at, held.version))
-                    || write_slot(&file, &slot(at, &held), at)
-                        .and_then(|()| sync_slots(&file))
+                    || write_slot(file, &slot(at, &held), at)
+                        .and_then(|()| sync_slots(file))
                         .is_ok();
                 if !based {
                     return Outcome::NotCommitted(Refusal::Rejected);
                 }
-                write_slot(&file, &bytes, target)
-                    .and_then(|()| sync_slots(&file))
+                write_slot(file, &bytes, target)
+                    .and_then(|()| sync_slots(file))
                     .map(|()| (target, version))
             }
             (Write::Create(_) | Write::Exact { .. }, ..) => {
