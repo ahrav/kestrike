@@ -34,6 +34,13 @@
 //! entry that either cut captured on another unit, as another label of the object may be, shows nothing of the
 //! unit.
 //!
+//! The leg reads the `Captured` rows by their place in the history: for the restore's cut it takes the rows ahead
+//! of the activation of the tenure that restored and, for a restore whose tenure has no `Activate` row ahead of
+//! it, the rows ahead of the `Restore` row. The oracle's own reading of a unit, the `read_unit` of `damages`,
+//! credits a `Captured` row of the restore's cut wherever it stands, with no such bound. So for a history that
+//! captures behind the restoring tenure's activation, the leg counts a unit that the oracle's reading takes as
+//! read whole.
+//!
 //! The second is the harness's own record of a repair. `World::land_again` lands the capturing tenure's writes of
 //! a unit again and records each unit that the landing left with the bytes those writes left, with the index of
 //! the history's next row, and `activate` copies the repairs that stand ahead of the activation into the load's
@@ -54,12 +61,13 @@
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
-//! of its cut ahead of its activation where the count depends on its place, a warm read under another layout than
+//! of its cut ahead of its activation where a row the count reads, a damage row of a unit the load read or a
+//! whole-volume row, stands between the places a record could stand, a warm read under another layout than
 //! the fixture's, under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's
 //! units, a checkpoint whose range of units ends past the last unit a `u32` names, or other damage rows behind its `Activate` row than those
 //! of its lies, which `activate` wrote there first, ahead of the tenure's restores. Each is a fault of the history's own bookkeeping, as a row
-//! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs none of the
-//! last four: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
+//! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs the note's one
+//! `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
 //! a load's installed count.
 //!
 //! The legs reach the loads of a history that `World::judged` judges and no other. `World::judged_history`,
@@ -89,6 +97,10 @@ const NO_RECORD: &str =
 /// What a note lacks when the judgment stops on it: a layout of its warm read that holds its checkpoint's units.
 const NO_UNITS: &str =
     "the report match lacks the units of a noted load's checkpoint under its layout";
+/// What a note lacks when the judgment stops on it: `Captured` rows under the layout of its warm read, which is
+/// another than the fixture's, the one the harness writes those rows under.
+const OTHER_LAYOUT: &str =
+    "the report match lacks Captured rows under a noted load's layout, which is not the fixture's";
 /// What a note lacks when the judgment stops on it: a `u32` for the end of its checkpoint's range of units, which
 /// ends past the last unit a `u32` names.
 const PAST_UNITS: &str =
@@ -204,7 +216,7 @@ impl Load {
         let slot = loaded.map_or(Err(NO_UNITS), |named| match serving.owner.warm_layout() {
             // The harness writes its `Captured` rows under the fixture's layout, so a warm read under another
             // layout has no rows to be held to, and the judgment stops on its note.
-            Some(layout) if layout != fixture => Err(NO_UNITS),
+            Some(layout) if layout != fixture => Err(OTHER_LAYOUT),
             Some(layout) => named_units(named, &layout),
             // The attach began no warm read, so the load read no unit of the checkpoint.
             None => Ok(0..0),
@@ -288,7 +300,8 @@ impl Load {
     ///
     /// # Errors
     ///
-    /// The sentence of what the leg lacks: the note's own, [`NO_UNITS`] or [`PAST_UNITS`], when the note names no
+    /// The sentence of what the leg lacks: the note's own, [`NO_UNITS`], [`OTHER_LAYOUT`] or [`PAST_UNITS`], when
+    /// the note names no
     /// range of units, [`NO_RECORD`] when
     /// `events` holds no cut record of `cut` ahead of the activation, or more than one, and a row the count reads
     /// stands where the window's readings differ, and [`NO_LIE_ROWS`] when the first damage
@@ -447,7 +460,7 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
 ///
 /// When a noted load that names a cut lacks what the legs judge it by, with the sentence that names the lack:
 /// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`],
-/// [`PAST_UNITS`] or
+/// [`OTHER_LAYOUT`], [`PAST_UNITS`] or
 /// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
 /// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
