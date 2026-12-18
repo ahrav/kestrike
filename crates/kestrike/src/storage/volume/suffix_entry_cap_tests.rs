@@ -200,6 +200,12 @@ fn grown(n: u8) -> Vec<u8> {
     vec![!n; crate::storage::IO_UNIT]
 }
 
+/// The body a refill of `key(n)` publishes where its history tells the refill's bytes from its incumbent's: the
+/// length of `body(n)`, so that its record spans the incumbent's one unit, of another value.
+fn changed(n: u8) -> Vec<u8> {
+    vec![!n; 40]
+}
+
 /// The key of the wide fill. The fixture's `storage` and `storage_of` refuse its body at their body cap, no
 /// history fills it on a storage with a sequence arena, and [`keys`] draws none of it. Its placement window holds
 /// the slots of keys 20 and 37 and two slots that no fill of keys 1 to 49 takes, so the wide fill takes a slot
@@ -334,10 +340,27 @@ fn attempted_with<'s>(
     (n, body): (u8, &[u8]),
     deadline: u64,
 ) -> Result<(), FillPublishError> {
+    let published = published_with(storage, dev, (n, body), deadline);
+    serviced(storage);
+    published
+}
+
+/// Attempts the fill of `key(n)` with `body` and returns the publication's refusal, `Ok` for an acknowledged
+/// fill. It runs no service of the fill tables, so the caller reads what the publication itself left claimed.
+fn published_with<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    (n, body): (u8, &[u8]),
+    deadline: u64,
+) -> Result<(), FillPublishError> {
     use crate::storage::publish_tests::{TRIES, budget};
-    let published = filled(storage, dev, &key(n), body)
+    filled(storage, dev, &key(n), body)
         .publish(&mut dev.volume, deadline, TRIES, &mut budget())
-        .map(drop);
+        .map(drop)
+}
+
+/// Services both shards' fill tables, as a tenure's owner does behind a fill.
+fn serviced(storage: &Storage<TestPlatform>) {
     for shard in 0..2 {
         storage
             .service_fills(
@@ -347,7 +370,20 @@ fn attempted_with<'s>(
             )
             .expect("premise: the fill tables are serviced");
     }
-    published
+}
+
+/// The lease credits in use and the additional-key claims the index's two shards hold for places that are not yet
+/// published. It runs no service, so behind [`published_with`] it reads what the publication left claimed.
+fn unserviced(storage: &Storage<TestPlatform>) -> (usize, usize) {
+    let credits = (storage.lease_report()).expect("premise: a live storage");
+    let index = (0..2)
+        .map(|shard| {
+            (storage.shard_report(crate::index::ShardIndex(shard)))
+                .expect("premise: each of the fixture's two index shards reports")
+                .reserved
+        })
+        .sum();
+    (credits.reserved, index)
 }
 
 /// Starts a capture pass under the layout's entry cap and returns its counter.
@@ -730,6 +766,9 @@ struct Warm {
     alone: Option<u8>,
     /// The fill of `alone` publishes the body of [`grown`], which spans two units, in place of `body(n)`.
     grown: bool,
+    /// The fill of `alone` publishes the body of [`changed`], other bytes of the same length, in place of
+    /// `body(n)`.
+    changed: bool,
     /// The tenure attempts the fill of this key as its last step, behind `alone`, where its unit bound still
     /// charges the units its load omitted ([`probed`]).
     last: Option<u8>,
@@ -745,11 +784,15 @@ struct Warm {
     /// The blocks the tenure's suffix reserves at a time, in place of the eight of [`BOUNDS`]: a chain of tenures
     /// that each open a suffix over one checkpoint stays within the layout's delta region under a smaller one.
     reserve: Option<u64>,
+    /// The tenure is judged to serve this key by the bytes of [`changed`], which an earlier tenure's refill
+    /// published, in place of `body(n)`.
+    serves: Option<u8>,
 }
 
 /// How a warm tenure ended: the outcome of its load and the loss record of its report, which counts the entries the
 /// load installed, the keys it does not serve, those of them its lookup did not find, whether its invalidation and
-/// its removal each removed an entry, whether its fill was acknowledged, and the refusal of a fill that was not.
+/// its removal each removed an entry, whether its fill was acknowledged, the refusal of a fill that was not, and,
+/// for the fill it attempted alone, what the publication left claimed ahead of any service ([`unserviced`]).
 #[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
@@ -760,6 +803,7 @@ struct Tenure {
     evicted: bool,
     published: bool,
     refusal: Option<FillPublishError>,
+    unserviced: Option<(usize, usize)>,
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -889,6 +933,7 @@ fn warm_tenure_on(
         evicted: false,
         published: false,
         refusal: None,
+        unserviced: None,
     };
     if outcome != MetadataOutcome::Open {
         return tenure;
@@ -898,7 +943,11 @@ fn warm_tenure_on(
     tenure.lost.clear();
     tenure.missing.clear();
     for &n in keys {
-        let expected: Vec<u8> = key(n)[..4].iter().chain(&body(n)).copied().collect();
+        let published = match plan.serves == Some(n) {
+            true => changed(n),
+            false => body(n),
+        };
+        let expected: Vec<u8> = key(n)[..4].iter().chain(&published).copied().collect();
         let served = match lookup(&mut reader, &key(n), 4) {
             Ok(lease) => {
                 let delivered = read_back(&mut volume, &control, &lease);
@@ -1022,10 +1071,14 @@ fn warm_tenure_on(
         landed(storage, &mut dev);
     }
     if let Some(n) = plan.alone {
-        let attempt = match plan.grown {
-            true => attempted_with(storage, &mut dev, (n, &grown(n)), u64::MAX),
-            false => attempted(storage, &mut dev, n),
+        let body = match (plan.grown, plan.changed) {
+            (true, _) => grown(n),
+            (false, true) => changed(n),
+            (false, false) => body(n),
         };
+        let attempt = published_with(storage, &mut dev, (n, &body), u64::MAX);
+        tenure.unserviced = Some(unserviced(storage));
+        serviced(storage);
         (tenure.published, tenure.refusal) = (attempt.is_ok(), attempt.err());
         landed(storage, &mut dev);
     }
@@ -2658,14 +2711,24 @@ fn judge_dropped(seen: &Capacity) {
 }
 
 /// Judges that the second tenure of a history of the unit capacity refused the fill it attempted `History` ahead
-/// of its acknowledgement: its suffix holds no record, no resident slot of its pool stores the fill's fingerprint,
-/// and the pool holds the claims of its 48 members of one unit each and no other, so the fill's slot, its units,
-/// its lease credits and its additional-key claim in the index returned.
+/// of its acknowledgement. The refused publication returned the fill's early claims under its own hold, as
+/// `storage::place_claim` states for a publication refused on intact tables: read ahead of any service of the fill
+/// tables, no lease credit is in use and the index holds no additional-key claim. A service pass refunds whatever
+/// place word remains, so the claims read behind it cannot tell a refusal that refunded none. The tenure's suffix
+/// holds no record, no resident slot of its pool stores the fill's fingerprint, and behind the pool's service the
+/// pool holds the claims of its 48 members of one unit each and no other, so the fill's slot and its units returned
+/// as well.
 fn judge_refused(seen: &Capacity) {
     assert_eq!(
         (seen.second.published, seen.second.refusal),
         (false, Some(FillPublishError::History)),
         "the second tenure refuses its fill ahead of its acknowledgement"
+    );
+    assert_eq!(
+        seen.second.unserviced,
+        Some((0, 0)),
+        "the refused publication returned the fill's lease credits and its additional-key claim in the index under \
+         its own hold, ahead of any service of the fill tables"
     );
     assert_eq!(
         (seen.recorded, seen.placed.is_none()),
@@ -2901,6 +2964,12 @@ fn each_of_two_successors_that_omitted_an_entry_refuses_a_fill_past_the_unit_cap
         "the third tenure refuses the wide fill ahead of its acknowledgement"
     );
     assert_eq!(
+        seen.third.unserviced,
+        Some((0, 0)),
+        "the third tenure's refused publication returned the fill's lease credits and its additional-key claim in \
+         the index under its own hold, ahead of any service of the fill tables"
+    );
+    assert_eq!(
         seen.last,
         Some(members_alone(48, 48)),
         "the third tenure's refused fill returned every claim: the pool holds its 48 members' and no other"
@@ -2957,13 +3026,16 @@ fn a_successor_that_restored_a_wide_member_refuses_a_fill_of_one_unit_past_the_u
 }
 
 /// A refill at a refusing unit bound leaves its incumbent's units. The third tenure of the same chain refills key
-/// 3, a member of one unit: the publication leaves 63 - 1 + 1 units, a later load counts 64 with the omitted
-/// entry's, the capacity itself, and the tenure acknowledges the refill, where a bound that kept the incumbent's
-/// unit would refuse it. The fourth tenure loads warm and serves every judged key.
+/// 3, a member of one unit, with other bytes of the same length: the publication leaves 63 - 1 + 1 units, a later
+/// load counts 64 with the omitted entry's, the capacity itself, and the tenure acknowledges the refill, where a
+/// bound that kept the incumbent's unit would refuse it. The fourth tenure loads warm and serves every judged key,
+/// key 3 by the bytes its refill published: a load that rebuilt the incumbent's entry in the refill's place would
+/// serve the first fill's bytes.
 #[test]
 fn a_refill_at_a_refusing_unit_bound_leaves_its_incumbents_units_and_fits() {
     let third = Warm {
         alone: Some(3),
+        changed: true,
         ..Warm::default()
     };
     let seen = capacity_history((48, First::default()), (&[1], 1), wide_then(third));
@@ -2978,11 +3050,15 @@ fn a_refill_at_a_refusing_unit_bound_leaves_its_incumbents_units_and_fits() {
         Some(members_alone(48, 63)),
         "the refill left 48 members of 63 units"
     );
-    let fourth = further_tenure(&seen, (6, &[1]), Warm::default());
+    let fourth = Warm {
+        serves: Some(3),
+        ..Warm::default()
+    };
+    let fourth = further_tenure(&seen, (6, &[1]), fourth);
     assert_eq!(
         (fourth.outcome, fourth.lost),
         (MetadataOutcome::Open, Vec::new()),
-        "the fourth tenure loads warm and serves every judged key"
+        "the fourth tenure loads warm and serves every judged key, key 3 by the bytes its refill published"
     );
 }
 

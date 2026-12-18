@@ -3922,6 +3922,8 @@ struct Flags {
     inherited: bool,
     at_cap: bool,
     past_cap: bool,
+    /// Whether the log charges units its tenure's warm load omitted: its unit bound is past a capacity of zero.
+    charged: bool,
     capacity: u64,
     recorded: Suffix,
 }
@@ -3983,8 +3985,13 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
         );
         let (storage, records) = open_below_the_cut(write, mine, (attached, logged), committed);
+        // The log charges one omitted unit behind the seeded flag: a seeded `false` beside a named checkpoint
+        // returns the charge to zero, so the unit is set after it.
         storage
-            .with_suffix(|log| log.inherits(seeded, true))
+            .with_suffix(|log| {
+                log.inherits(seeded, true);
+                log.omits(1);
+            })
             .unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
@@ -4015,6 +4022,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
                     inherited: log.past_entry_cap(0, entries as usize + 1),
                     at_cap: log.past_entry_cap(entries, 0),
                     past_cap: log.past_entry_cap(entries + 1, 0),
+                    charged: log.past_unit_capacity(|| 0, 0),
                     capacity: log.capacity(),
                     recorded: log.recorded(),
                 })
@@ -4032,12 +4040,14 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             inherited: seeded,
             at_cap: false,
             past_cap: true,
+            charged: true,
             capacity: 22,
             recorded,
         };
         assert_eq!(
             before, premise,
-            "{arm}: premise: the seeded flag, at the layout's entry cap and the capacity of floor 0"
+            "{arm}: premise: the seeded flag, at the layout's entry cap, one omitted unit charged and the capacity of \
+             floor 0"
         );
         let (stepped, due) = suffix_step(
             &mut host,
@@ -4063,8 +4073,11 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
             assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
             let floor = earlier.map_or(4, |earlier| earlier.start);
+            // The step tells the log what the record names: the charge stays over a record that names another
+            // tenure's checkpoint or suffix and returns to zero over the tenure's own checkpoint and suffix.
             let after = Flags {
                 inherited: derived,
+                charged: derived,
                 capacity: 22 + floor,
                 recorded: committed_suffix,
                 ..premise
@@ -4081,6 +4094,82 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         assert_eq!(requests(), sent, "{arm}: no store request");
         assert_eq!(stored(), held, "{arm}: both shards' records stay");
         assert_eq!(state(), before, "{arm}: the log stays");
+    }
+}
+
+/// A store step returns the units its tenure's warm load omitted to zero only over a held read that names a
+/// checkpoint and suffixes of the tenure alone (REFUSE-BEFORE-ACK of `storage::recovery::suffix`). The log of each
+/// arm is open under the set's tenure and charges one omitted unit, and the set holds the arm's read, whose one
+/// suffix is the tenure's own. Over the read that names the tenure's own checkpoint the step returns the charge to
+/// zero. Over the read that names no checkpoint the step leaves the charge: the step tells the log whether its read
+/// names a checkpoint, and a record that names none is no record of the tenure's own checkpoint. The step tells the
+/// log ahead of its writes, so the charge is judged where the step's extension commits and where `reserve_suffix`
+/// refuses it `Chain` for a record that names no checkpoint.
+#[test]
+fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_units_charged() {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 6,
+        margin: 21,
+    };
+    // The checkpoint the stored record names, how the step's extension ends, and whether the charge stays.
+    let arms = [
+        (Some(named()), Ok(10), false),
+        (None, Err(WriteRefused::Chain), true),
+    ];
+    for (checkpoint, extended, charged) in arms {
+        let arm = format!("a read that names the checkpoint {checkpoint:?}");
+        let (storage, _) =
+            open_below_the_cut(BlockWrite::Atomic, mine, (tenure, tenure), (named(), None));
+        let records = restart_tests::store(
+            ShardRecord {
+                checkpoint,
+                cut: checkpoint.map_or(0, |_| 4),
+                ancestry: Ancestry::new(&[mine]).unwrap(),
+                ..restart_tests::shard_record(4)
+            },
+            restart_tests::volume_record(),
+        );
+        storage.with_suffix(|log| log.omits(1)).unwrap();
+        let charge = || {
+            storage
+                .with_suffix(|log| log.past_unit_capacity(|| 0, 0))
+                .unwrap()
+        };
+        assert!(charge(), "{arm}: premise: the log charges one omitted unit");
+        let mut host = client(&records);
+        let read = host
+            .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+            .unwrap();
+        let own = Own::of(read.value());
+        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+        assert!(
+            due.is_some(),
+            "{arm}: premise: the set holds the read, so the step reaches the log"
+        );
+        let stepped =
+            stepped.map(|read| read.value().ancestry.as_slice().last().map(|own| own.end));
+        assert_eq!(
+            stepped,
+            extended.map(Some),
+            "{arm}: premise: how the step's extension of the tenure's suffix ends"
+        );
+        assert_eq!(
+            charge(),
+            charged,
+            "{arm}: the step returns the omitted units to zero only over a read that names a checkpoint"
+        );
     }
 }
 

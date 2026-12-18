@@ -2337,16 +2337,17 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
             },
         );
     }
-    let expired: Planted = |entry, _| {
-        entry.extents.push(entry.extents[0]);
+    let expired: Planted = |entry, units| {
+        entry.extents.extend(at(units - 2, 2));
         entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
     };
     let absent: Planted = |entry, _| (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
     let wide: Planted = |entry, units| entry.extents = at(units - 2, 2);
-    // Each omitted entry with the keys its coverage holds and the units of its whole extent slice: two extents of
-    // one unit, one extent of one unit, and one extent of two units.
+    // Each omitted entry with the keys its coverage holds and the units of its whole extent slice: two extents, of
+    // one unit and of two units, so that their sum is neither the first extent's units nor a count of extents nor
+    // a product of the two; one extent of one unit; and one extent of two units.
     let omitted = [
-        (expired, &[][..], 2),
+        (expired, &[][..], 3),
         (absent, &[][..], 1),
         (wide, &[entries[0].key][..], 2),
     ];
