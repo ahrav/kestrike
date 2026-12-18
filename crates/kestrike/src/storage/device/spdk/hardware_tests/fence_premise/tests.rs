@@ -34,6 +34,7 @@ const MS: u64 = 1_000_000;
 /// The window and the interval a case's sides run under.
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
+mod bringup;
 mod refusals;
 mod rounds;
 mod stops;

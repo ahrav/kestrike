@@ -2,7 +2,9 @@
 //! its table through `session`, so that the last trial holds each terminal the stop returns, writes its record's
 //! end and its `RESULT`, ends the driver through the shared proven stop, and only then reports its status. A
 //! quiesce that stays unproven within the stop's patience parks the case behind its `RESULT`, with the table,
-//! its buffers and its registration held.
+//! its buffers and its registration held. A bring-up that fails starts no trial: an attach that failed and kept
+//! its controller parks, a driver that had attached goes through the shared proven stop, and the case then ends
+//! its record behind its header and fails.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
-use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, attach_as, bound};
+use super::super::{AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound};
 use super::pace::Wall;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
@@ -60,6 +62,13 @@ fn open<'p>(
 
 /// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
 /// reservation commands, and the count of writes the table keeps in flight.
+///
+/// # Errors
+///
+/// In words, the step of the bring-up that failed: the registration, the attach, a step of the readiness behind
+/// it, or the table. No controller of this bring-up is then attached with its disable unproven: an attach that
+/// failed and kept its controller parks, and a driver that had attached went through the shared proven stop
+/// within [`STOP`], which parks where the disable stays unproven.
 fn writing<'a, 'l>(
     (lock, env, arena): (
         &'l OwnerLock,
@@ -67,18 +76,23 @@ fn writing<'a, 'l>(
         &'a BufferArena<TestPlatform>,
     ),
     (own, limits): (Pair, ReservationLimits),
-) -> (ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize) {
+) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), String> {
     let config = SpdkConfig {
         queue_depth: DEPTH + limits.commands(),
         ..CONFIG
     };
-    let (registration, disk) = attach_as(lock, env, arena, (config, POLICY), own, limits);
+    let refused = Refused::Stops(STOP);
+    let (registration, disk) =
+        attach_as(lock, env, arena, (config, POLICY), (own, limits), refused)?;
     let granted = disk.geometry().queue_depth.min(config.queue_depth);
-    let depth = u16::try_from(granted).expect("a table's depth");
-    let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX));
-    let table = table.map_err(|(refusal, _)| refusal).unwrap();
-    let in_flight = usize::from(depth) - limits.commands() as usize;
-    (registration, table, in_flight)
+    let depth = u16::try_from(granted).unwrap_or(u16::MAX);
+    let in_flight = usize::from(depth).saturating_sub(limits.commands() as usize);
+    match CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX)) {
+        Ok(table) => Ok((registration, table, in_flight)),
+        Err((refusal, disk)) => {
+            Err(refused.stopped(format!("the table: {refusal:?}"), (disk, registration)))
+        }
+    }
 }
 
 /// Finishes the environment behind the case's last proven stop and fails the case unless its side ended clean.
@@ -102,7 +116,12 @@ pub(super) fn holder() {
     let pairs = [("holder", own), ("issuer", issuer)];
     let mut side = open((Form::OtherKeys, "holder"), (own, limits()), &pace, &pairs);
     let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
-    let (registration, mut table, in_flight) = writing((&lock, &env, &arena), (own, limits()));
+    let written = writing((&lock, &env, &arena), (own, limits()));
+    let (registration, mut table, in_flight) = written.unwrap_or_else(|unready| {
+        // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
+        side.end();
+        panic!("the holder's bring-up failed: {unready}")
+    });
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let owed = holding(&mut side, &mut table, &arena, in_flight, issuer);
