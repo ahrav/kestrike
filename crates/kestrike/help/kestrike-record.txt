@@ -45,22 +45,23 @@ item's ver and val from one reply, as in
 
 `key refused` leaves the record unread: the command takes no such key, and
 no read is made. `no decoder` leaves it unread too: the command did not run,
-and no read is made. `read failed` leaves the record unread. `no item` is a
-reading of the key as written: the strongly consistent read shows that no
-item stands under that key. `item unreadable` leaves the record unread as
-well: the reply is not the one line of a version and a value that the store
-writes. `not staged` leaves it unread too: the host could not write the
-value's bytes to a temporary file. Each ends with exit 2 before the value is
-decoded. The read ignores the endpoint URLs that the shell's environment and
-the profile's configuration set, so it goes to the Region's own endpoint;
-that selects the endpoint and authenticates no table. The example checks the
-item's ver and val alone, and the store client also refuses an item whose
-wid is not 16 bytes, so a decoded value shows what the item holds and not
-what the reconciler accepts. The value's bytes pass through a file that
-mktemp makes under TMPDIR, which must name a directory where no other user
-can rename or replace the operator's files, as a sticky /tmp is: mktemp
-makes the file's name exclusive and relies on the directory's permissions
-to keep the file from replacement.
+or its key check ended with another status, and no read is made.
+`read failed` leaves the record unread. `no item` is a reading of the key as
+written: the strongly consistent read shows that no item stands under that
+key. `item unreadable` leaves the record unread as well: the reply is not
+the one line of a version and a value that the store writes. `not staged`
+leaves it unread too: the host could not write the value's bytes to a
+temporary file. Each ends with exit 2 before the value is decoded. The read
+ignores the endpoint URLs that the shell's environment and the profile's
+configuration set, so it goes to the Region's own endpoint; that selects the
+endpoint and authenticates no table. The example checks the item's ver and
+val alone, and the store client also refuses an item whose wid is not 16
+bytes, so a decoded value shows what the item holds and not what the
+reconciler accepts. The value's bytes pass through a file that mktemp makes
+under TMPDIR, which must name a directory where no other user can rename or
+replace the operator's files, as a sticky /tmp is: mktemp makes the file's
+name exclusive and relies on the directory's permissions to keep the file
+from replacement.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
