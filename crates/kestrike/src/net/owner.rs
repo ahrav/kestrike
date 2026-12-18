@@ -61,6 +61,7 @@ use super::frame::{
     raw_sequence, seal,
 };
 use super::geometry::{BUFFERS_PER_READ, FragmentGeometry, GeometryError, GeometryInputs};
+use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
@@ -221,7 +222,7 @@ pub enum OwnerError {
     },
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
-    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero.
+    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
     /// One of these PUT limits is out of range:
     /// - the peers' PUT shares exceed `put.puts`;
@@ -1399,6 +1400,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             || shares > u64::from(slots)
             || config.serve.slots < config.caps.slots
             || config.serve.replies == 0
+            || !ServeCore::replies_fit(config.serve.replies, peers)
         {
             return refuse(OwnerError::Requests, bundle, transport);
         }
@@ -1605,7 +1607,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// The bytes [`start`](Self::start) charges by part, or `None` when a sum overflows.
+    /// The bytes [`start`](Self::start) charges by part, or `None` when a sum overflows or the serve core's charge refuses the reply rings' geometry.
     pub fn charges(
         config: &OwnerConfig,
         volume: &Volume<'s, 'a, P, D>,
@@ -3226,10 +3228,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
-                        if let GetOutcome::Read { id, deadline_us } =
-                            self.serve
-                                .get(&mut self.requests, *session, &header, now_us)
-                        {
+                        let outcome = self
+                            .serve
+                            .get(&mut self.requests, *session, &header, now_us);
+                        if let GetOutcome::Read { id, deadline_us } = outcome {
                             self.start_read(
                                 id,
                                 session.peer,
@@ -3238,6 +3240,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 deadline_us,
                                 now_us,
                             );
+                        }
+                        if self.holds_parked(outcome, session, &header, now_us) {
+                            let answer = self.serve.queue_parked(
+                                session.peer,
+                                session.epoch,
+                                header.request,
+                                header.key,
+                            );
+                            self.parked.count_answer(answer);
                         }
                     }
                     Kind::Ack => {
@@ -3296,8 +3307,49 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             | Kind::WrongOwner
             | Kind::Heartbeat
             | Kind::ProbeReply
-            | Kind::Invalidated => Err(DropReason::Kind),
+            | Kind::Invalidated
+            | Kind::Parked => Err(DropReason::Kind),
         }
+    }
+
+    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
+    #[inline]
+    fn holds_parked(
+        &self,
+        outcome: GetOutcome,
+        session: &Admitted,
+        header: &Header,
+        now_us: u64,
+    ) -> bool {
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::NoAnswer) {
+            return false;
+        }
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::AnswerEvery)
+            && outcome == GetOutcome::Duplicate
+        {
+            return true;
+        }
+        if self.parked.is_empty() {
+            return false;
+        }
+        let id = match outcome {
+            GetOutcome::Read { id, .. } => Some(id),
+            // The serve core answers `Duplicate` only for a live request, which the namespace still binds to the frame's wire identity.
+            GetOutcome::Duplicate => {
+                let wire = RequestId::from_wire(header.request);
+                match self.requests.lookup(session.peer, wire, Operation::Get) {
+                    Route::Same { active, .. } => active,
+                    _ => None,
+                }
+            }
+            GetOutcome::Replayed | GetOutcome::Dropped | GetOutcome::Refused(_) => None,
+        };
+        id.is_some_and(|id| {
+            self.parked.holds(id)
+                && (self.requests.serve(id)).is_some_and(|serve| now_us < serve.deadline_us())
+        })
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.
@@ -3441,7 +3493,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .read_refused(&mut self.requests, id, status, now_us);
     }
 
-    /// `Ok` while the owner admits reads, else the status a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed.
+    /// `Ok` while the owner admits reads, else the status a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed, and under the serving authority's denial `Missing` while it withholds reads and `OwnerUnavailable` for every other denial.
     fn read_admission(&self) -> Result<(), Status> {
         match self.admission {
             Admission::Closed => return Err(Status::Closed),

@@ -11,7 +11,7 @@ use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_start, process_latch};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::mempool::mbuf_room;
-use super::config::{Config, ConfigError};
+use super::config::{Charged, Config, ConfigError};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
@@ -261,17 +261,18 @@ fn link_start(
     gate: &Arc<Gate>,
     custody: Custody,
 ) -> Result<Runtime, StartError> {
-    let valid = config.validate().map_err(StartError::Config)?;
-    let shell = Shell::new(valid.table());
+    let (table, charged) = (config.validate().map_err(StartError::Config)?).table();
+    let shell = Shell::new(table);
     let gate = Arc::clone(gate);
     let response = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
-    let sources = (valid.config.dataplane.pools.iter().find(response)).map_or(0, |pool| pool.count);
+    let sources =
+        (charged.config.dataplane.pools.iter().find(response)).map_or(0, |pool| pool.count);
     spawn(shell, move |shell, tell| {
         PLANT.set(plant);
-        let pools = valid.config.dataplane.pools.clone();
+        let pools = charged.config.dataplane.pools.clone();
         let sizes = (
-            valid.config.dataplane.reserve,
-            valid.config.clients[0].batch,
+            charged.config.dataplane.reserve,
+            charged.config.clients[0].batch,
         );
         linked(SEED, &pools, sizes, |link| {
             let Linked {
@@ -281,7 +282,7 @@ fn link_start(
                 releases,
                 mut owner,
             } = link;
-            let mut budget = valid.budget;
+            let mut budget = charged.budget;
             let fixed = |nonce: &mut [u8; 16]| {
                 *nonce = [0xC0; 16];
                 Ok(())
@@ -300,8 +301,14 @@ fn link_start(
             };
             assert_eq!(source_slots(arena), sources);
             if custody == Custody::RefusedTwice {
-                let mut early = valid.clone();
-                early.config.entries = 0;
+                let early = Charged {
+                    config: Config {
+                        entries: 0,
+                        ..charged.config.clone()
+                    },
+                    endpoint: charged.endpoint,
+                    budget: charged.budget,
+                };
                 let unlent = || panic!("a refused build lends nothing");
                 let refused = serve(
                     &early,
@@ -317,7 +324,7 @@ fn link_start(
                 assert_eq!(refused, Err((Stage::Driver, entries)));
                 let spent = |_: &mut [u8; 16]| Err(EntropyError::Zero);
                 let refused = serve(
-                    &valid,
+                    &charged,
                     shell,
                     &mut end,
                     parts(),
@@ -333,7 +340,7 @@ fn link_start(
             assert_eq!(free(), sources, "a refused build returned its source slots");
             let lent = || drop(tell.send(Ok(Vec::new())));
             let served = serve(
-                &valid,
+                &charged,
                 shell,
                 &mut end,
                 parts(),
@@ -580,7 +587,7 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A budget that holds the table's buffers and no byte more is refused at the arena's stage, behind the buffers' charge: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
+/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at the arena's stage, behind the entries' debit: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -589,8 +596,8 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
 fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage() {
     let scene = Scripted::new();
     let mut short = config();
-    let room = short.metadata_cap as usize + short.body_cap as usize;
-    short.dataplane.engine_bytes = short.entries as usize * room;
+    short.dataplane.engine_bytes =
+        config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
     let refused = scene.start(short, None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
         panic!("the arena's stage refuses the start: {refused:?}");
