@@ -558,7 +558,6 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         panic!("a start behind a recorded signal is refused");
     };
     assert!(begun.elapsed() < Duration::from_secs(30), "{reason}");
-    drop(release);
     let mut wait = || {
         let id = made.load(Ordering::Acquire);
         assert_ne!(
@@ -573,13 +572,15 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         );
         Ok(Wait::Childless)
     };
-    let alone = reaped_to(
-        later(),
-        &Interrupt::new(),
-        (Duration::ZERO, Duration::ZERO),
-        &starts,
-        &mut wait,
+    let none = (Duration::ZERO, Duration::ZERO);
+    let out = reaped_to(Instant::now(), &Interrupt::new(), none, &starts, &mut wait)
+        .expect_err("the start is out at the bound");
+    assert!(
+        out.starts_with("the thread of a start the command left still runs"),
+        "{out}"
     );
+    drop(release);
+    let alone = reaped_to(later(), &Interrupt::new(), none, &starts, &mut wait);
     assert_eq!(alone, Ok(0));
 }
 
@@ -602,8 +603,19 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
         panic!("a start behind its bound is refused");
     };
     assert!(starts.out(), "{reason}");
-    drop(release);
+    let ended = || {
+        let id = made.load(Ordering::Acquire);
+        Ok((id != 0 && matches!(process::held(id)?, Held::Ended(_))).then_some(()))
+    };
+    let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
+    assert_eq!(
+        ended.expect("the poll runs"),
+        Some(()),
+        "the child ends in the hand of its start"
+    );
+    let calls = std::cell::Cell::new(0_u32);
     let mut wait = || {
+        calls.set(calls.get() + 1);
         let id = libc::pid_t::try_from(made.load(Ordering::Acquire)).expect("an id");
         let mut status: libc::c_int = 0;
         // SAFETY: `status` is a live `c_int` that `waitpid` writes for the child it reaps.
@@ -613,19 +625,26 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
             _ => Ok(Wait::Reaped),
         }
     };
-    let alone = reaped_to(
-        later(),
-        &Interrupt::new(),
-        (Duration::ZERO, Duration::ZERO),
-        &starts,
-        &mut wait,
+    let none = (Duration::ZERO, Duration::ZERO);
+    let out = reaped_to(Instant::now(), &Interrupt::new(), none, &starts, &mut wait)
+        .expect_err("the start is out at the bound");
+    assert!(
+        out.starts_with("the thread of a start the command left still runs"),
+        "{out}"
     );
+    assert_eq!(calls.get(), 0, "a wait ran with the start out");
+    let id = made.load(Ordering::Acquire);
+    assert!(
+        matches!(process::held(id), Ok(Held::Ended(_))),
+        "the child stays unreaped while its start is held"
+    );
+    drop(release);
+    let alone = reaped_to(later(), &Interrupt::new(), none, &starts, &mut wait);
     assert_eq!(
         alone,
         Ok(0),
         "the last wait reaped the child the thread held"
     );
-    let id = made.load(Ordering::Acquire);
     assert_eq!(process::held(id).expect("the kernel answers"), Held::Gone);
 }
 
