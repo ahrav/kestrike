@@ -1837,6 +1837,14 @@ struct Replay {
     late: bool,
     /// With `log.0 = 0`, storage controls eviction. With `log.0 > 0`, a resident needs at least `log.0` hits since its last write to qualify for a rewrite at its turn.
     log: (u32, u64),
+    /// The pool and the list start empty at request `from`. The full span sets each key's size and the law.
+    from: u64,
+    /// When `open` is true, a miss under the list alone proceeds to a fill attempt until the pool's first eviction. The list decides from the request after that eviction on.
+    open: bool,
+    /// When `heard` is true, the list records each miss that proceeds to a fill attempt while the pool is open.
+    heard: bool,
+    /// The replay prints step counts at one-based multiples of `every` measured from the span's start. Zero leaves the tenth-span reporting active.
+    every: u64,
 }
 
 /// One half of a replay: the requests, the hits (those served from the queue among them), the units asked for and hit, the fills that were placed and their units, the payload bytes written to the device, the refusals the fills took, the fills given up and their units, the placed and the given-up fills above 32 units, the objects that left the queue for the device and those it dropped, and the eviction's victims.
@@ -2251,7 +2259,21 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let sample = (requests.len() / 200).max(1);
     let (mut base, mut last) = (0u64, Tally::default());
     let started = std::time::Instant::now();
-    for (at, &(key, class)) in requests.iter().enumerate() {
+    let from = (replay.from as usize).min(requests.len());
+    let mut open = replay.open;
+    for (at, &(key, class)) in requests.iter().enumerate().skip(from) {
+        if open && run.window.evicted > 0 {
+            open = false;
+            println!(
+                "RS {name} first_eviction at={at} requests={} hits={} fills={} written={} published_payloads={:.3} free_units={}",
+                tallies[0].requests + tallies[1].requests,
+                tallies[0].hits + tallies[1].hits,
+                tallies[0].fills + tallies[1].fills,
+                run.published,
+                run.published as f64 / payload as f64,
+                free_units(storage),
+            );
+        }
         if at == half {
             tallies[0].written = run.published;
             base = run.published;
@@ -2317,6 +2339,12 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                             if let Some(list) = list {
                                 gone.iter().for_each(|&key| list.list(key));
                             }
+                        }
+                        (None, Some(list)) if open => {
+                            if replay.heard {
+                                list.list(key);
+                            }
+                            leave.push(key);
                         }
                         (None, Some(list)) => {
                             list.list(key);
@@ -2464,6 +2492,23 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             );
             last = now;
         }
+        if replay.every > 0 && (at as u64 + 1).is_multiple_of(replay.every) {
+            let sum = |of: fn(&Tally) -> u64| of(&tallies[0]) + of(&tallies[1]);
+            println!(
+                "RS {name} step at={} requests={} hits={} fills={} fill_units={} dropped={} refused={} unfilled={} written={} free_units={} open={}",
+                at + 1,
+                sum(|half| half.requests),
+                sum(|half| half.hits),
+                sum(|half| half.fills),
+                sum(|half| half.fill_units),
+                sum(|half| half.dropped),
+                sum(|half| half.refused),
+                sum(|half| half.unfilled),
+                run.published,
+                free_units(storage),
+                u8::from(open),
+            );
+        }
     }
     tallies[1].written = run.published - base;
     tallies[1].writes = run.window.written();
@@ -2552,6 +2597,10 @@ fn outside_probe_replays_a_recorded_stream() {
             setting("OUTSIDE_RS_LOG", 0),
             setting("OUTSIDE_RS_LOG_SCALE", 0),
         ),
+        from: setting("OUTSIDE_RS_FROM", 0),
+        open: setting("OUTSIDE_RS_OPEN", false),
+        heard: setting("OUTSIDE_RS_HEARD", false),
+        every: setting("OUTSIDE_RS_EVERY", 0),
     });
 }
 
@@ -2592,6 +2641,10 @@ fn outside_probe_a_recorded_stream_that_fits_its_pool_fills_each_key_once_and_hi
         trace: 0,
         late: false,
         log: (0, 0),
+        from: 0,
+        open: false,
+        heard: false,
+        every: 0,
     });
     assert_eq!(law.above, (1, rounds, rounds * 300_000), "{law:?}");
     assert_eq!((law.keys, law.resized), (keys, 1), "{law:?}");
@@ -2649,6 +2702,10 @@ fn outside_probe_the_queue_writes_a_recorded_streams_returning_keys_once_and_no_
             trace: 0,
             late: false,
             log: (0, 0),
+            from: 0,
+            open: false,
+            heard: false,
+            every: 0,
         });
         let sum = |of: fn(&Tally) -> u64| halves.iter().map(of).sum::<u64>();
         (
@@ -2750,6 +2807,10 @@ fn outside_probe_a_replay_holds_objects_above_one_extent_up_to_its_cap() {
             trace: 0,
             late,
             log: (0, 0),
+            from: 0,
+            open: false,
+            heard: false,
+            every: 0,
         })
     };
     let run = |cap: u64, fit: u8| listed(cap, fit, 0.0, false);
@@ -2846,6 +2907,10 @@ fn outside_probe_a_device_log_evicts_in_write_order_and_writes_a_hit_resident_ag
             trace: 0,
             late: false,
             log: (keep, scale),
+            from: 0,
+            open: false,
+            heard: false,
+            every: 0,
         });
         halves
     };
@@ -2879,4 +2944,213 @@ fn outside_probe_a_device_log_evicts_in_write_order_and_writes_a_hit_resident_ag
     let [_, stored] = logged(0, 0);
     assert_eq!((stored.hits, stored.log), (asked, Turned::default()));
     assert!(stored.evicted > 0, "{stored:?}");
+}
+
+/// A stream whose first half asks four times for 400 keys that fit a 256 MiB pool and whose later half asks once each for 1,600 keys that overflow it. Under the list alone each key of the first half is filled at its second request. Under the list with `open` the first half reads as it does with every miss filled, and from the pool's first eviction on the list drops the keys asked for once, so the later half takes fewer fills and fewer victims.
+#[test]
+fn outside_probe_a_list_that_waits_for_the_first_eviction_fills_an_empty_pool_as_every_miss_filled_does()
+ {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds, flood) = (400u64, 4u64, 1_600u64);
+    for _ in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} 120000").expect("a line");
+        }
+    }
+    for key in 0..flood {
+        writeln!(file, "{} 240000", 10_000 + key).expect("a line");
+    }
+    drop(file);
+    let run = |list: f64, open: bool| {
+        let (_, halves, _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: keys * rounds + flood,
+            mib: 256,
+            order: (0, 20),
+            admit: (0, list),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
+            log: (0, 0),
+            from: 0,
+            open,
+            heard: false,
+            every: 0,
+        });
+        halves
+    };
+    let counts = |half: &Tally| {
+        (
+            half.requests,
+            half.hits,
+            half.fills,
+            half.written,
+            half.dropped,
+        )
+    };
+    let half = keys * rounds;
+    let [all, flooded] = run(0.0, false);
+    assert_eq!((all.requests, flooded.requests), (half, flood));
+    assert_eq!((all.fills, all.hits, all.evicted), (keys, half - keys, 0));
+    assert!(flooded.evicted > 0, "{flooded:?}");
+    assert_eq!(flooded.hits, 0, "{flooded:?}");
+    let [listed, _] = run(1.0, false);
+    assert_eq!(
+        (listed.fills, listed.hits, listed.dropped),
+        (keys, half - 2 * keys, keys),
+        "{listed:?}"
+    );
+    let [first, later] = run(1.0, true);
+    assert_eq!(counts(&first), counts(&all), "{first:?}");
+    assert_eq!(first.dropped, 0, "{first:?}");
+    assert!(later.evicted > 0, "{later:?}");
+    assert!(later.dropped > 0, "{later:?}");
+    assert_eq!(
+        later.fills + later.unfilled + later.dropped,
+        flood,
+        "{later:?}"
+    );
+    assert!(later.fills < flooded.fills, "{later:?} {flooded:?}");
+    assert!(later.evicted < flooded.evicted, "{later:?} {flooded:?}");
+}
+
+/// A stream of 20 rounds over 200 keys that a 256 MiB pool holds. Replayed from its start, the later half holds hits alone. Replayed from its middle request, the pool starts empty there: the first half's tally is empty, the later half fills each key once and hits it after, and the law reads the whole span in both.
+#[test]
+fn outside_probe_a_replay_from_a_later_request_starts_on_an_empty_pool() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds) = (200u64, 20u64);
+    for _ in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} {}", (key % 40) * 4096 + 100).expect("a line");
+        }
+    }
+    drop(file);
+    let half = keys * rounds / 2;
+    let run = |from: u64| {
+        let (law, halves, _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: keys * rounds,
+            mib: 256,
+            order: (0, 20),
+            admit: (0, 0.0),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
+            log: (0, 0),
+            from,
+            open: false,
+            heard: false,
+            every: 0,
+        });
+        (law, halves)
+    };
+    let (whole, [first, later]) = run(0);
+    assert_eq!((first.fills, first.hits), (keys, half - keys), "{first:?}");
+    assert_eq!((later.fills, later.hits), (0, half), "{later:?}");
+    let (law, [ahead, cold]) = run(half);
+    assert_eq!(law, whole);
+    assert_eq!(ahead, Tally::default());
+    assert_eq!(cold.requests, half, "{cold:?}");
+    assert_eq!((cold.fills, cold.hits), (keys, half - keys), "{cold:?}");
+    assert_eq!(cold.written, first.written, "{cold:?}");
+}
+
+/// A stream in four parts on a 256 MiB pool: 400 keys asked for four times each, 1,600 keys asked for once each that overflow the pool, 400 keys asked for twice in a row whose fills evict residents, and, as the later half, the first 800 of the once-asked keys asked for again in five rounds. The first half reads alike with and without `heard`. Under `open` alone the list drops the first returning request of each key evicted since its fill. Under `open` and `heard` the list holds every one of those keys, so the later half drops no request and fills each evicted key at its next request.
+#[test]
+fn outside_probe_a_list_that_hears_the_open_pools_misses_fills_a_returning_key_at_its_next_request()
+{
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds, flood, pairs, back) = (400u64, 4u64, 1_600u64, 400u64, 800u64);
+    for _ in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} 120000").expect("a line");
+        }
+    }
+    for key in 0..flood {
+        writeln!(file, "{} 240000", 10_000 + key).expect("a line");
+    }
+    for key in 0..pairs {
+        writeln!(file, "{} 240000", 20_000 + key).expect("a line");
+        writeln!(file, "{} 240000", 20_000 + key).expect("a line");
+    }
+    let half = keys * rounds + flood + 2 * pairs;
+    assert_eq!(half % back, 0);
+    for _ in 0..half / back {
+        for key in 0..back {
+            writeln!(file, "{} 240000", 10_000 + key).expect("a line");
+        }
+    }
+    drop(file);
+    let run = |heard: bool| {
+        let (_, halves, _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: 2 * half,
+            mib: 256,
+            order: (0, 20),
+            admit: (0, 4.0),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
+            log: (0, 0),
+            from: 0,
+            open: true,
+            heard,
+            every: 0,
+        });
+        halves
+    };
+    let counts = |half: &Tally| {
+        (
+            half.requests,
+            half.hits,
+            half.fills,
+            half.written,
+            half.dropped,
+            half.evicted,
+        )
+    };
+    let [first, later] = run(false);
+    let [heard_first, heard_later] = run(true);
+    assert_eq!(counts(&first), counts(&heard_first), "{first:?}");
+    assert_eq!(first.requests, half, "{first:?}");
+    assert!(first.evicted > pairs / 2, "{first:?}");
+    assert!(later.dropped > 0, "{later:?}");
+    assert_eq!(later.dropped, later.fills, "{later:?}");
+    assert_eq!(heard_later.dropped, 0, "{heard_later:?}");
+    assert!(heard_later.fills >= later.fills, "{heard_later:?}");
+    assert_eq!(
+        heard_later.hits + heard_later.fills + heard_later.unfilled,
+        half,
+        "{heard_later:?}"
+    );
 }
