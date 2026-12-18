@@ -6,6 +6,8 @@ mod check;
 mod check_tests;
 pub(super) mod commands;
 mod commands_tests;
+mod held;
+mod held_tests;
 mod hold;
 mod hold_tests;
 mod instant;

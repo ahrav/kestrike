@@ -72,7 +72,15 @@ completion of a -landed state's, appends the hold's line to cell-writes, replace
 cell-trip beside no cell-writes, and one of another tenure than cell-writes states, exit 2. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
-write and as the write's for a landed one, and where the cycle held no unit.";
+write and as the write's for a landed one, and where the cycle held no unit.
+A start whose own tenure's hold comes to stand, as under activation-write and root-slot-write, prints HELD
+and the state's name behind cell-trip and exits 0: its unit stays at the hold and writes no open record,
+and the start stops no unit and releases no device. With no cell-trip it ends as the cell's start does. A
+start exits 2 for segment-write and segment-landed where a class of the workload gives a record no longer
+than the shape's buffer or longer than one extent's payload. The gated fill prints INSTANT and the state's
+name once, behind the cycle's cell-trip, and does not end behind that line; beside no cell-trip it ends
+with the cell fill's status, or 1 for a 0, and for a state held in the start it runs no fill and publishes
+the pattern record.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

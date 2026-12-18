@@ -22,8 +22,9 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
-use super::super::cell::tools::sha256_of;
+use super::super::cell::tools::{PrintedWithin, sha256_of};
 use super::super::cell::units::{Systemd, unit_name};
+use super::held::Tripping;
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
@@ -1243,7 +1244,9 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over the host's service manager and the cell's launch. The
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
-/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
+/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted. The
+/// launch is the cell's own, over the units with the hold of the tenure it launches ([`Tripping`]): where
+/// that tenure's hold comes to stand, the start prints its line and ends 0, with the unit at its hold.
 fn start_command(var: Var<'_>) -> i32 {
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
@@ -1259,15 +1262,18 @@ fn start_command(var: Var<'_>) -> i32 {
         (0, (own_euid(), &host)),
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
-            commands::launched(
+            let mut units = Tripping::over(units, &exercise.base);
+            let exit = commands::launched(
                 var,
                 held,
                 binder,
                 (exercise, manifest, workload_sha256),
-                units,
+                &mut units,
                 (clocks, host_time),
                 (0, &host),
-            )
+            );
+            let (clock, limit_s) = (&mut clock_us, exercise.base.limit_s);
+            units.ended(exit, &mut PrintedWithin { clock, limit_s })
         },
     )
 }
@@ -1309,6 +1315,9 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
+            if let Err(why) = reached(var, exercise) {
+                return usage(&why);
+            }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
             behind_launch(exit, exercise, &crash)
         },
@@ -1329,6 +1338,37 @@ pub(super) fn ahead_of_launch(
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
+}
+
+/// `reached` refuses, for a start, an instant its workload cannot reach. The two segment states hold the
+/// tenure's first payload write as a later segment of a fill's record, so they need a fill of more than one
+/// write command in one extent: each class's record is longer than the shape's buffer and no longer than
+/// one extent's payload. A workload with a class outside that bound gives a first payload write that is no
+/// such segment, and the state would hold another write under its name. Every other instant passes.
+///
+/// # Errors
+///
+/// As [`named`], as the cell's reading of the workload, and [`instant::refused`] with the class's record and
+/// the bound.
+pub(super) fn reached(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
+    let Some(Instant::SegmentWrite | Instant::SegmentLanded) = named(var)? else {
+        return Ok(());
+    };
+    let workload = commands::admitted_workload(exercise)?;
+    let (_, shape) = exercise.shaped(&workload, None)?;
+    let (least, most) = (
+        shape.values().buffer_bytes as usize,
+        crate::storage::EXTENT_PAYLOAD as usize,
+    );
+    let mut records = shape.classes.iter().map(|class| class.staged());
+    match records.find(|record| *record <= least || *record > most) {
+        None => Ok(()),
+        Some(record) => Err(instant::refused(&format!(
+            "a class of the workload gives a record of {record} bytes, and a segment state needs each \
+             class's record above the buffer's {least} bytes and at most {most}: a fill of more than one \
+             write command in one extent"
+        ))),
+    }
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
@@ -1395,4 +1435,10 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step fill runs it behind the cycle's first gated start, and the interruption ends it behind its line"]
+fn fill() {
+    commands::run(super::held::fill_command);
 }

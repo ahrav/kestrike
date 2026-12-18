@@ -7,7 +7,7 @@ states what the gated module adds. `prepare` prints its own inputs between its r
 
 ## What the cell must supply
 
-A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `prepare`, `start`, `fill` and `check` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
@@ -119,7 +119,14 @@ the cache's own owner.
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
   instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
-  interruption, makes the reading stated below ahead of its bind.
+  interruption, makes the reading stated below ahead of its bind. The cycle's first `start` under
+  `activation-write` or `root-slot-write` is a held start: it prints `HELD` and the state's name and exits 0
+  with its owner's unit at the hold, as the section on the held start states.
+- **`fill@instant`** runs the case `storage::device::spdk::hardware_tests::gated::commands::fill` with the
+  words of both starts. The cell's host step starts it as a unit of the service manager with its standard
+  output kept, waits until that output holds the line `INSTANT` and the state's name, and ends; where the
+  case ends first, the step ends with the case's status and cuts the cycle. Behind its line the case does
+  not end by itself: the interruption, or a signal, ends it.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
@@ -338,6 +345,54 @@ a cycle of `activation-write` is cut at its second `start`. By the exercise's de
 that refusal and counts by it: the second `start` is refused with `local` and `Retained`, the held unit's
 reading ahead of the bind is judged as in every other cycle, and no other rule of the verdict fails. The
 retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
+
+## The held start and the case fill
+
+Two commands wait for the hold and print a line behind it. Each line stands on a line of its own, behind an
+empty line, and is printed only behind the cycle's trip record: the record of a hold of the command's
+instant, of its run and cycle, that is the hold of the tenure `cell-writes` states.
+
+**The held start.** A gated `start` runs the cell's own launch, and its wait for the owner's open record
+also ends once the trip record of the tenure it launched stands: a trip record that names this start by its
+ordinal and by the digest of its start record. The start then prints `HELD <name>` and exits 0. It stops
+no unit and releases no device: the owner's unit stays at its hold, with no open record, until the
+interruption or a `stop` ends it. Its error stream holds two lines of the cell's launch, that the tenure's
+hold stands and that the start releases nothing while the unit may run. The cell's usage text says that
+`start` exits 1 for a unit that ended with no open record; a held start's unit has not ended, so the
+start's status is 0 and its line is `HELD` in the place of `OPEN`. With no trip record the start ends as the
+cell's does: with the `OPEN` line of an accepted open, or with 1 at a refused open, at a unit that ended
+with no open record, or at the limit, behind the unit's stop and the device's release. Only the hold of
+the start's own tenure counts: the cycle's second `start`, which finds the first tenure's trip record,
+prints no `HELD` line.
+
+**The case `fill`.** With a state of a fill (the segment's, the header's and the suffix's two each) the case
+runs the cell's fill beside a watcher of the state directory. Once the cycle's trip record stands, the
+watcher prints `INSTANT <name>`, once. The owner stands at its hold and answers no request, so the cell's
+fill ends at its own limit; behind the printed line the case does not end. A fill whose operations ended
+beside no trip record prints no line and ends with the cell fill's status, or 1 where that is 0: a state
+that is not reached is no pass. A trip record that stands when the case begins is another fill's: the case
+runs no fill and ends 1. With a state whose hold stands in the cycle's first start (`activation-write`,
+`root-slot-write`) the case runs no fill, since the owner is at its hold. Behind the cycle's trip record
+it publishes the pattern record `cell-pattern` as the cell's fill would, which the cell's check demands of
+an opened owner, and prints the line; it ends 1 beside no trip record, and beside a pattern record that
+stands, since the cycle's fill then ran. Under `control`, and with no instant, the case is the cell's fill
+and prints no line.
+
+**What a fill must be for a state to be reached.** The two segment states hold the tenure's first payload
+write as a later segment of a fill's record. A `start` under one of them exits 2 where a class of the
+workload gives a record, its metadata with its body, that is no longer than the shape's buffer (16,384
+bytes at the default) or longer than one extent's payload, 253,952 bytes: the first payload write is then
+no such segment. The exercise's workload file holds every class inside that bound, and the exercise gives
+the key count (`KESTRIKE_CELL_KEYS`). The two header states need a fill of more than one write command as
+well; with a fill of one command no write starts below the one before it, no hold stands, and the fill
+ends 1 ahead of any line.
+
+One value of the cell's private items is spelled again in the gated module: the pattern record's name,
+`PATTERN` of `gated/held.rs` beside the constant of the same name in `cell/commands.rs`, and the case
+`the_pattern_record_s_name_is_the_cell_s_own` holds the two equal. The names the owner's unit unsets, the
+start's window and its refusal texts are not spelled again: the held start runs the cell's launch itself,
+over the seam of the units it lists and stops. When a later change may edit the cell's files, the name folds
+back into the cell's own constant.
 
 ## The reading
 
