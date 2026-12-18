@@ -157,29 +157,35 @@ pub(crate) fn swept(
     kept
 }
 
-/// `removed_staging` opens `name` once and attempts to unlink `name` when the opened file is a regular file of
-/// `owner`, holds at most `family.bound` bytes, is empty or passes `family.whole`, and `name` still links it.
+/// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned
+/// entry is a regular file of `owner` with one link and at most `family.bound` bytes, is empty or, read through a
+/// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
+/// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
+/// single link, and size in `1..=family.bound`.
 fn removed_staging(
     directory: &HeldDirectory,
     name: &OsStr,
     owner: u32,
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let file = directory
-        .entry(name, flags, 0)
-        .map_err(|error| match error.raw_os_error() {
-            Some(libc::ELOOP) => Keeping::Type("a symbolic link"),
-            _ => Keeping::Unopened(error),
-        })?;
-    let meta = file.metadata().map_err(Keeping::Unexamined)?;
+    let pinned = directory
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
+        .map_err(Keeping::Unopened)?;
+    let meta = pinned.metadata().map_err(Keeping::Unexamined)?;
     let kind = meta.file_type();
+    if kind.is_symlink() {
+        return Err(Keeping::Type("a symbolic link"));
+    }
     if kind.is_dir() {
         return Err(Keeping::Type("a directory"));
     }
     if kind.is_fifo() {
         return Err(Keeping::Type("a FIFO"));
+    }
+    if kind.is_socket() {
+        return Err(Keeping::Type("a socket"));
     }
     if !kind.is_file() {
         return Err(Keeping::Type("a special file"));
@@ -193,10 +199,17 @@ fn removed_staging(
     if meta.len() > family.bound {
         return Err(Keeping::Bound(meta.len()));
     }
-    if meta.len() > 0 && !(family.whole)(&file).map_err(Keeping::Unexamined)? {
-        return Err(Keeping::Unproved);
+    if meta.len() > 0 {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
+            .map_err(Keeping::Unopened)?;
+        if !(family.whole)(&file).map_err(Keeping::Unexamined)? {
+            return Err(Keeping::Unproved);
+        }
     }
-    match directory.links(name, &file) {
+    match directory.links(name, &pinned) {
         Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
         Ok(false) => Err(Keeping::Replaced),
         Err(error) => Err(Keeping::Unexamined(error)),

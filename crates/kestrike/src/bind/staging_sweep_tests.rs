@@ -112,7 +112,7 @@ const ROWS: [(&str, Plant, Swept); 27] = [
     (
         "authority.tmp",
         |at| drop(std::os::unix::net::UnixListener::bind(at).unwrap()),
-        Swept::Kept("its open failed: No such device or address (os error 6)"),
+        Swept::Kept("a socket"),
     ),
     (
         "mappings.tmp",
