@@ -1226,6 +1226,56 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     assert_eq!(wrapped.matches("probe(lock)").count(), 1, "one read");
 }
 
+/// The cell's release clears a handoff directory that an earlier run left by unlinking its three entries. An input that shares a device and inode with one of them is refused by its variable, also where the checks by path pass it; another file at each name and a regular file at the directory's name refuse nothing. The three names are held to the cell's own list by the cell's source.
+#[test]
+fn an_input_that_is_an_entry_of_the_handoff_directory_by_device_and_inode_is_refused() {
+    use super::super::cell::binding::HANDOFF;
+    use super::measure::aliased_input;
+    let source = include_str!("../cell/binding.rs");
+    let listed =
+        "const HANDOFF_ENTRIES: [&CStr; 3] = [c\"mappings\", c\"mappings.tmp\", c\"bind.lock\"];";
+    assert_eq!(
+        source.matches(listed).count(),
+        1,
+        "the cell's three entries"
+    );
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: input.clone(),
+        ..inputs(state.path(), false)
+    };
+    let by_path = || reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    let held = state.path();
+    let handed = held.join(HANDOFF);
+    std::fs::create_dir(&handed).unwrap();
+    assert_eq!(aliased_input(&unset, &given, held), None, "no entry");
+    for name in ["mappings", "mappings.tmp", "bind.lock"] {
+        let entry = handed.join(name);
+        std::fs::write(&entry, "an earlier release's\n").unwrap();
+        assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::hard_link(&input, &entry).unwrap();
+        assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
+        assert_eq!(
+            aliased_input(&unset, &given, held),
+            Some("KESTRIKE_CELL_WORKLOAD"),
+            "{name}"
+        );
+        let kept = std::fs::read_to_string(&input).unwrap();
+        assert_eq!(kept, "an operator's input\n", "the input stays: {name}");
+        std::fs::remove_file(&entry).unwrap();
+    }
+    std::fs::remove_dir(&handed).unwrap();
+    std::fs::write(&handed, "no directory\n").unwrap();
+    assert_eq!(
+        aliased_input(&unset, &given, held),
+        None,
+        "a regular file at the directory's name"
+    );
+}
+
 /// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
 fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
