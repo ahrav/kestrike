@@ -3091,76 +3091,117 @@ fn the_script_ends_with_the_tool_s_status_line_as_the_tool_wrote_it() {
 }
 
 /// Each `HOLDS` entry identifies a `reach-measure hold` invocation by label
-/// and shell argument predicate. The third field is the ordinal of the
-/// script's `exec {stop}>&-` command that follows the invocation, and the
-/// fourth is the path the next phase creates.
-const HOLDS: [(&str, &str, &str, &str); 3] = [
+/// and shell argument predicate, with the path the next phase creates.
+const HOLDS: [(&str, &str, &str); 3] = [
     (
         "campaign-executable",
         "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 campaign-executable'",
-        "1",
         "state",
     ),
     (
         "pool",
         "\"$1 $2 $3\" = 'reach-measure hold --group'",
-        "2",
         "scratch/run.json",
     ),
     (
         "batches",
         "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 batches'",
-        "3",
         "scratch/export.json",
     ),
 ];
 
-/// The `stop=` DEBUG trap marks a point after the selected descriptor close.
-const BEHIND_THE_CLOSE: &str = "reach_closes=0\n\
-    trap 'if [[ $BASH_COMMAND == \"exec {stop}>&- \"* ]]; then\n  \
-    reach_closes=$((reach_closes + 1))\n\
-    elif [[ $BASH_COMMAND == \"stop=\" && $reach_closes == \"$REACH_START\" && ! -e $REACH_FIXTURE/sent ]]; then\n  \
-    : > \"$REACH_FIXTURE/sent\"\n  \
-    kill -s \"$REACH_SIGNAL\" $$\n\
+/// The stand-in creates `answering` before it reports. From then on the
+/// `DEBUG` trap arms at the command whose text begins with `REACH_AHEAD`.
+/// Before the next command it writes the dispositions of HUP, INT and TERM
+/// to `sent` and sends `REACH_SIGNAL` once.
+const BEHIND_A_COMMAND: &str = "reach_armed=\n\
+    trap 'if [[ -e $REACH_FIXTURE/answering && ! -e $REACH_FIXTURE/sent ]]; then\n  \
+    if [[ -n $reach_armed ]]; then\n    \
+    trap -p HUP INT TERM > \"$REACH_FIXTURE/sent\"\n    \
+    kill -s \"$REACH_SIGNAL\" $$\n  \
+    elif [[ $BASH_COMMAND == \"$REACH_AHEAD\"* ]]; then\n    \
+    reach_armed=1\n  \
+    fi\n\
     fi' DEBUG";
+
+const IGNORED: &str = "trap -- '' SIGHUP\ntrap -- '' SIGINT\ntrap -- '' SIGTERM\n";
+
+/// With `closed`, the signal follows the close of the stop and status
+/// descriptors; otherwise it follows the read of the status. `signalled`
+/// returns one diagnostic per failed check.
+fn signalled(ahead: &str, closed: bool) -> Vec<String> {
+    let mut legs = Vec::new();
+    for hold in HOLDS {
+        for (name, _, code) in SIGNALS {
+            legs.push((hold, name, code, "125\\n"));
+        }
+        let (name, _, code) = SIGNALS[0];
+        for answer in ["7\\n", "", "0\\n"] {
+            legs.push((hold, name, code, answer));
+        }
+    }
+    let mut wrong = Vec::new();
+    for ((word, test, next), name, signal, answer) in legs {
+        let mut host = Host::new(&format!("answered-{word}-{name}"));
+        let stand_in = format!(
+            "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  printf '{answer}' >&4\n  \
+             exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
+        );
+        host.ahead_where(test, &stand_in);
+        let mut command = host.measure_behind(BEHIND_A_COMMAND);
+        command.env("REACH_AHEAD", ahead).env("REACH_SIGNAL", name);
+        let (ended, _, stderr) = within(&mut host, &mut command, 120);
+        let code = match answer {
+            "125\\n" => 125,
+            "7\\n" => 7,
+            "" if closed => 125,
+            _ => signal,
+        };
+        let mut fail =
+            |what: String| wrong.push(format!("{word} {name} {answer:?}: {what}: {stderr}"));
+        match std::fs::read_to_string(host.root.join("sent")) {
+            Err(error) => fail(format!("premise: no signal went to the script: {error}")),
+            Ok(traps) if closed && (traps == IGNORED) == (answer == "0\\n") => {
+                fail(format!("the dispositions behind the close are {traps:?}"));
+            }
+            Ok(_) => {}
+        }
+        if ended != Some(code) {
+            fail(format!("exit {ended:?}, not {code}"));
+        }
+        let said = stderr.contains("measure.sh: reach-measure hold gave no status");
+        if closed && said != answer.is_empty() {
+            fail(format!("the line of a missing status is written: {said}"));
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+        let left = host.temporary();
+        if !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    wrong
+}
 
 /// A signal that `measure.sh` takes after it closes the stop and status
 /// descriptors leaves the exit status that the stand-in for
 /// `reach-measure hold` reported on descriptor 4, and 125 when the stand-in
-/// reported none.
+/// reported none. After a reported 0, `measure.sh` exits with the signal's
+/// code.
 #[test]
 fn a_signal_behind_the_close_of_a_start_s_two_ends_leaves_the_tool_s_answer() {
-    let mut legs = Vec::new();
-    for hold in HOLDS {
-        for (name, _, _) in SIGNALS {
-            legs.push((hold, name, "125\\n", 125));
-        }
-    }
-    for (name, _, _) in SIGNALS {
-        legs.push((HOLDS[0], name, "7\\n", 7));
-        legs.push((HOLDS[0], name, "", 125));
-    }
-    let mut wrong = Vec::new();
-    for ((word, test, close, next), name, answer, code) in legs {
-        let leg = format!("{word} {name} {answer:?}");
-        let mut host = Host::new(&format!("closed-{word}-{name}"));
-        let stand_in =
-            format!("  printf '{answer}' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0");
-        host.ahead_where(test, &stand_in);
-        let mut command = host.measure_behind(BEHIND_THE_CLOSE);
-        command.env("REACH_START", close).env("REACH_SIGNAL", name);
-        let (ended, _, stderr) = within(&mut host, &mut command, 120);
-        assert!(
-            host.root.join("sent").exists(),
-            "premise: {leg}: the signal went to the script behind its close: {stderr}"
-        );
-        let said = stderr.contains("measure.sh: reach-measure hold gave no status");
-        if ended != Some(code) || said != answer.is_empty() {
-            wrong.push(format!("{leg}: exit {ended:?}, not {code}: {stderr}"));
-        }
-        assert!(!host.root.join(next).exists(), "{leg}: {next}");
-        assert_eq!(host.temporary(), [] as [&str; 0], "{leg}: {stderr}");
-    }
+    let wrong = signalled("exec {stop}>&- ", true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The stand-in closes descriptor 4 behind its report, so a stop trap reads
+/// no further line. A signal that `measure.sh` takes after it reads a status
+/// other than 0 and before it ignores the three signals leaves that status.
+/// After a reported 0 or no report the script exits with the signal's code.
+#[test]
+fn a_signal_between_a_start_s_answer_and_its_ignore_leaves_the_tool_s_answer() {
+    let wrong = signalled("[[ -n $status ]]", false);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 

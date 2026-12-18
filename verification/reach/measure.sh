@@ -134,17 +134,17 @@ status=
 line=
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-143}"' TERM
 trap 'trap : HUP INT TERM
@@ -170,13 +170,13 @@ coproc holder {
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
-# When `status` differs from 0, the script ignores HUP, INT and TERM from
-# descriptor cleanup through exit, preserving the exit status.
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
+# When `status` differs from 0, the script sets HUP, INT and TERM to ignored
+# before descriptor cleanup, preserving `${status:-125}` as the exit status.
 [[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || exit "${status:-125}"
 if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
   echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 || :
@@ -257,17 +257,17 @@ done > "$scratch/batches.list"
 # seconds later.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
 exit "${status:-143}"' TERM
 exec {out}>&1
@@ -285,11 +285,11 @@ coproc holder {
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || exit "${status:-125}"
 coproc holder {
   trap "" QUIT
@@ -304,11 +304,11 @@ coproc holder {
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&- {out}>&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || exit "${status:-125}"
 trap - HUP INT TERM
 cat "$scratch/violations.txt" >&2
