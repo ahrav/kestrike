@@ -23,10 +23,12 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   already holds a watermark is refused, so a watermark the service raised is
   never reset. A directory that holds no watermark but another entry is
   refused too. Every open of the state directory, by `init` and by `run`,
-  first removes a `watermark.tmp` of the service's user that holds no bytes
-  or a whole watermark, the file a crash between the record writer's link
-  and its rename leaves, and refuses with exit 4 and a line that names the
-  entry where another `watermark.tmp` stands; the operator removes or
+  first removes a `watermark.tmp` of the service's user that holds no bytes,
+  the empty watermark, or a whole watermark beside a `watermark` that loads,
+  the file a crash between the record writer's link and its rename leaves,
+  and refuses with exit 4 and a line that names the entry where another
+  `watermark.tmp` stands, a whole one that holds marks beside a missing or
+  unreadable `watermark` among them; the operator removes or
   restores that entry by hand. The other
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,

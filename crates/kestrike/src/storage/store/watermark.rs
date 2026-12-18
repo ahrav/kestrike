@@ -444,11 +444,6 @@ impl Watermark {
 /// The longest watermark file a [`FileLog`] loads, 64 MiB, room for every mark of hundreds of thousands of records.
 pub(crate) const LOAD_LIMIT: u64 = 64 << 20;
 
-fn whole_watermark(file: &File) -> io::Result<bool> {
-    let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
-    Ok(Watermark::decode(&bytes).is_ok())
-}
-
 /// The slot holding `entry`'s `mark` at `index`.
 fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
     let (kind, shard, page) = match entry {
@@ -556,18 +551,49 @@ struct Table {
 }
 
 impl FileLog {
-    /// `directory` must be the directory that holds the log's file, and the caller must exclude every writer of
-    /// the log for the call.
+    /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
+    /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
+    /// same checks as [`load`](WatermarkLog::load). Otherwise, the sweep retains the staged watermark.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
+        let whole = |file: &File| -> io::Result<bool> {
+            let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+            match Watermark::decode(&bytes) {
+                Ok(staged) if staged == Watermark::default() => Ok(true),
+                Ok(_) => self.loads_in(directory).map(|()| true),
+                Err(_) => Ok(false),
+            }
+        };
         let family = crate::bind::Family {
             names: &names,
             bound: LOAD_LIMIT,
-            whole: &whole_watermark,
+            whole: &whole,
         };
         crate::bind::sweep_at(directory, &[family])
+    }
+
+    fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+        let refused = |error: io::Error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the log {:?} beside it does not load: {error}",
+                    self.name
+                ),
+            )
+        };
+        let owner = std::fs::metadata("/proc/self")?.uid();
+        let held = crate::bind::HeldDirectory::duplicate(directory)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+        let file = held.entry(&self.name, flags, 0).map_err(refused)?;
+        let bytes =
+            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
+                .map_err(refused)?;
+        Watermark::decode(&bytes)
+            .map(drop)
+            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))
     }
 
     /// A log at `path`.

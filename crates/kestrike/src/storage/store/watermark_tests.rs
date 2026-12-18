@@ -436,3 +436,71 @@ fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
     assert_eq!(other, whole, "the other log's staging file");
     assert_eq!((recorded, loaded), (Ok(()), Ok(Watermark::default())));
 }
+
+#[test]
+fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_loads() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let rows: [(&[u8], Option<&[u8]>, bool); 6] = [
+        (&marks, None, false),
+        (&marks, Some(b"no watermark\n"), false),
+        (&marks, Some(&empty), true),
+        (&empty, None, true),
+        (b"", None, true),
+        (&empty, Some(b"no watermark\n"), true),
+    ];
+    let mut seen = Vec::new();
+    for (staged, published, removed) in rows {
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-marked", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, staged);
+        if let Some(published) = published {
+            put(&log_path, published);
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        let live = std::fs::read(&log_path).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let case = (staged.len(), published.map(<[u8]>::len));
+        assert_eq!(live.as_deref(), published, "the log: {case:?}");
+        match removed {
+            true => {
+                assert_eq!(kept, Vec::<String>::new(), "{case:?}");
+                assert_eq!(left, None, "{case:?}");
+            }
+            false => {
+                assert!(
+                    matches!(&kept[..], [line] if line.starts_with("kept the staging entry \"watermark.tmp\": ")
+                        && line.contains("does not load")),
+                    "{case:?}: {kept:?}"
+                );
+                assert_eq!(left.as_deref(), Some(staged), "{case:?}");
+            }
+        }
+        seen.push(case);
+    }
+    assert_eq!(seen.len(), 6);
+}
