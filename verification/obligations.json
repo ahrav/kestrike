@@ -4835,6 +4835,14 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/device/spdk/withheld.rs: fn lab_withheld_attach stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/device/spdk/withheld.rs: type LabStopped stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer"
         },
         {
