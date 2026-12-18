@@ -27,7 +27,7 @@ use crate::storage::store::{Key, Tracked};
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
 use super::survey::state_of;
-use super::world::{AttachFault, Provisioner, UNITS};
+use super::world::{AttachFault, Event, Provisioner, UNITS};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Warning)
@@ -6575,6 +6575,7 @@ fn a_hold_latched_after_the_survey_stops_each_effect_on_the_created_volume() {
         let replacement = match case {
             "record" => created(&mut cell),
             "attach" => recorded(&mut cell),
+            "flip" => fenced(&mut cell),
             _ => named(&mut cell),
         };
         if case == "reject" {
@@ -6583,6 +6584,8 @@ fn a_hold_latched_after_the_survey_stops_each_effect_on_the_created_volume() {
         let survey = cell.survey();
         let before = (record_of(&cell, replacement), cell.shard(1));
         let sent = cell.attach_calls().len();
+        let detached = |event: &&Event| matches!(event, Event::Detach(..));
+        let detaches = cell.fixture.world.events().iter().filter(detached).count();
         let held = receipt(&cell, 1).unwrap();
         assert!(peer(&cell).latch(&gate, held.request).unwrap().value().held);
         let outcomes = cell.actuate(&survey);
@@ -6597,6 +6600,8 @@ fn a_hold_latched_after_the_survey_stops_each_effect_on_the_created_volume() {
             "{case}"
         );
         assert_eq!(cell.attach_calls().len(), sent, "{case}");
+        let events = cell.fixture.world.events();
+        assert_eq!(events.iter().filter(detached).count(), detaches, "{case}");
         let now = receipt(&cell, 1).unwrap();
         assert_eq!(
             (now.attempt, now.phase, now.held),
@@ -7379,6 +7384,11 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             cell.shard(number).generation > before[number as usize - 1].generation
         };
         let (mut waited, mut over_budget, mut retried_beside_a_write) = (0, 0, 0);
+        let detached = |cell: &Cell| {
+            let events = cell.fixture.world.events();
+            let detach = |event: &&Event| matches!(event, Event::Detach(..));
+            events.iter().filter(detach).count()
+        };
         for _ in 0..400 {
             let held: Vec<Receipt> = [1, 2]
                 .into_iter()
@@ -7401,9 +7411,9 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             }
             let pending =
                 moved(&cell, 1) && record_of(&cell, before[0].active).state != VolumeState::Retired;
-            let calls_before = calls(&cell) + cell.attach_calls().len();
+            let calls_before = calls(&cell) + cell.attach_calls().len() + detached(&cell);
             let (_, outcomes) = cell.tick();
-            let sent = calls(&cell) + cell.attach_calls().len() - calls_before;
+            let sent = calls(&cell) + cell.attach_calls().len() + detached(&cell) - calls_before;
             assert!(sent <= 1, "{sent} calls in one tick, one write {one_write}");
             let wrote = (outcomes.iter())
                 .filter(|outcome| {
@@ -7440,6 +7450,7 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
         }
         assert!(moved(&cell, 1) && moved(&cell, 2));
         assert!(over_budget > 0, "a step past the budget waits");
+        assert!(detached(&cell) >= 4, "both fences sent their detaches");
         if one_write {
             assert!(
                 waited > 0,
@@ -7705,7 +7716,7 @@ fn a_failed_replacement_read_counts_a_step_error() {
 #[test]
 fn the_loop_flips_only_to_the_spare_it_verified() {
     let (mut cell, lost) = lost_zone();
-    let spare = named(&mut cell);
+    let spare = fenced(&mut cell);
     let survey = cell.survey();
     let (_, host) = cell.shard(1).spare.unwrap();
     let era = record_of(&cell, spare).events[0].era;
