@@ -1077,6 +1077,59 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
     );
 }
 
+/// The exit rules of the `gh` and `git` stand-ins, each row on a call that its rule alone decides. A
+/// stand-in whose answer cannot be written, here to the full device, exits 1: behind a status of 0 a
+/// body would go on with an empty id. The `git` stand-in fails a call by its switch only where
+/// `GIT_FAILS` is set: an empty first argument passes with the switch unset and fails with the switch
+/// set and empty. The `gh` stand-in counts its record only where `GH_FAILS` is set and not empty:
+/// with the stand-ins' directory alone on its `PATH`, where no `wc` stands, a call with the switch
+/// unset passes and leaves its standard error empty, and a call with the switch set exits 1 on the
+/// failed count though the switch names a later call. A row that draws a line from the stand-in's
+/// shell sends that stream to the null device or to a file of the tree, since the line names the
+/// stand-in by its path.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_alone() {
+    use children::BASE_TIP;
+    let read = r#"gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha"#;
+    let compare = format!(
+        r#"gh api "repos/$GITHUB_REPOSITORY/compare/{BASE_TIP}...$HEAD_SHA" --jq .merge_base_commit.sha"#
+    );
+    let alone = r#"PATH="${PATH%%:*}""#;
+    let tip = format!("{BASE_TIP}\n");
+    let rows = [
+        (format!("{read} > /dev/full 2> /dev/null"), 1, ""),
+        (format!("{compare} > /dev/full 2> /dev/null"), 1, ""),
+        (
+            "git rev-parse --git-path info > /dev/full 2> /dev/null".to_owned(),
+            1,
+            "",
+        ),
+        ("git ''".to_owned(), 0, ""),
+        ("GIT_FAILS= git ''".to_owned(), 1, ""),
+        (
+            format!("{alone} {read} 2> said\n[ ! -s said ]"),
+            0,
+            tip.as_str(),
+        ),
+        (
+            format!("export GH_FAILS=2\n{alone} {read} 2> /dev/null"),
+            1,
+            tip.as_str(),
+        ),
+    ];
+    let failed: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(body, code, stdout)| {
+            let (run, _) = children::fetch(&body, "token");
+            let left = (run.code, run.stdout.as_str(), run.stderr.as_str());
+            let held = left == (Some(code), stdout, "");
+            (!held).then_some((body, run))
+        })
+        .collect();
+    assert!(failed.is_empty(), "the rows {failed:#?} failed");
+}
+
 /// The body ends on a name of the base ref that is empty or holds a character outside letters, digits,
 /// `.`, `_`, `-` and `/`, with the rule on standard error and before any request: the endpoint would
 /// cut a name at `#`, read `%` as an escape, and the client would fill `{repo}` in. A name of every

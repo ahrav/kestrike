@@ -37,8 +37,10 @@ pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 /// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
 /// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
 /// `HEAD_SHA` with the filter `.merge_base_commit.sha`. For any other arguments it names them on
-/// standard error and exits 1. Where `$GH_FAILS` is the count of the lines of `$GH_CALLS`, the call
-/// prints its answer and exits 1, so a body that passes over that status goes on with a usable id.
+/// standard error and exits 1, and it exits 1 where the write of its answer fails. Where `$GH_FAILS`
+/// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
+/// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
+/// passes over that status goes on with a usable id.
 fn gh() -> String {
     format!(
         "#!/bin/sh\n\
@@ -52,7 +54,9 @@ fn gh() -> String {
          [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} || exit 1 ;;\n\
          *) refused \"$@\" ;;\n\
          esac\n\
-         [ -z \"${{GH_FAILS-}}\" ] || [ \"$GH_FAILS\" != \"$(( $(wc -l < \"$GH_CALLS\") ))\" ] || exit 1\n"
+         [ -n \"${{GH_FAILS-}}\" ] || exit 0\n\
+         asked=$(wc -l < \"$GH_CALLS\") || exit 1\n\
+         [ \"$GH_FAILS\" != \"$(( asked ))\" ] || exit 1\n"
     )
 }
 
@@ -64,8 +68,8 @@ fn gh() -> String {
 /// with `>|` to permit replacement under `noclobber`, and appends the record with one `cat` under
 /// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
 /// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
-/// arguments. It prints `$GIT_INFO` for `rev-parse`. Where `$GIT_FAILS` is set and is its first
-/// argument, it exits 1 behind its record.
+/// arguments. It prints `$GIT_INFO` for `rev-parse` and exits 1 where that write fails. Where
+/// `$GIT_FAILS` is set and is its first argument, it exits 1 behind its record.
 const GIT: &str = "#!/bin/sh\n\
 printf x >> \"$GIT_CALLS.started\" || exit 1\n\
 own=\"$GIT_CALLS.$$\"\n\
