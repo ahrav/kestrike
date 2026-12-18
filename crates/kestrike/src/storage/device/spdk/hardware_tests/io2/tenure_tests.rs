@@ -32,7 +32,7 @@ pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
 /// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor that names it and reads nothing of it, opened with no following of a link: that open takes none of the root's permission bits, so the fixture rests on no bit that the caller's umask leaves or takes. It takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, ahead of every open that reads or enters them, whatever a base that hands its group down adds to the mode and whatever the caller's umask takes from it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
-pub(super) struct Dir {
+pub(in super::super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
     /// The descriptor that names the root, opened as a directory with no following of a link; it reads nothing of the root.
@@ -40,7 +40,7 @@ pub(super) struct Dir {
 }
 
 impl Dir {
-    pub(super) fn new() -> Self {
+    pub(in super::super) fn new() -> Self {
         let base = cell_form::scratch_base();
         Self::rooted(&base).unwrap_or_else(|entry| {
             let (base, entry) = (base.display(), entry.display());
@@ -49,7 +49,7 @@ impl Dir {
     }
 
     /// A state directory in a root made under `base` and trusted to the calling thread's effective user, the user that `cell_form::scratch_checked` trusts on the way to `base`: [`rooted_for`](Self::rooted_for) with that user.
-    fn rooted(base: &Path) -> Result<Self, PathBuf> {
+    pub(in super::super) fn rooted(base: &Path) -> Result<Self, PathBuf> {
         Self::rooted_for(base, own_euid())
     }
 
@@ -133,7 +133,7 @@ impl Dir {
         Self::unmade(&self.root, &self.held)
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(in super::super) fn path(&self) -> &Path {
         &self.dir
     }
 }
@@ -938,7 +938,7 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
     let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
     let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_lock().unwrap();
+        let capture = storage.pool().capture_membership_guard().unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     let (dir, now, cut_at) = (Dir::new(), Cell::new(FIRST_US), Cell::new(0));
@@ -983,10 +983,10 @@ fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut
     let plain = phases(played(&plan, &Dir::new()).0.samples.text());
     let (opened_us, closed_us) = (plain[1].begin_us, plain[2].end_us);
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
     };
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_lock().unwrap();
+        let capture = storage.pool().capture_membership_guard().unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     // The hold runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
@@ -1065,7 +1065,7 @@ fn a_refused_open_and_a_failed_stop_are_named_in_the_tenure_s_cut() {
 #[test]
 fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_close() {
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
     };
     let stayed = "capture-end: the pass stood at Unit(Write(0)) 30 s behind the capture saturation";
     let held = |limit_us: u64| {
@@ -1091,7 +1091,7 @@ fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_
     let release: fn(&Storage<TestPlatform>) = |storage| {
         storage
             .pool()
-            .capture_membership_lock()
+            .capture_membership_guard()
             .unwrap()
             .joined(false);
     };
@@ -1166,12 +1166,12 @@ fn the_steady_span_counts_in_flight_from_the_reading_behind_the_pass_s_start() {
 #[test]
 fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
     let abandon: fn(&Storage<TestPlatform>) = |storage| {
-        storage.pool().capture_membership_lock().unwrap().abandon();
+        storage.pool().capture_membership_guard().unwrap().abandon();
     };
     let release: fn(&Storage<TestPlatform>) = |storage| {
         storage
             .pool()
-            .capture_membership_lock()
+            .capture_membership_guard()
             .unwrap()
             .joined(false);
     };

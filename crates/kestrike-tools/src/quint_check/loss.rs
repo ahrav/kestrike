@@ -786,9 +786,14 @@ const SPARE_BELONGS: (&str, &str) = (
     "      else if (not(belongs(vrec.shard, p.shard))) done(\"foreign\")\n",
     "",
 );
-const FLIP_NAMEABLE: (&str, &str) = (
-    "      else if (not(nameable(vrec.shard, p.shard))) done(\"foreign\")\n",
+const FLIP_ACTIVATES: (&str, &str) = (
+    "      else if (not(activates(vrec.shard, p.shard))) done(\"foreign\")\n",
     "",
+);
+const FENCE_WRITE: &str = "{...s.vrecs.get(p.vol), ver: p.vver + 1}";
+const FENCE_NAMES: (&str, &str) = (
+    FENCE_WRITE,
+    "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}",
 );
 const SPARE_NAMEABLE: (&str, &str) = (
     SPARE_BELONGS.0,
@@ -1017,13 +1022,17 @@ fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
             PROVISION_WRITE,
             "{state: PROVISIONED, ver: 1, shard: other(p.shard)}",
         )]),
-        ("flip-renames-foreign-spare", "madeKeepsShard", "created", pairs(&[SPARE_BELONGS, FLIP_NAMEABLE])),
+        ("flip-renames-foreign-spare", "madeKeepsShard", "created", pairs(&[
+            SPARE_BELONGS,
+            FLIP_ACTIVATES,
+            FENCE_NAMES,
+        ])),
         ("flip-skips-displaced-name", "flipNamesShard", "spared", vec![pair(
             "dver: if (displaced.shard == p.shard) 0 else displaced.ver",
             "dver: 0",
         )]),
         ("fence-unnames-spare", "flipNamesShard", "spared", vec![pair(
-            "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}",
+            FENCE_WRITE,
             "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}",
         )]),
         ("displace-keeps-state", "displacedLeftActive", "spared", vec![pair(
@@ -1083,13 +1092,33 @@ fn run_mutants() -> Vec<(&'static str, &'static str, Vec<String>, Mutations)> {
 }
 
 type Replacements = &'static [(&'static str, &'static str)];
+type Refusals = &'static [(&'static str, &'static str)];
 
-const GUARDS: &[(&str, &str, &str, Replacements, &str)] = &[(
+/// Each guarded search names the statement it keeps, its root, its mutations and the refusals it must reach,
+/// each with the name of the case that reaches it. With the spare naming's judgment out, a typed flip of
+/// shard 2 reads at `unused` a spare whose record names shard 1, shard 1's replacement, or one whose record
+/// names no shard, shard 1's first volume; `activates` refuses both, and each record has its own case.
+const GUARDS: &[(&str, &str, &str, Replacements, Refusals)] = &[(
     "flip-refuses-foreign-spare",
     "madeKeepsShard",
     "created",
     &[SPARE_BELONGS],
-    r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign""#,
+    &[
+        (
+            "flip-refuses-foreign-spare-reached",
+            concat!(
+                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+                "and volRecs.get(ev.vol).shard != 0 and volRecs.get(ev.vol).shard != ev.shard"
+            ),
+        ),
+        (
+            "flip-refuses-unnamed-spare-reached",
+            concat!(
+                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+                "and volRecs.get(ev.vol).shard == 0"
+            ),
+        ),
+    ],
 )];
 
 const BLOCKS: &[(&str, &str, &str, Replacements)] = &[
@@ -1306,7 +1335,7 @@ fn generate(
             ..declaration(format!("loss-mutant-{name}"))
         })?);
     }
-    for &(name, statement, root, mutations, refusal) in GUARDS {
+    for &(name, statement, root, mutations, refusals) in GUARDS {
         let root = find(roots, root)?;
         let len = root.prefix.len();
         let limit = bound(root)?;
@@ -1326,17 +1355,19 @@ fn generate(
             ),
             ..guarded.clone()
         })?);
-        cases.push(Case::try_from(CaseFields {
-            name: format!("loss-guard-{name}-reached"),
-            invariant: Some("unreached".into()),
-            expected: Expected::Violation,
-            after: Some((len + 1).into()),
-            extra: format!(
-                "{}  val unreached = not({refusal})\n",
-                rooted(&root.prefix, Some(stand))
-            ),
-            ..guarded
-        })?);
+        for &(reached, refusal) in refusals {
+            cases.push(Case::try_from(CaseFields {
+                name: format!("loss-guard-{reached}"),
+                invariant: Some("unreached".into()),
+                expected: Expected::Violation,
+                after: Some((len + 1).into()),
+                extra: format!(
+                    "{}  val unreached = not({refusal})\n",
+                    rooted(&root.prefix, Some(stand))
+                ),
+                ..guarded.clone()
+            })?);
+        }
     }
     for &(name, witness, root, mutations) in BLOCKS {
         let root = find(roots, root)?;
