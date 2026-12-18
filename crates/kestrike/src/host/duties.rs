@@ -600,7 +600,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let Some(done) = self.lane.poll() {
             paged = matches!(done, Done::Page { .. });
             let exit = self.adopt(owner, done, now);
-            if self.spent {
+            let latch = self.spent;
+            #[cfg(test)]
+            let latch = latch
+                && crate::storage::checkpoint::PLANT.with(std::cell::Cell::get)
+                    != Some(crate::storage::checkpoint::Plant::Unlatched);
+            if latch {
                 owner.refuse_mutations();
             }
             if let Some(exit) = exit {

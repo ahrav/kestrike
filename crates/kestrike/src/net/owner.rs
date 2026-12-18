@@ -4190,6 +4190,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(InvalidateError::Closed);
         }
         if self.mutations_refused {
+            use crate::failover::serving::State;
+            if self.volume.storage().is_closed() {
+                return Err(InvalidateError::Closed);
+            }
+            if matches!(
+                self.volume.authority_state(),
+                State::Withdrawn | State::Closed
+            ) {
+                return Err(InvalidateError::Withdrawn);
+            }
             return Err(InvalidateError::History);
         }
         let invalidation = self.volume.storage().invalidate(key, tries, budget)?;
@@ -4201,6 +4211,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// [`Owner::invalidate_interval`] and a wire INVALIDATE then return `History` before any key removal or coverage
     /// hold. [`Owner::invalidate`] returns `Closed` when admission is closed or the owner is draining mutations.
     pub(crate) fn refuse_mutations(&mut self) {
+        if !self.mutations_refused {
+            self.drop_held();
+        }
         self.mutations_refused = true;
     }
 

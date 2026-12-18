@@ -59,6 +59,7 @@ pub(super) struct Spent {
     pub(super) invalidate: Option<Result<(), InvalidateError>>,
     /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
     pub(super) absent: Option<Result<(), InvalidateError>>,
+    pub(super) direct: Option<Result<(), InvalidateError>>,
     pub(super) wire_sent: Option<bool>,
     pub(super) invalidated: bool,
     pub(super) held: usize,
@@ -131,6 +132,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
         let (wired, acknowledged) = (Cell::new(None::<bool>), Cell::new(false));
         let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut absent, mut entry_spent) = (None, None, None, None);
+        let mut direct = None;
         let (mut held, mut pre, mut covered) = (0, None, None);
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -165,6 +167,9 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
                     let opens = duties.lane.inline_mut().opens().len();
                     pre = Some((hold.map(drop), written.is_ok(), acknowledged, opens));
                 }
+                if stopped.get().is_some() {
+                    held = held.max(owner.held_invalidations());
+                }
                 let exit = duties.turn(owner, now);
                 if duties.open == Open::Stopped && stopped.get().is_none() {
                     stopped.set(Some((now, commits(&store))));
@@ -181,6 +186,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&object_key(1), 4, &mut budget);
                     invalidate = Some(refused.map(drop));
+                    direct = Some(owner.invalidate(&object_key(9), 4, &mut budget).map(drop));
                     let refused = owner.invalidate_interval(
                         &object_key(9),
                         absent_interval(),
@@ -192,8 +198,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
                 }
                 held = held.max(owner.held_invalidations());
                 entry_spent = owner.report_entry(now, &duties.observed()).map(|e| e.spent);
-                let sent = wired.get().is_some();
-                ended.set(got.get() && sent && invalidate.is_some() && now >= at + 12 * VIEW_US);
+                ended.set(got.get() && wired.get().is_some() && now >= at + 12 * VIEW_US);
                 exit
             },
         );
@@ -207,6 +212,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
             fill,
             invalidate,
             absent,
+            direct,
             wire_sent: wired.get(),
             invalidated: acknowledged.get(),
             held,
@@ -243,6 +249,11 @@ fn assert_stopped_on_spent(spent: &Spent, attempts: u32, case: &str) {
         spent.absent,
         Some(Err(InvalidateError::History)),
         "{case}: object 9"
+    );
+    assert_eq!(
+        spent.direct,
+        Some(Err(InvalidateError::History)),
+        "{case}: object 9, direct"
     );
     assert_eq!(spent.fill, Some(Err(FillPublishError::History)), "{case}");
     assert_eq!(
@@ -369,8 +380,34 @@ fn negative_control_an_open_without_the_spent_check_stops_on_a_codec_error_and_t
         "the report reads no spent"
     );
     assert_eq!(
-        (unchecked.absent, unchecked.invalidated),
-        (Some(Ok(())), true),
+        (unchecked.absent, unchecked.direct, unchecked.invalidated),
+        (Some(Ok(())), Some(Ok(())), true),
         "the mutation latch follows a Spent stop alone: object 9's INVALIDATE is held and acknowledged"
+    );
+    assert!(
+        unchecked.held >= 1 && unchecked.writes >= 1,
+        "the control holds the pair and writes its page: {} held, {} writes",
+        unchecked.held,
+        unchecked.writes
+    );
+}
+
+#[test]
+fn negative_control_a_spent_stop_without_the_mutation_latch_acknowledges_an_absent_keys_invalidate()
+{
+    use crate::storage::checkpoint::{PLANT, Plant};
+    PLANT.with(|plant| plant.set(Some(Plant::Unlatched)));
+    let (unlatched, _) = spent_tenure(spent_volume(), false, false);
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(unlatched.opens, [Err(WriteRefused::Spent)], "one open");
+    assert_eq!(
+        (unlatched.open, unlatched.observed.spent),
+        (Open::Stopped, true),
+        "the stop stands"
+    );
+    assert_eq!(
+        (unlatched.absent, unlatched.direct, unlatched.invalidated),
+        (Some(Ok(())), Some(Ok(())), true),
+        "the wire INVALIDATE is acknowledged"
     );
 }

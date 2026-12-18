@@ -1315,6 +1315,8 @@ pub(crate) enum Plant {
     /// With `Unspent` planted, the opening continues past the `Spent` guard when `own_last(&read)` is `None` and
     /// `suffix_start(read.value())` exceeds `LSN_LIMIT`.
     Unspent,
+    /// With `Unlatched` planted, `Duties::turn` leaves the owner's mutation latch unset after a `Spent` settle.
+    Unlatched,
 }
 
 #[cfg(test)]

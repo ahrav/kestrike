@@ -40,6 +40,7 @@ struct Seen {
     invalidate: Option<Result<(), InvalidateError>>,
     /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
     absent: Option<Result<(), InvalidateError>>,
+    direct: Option<Result<(), InvalidateError>>,
     wire_sent: Option<bool>,
     invalidated: bool,
     held: usize,
@@ -139,6 +140,7 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
             fill: None,
             invalidate: None,
             absent: None,
+            direct: None,
             wire_sent: None,
             invalidated: false,
             held: 0,
@@ -171,6 +173,9 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
             getter.poll(now);
             turn_up(&gate, &mut owner, Some(&mut renewal), || now);
             owner.poll(now);
+            if stopped_at.is_some() {
+                seen.held = seen.held.max(owner.held_invalidations());
+            }
             seen.invalidated |= getter.take_invalidated().is_some();
             let active = getter.state() == SessionState::Active;
             if active && seen.invalidate.is_some() && seen.wire_sent.is_none() {
@@ -219,6 +224,8 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
             } else if seen.invalidate.is_none() {
                 let refused = owner.invalidate(&object_key(1), 4, &mut work);
                 seen.invalidate = Some(refused.map(drop));
+                let direct = owner.invalidate(&object_key(9), 4, &mut work);
+                seen.direct = Some(direct.map(drop));
                 let (low, high) = crate::host::duties::spent_tests::ABSENT;
                 let interval = Interval::new(CacheVersion(low), CacheVersion(high));
                 let interval = interval.expect("an ordered interval");
@@ -228,8 +235,8 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
             seen.held = seen.held.max(owner.held_invalidations());
             let entry = owner.report_entry(now, &duties.observed());
             seen.entry_spent = entry.map(|entry| entry.spent);
-            let sent = seen.wire_sent.is_some();
-            if step >= stop + 2_000 && sent && seen.invalidate.is_some() && seen.served.len() == 4 {
+            let wired = seen.wire_sent.is_some();
+            if step >= stop + 2_000 && wired && seen.served.len() == 4 {
                 break;
             }
         }
@@ -293,6 +300,11 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             seen.absent,
             Some(Err(InvalidateError::History)),
             "{case}: object 9"
+        );
+        assert_eq!(
+            seen.direct,
+            Some(Err(InvalidateError::History)),
+            "{case}: object 9, direct"
         );
         assert_eq!(seen.fill, Some(Err(FillPublishError::History)), "{case}");
         assert_eq!(
