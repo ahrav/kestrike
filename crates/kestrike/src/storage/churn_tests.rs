@@ -3468,8 +3468,8 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 #[test]
 fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
     for action in [0, 1] {
-        // The seeds whose draw left the step out, and those whose draw
-        // took it.
+        // The number of seeds whose draw left the step out, and of those
+        // whose draw took it.
         let mut seeds = [0; 2];
         for seed in 0..SEEDS {
             let mut churn = Churn::new(seed, false, false);
@@ -3513,8 +3513,9 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
 /// The control of the round that ends one held write: a second held write
 /// is released ahead of it, so the round's tick executes both and its poll
 /// delivers two terminals where one is owed beside a write still held. The
-/// helper fails by its text: a terminal of a sibling that was not held
-/// does not pass for the terminal the next custody reading stands behind.
+/// helper fails by its text: a terminal of a sibling released ahead of the
+/// round does not pass for the terminal the next custody reading stands
+/// behind.
 #[test]
 #[should_panic(expected = "one write terminal arrives beside the held writes")]
 fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
@@ -3610,8 +3611,9 @@ fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
 /// published object stands at the device, pending and unexecuted as a
 /// fill's writes are, when a fill goes through the hold: the hold returns
 /// that fill's three writes and leaves the read out by its operation, so
-/// the count comparison holds, and the fill's readings pass beside the
-/// read, which ends in the settle that ends the fill's writes.
+/// the count comparison holds. The fill's custody reading passes beside
+/// the read, which ends in the settle that ends the fill's writes, and
+/// the return reading passes behind that settle.
 #[test]
 fn a_pending_read_stays_out_of_a_later_hold() {
     let mut w = Witnesses::default();
@@ -3708,8 +3710,8 @@ fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
 /// The comparison behind the end of a fill's last writes refuses each rise
 /// of the two counters other than the scripted one. It passes the scripted
 /// rise of two writes, written and failed in turn, which the control holds
-/// to pass under a text of its own, and refuses by its own text each rise
-/// that differs from the scripted one in one count alone: the written
+/// to pass under a text of its own, and refuses by its own text four rises
+/// that each differ from the scripted one in one count alone: the written
 /// count one short, a failed terminal beside the written ones, the failed
 /// count one short and a written terminal beside the failed ones. Last it
 /// is handed two failed terminals where written ones are scripted.
@@ -3747,16 +3749,30 @@ fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_w
 /// move its bytes and never report, a lost completion: it leaves the
 /// device with no terminal, the other ends written, and the device
 /// settles. The helper's entry holds, since the device holds the two
-/// writes alone, and the written count rose by one where two written
-/// terminals are scripted, so the helper fails by the comparison's text on
-/// the written count alone.
+/// writes alone. Across the helper's run the written count rose by one
+/// and the failed count by none, which the control asserts, where two
+/// written terminals are scripted, and the helper fails by the
+/// comparison's text.
 #[test]
 #[should_panic(expected = "the fill's last terminal ended in its scripted status")]
 fn a_last_write_that_reaches_no_terminal_fails_the_end_of_the_last_writes() {
     let (mut churn, _id, held) = failed_beside_held_writes();
     assert_eq!(held.len(), 2, "two writes stay held");
     churn.dev.control.fault(held[0], Fault::DropCompletion);
-    churn.end_last_writes(held, false);
+    let before = churn.dev.volume.report();
+    let ended = catch_unwind(AssertUnwindSafe(|| churn.end_last_writes(held, false)));
+    let after = churn.dev.volume.report();
+    assert_eq!(
+        (
+            after.writes_done - before.writes_done,
+            after.writes_failed - before.writes_failed
+        ),
+        (1, 0),
+        "one of the two last writes ended written and none failed"
+    );
+    if let Err(refusal) = ended {
+        std::panic::resume_unwind(refusal);
+    }
 }
 
 /// The idle round's own control: one of the two held writes is released
@@ -3918,7 +3934,7 @@ fn later_fill_on_a_returned_slot() -> (Churn, AllocationId, AllocationId) {
             || churn.returned_behind_last_terminal(first)
         ))
         .is_ok(),
-        "the return reading must pass for the first fill ahead of the plant"
+        "the return reading must pass for the first fill ahead of the later fill"
     );
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
