@@ -52,7 +52,7 @@ struct Ran {
     scratch: Scratch,
     ended: Result<Bounded, String>,
     took: Duration,
-    behind: Duration,
+    behind: Option<Duration>,
 }
 
 fn ran(
@@ -83,7 +83,7 @@ fn ran(
     })
     .map_err(|error| error.to_string());
     let end = Instant::now();
-    let behind = handed.get().map_or(Duration::ZERO, |handed| end - handed);
+    let behind = handed.get().map(|handed| end - handed);
     Ran {
         scratch,
         ended,
@@ -300,10 +300,10 @@ fn the_case_stop_bounds_the_reap_after_sigkill() {
 fn the_deadline_stops_the_leader_and_its_child() {
     let run = ran_behind_ids(&leader_of("sleep 600"), (SHORT, SHORT), 2);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
+    let behind = run.behind.expect("the start hook returned");
     assert!(
-        run.behind < LONG,
-        "the run returned {:?} behind the leader's IDs",
-        run.behind
+        behind < LONG,
+        "the run returned {behind:?} behind the leader's IDs"
     );
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
@@ -400,7 +400,8 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
     let child = "sh -c 'trap \"\" TERM; echo $$ >> pids; sleep 600'";
     let run = ran_behind_ids(&leader_of(child), (SHORT, LONG), 3);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(run.behind < LONG, "the grace ends at the leader's exit");
+    let behind = run.behind.expect("the start hook returned");
+    assert!(behind < LONG, "the grace ends at the leader's exit");
     assert!(run.pids().into_iter().all(gone));
 }
 
@@ -409,10 +410,8 @@ fn the_deadline_kills_a_leader_that_ignores_sigterm_behind_the_grace() {
     let script = format!("trap '' TERM; {}", leader_of("sleep 600"));
     let run = ran_behind_ids(&script, (SHORT, SHORT), 2);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(
-        run.behind >= SHORT * 2,
-        "the deadline and the grace both pass"
-    );
+    let behind = run.behind.expect("the start hook returned");
+    assert!(behind >= SHORT * 2, "the deadline and the grace both pass");
     assert!(run.pids().into_iter().all(gone));
 }
 
