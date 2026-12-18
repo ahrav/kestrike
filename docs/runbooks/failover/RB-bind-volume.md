@@ -364,9 +364,12 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
   `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
   script's output alone: a file's name can hold the words of a mark, and a terminal wraps a line that is
-  longer than its row. Where a line wraps, run this step again with its output written to a file,
-  `sh scripts/bind-holders.sh "$ctrl" > holders.out; echo "exit $?"`, which prints the script's own exit
-  status, and read the file with wrapping off, `less -S holders.out`. A stop is asked of a confirmed
+  longer than its row. Where a line wraps, run this step again with its output written to a new file that
+  `mktemp` makes, `out=$(mktemp) && { sh scripts/bind-holders.sh "$ctrl" > "$out"; echo "exit $?"; }`,
+  which prints the script's own exit status, and read that file with wrapping off, `less -S "$out"`. The
+  file is new and the shell's user's alone: the capture opens no name that stood before it and writes over
+  no earlier read's output. Where the command prints no `exit` line, no file was made and no read ran. A
+  stop is asked of a confirmed
   holder alone. A
   line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its device
   number. Stop that process by the procedure of the service it belongs
