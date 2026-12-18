@@ -3491,7 +3491,15 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let (guard, Admission { device, lock, left }) =
         entry.expect("an unsynced admission reaches the run's end");
     let line = stated(&base, &device.serial, &device.namespace);
-    if left == Unsynced::Nothing {
+    let marks = include_str!("../cell/measure.rs")
+        .matches("const CLAIM_MARK: &str = ")
+        .count();
+    if marks == 0 {
+        assert_eq!(
+            left,
+            Unsynced::Nothing,
+            "a cell that reads no claim mark leaves nothing unsynced"
+        );
         let claimed = std::fs::read(state.path().join(IDENTITY)).ok();
         assert_eq!(
             claimed.as_deref(),
