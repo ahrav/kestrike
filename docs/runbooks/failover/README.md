@@ -444,8 +444,8 @@ coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 
 Seven outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key the decoder
-refuses prints `key refused` and a decoder that does not run prints
-`no decoder`, each ahead of the read; a read that fails prints `read failed`;
+refuses prints `key refused`, and a decoder that does not run, or whose key
+check ends with another status, prints `no decoder`, each ahead of the read; a read that fails prints `read failed`;
 a reply that is not the one line of a version and a value the store writes
 prints `item unreadable`; a value the host cannot write to a temporary file
 prints `not staged`; a value that names another shard, volume or zone than the
