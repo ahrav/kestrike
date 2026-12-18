@@ -47,8 +47,9 @@ fn label(geometry: Geometry) -> String {
 }
 
 /// Runs every seed of `scaled` on `geometry`, each on its own engine, into
-/// `w` and `lines`; returns the checks after warmup at the fixture
-/// occupancy and all checks, summed over the seeds.
+/// `w` and `lines`; returns two counts summed over the seeds, both over
+/// the checks from action `WARMUP` on, through the recovery and ahead of
+/// the terminal faults: those at the fixture occupancy, and all of them.
 ///
 /// # Errors
 ///
@@ -187,10 +188,11 @@ pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
 
 /// The geometry run over a member runner: `run` churns one geometry's
 /// seeds into the witnesses and lines it is handed and returns that
-/// geometry's checks at the fixture occupancy and all its checks, as
-/// [`members`] does for [`geometries`]. Every geometry starts from empty
-/// witnesses, so the checks behind `run` read what that geometry's own
-/// members fired and nothing an earlier geometry did.
+/// geometry's two check counts, those at the fixture occupancy and all of
+/// them over the same checks, as [`members`] counts them for
+/// [`geometries`]. Every geometry starts from empty witnesses, so the
+/// checks behind `run` read what that geometry's own members fired and
+/// nothing an earlier geometry did.
 ///
 /// # Errors
 ///
