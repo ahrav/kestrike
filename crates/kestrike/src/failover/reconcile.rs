@@ -2451,19 +2451,30 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
-        let entries = witness.map(|witness| witness.entries.as_slice());
-        if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
-            return Err(ReconcileError::Conflict);
-        }
         let shard = Some(after.shard);
         let mut activated = spare.value().clone();
         activated.shard = shard;
         self.client.replace(&spare, activated)?;
-        let named = active.value().state >= VolumeState::Active && active.value().shard == shard;
-        if entries.is_some() && named {
-            // The same-value replace rejects the flip if a binding changes `active` between the read and the version
-            // check.
-            self.client.replace(&active, active.value().clone())?;
+        let entries = witness.map(|witness| witness.entries.as_slice());
+        if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
+            return Err(ReconcileError::Conflict);
+        }
+        if let Some(witness) = witness {
+            let mut displaced = active.value().clone();
+            displaced.state = displaced.state.max(VolumeState::Active);
+            displaced.shard = shard;
+            // The exact-version replace rejects the flip if a binding changes `active` between the read and the
+            // version check.
+            self.client.replace(&active, displaced)?;
+            let held = self.unheld(after.shard, after.active)?;
+            let attempt = held
+                .as_ref()
+                .map(|held| (held.value().request, held.value().attempt));
+            if attempt != Some((witness.request, witness.attempt)) {
+                return Err(ReconcileError::Conflict);
+            }
+            self.fence(held.as_ref(), read.value().active)?;
+            return Ok(Flip::Flipped(self.client.flip(&read)?));
         }
         if active.value().state < VolumeState::Active || active.value().shard != shard {
             let mut displaced = active.value().clone();
@@ -2472,12 +2483,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.client.replace(&active, displaced)?;
         }
         let receipt = self.unheld(after.shard, after.active)?;
-        let attempt = receipt
-            .as_ref()
-            .map(|held| (held.value().request, held.value().attempt));
-        if witness.is_some_and(|witness| attempt != Some((witness.request, witness.attempt))) {
-            return Err(ReconcileError::Conflict);
-        }
         self.fence(receipt.as_ref(), read.value().active)?;
         Ok(Flip::Flipped(self.client.flip(&read)?))
     }
