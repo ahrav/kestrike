@@ -88,6 +88,10 @@ const RUN_ID: &str = "row";
 /// rerun starts. Cargo places the second in the first only where neither this name nor a
 /// `build.build-dir` of a configuration file gives it another place.
 const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
+/// The names of the toolchain's home and of Cargo's, each with the directory of the caller's
+/// home directory that holds it where the name is unset or empty. They name places of the
+/// caller's host.
+const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
@@ -466,29 +470,51 @@ fn stored(
 /// from the lock file of the copy it runs in, the judged commit's own, as the tool's plant
 /// runner has its builds resolve from their tree's; and without the caller's directory of a
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
-/// Cargo would compile the copy, and start its test executables, outside the copy.
-fn inherited(environ: &Environ) -> Environ {
+/// Cargo would compile the copy, and start its test executables, outside the copy. A home of
+/// [`HOMES`] that the caller names by a relative path is joined behind the directory this
+/// process runs in, the caller's: a child starts in its copy's worktree, where the path as
+/// written would name a place inside the copy and not the caller's install.
+///
+/// # Errors
+///
+/// The caller names a home by a relative path and the working directory cannot be read.
+fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     let mut inherited = environ.clone();
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
     for name in names.chain([&LOCKFILE_PATH, &BUILD_DIRECTORIES[1]]) {
         environ::remove(&mut inherited, name);
     }
-    inherited
+    for (name, _) in HOMES {
+        let relative = |home: &&OsString| !home.is_empty() && Path::new(home).is_relative();
+        if let Some(home) = environ::get(environ, name).filter(relative) {
+            let here = std::env::current_dir().map_err(|error| {
+                refusal(format!(
+                    "{name} is a relative path, and the working directory it starts from cannot be read: {error}"
+                ))
+            })?;
+            environ::set(&mut inherited, name, here.join(home).into());
+        }
+    }
+    Ok(inherited)
 }
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
 /// arm inherits, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
 /// beside the copy's worktree and
 /// without the caller's run names and evidence.
-fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
-    let mut environ = inherited(run.environ);
+///
+/// # Errors
+///
+/// The refusal of [`inherited`].
+fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Environ, Fault> {
+    let mut environ = inherited(run.environ)?;
     for name in BUILD_DIRECTORIES {
         environ::set(&mut environ, name, copy.beside("target").into());
     }
     for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
-    environ
+    Ok(environ)
 }
 
 /// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
@@ -498,10 +524,10 @@ fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed.
+/// what it printed; and the refusal of [`children`].
 fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
-    let status = match child(copy, "metadata", &argv, &children(run, copy))? {
+    let status = match child(copy, "metadata", &argv, &children(run, copy)?)? {
         Ended::Signal(signal) => {
             let reading = "the reading of the package's targets";
             return Ok(Err(format!("signal {signal} stopped {reading}")));
@@ -689,7 +715,7 @@ fn step(
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, before
-/// or after the rerun; the reproducer
+/// or after the rerun; the children's environment is refused, by [`children`]; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -709,7 +735,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         }
     };
     alone()?;
-    let environ = children(run, copy);
+    let environ = children(run, copy)?;
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         match step(run, copy, &environ, at, *selected)? {
@@ -787,7 +813,8 @@ impl Arm for Workspace {
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
-    /// caller's, since they name a host's own directories: the toolchain and Cargo homes and
+    /// caller's, since they name a host's own directories: the toolchain and Cargo homes, as
+    /// [`inherited`] takes them, and
     /// `SPDK_PKG_CONFIG_PATH`. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
@@ -796,7 +823,7 @@ impl Arm for Workspace {
     /// # Errors
     ///
     /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
-    /// form [`pinned`] takes, ahead of the lane's first step; the copy's directories cannot be
+    /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the copy's directories cannot be
     /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
     /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
@@ -806,11 +833,11 @@ impl Arm for Workspace {
         evidence: &Path,
     ) -> Result<Option<String>, Fault> {
         let home = copy.made("home")?;
-        let mut environ = inherited(run.environ);
+        let mut environ = inherited(run.environ)?;
         let stood = environ::get(run.environ, "HOME")
             .cloned()
             .unwrap_or_default();
-        for (name, below) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
+        for (name, below) in HOMES {
             if environ::get(run.environ, name).is_none_or(|home| home.is_empty()) {
                 environ::set(&mut environ, name, Path::new(&stood).join(below).into());
             }

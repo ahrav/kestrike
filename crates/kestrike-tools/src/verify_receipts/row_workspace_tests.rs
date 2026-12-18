@@ -223,7 +223,8 @@ fn no_child_inherits_a_step_file_or_a_shell_s_start_up_file() {
     ];
     let value = |name: &&str| (name.into(), "a caller's value".into());
     let environ: environ::Environ = names.iter().map(value).collect();
-    let kept = inherited(&environ).into_iter().map(|(name, _)| name);
+    let kept = inherited(&environ).expect("no home is relative");
+    let kept = kept.into_iter().map(|(name, _)| name);
     let kept: Vec<_> = kept.collect();
     assert_eq!(kept, ["PATH", "HOME", "ENVIRONMENT"]);
 }
@@ -238,10 +239,40 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, LOCKFILE_PATH, "/elsewhere/Cargo.lock".into());
     environ::set(&mut environ, "CARGO_HOME", "/caller/cargo".into());
-    let inherited = inherited(&environ);
+    let inherited = inherited(&environ).expect("no home is relative");
     assert_eq!(environ::get(&inherited, LOCKFILE_PATH), None);
     let home = environ::get(&inherited, "CARGO_HOME");
     assert_eq!(home, Some(&"/caller/cargo".into()));
+}
+
+/// A child of the arm starts in its copy's worktree, where a home of the toolchain or of Cargo
+/// that the caller names by a relative path would name a place inside the copy and not the
+/// caller's install. What a child inherits holds each such home joined behind the directory
+/// this process runs in, the caller's own, as the tool's launcher resolves it for the tool's
+/// build. An absolute home and an empty one stay as the caller has them, and a home the
+/// caller does not name is not set.
+#[test]
+fn a_child_inherits_a_relative_home_as_a_path_from_the_caller_s_directory() {
+    let here = std::env::current_dir().expect("the working directory reads");
+    let homes = ["RUSTUP_HOME", "CARGO_HOME"];
+    let held = |values: [Option<&str>; 2]| {
+        let named = homes.iter().zip(values);
+        let environ = named.filter_map(|(name, value)| Some((name.into(), value?.into())));
+        let inherited = inherited(&environ.collect()).expect("the working directory reads");
+        homes.map(|name| environ::get(&inherited, name).cloned())
+    };
+    assert_eq!(
+        held([Some("toolchains/rustup"), Some("../cargo")]),
+        ["toolchains/rustup", "../cargo"].map(|home| Some(here.join(home).into()))
+    );
+    assert_eq!(
+        held([Some("/caller/rustup"), Some("")]),
+        [Some("/caller/rustup".into()), Some("".into())]
+    );
+    assert_eq!(
+        held([None, Some("cargo")]),
+        [None, Some(here.join("cargo").into())]
+    );
 }
 
 /// `failure` is the output of the test harness for `test`, failed with `message`.
