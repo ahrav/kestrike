@@ -695,8 +695,14 @@ to the instant that start was armed with, and prints `HELD` and `INSTANT` once t
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
-`reuse`: `gated::crash::check` judges a crash exercise's cycle, and not the case `check` above. It runs the
+`reuse`. Two cases are named `check`.
+`storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
+cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's
+verdict under `control` and with no instant.
+`storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
-`cell-check.<ordinal>` anew with more members under the same name and form. The crash exercise's `fill`
+`cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
+`gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
+exit 0 and that invocation's `RESULT`. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
