@@ -101,6 +101,8 @@ pub(crate) struct Plane {
     pub(crate) complete: Vec<(bool, bool)>,
     pub(crate) at_fire: Reading,
     pub(crate) at_close: Option<Reading>,
+    /// `at_end` stays `None` during the run; the report records the zone's final reading.
+    pub(crate) at_end: Option<Reading>,
     from: usize,
     to: Option<usize>,
 }
@@ -681,6 +683,7 @@ impl Fleet<'_> {
                 complete: Vec::new(),
                 at_fire: reading,
                 at_close: None,
+                at_end: None,
                 from: logged,
                 to: None,
             };
@@ -814,7 +817,7 @@ impl Fleet<'_> {
     }
 
     /// The control-plane windows for the report: a window that never healed takes the zone double's requests and its
-    /// closing reading at the end of the run.
+    /// closing reading at the end of the run, and every window takes the zone's final reading.
     pub(super) fn planes(&self) -> Vec<Plane> {
         let mut planes = self.degraded.planes.clone();
         for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
@@ -822,6 +825,9 @@ impl Fleet<'_> {
             plane.during = self.events(zone)[plane.from..].to_vec();
             plane.checks = self.enrollment_checks(zone, plane.from, None);
             plane.at_close = Some(self.reading(zone));
+        }
+        for plane in &mut planes {
+            plane.at_end = Some(self.reading(Zone(plane.zone)));
         }
         planes
     }

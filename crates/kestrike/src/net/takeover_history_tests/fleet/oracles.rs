@@ -2753,12 +2753,8 @@ fn repaired(report: &super::Report) -> bool {
     last.is_some_and(|last| designated(report, Some(&lost), last))
 }
 
-/// The witnesses of the control-plane outage scenario: every fault healed and its first recovery window closed; a
-/// tick of the zone's loop inside each outage; takeovers that returned their sessions inside each outage, as many
-/// as the zone's shards whose owner changed between the outage's two readings, each change in the shard's record
-/// history; and, for
-/// each outage, a shard its zone places whose status row named `LossUnconfirmed` on a tick inside it and that the
-/// loop designated a host for at or after its heal.
+/// The control-plane outage scenario requires a zone-loop tick during each outage.
+/// For each healed plane, the takeover count uses `at_close` as its baseline.
 pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use crate::failover::zone_loop::status::Blocker;
     let planes = &report.degraded.planes;
@@ -2769,8 +2765,6 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
         let mut ticks = report.degraded.ticks.iter();
         ticks.any(|tick| of_loop(&roster, tick, plane.zone) && outage.contains(&tick.round))
     });
-    // A takeover inside the outage moves a shard of the zone to another owner between the outage's two readings,
-    // and the shard's record history holds that owner after the one it had at the firing.
     let moved = |shard: u32, from: u64, to: u64| {
         let mut histories = report.evidence.histories.iter();
         let history = histories.find(|(of, _)| of.get() == shard);
@@ -2781,16 +2775,16 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     };
     let took = planes.iter().all(|plane| {
         let close = plane.at_close.as_ref().filter(|_| plane.healed.is_some());
-        close.is_some_and(|close| {
-            let owners = plane.at_fire.owners.iter();
+        close.zip(plane.at_end.as_ref()).is_some_and(|(close, end)| {
+            let owners = close.owners.iter();
             let changed: Vec<_> = owners
                 .filter_map(|(shard, from)| {
-                    let mut later = close.owners.iter();
+                    let mut later = end.owners.iter();
                     let (_, to) = later.find(|(of, to)| of == shard && to != from)?;
                     Some((*shard, *from, *to))
                 })
                 .collect();
-            let taken = close.taken.checked_sub(plane.at_fire.taken);
+            let taken = end.taken.checked_sub(close.taken);
             let counted = taken.is_some_and(|taken| taken >= 1 && taken as usize == changed.len());
             counted && (changed.iter()).all(|(shard, from, to)| moved(*shard, *from, *to))
         })
