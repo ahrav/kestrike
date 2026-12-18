@@ -178,11 +178,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
     pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
-        if self.armed.get() && !self.lost {
+        if !self.lost && self.is_lost() {
             self.lost = true;
             self.halt_metadata();
         }
-        self.observe_driver_loss()
+        self.lost
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.

@@ -518,6 +518,60 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+#[test]
+fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
+    let carrier = concat!("laid", "_out");
+    let tries = [
+        concat!("capture_membership", "_guard"),
+        concat!("capture_membership", "_lock"),
+    ];
+    let names = |text: &str| text.contains(carrier) || tries.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
+        format!("let capture = storage.pool().{}().ok()?;", tries[0]),
+        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "let volume = cold(rig, storage, super::binding::cold_authority(authority, layout))?;",
+        "let capture = super::binding::membership(storage).ok()?;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["ops.rs", "owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        for function in ["fn cold_authority(", "fn membership("] {
+            assert_eq!(text.matches(function).count(), 1, "{form}: {function}");
+        }
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ["| `cold_authority` | ", "| `membership` | "] {
+        assert_eq!(recipe.matches(row).count(), 1, "{row}");
+    }
+    if head != start {
+        assert!(head.contains(carrier) && head.contains(tries[0]));
+        assert!(!head.contains(tries[1]));
+        assert!(!start.contains(carrier) && !start.contains(tries[0]));
+        assert!(start.contains(tries[1]));
+    }
+}
+
 #[test]
 fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
     let entry = concat!("test_volume", "_on");
@@ -597,13 +651,39 @@ fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_
     assert_eq!(flat.matches(rule).count(), 1, "the recipe's rule");
 }
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
+/// The arm of `forward_single_reach!` in the head form.
+const FORWARD_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
+    "            self.disk.single_reach()\n",
+    "        }\n",
+    "\n",
+    "        fn drained(&self) -> bool {\n",
+    "            self.disk.drained()\n",
+    "        }\n",
+    "\n",
+    "        fn lost(&self) -> bool {\n",
+    "            self.disk.lost()\n",
+    "        }\n",
+    "\n",
+    "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
+    "            self.disk.loss_word()\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_single_reach!` in the start form.
+const FORWARD_START: &str = "    () => {};\n";
+
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let stated = "macro_rules! forward_single_reach {\n    () => {\n        \
-                  fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n            \
-                  self.disk.single_reach()\n        }\n    };\n}\npub(crate) use forward_single_reach;\n";
-    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+    let form = |arm: &str| {
+        format!(
+            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
+        )
+    };
+    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
     let forward_of = |source: &'static str| {
         let from = source.find("macro_rules! forward_single_reach {").unwrap();
         let end = "pub(crate) use forward_single_reach;\n";
@@ -611,8 +691,8 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         &source[from..from + to]
     };
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => absent,
-        false => stated,
+        true => &absent,
+        false => &stated,
     };
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
@@ -630,6 +710,59 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+/// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
+fn braced<'a>(source: &'a str, open: &str) -> &'a str {
+    assert_eq!(source.matches(open).count(), 1, "{open:?}");
+    let from = source.find(open).unwrap() + open.len();
+    let closing = from - 1 + source[from - 1..].find("\n}\n").unwrap();
+    &source[from..closing.max(from)]
+}
+
+/// `methods` lists the names of the `fn` and `unsafe fn` items that open a line of `block` behind exactly `indent` blanks.
+fn methods(block: &str, indent: usize) -> Vec<&str> {
+    let pad = " ".repeat(indent);
+    let lines = block.lines().filter_map(|line| line.strip_prefix(&pad));
+    let items = lines.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
+    let named = items.filter_map(|item| item.strip_prefix("fn "));
+    named
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+#[test]
+fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
+    let sample =
+        "    /// `fn noted(`\n    fn plain(&self);\n    unsafe fn raw(\n        fn nested() {}\n";
+    assert_eq!(methods(sample, 4), ["plain", "raw"]);
+    assert_eq!(methods(sample, 8), ["nested"]);
+    assert_eq!(braced("\nopen {\n}\nopen\n", "\nopen {\n"), "");
+    assert_eq!(
+        braced("\nopen {\n    a\n    }\n}\n", "\nopen {\n"),
+        "    a\n    }"
+    );
+    let declared = include_str!("../../../disk.rs");
+    let mut declared = methods(braced(declared, "\npub unsafe trait Disk {\n"), 4);
+    for required in ["geometry", "pick_completions", "quiesce"] {
+        let held = declared.contains(&required);
+        assert!(held, "premise: the trait declares {required}");
+    }
+    let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
+    let own = braced(include_str!("cap.rs"), own);
+    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let arm = "\nmacro_rules! forward_single_reach {\n";
+    let arm = braced(include_str!("binding.rs"), arm);
+    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    declared.sort_unstable();
+    defined.sort_unstable();
+    assert_eq!(
+        defined, declared,
+        "the capped driver's methods, then the trait's"
+    );
+}
+
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
@@ -639,6 +772,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const TENURE: &str = "tenure";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -764,8 +898,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
+const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -900,6 +1034,16 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
     ),
     (
+        TENURE,
+        concat!("    authority.laid", "_out(layout)\n"),
+        concat!("    let _ = layout;\n", "    authority\n"),
+    ),
+    (
+        TENURE,
+        concat!("    storage.pool().capture_membership", "_guard()\n"),
+        concat!("    storage.pool().capture_membership", "_lock()\n"),
+    ),
+    (
         VERDICT,
         concat!(
             "\n",
@@ -990,46 +1134,11 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         FORWARD,
-        "/// `Capped` preserves the inner driver's single-reach statement.\n",
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.\n",
         "",
     ),
-    (
-        FORWARD,
-        concat!(
-            "    () => {\n",
-            "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
-            "            self.disk.single_reach()\n",
-            "        }\n",
-            "    };\n",
-        ),
-        "    () => {};\n",
-    ),
-    (
-        FORWARD,
-        concat!(
-            "\n",
-            "mod reach_tests {\n",
-            "    use super::super::cap::Capped;\n",
-            "    use crate::storage::volume_fixture::{attached, config_for};\n",
-            "    use crate::storage::{Disk, IO_UNIT, gate_fixture};\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        assert!(capped.single_reach().is_none());\n",
-            "        control.state_single_reach(\n",
-            "            gate_fixture::own(),\n",
-            "            crate::failover::records::Reach::Instance,\n",
-            "        );\n",
-            "        let reach = capped.single_reach().map(|reach| reach.own());\n",
-            "        assert_eq!(reach, Some(gate_fixture::own()));\n",
-            "    }\n",
-            "}\n",
-        ),
-        "",
-    ),
+    (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, "\nmod forward_tests;\n", ""),
     (
         REFUSAL,
         concat!(
@@ -1064,14 +1173,20 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
-        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.\n",
+            "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
+        ),
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a\n",
+            "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        ),
     ),
     (
         ADAPTER,
         concat!(
             "\n",
-            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
+            "/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.\n",
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
@@ -5071,9 +5186,15 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         );
     }
     let limit = concat!(
-        "No run was made with a package from another registry: a row that carries a source in parentheses is ",
-        "refused by that source unless the reviewed set names it, and where Cargo prints no source for a package ",
-        "of another registry, the check reads that package as one of crates.io.",
+        "One run was made with a package from another registry, over a scratch copy of this tree whose ",
+        "`kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that ",
+        "`CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source ",
+        "`registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as ",
+        "``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with ",
+        "exit 1 and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),",
+        "loom v0.7.2``. A row that carries a source in parentheses is refused by that source unless the reviewed ",
+        "set names it; a registry for which Cargo prints no source stands outside the runs made for this text, and ",
+        "the check reads its package as one of crates.io.",
     );
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");

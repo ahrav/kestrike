@@ -8,8 +8,8 @@ use super::attach::Bound;
 use super::bootstrap_tests::arena_maintaining;
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
-    CHUNK, DEPTH, SESSION, TICK, arena_with, attach, last_submitted, one_unit_writes, place,
-    queue_full, record, storage_changed, storage_shared, write, write_set,
+    CHUNK, DEPTH, SESSION, TICK, arena_with, attach, attach_laid_out, last_submitted,
+    one_unit_writes, place, queue_full, record, storage_changed, storage_shared, write, write_set,
 };
 use super::{ReadEvent, ReadOp, ReadStatus};
 
@@ -305,7 +305,7 @@ fn a_terminals_call_marks_a_read_that_waits_unmarked_while_lent_writes_fill_the_
 fn one_claimed_metadata_slot_of_two_ends_the_lending() {
     let storage = storage_changed(READS, |config| config.metadata_commands = 2).expect("valid");
     let arena = arena_maintaining(2, 4096);
-    let (mut volume, _control) = attach(&storage, &arena, TICK);
+    let (mut volume, _control) = attach_laid_out(&storage, &arena, TICK);
     let share = volume.write_share();
     assert_eq!(share, u32::from(DEPTH) - READS - 2);
     assert_eq!(
@@ -361,7 +361,7 @@ struct Delayed {
 fn delayed_history() -> Delayed {
     let storage = storage_shared((FIRST + NEWCOMERS) as u32, READS);
     let arena = arena_with((FIRST + NEWCOMERS) as u32, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let mut seen = Delayed {
         idle: volume.write_room(),
         share: volume.write_share(),

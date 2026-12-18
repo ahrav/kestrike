@@ -34,7 +34,8 @@ use super::WriteSet;
 use super::checkpoint::UnitDone;
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
-    BUFFER, DEPTH, TICK, TestVolume, arena_with, attach, last_submitted, storage, write, write_set,
+    BUFFER, DEPTH, TICK, TestVolume, arena_with, attach_laid_out, last_submitted, storage, write,
+    write_set,
 };
 
 /// Table slots of the read share: the storage's read commands.
@@ -163,7 +164,7 @@ struct Staged {
 fn staged_history() -> Staged {
     let storage = storage(READS);
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let idle = (volume.write_share(), volume.write_room());
     let at_idle = volume.report().metadata_submitted;
     let possible = PossiblyNamed::new(
