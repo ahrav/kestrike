@@ -125,6 +125,49 @@ fn an_unresolved_failure_group_is_new_when_the_newest_earlier_sample_lacks_its_i
 }
 
 #[test]
+fn a_panic_group_reads_its_reason_and_keys_by_its_place() {
+    let line = "the run panicked at src/net/owner.rs:10:9: a pair is held";
+    let panics = |findings: Value| {
+        json!({"kind": "panic", "identity": null,
+               "cause": "infrastructure truncated, stop unavailable",
+               "place": "src/net/owner.rs:10:9", "reason": line, "findings": findings,
+               "profiles": ["get"], "runs": [2, 17], "unresolved": 2})
+    };
+    let shown = snapshot(json!({"failure_groups": [panics(json!(["b-0001", "c-0001"]))]}));
+    let signals = detect(&shown, &[]);
+    let groups = of(&signals, "failure-group");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, format!("{line} in get"));
+    assert!(
+        groups[0].detail.starts_with(
+            "2 unresolved of 2 finding(s) with one failure identity across runs 2, 17."
+        ),
+        "{}",
+        groups[0].detail
+    );
+    assert_eq!(
+        *Sample::of(&shown).identities,
+        BTreeSet::from(["5:panic@src/net/owner.rs:10:9".to_owned()])
+    );
+    let earlier = Sample::of(&snapshot(
+        json!({"observed_ms": 1, "failure_groups": [panics(json!(["b-0001"]))]}),
+    ));
+    let joined = snapshot(json!({"failure_groups": [panics(json!(["a-0001", "b-0001"]))]}));
+    assert!(
+        detect(&joined, std::slice::from_ref(&earlier))
+            .iter()
+            .all(|signal| !signal.title.starts_with("NEW"))
+    );
+    let mut bare = panics(json!(["b-0001"]));
+    bare["reason"] = Value::Null;
+    let signals = detect(&snapshot(json!({"failure_groups": [bare]})), &[]);
+    assert_eq!(
+        of(&signals, "failure-group")[0].title,
+        "infrastructure truncated, stop unavailable in get"
+    );
+}
+
+#[test]
 fn a_failure_group_is_new_unless_history_holds_its_kind_identity_or_finding() {
     let unnamed = |finding: &str| {
         json!({"kind": "watchdog", "identity": null, "cause": "watchdog", "findings": [finding],

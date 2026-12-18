@@ -1740,6 +1740,7 @@ fn member<'a>(
         kind,
         identity,
         cause: Some(cause),
+        panic: None,
         failure_virtual_us: Some(virtual_us),
         profile,
         run,
@@ -1809,20 +1810,123 @@ fn failure_groups_merge_only_findings_of_one_kind_and_identity() {
         groups,
         json!([
             {"kind": "violation", "identity": first, "cause": "violating Progress",
-             "failure_virtual_us": 600, "findings": ["a-0001", "c-0001", "d-0001"],
+             "failure_virtual_us": 600, "place": null, "reason": null,
+             "findings": ["a-0001", "c-0001", "d-0001"],
              "profiles": ["get", "share"], "runs": [0, 2], "unresolved": 2},
             {"kind": "violation", "identity": similar, "cause": "violating Progress",
-             "failure_virtual_us": 600, "findings": ["b-0001"], "profiles": ["get"],
+             "failure_virtual_us": 600, "place": null, "reason": null,
+             "findings": ["b-0001"], "profiles": ["get"],
              "runs": [0], "unresolved": 1},
             {"kind": "panic", "identity": first, "cause": "violating Progress",
-             "failure_virtual_us": 600, "findings": ["e-0001"], "profiles": ["get"],
+             "failure_virtual_us": 600, "place": null, "reason": null,
+             "findings": ["e-0001"], "profiles": ["get"],
              "runs": [0], "unresolved": 1},
             {"kind": "watchdog", "identity": null, "cause": "violating Progress",
-             "failure_virtual_us": 600, "findings": ["f-0001"], "profiles": ["get"],
+             "failure_virtual_us": 600, "place": null, "reason": null,
+             "findings": ["f-0001"], "profiles": ["get"],
              "runs": [0], "unresolved": 1},
             {"kind": "watchdog", "identity": null, "cause": "violating Safety",
-             "failure_virtual_us": 800, "findings": ["g-0001"], "profiles": ["get"],
+             "failure_virtual_us": 800, "place": null, "reason": null,
+             "findings": ["g-0001"], "profiles": ["get"],
              "runs": [1], "unresolved": 1},
+        ])
+    );
+}
+
+#[test]
+fn failure_groups_join_panics_without_an_identity_by_their_place() {
+    let cause = text("infrastructure truncated, stop unavailable");
+    let get = text("get");
+    let identity = text("02aa0000000000000000000000000000");
+    let first = text("the run panicked at src/net/owner.rs:10:9: a pair is held");
+    let second = text("the run panicked at src/net/owner.rs:10:9: another payload");
+    let elsewhere = text("the run panicked at src/net/owner.rs:11:9: a pair is held");
+    let bare = text("the run panicked at src/net/owner.rs:12:9");
+    let empty = text("the run panicked at ");
+    let other = text("the worker ended without its summary");
+    let panic = |id, identity, line, run| Member {
+        panic: line,
+        ..member(id, FindingKind::Panic, identity, &cause, 600, &get, run)
+    };
+    let mut resolved = panic("q-0001", None, Some(&second), 17);
+    resolved.resolved = true;
+    let members = vec![
+        panic("p-0001", None, Some(&first), 2),
+        resolved,
+        panic("r-0001", None, Some(&elsewhere), 3),
+        panic("s-0001", None, Some(&bare), 4),
+        panic("t-0001", Some(&identity), Some(&first), 5),
+        panic("u-0001", None, None, 6),
+        panic("v-0001", None, None, 7),
+        panic("w-0001", None, Some(&other), 8),
+        panic("x-0001", None, Some(&empty), 9),
+        Member {
+            panic: Some(&first),
+            ..member("y-0001", FindingKind::Abort, None, &cause, 600, &get, 10)
+        },
+    ];
+    let groups = serde_json::to_value(failure_groups(members)).unwrap();
+    let group =
+        |kind: &str, identity: Option<&Text>, place: Option<&str>, reason: Option<&Text>| {
+            json!({"kind": kind, "identity": identity, "cause": cause, "failure_virtual_us": 600,
+               "place": place, "reason": reason, "profiles": ["get"]})
+        };
+    let with = |mut group: Value, findings: Value, runs: Value, unresolved: u64| {
+        group["findings"] = findings;
+        group["runs"] = runs;
+        group["unresolved"] = json!(unresolved);
+        group
+    };
+    let alone = |id: &str, run: u64| {
+        with(
+            group("panic", None, None, None),
+            json!([id]),
+            json!([run]),
+            1,
+        )
+    };
+    assert_eq!(
+        groups,
+        json!([
+            with(
+                group("panic", None, Some("src/net/owner.rs:10:9"), Some(&first)),
+                json!(["p-0001", "q-0001"]),
+                json!([2, 17]),
+                1
+            ),
+            with(
+                group(
+                    "panic",
+                    None,
+                    Some("src/net/owner.rs:11:9"),
+                    Some(&elsewhere)
+                ),
+                json!(["r-0001"]),
+                json!([3]),
+                1
+            ),
+            with(
+                group("panic", None, Some("src/net/owner.rs:12:9"), Some(&bare)),
+                json!(["s-0001"]),
+                json!([4]),
+                1
+            ),
+            with(
+                group("panic", Some(&identity), None, None),
+                json!(["t-0001"]),
+                json!([5]),
+                1
+            ),
+            alone("u-0001", 6),
+            alone("v-0001", 7),
+            alone("w-0001", 8),
+            alone("x-0001", 9),
+            with(
+                group("abort", None, Some("src/net/owner.rs:10:9"), Some(&first)),
+                json!(["y-0001"]),
+                json!([10]),
+                1
+            ),
         ])
     );
 }

@@ -107,7 +107,11 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
             comparison: None,
             manifest: Some(manifest_digest),
             output: None,
-            reason: text("failure"),
+            reason: text(if matches!(kind, FindingKind::Panic | FindingKind::Abort) {
+                "the run panicked at engine.rs:1:1: a payload"
+            } else {
+                "failure"
+            }),
             run_id: text(&id),
             session: None,
             session_original: None,
@@ -232,6 +236,26 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
         .map(|group| group["findings"].as_array().unwrap().len())
         .sum();
     assert_eq!(grouped, 9);
+    let panics: Vec<_> = shown["failure_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|group| group["kind"] == "panic")
+        .collect();
+    assert_eq!(panics.len(), 1, "{panics:?}");
+    assert_eq!(panics[0]["place"], "engine.rs:1:1");
+    assert_eq!(
+        panics[0]["reason"],
+        "the run panicked at engine.rs:1:1: a payload"
+    );
+    for group in shown["failure_groups"].as_array().unwrap() {
+        if group["kind"] != "panic" {
+            assert!(
+                group["place"].is_null() && group["reason"].is_null(),
+                "{group}"
+            );
+        }
+    }
     assert_eq!(run(&state, "status", &["--bogus"]).status.code(), Some(2));
     assert_eq!(listed["findings"].as_array().unwrap().len(), 9);
     let labels: std::collections::BTreeSet<_> = listed["findings"]

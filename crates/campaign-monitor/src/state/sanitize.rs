@@ -208,6 +208,8 @@ fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut BTreeSet<String>) {
         note(&mut group.kind, altered);
         note_all(group.identity.as_mut(), altered);
         note_all(group.cause.as_mut(), altered);
+        note_all(group.place.as_mut(), altered);
+        note_all(group.reason.as_mut(), altered);
         note_all(&mut group.findings, altered);
         note_all(&mut group.profiles, altered);
     }
@@ -307,6 +309,30 @@ mod tests {
                 "{path:?}"
             );
             assert!(unclean_jobs(&snapshot.jobs).is_empty(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_character_in_a_failure_group_place_or_reason_is_made_display_text() {
+        for field in ["place", "reason"] {
+            let mut group = json!({
+                "kind": "panic", "identity": null, "cause": "c", "place": "p", "reason": "r",
+                "findings": ["a-0001"], "profiles": ["get"], "runs": [0], "unresolved": 1,
+            });
+            group[field] = json!("x\ty\u{1b}");
+            let mut snapshot = crate::state::tests::parsed(json!({ "failure_groups": [group] }));
+            let altered = sanitize(&mut snapshot, &mut [], &[]);
+            assert_eq!(
+                altered.into_iter().collect::<Vec<_>>(),
+                ["x       y\\u{1b}"],
+                "{field}"
+            );
+            let shown = &snapshot.failure_groups[0];
+            let texts = [shown.place.as_deref(), shown.reason.as_deref()];
+            assert!(
+                texts.contains(&Some("x       y\\u{1b}")) && !texts.contains(&Some("x\ty\u{1b}")),
+                "{field}: {texts:?}"
+            );
         }
     }
 

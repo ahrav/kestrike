@@ -245,6 +245,7 @@ fn kind_domain(kind: &str) -> Option<Domain> {
 /// `failure_groups` emits one critical signal per unresolved failure group
 /// with a recognized kind. A group is NEW when an older history sample
 /// exists and the newest such sample lacks the group's key.
+/// The title leads with the group's `reason` when present and its `cause` otherwise.
 fn failure_groups(context: &Context) -> Vec<Signal> {
     let previous = context.previous();
     let state = shell_quote(&context.snapshot.state);
@@ -256,7 +257,9 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
         .filter_map(|group| {
             let domain = kind_domain(&group.kind)?;
             let new = previous.is_some_and(|sample| !sample.identities.contains(&group.key()));
-            let cause = group.cause.as_deref().unwrap_or(&group.kind);
+            let cause = (group.reason.as_deref())
+                .or(group.cause.as_deref())
+                .unwrap_or(&group.kind);
             let at = group
                 .failure_virtual_us
                 .map(|us| format!(" at virtual_us {us}"))

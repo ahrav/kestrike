@@ -93,6 +93,8 @@
 //! - `failure_groups`: verified findings grouped by failure `kind` and full
 //!   failure `identity`, so findings of one failure under other seeds, runs
 //!   or profiles read as one group; [`Group`] defines its keys.
+//!   `failure_groups` groups `panic` findings that lack an identity by parsed
+//!   panic place; each such finding with no parsed place forms its own group.
 //!
 //! Readers keep an unknown branch for every label set. They treat an
 //! unknown `state`, finish `class`, `binding`, finding `kind` or
@@ -1132,6 +1134,8 @@ pub(super) struct Member<'a> {
     pub(super) kind: FindingKind,
     pub(super) identity: Option<&'a Text>,
     pub(super) cause: Option<&'a Text>,
+    /// The artifact reason of a `panic` finding; `None` for every other kind.
+    pub(super) panic: Option<&'a Text>,
     pub(super) failure_virtual_us: Option<u64>,
     pub(super) profile: &'a Text,
     pub(super) run: u64,
@@ -1151,6 +1155,9 @@ impl<'a> Member<'a> {
             kind: finding.kind,
             identity: summary.and_then(|s| s.identity.as_ref()),
             cause: summary.and_then(|s| s.cause.as_ref()),
+            panic: (finding.artifact.as_ref())
+                .map(|artifact| &artifact.reason)
+                .filter(|_| finding.kind == FindingKind::Panic),
             failure_virtual_us: summary
                 .and_then(|s| s.first_failure.as_ref())
                 .and_then(|event| event.virtual_us),
@@ -1161,12 +1168,26 @@ impl<'a> Member<'a> {
     }
 }
 
-/// One failure group: findings of one `kind` and full `identity`, or one
+/// `place` reads the reason line `the run panicked at <place>: <payload>` and returns the
+/// text before the first `": "` in the claim, or the whole claim if the delimiter is absent.
+fn place(reason: &Text) -> Option<&str> {
+    let claim = reason
+        .as_str()
+        .strip_prefix("the run panicked at ")
+        .filter(|claim| !claim.is_empty())?;
+    Some(claim.split_once(": ").map_or(claim, |(place, _)| place))
+}
+
+/// One failure group: findings of one `kind` and full `identity`, `panic`
+/// findings without an identity that share a parsed `place`, or one other
 /// finding without an identity. `cause` and `failure_virtual_us` come from
 /// the first finding in id order. `profiles` and `runs` list the members'
 /// distinct values independently in first-seen order, so their positions
 /// do not pair up. `unresolved` counts members whose latest disposition is
 /// not `resolved`.
+///
+/// A group joined by `place` carries it and, as `reason`, its first member's artifact
+/// reason. Both keys are null in every other group.
 #[derive(Serialize)]
 pub(super) struct Group {
     cause: Option<Text>,
@@ -1174,22 +1195,39 @@ pub(super) struct Group {
     findings: Vec<String>,
     identity: Option<Text>,
     kind: FindingKind,
+    place: Option<String>,
     profiles: Vec<Text>,
+    reason: Option<Text>,
     runs: Vec<u64>,
     unresolved: u64,
 }
 
+/// The value a member shares with the other members of its group, beside its kind.
+#[derive(PartialEq, Eq, Hash)]
+enum Joined<'a> {
+    Identity(&'a Text),
+    Place(&'a str),
+}
+
 /// Groups `members` by failure kind and full failure identity, in
-/// first-seen order. A member without an identity forms its own group.
+/// first-seen order. `panic` members with `identity == None` and the same parsed
+/// `place` share a group. Any other member without an identity forms its own group.
 pub(super) fn failure_groups<'a>(members: impl IntoIterator<Item = Member<'a>>) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut index = HashMap::new();
     let mut profiles = HashSet::new();
     let mut runs = HashSet::new();
     for member in members {
-        let slot = match member.identity {
-            Some(identity) => *index
-                .entry((member.kind.name(), identity))
+        let at = member.panic.and_then(place);
+        let joined = match (member.identity, at) {
+            (Some(identity), _) => Some(Joined::Identity(identity)),
+            (None, Some(at)) => Some(Joined::Place(at)),
+            (None, None) => None,
+        };
+        let by_place = matches!(joined, Some(Joined::Place(_)));
+        let slot = match joined {
+            Some(joined) => *index
+                .entry((member.kind.name(), joined))
                 .or_insert(groups.len()),
             None => groups.len(),
         };
@@ -1200,7 +1238,9 @@ pub(super) fn failure_groups<'a>(members: impl IntoIterator<Item = Member<'a>>) 
                 cause: member.cause.cloned(),
                 failure_virtual_us: member.failure_virtual_us,
                 findings: Vec::new(),
+                place: at.filter(|_| by_place).map(str::to_owned),
                 profiles: Vec::new(),
+                reason: member.panic.filter(|_| by_place).cloned(),
                 runs: Vec::new(),
                 unresolved: 0,
             });

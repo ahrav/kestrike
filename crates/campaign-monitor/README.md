@@ -54,7 +54,10 @@ counts and the worst signal.
 A signal's domain says where to look first: `service` (a checked property
 failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
-`chaos` (controller interruptions).
+`chaos` (controller interruptions). The signal of a failure group of panics
+at one source location leads with the line of the first such run,
+`the run panicked at <place>: <payload>`, and the Findings tab shows the
+same line.
 
 ## Keys
 
