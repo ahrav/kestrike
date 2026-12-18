@@ -1015,7 +1015,15 @@ struct Row {
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
+    dropped: bool,
     marks: Vec<String>,
+}
+
+impl Row {
+    fn unanswered(&self, n: u8) -> bool {
+        let text = format!("GET: object {n} ended unanswered");
+        self.marks.iter().any(|mark| mark.starts_with(&text))
+    }
 }
 
 #[derive(Debug)]
@@ -1209,6 +1217,7 @@ fn sweep(
             );
             let mut marks = Vec::new();
             let mut served_prefix = None;
+            let mut dropped = false;
             let again = match &acquire {
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
@@ -1240,6 +1249,7 @@ fn sweep(
                     let answer = fallen(&left.store, &left.media);
                     line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer}"));
                     marks.push("OPENS: the restart ended short of Live".to_owned());
+                    dropped = answer.starts_with("Dropped");
                     match restart_over(&left.store, &left.media, shape.wide(), &again) {
                         Opened::Live { reason, served, .. } => {
                             let shown = served.values().filter(|got| **got != Got::Missing).count();
@@ -1269,6 +1279,7 @@ fn sweep(
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked,
+                dropped,
                 marks,
             });
         }
@@ -1445,7 +1456,7 @@ fn sweep_open(
                 { record.attempts },
             );
             let mut marks = Vec::new();
-            let mut tries = 0;
+            let (mut tries, mut dropped) = (0, false);
             loop {
                 tries += 1;
                 match restart(&left.store, &left.media) {
@@ -1476,6 +1487,7 @@ fn sweep_open(
                         let answer = fallen(&left.store, &left.media);
                         line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
                         marks.push("OPENS: a restart ended short of Live".to_owned());
+                        dropped = answer.starts_with("Dropped");
                         if tries == 3 {
                             marks.push("HELD: three restarts ended short of Live".to_owned());
                             break;
@@ -1500,6 +1512,7 @@ fn sweep_open(
                 ledger: 0,
                 prefix: None,
                 covered: 0,
+                dropped,
                 marks,
             });
         }
@@ -1558,6 +1571,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                     ledger: 0,
                     prefix: None,
                     covered: 0,
+                    dropped: false,
                     marks: vec![format!("ENDED: {failure}")],
                 });
                 break;
@@ -1586,6 +1600,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let mut served_prefix = None;
         let mut marks = Vec::new();
+        let mut dropped = false;
         match restart_over(&probe.0, &probe.1, shape.wide(), &Start::Owner) {
             Opened::Live {
                 reason,
@@ -1612,6 +1627,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                 let answer = fallen(&left.store, &left.media);
                 line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer}"));
                 marks.push("OPENS: the restart ended short of Live".to_owned());
+                dropped = answer.starts_with("Dropped");
                 held = Held::new();
                 base = (left.store, left.media);
             }
@@ -1634,6 +1650,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
             ledger,
             prefix: served_prefix,
             covered: 0,
+            dropped,
             marks,
         });
     }
@@ -1693,6 +1710,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     .map(|named| (named.capture, named.slot)),
             );
             let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
+            let mut dropped = false;
             loop {
                 tries += 1;
                 match restart(&store, &media) {
@@ -1732,6 +1750,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     Opened::Short { exit, outcome } => {
                         let answer = fallen(&store, &media);
                         line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
+                        dropped = answer.starts_with("Dropped");
                         if tries == 3 {
                             marks.push("HELD: three restarts ended short of Live".to_owned());
                             break;
@@ -1756,6 +1775,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
                 covered: 0,
+                dropped,
                 marks,
             });
         }
@@ -1828,6 +1848,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     .map(|named| (named.capture, named.slot)),
             );
             let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
+            let mut dropped = false;
             loop {
                 tries += 1;
                 match restart(&store, &media) {
@@ -1881,6 +1902,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     Opened::Short { exit, outcome } => {
                         let answer = fallen(&store, &media);
                         line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
+                        dropped = answer.starts_with("Dropped");
                         if tries == 3 {
                             marks.push("HELD: three restarts ended short of Live".to_owned());
                             break;
@@ -1905,6 +1927,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
                 covered: 0,
+                dropped,
                 marks,
             });
         }
@@ -2293,7 +2316,11 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         failure.contains("GET: object 12 ended unanswered: the tenure ended Deposed"),
         "{failure}"
     );
-    assert_eq!(ended.marked("GET"), ended.rows.len());
+    for row in &ended.rows {
+        for n in KEYS {
+            assert_eq!(row.unanswered(n), n > 4, "object {n} of {row:?}");
+        }
+    }
     inline(|| {
         let (store, media, _) = warm_volume_with(true);
         assert!(matches!(restart(&store, &media), Opened::Short { .. }));
@@ -2308,11 +2335,17 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         inline(|| sweep_stale_tenures(1, 2)).unwrap_or_else(|failure| panic!("{failure}"))
     });
     let failure = failure_of("earlier tenure's image", &earlier);
-    assert!(
-        failure.contains("COLD: the restart behind the drop answers 12 GETs"),
-        "{failure}"
-    );
-    assert_eq!(earlier.marked, earlier.rows.len());
+    let cold = "COLD: the restart behind the drop answers 12 GETs";
+    assert!(failure.contains(cold), "{failure}");
+    let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
+        earlier.rows.iter().partition(|row| row.dropped);
+    assert!(!dropped.is_empty() && !opened.is_empty());
+    for row in dropped {
+        assert!(row.marks.iter().any(|mark| mark == cold), "{row:?}");
+    }
+    for row in opened {
+        assert!(KEYS.clone().all(|n| row.unanswered(n)), "{row:?}");
+    }
 }
 
 fn older_image(seed: u64, prior: usize) -> Swept {
