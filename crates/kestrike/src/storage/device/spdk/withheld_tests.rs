@@ -120,6 +120,7 @@ fn commanded() -> bool {
         Call::Report,
         Call::Acquire,
         Call::Submit,
+        Call::LogPage,
     ];
     calls().iter().any(|call| barred.contains(call))
 }
@@ -398,9 +399,10 @@ fn a_fresh_install_ahead_of_the_persisted_record_refuses_at_the_admission_and_se
         .expect_err("no local record stands");
     assert!(!calls().contains(&Call::SetFeature));
     let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
-    assert!(
-        matches!(error, SpdkAttachError::Authority(_)),
-        "the admission refuses the absent record: {error}"
+    assert_eq!(
+        error,
+        SpdkAttachError::Authority(AdmissionError::Record),
+        "the admission refuses the absent record"
     );
 }
 
@@ -527,6 +529,29 @@ fn an_install_refuses_a_registration_the_check_did_not_record_or_that_is_not_the
             "{bdf}: {unready:?}"
         );
     }
+    let rig = rig("0000:b8:0a.0");
+    let record = rig.local();
+    let own = record.pair();
+    let (mut registration, stale) = registration_tests::ready_until_stale(&rig.env, &rig.arena);
+    let mut pending = rig.attach(&mut registration).unwrap();
+    pending.check(&registration).unwrap();
+    stale();
+    registration
+        .recheck()
+        .expect_err("the first page's translation changed");
+    assert!(
+        !registration.is_ready(),
+        "premise: the failed recheck revoked the readiness behind the check"
+    );
+    let refused = pending
+        .install_restart(&registration, record)
+        .expect_err("the registration is no longer verified");
+    assert!(!calls().contains(&Call::SetFeature));
+    let unready = handed_back(refused, registration, own, &rig.arena);
+    assert!(
+        matches!(&unready, Some(Unready::Reservations(refusal)) if refusal.reason == RefusalReason::NotVerified),
+        "a revoked readiness: {unready:?}"
+    );
 }
 
 #[test]
@@ -541,7 +566,11 @@ fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command()
         .install_restart(&registration, record)
         .expect_err("the registers read a disabled controller");
     assert!(matches!(refused, ConnectError::Controller(_)));
-    assert!(!calls().contains(&Call::SetFeature));
+    assert!(
+        !commanded(),
+        "the refusal stands ahead of every command: {:?}",
+        calls()
+    );
     assert!(handed_back(refused, registration, own, &rig.arena).is_none());
 }
 
@@ -550,30 +579,112 @@ fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command()
 /// it, with the authority still withheld.
 #[test]
 fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_own_admin_polls() {
-    for (bdf, noticed) in [("0000:b7:13.0", false), ("0000:b7:14.0", true)] {
+    use super::super::identify_tests::SERIAL;
+    use crate::storage::IdentityPart;
+    type Change = fn(&mut super::disk_tests::Script);
+    let shrink: Change = |script| script.facts.as_mut().unwrap().sectors -= 8;
+    let namespace = || SpdkAttachError::Identity(IdentityPart::Namespace);
+    let serial = SpdkAttachError::Identity(IdentityPart::Serial {
+        read: Some(format!("X{}", &SERIAL[1..])),
+    });
+    let rows: [(&str, Change, bool, SpdkAttachError); 6] = [
+        ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
+        ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
+        (
+            "0000:b8:04.0",
+            |script| script.controller.as_mut().unwrap().sn[0] = b'X' as i8,
+            false,
+            serial,
+        ),
+        (
+            "0000:b8:05.0",
+            |script| script.list_namespaces(&[], 1),
+            false,
+            namespace(),
+        ),
+        (
+            "0000:b8:06.0",
+            |script| script.namespace_data.as_mut().unwrap().nuse += 1,
+            false,
+            namespace(),
+        ),
+        (
+            "0000:b8:07.0",
+            |script| script.facts.as_mut().unwrap().max_queue_size = 128,
+            false,
+            namespace(),
+        ),
+    ];
+    for (bdf, change, noticed, expected) in rows {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
-        let shrink = |script: &mut super::disk_tests::Script| {
-            script.facts.as_mut().unwrap().sectors -= 8;
-        };
         if noticed {
-            super::disk_tests::notice_at_next_admin_poll(shrink);
+            super::disk_tests::notice_at_next_admin_poll(change);
         } else {
-            SCRIPT.with_borrow_mut(shrink);
+            SCRIPT.with_borrow_mut(change);
         }
         let refused = pending
             .install_restart(&registration, record)
-            .expect_err("the namespace changed");
+            .expect_err("the controller or its namespace changed");
         assert_eq!(
             calls().contains(&Call::SetFeature),
             noticed,
             "{bdf}: a change that stands before the install refuses ahead of the identifier"
         );
         let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
-        assert_eq!(error, SpdkAttachError::Geometry, "{bdf}");
+        assert_eq!(error, expected, "{bdf}");
+    }
+}
+
+#[test]
+fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses_at_its_own_read() {
+    use super::disk::InstallRefusal;
+    type Change = fn(&mut crate::bind::Mappings);
+    let rows: [(&str, Change, SpdkAttachError); 2] = [
+        (
+            "0000:b8:08.0",
+            |mappings| mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into(),
+            SpdkAttachError::Stale,
+        ),
+        (
+            "0000:b8:09.0",
+            |mappings| mappings.nvme.as_mut().unwrap().capacity += 1 << 20,
+            SpdkAttachError::Authority(AdmissionError::Binding),
+        ),
+    ];
+    for (bdf, change, expected) in rows {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let entry = lock.mappings().unwrap().nvme.unwrap();
+        let authority = super::disk::restart_authority(host, lock, record, None)
+            .expect("the admission passes over the file as attached");
+        let mut mappings = lock.mappings().unwrap();
+        change(&mut mappings);
+        mappings.write(&rig.setup.state.join("mappings")).unwrap();
+        let mut disk = pending.into_disk();
+        let logged = calls().len();
+        let error = match disk.install(host, lock, &registration, (&entry, CONFIG), authority) {
+            Err(InstallRefusal::Unready(Unready::Install(error))) => error,
+            Err(InstallRefusal::Unready(other)) => panic!("{bdf}: the install refused {other:?}"),
+            Err(InstallRefusal::Controller) => panic!("{bdf}: the install refused the controller"),
+            Ok(pair) => panic!("{bdf}: the install gave the authority of {pair:?}"),
+        };
+        assert_eq!(error, expected, "{bdf}");
+        assert_eq!(
+            calls().len(),
+            logged,
+            "{bdf}: the refusal precedes every native call"
+        );
+        assert!(disk.medium_withheld(), "{bdf}");
+        assert_eq!(disk.authority_pair(), None, "{bdf}");
+        released(Handed::Driver(disk), registration);
+        assert!(!attached().contains(bdf));
     }
 }
 
@@ -1062,7 +1173,7 @@ fn a_fresh_install_over_a_record_of_another_key_than_the_assignment_s_refuses_at
         .expect_err("the record's key is not the assignment's");
     assert!(!calls().contains(&Call::SetFeature));
     let error = install_refusal(handed_back(refused, registration, other.pair(), &rig.arena));
-    assert!(matches!(error, SpdkAttachError::Authority(_)), "{error}");
+    assert_eq!(error, SpdkAttachError::Authority(AdmissionError::Key));
 }
 
 /// The proven release of an unused connect: the handle's stop proves the disable and gives its proof once, the

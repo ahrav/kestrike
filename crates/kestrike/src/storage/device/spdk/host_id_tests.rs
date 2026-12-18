@@ -154,3 +154,46 @@ fn a_driver_that_holds_an_accepted_command_refuses_a_host_identifier_command() {
     assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
     detached(disk);
 }
+
+#[test]
+fn a_driver_that_left_the_running_state_refuses_a_host_identifier_command_ahead_of_the_native_layer()
+ {
+    let mut disk = driver("gone");
+    SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
+    assert_eq!(disk.host_id_command(None, TIMEOUT), Ok([0; 16]));
+    assert!(
+        disk.lost(),
+        "premise: the failure flag read behind the command turned the driver gone"
+    );
+    let logged = calls().len();
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Submit(-libc::ENXIO))
+    );
+    assert_eq!(calls().len(), logged, "the refusal makes no native call");
+    assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
+    detached(disk);
+}
+
+#[test]
+fn a_driver_with_a_statistics_command_outstanding_refuses_a_host_identifier_command_ahead_of_the_native_layer()
+ {
+    let mut disk = driver("statistics");
+    let handle = disk.statistics();
+    handle.request();
+    disk.service();
+    assert_eq!(
+        handle.latest(),
+        None,
+        "premise: the log-page command is outstanding"
+    );
+    assert!(!disk.lost(), "premise: the driver is running");
+    let logged = calls().len();
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Submit(-libc::ENXIO))
+    );
+    assert_eq!(calls().len(), logged, "the refusal makes no native call");
+    assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
+    detached(disk);
+}
