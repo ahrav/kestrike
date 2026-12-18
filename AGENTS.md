@@ -160,7 +160,9 @@ block device.
   lane's pins of the toolchains and of the native install from the caller's
   environment. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
-  file it writes, outside the tree, and `--mutant` first judges the same
+  file it writes, outside the tree and in a directory that the caller alone
+  controls, by the rule of `TMPDIR`: a receipt in or below a directory that
+  another user owns or can write is exit 2. `--mutant` first judges the same
   evidence live, then applies the row's
   one-line mutant in a scratch copy and reruns the selection's tests through
   `reproduce-test`: exit 1 is then the row's own check rejecting the mutant

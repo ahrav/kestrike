@@ -34,12 +34,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     own recipe in a clean scratch copy of HEAD. An exact test is held to an ok outcome in the\n\
     lane's receipt, which names no target; the mutant run takes it by its package and target,\n\
     the library as lib or an integration test of the package, and no other kind of target.\n\
-    --receipt FILE names the row's receipt, outside the tree. --mutant applies the row's\n\
-    one-line mutant in a scratch copy, where an item of frozen_paths of the project file covers\n\
-    its target, and reruns the selection's tests through reproduce-test. Exit 0 is credited, or\n\
-    a surviving mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete\n\
-    run and 2 a tool failure, which leaves no receipt. A run removes its scratch copies; one\n\
-    that the system kills leaves verify-receipts-row-* under TMPDIR.\n";
+    --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
+    alone controls: a receipt in or below a directory that another user owns or can write, a\n\
+    plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
+    copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
+    selection's tests through reproduce-test. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
+    failure, which leaves no receipt. A run removes its scratch copies; one that the system\n\
+    kills leaves verify-receipts-row-* under TMPDIR.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

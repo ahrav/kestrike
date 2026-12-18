@@ -16,7 +16,8 @@
 //!
 //! Every case holds the run to its one write: the checkout's files, its index and the evidence
 //! stand as they stood, the temporary directory holds no scratch copy, the repository lists
-//! its one worktree, and the receipts' directory holds the one receipt or nothing. The
+//! its one worktree, and the receipts' directory holds the one receipt or nothing, or, where
+//! the run refuses that directory, the file that stood there. The
 //! repository's Git directory stands outside the checkout, so a place inside it is refused as
 //! the Git directory's own. A stand-in Git first on the search path passes each call on to
 //! Git, and can send the command a signal while it adds a scratch copy.
@@ -363,9 +364,10 @@ struct Case {
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
     stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
-    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Three
+    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Four
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
-    /// temporary directory, `replace` puts the ledger's blob in the statement's place by a
+    /// temporary directory, `shared-receipts` the receipts' directory, `replace` puts the
+    /// ledger's blob in the statement's place by a
     /// replace ref, and `assume-unchanged` marks the statement file in the index.
     standin: &'static str,
     /// The row the command names.
@@ -496,15 +498,20 @@ fn ran(case: &Case) -> Ran {
     for directory in [&top, &work, &out, &tmp, &home, &work.join("bin")] {
         fs::create_dir(directory).expect("a scratch directory is made");
     }
-    // The temporary directory is the caller's alone whatever umask the cases run under, as the
-    // command asks of the directory it makes its scratch copies in.
-    let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-    fs::set_permissions(&tmp, private).expect("the temporary directory is made private");
+    // The temporary directory and the receipts' directory are the caller's alone whatever umask
+    // the cases run under, as the command asks of the directory it makes its scratch copies in
+    // and of the directory of a receipt.
+    for directory in [&tmp, &out] {
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(directory, private).expect("a directory is made private");
+    }
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
-    if case.standin == "shared-tmp" {
-        let shared = std::os::unix::fs::PermissionsExt::from_mode(0o777);
-        fs::set_permissions(&tmp, shared).expect("the temporary directory is shared");
+    for (standin, directory) in [("shared-tmp", &tmp), ("shared-receipts", &out)] {
+        if case.standin == standin {
+            let shared = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+            fs::set_permissions(directory, shared).expect("the directory is shared");
+        }
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -612,7 +619,7 @@ fn ran(case: &Case) -> Ran {
     };
     let receipt = out.join("r.json");
     if case.receipt == RECEIPT {
-        fs::write(&receipt, "a receipt of an earlier run").expect("the stale receipt is written");
+        fs::write(&receipt, EARLIER).expect("the stale receipt is written");
     }
     let judge = judge_of(case.row);
     let mut args: Vec<String> = match case.words {
@@ -673,10 +680,23 @@ fn ran(case: &Case) -> Ran {
         case.name
     );
     let left: Vec<_> = fs::read_dir(&out).expect("the receipts list").collect();
+    // A place that the run refuses for its directory is left as it stood: the earlier receipt
+    // stands there with its bytes. The case's own comparison then reads the directory without
+    // it, as one that holds no receipt of this run.
+    if case.standin == "shared-receipts" {
+        let kept = fs::read_to_string(&receipt).ok();
+        assert_eq!(
+            (kept.as_deref(), left.len()),
+            (Some(EARLIER), 1),
+            "{}: the run removed or wrote a file in a directory it refuses",
+            case.name
+        );
+        fs::remove_file(&receipt).expect("the earlier receipt is taken away");
+    }
     let receipt = fs::read_to_string(&receipt).ok();
     assert_eq!(
         left.len(),
-        usize::from(receipt.is_some()),
+        usize::from(receipt.is_some() || case.standin == "shared-receipts"),
         "{}: the run left {left:?}",
         case.name
     );
@@ -691,6 +711,9 @@ fn ran(case: &Case) -> Ran {
 
 /// The place of a case's receipt in the receipts' directory, outside the tree and the evidence.
 const RECEIPT: &str = "{out}/r.json";
+/// What stands at that place ahead of a run: a file of an earlier run, which a run that takes
+/// the place removes.
+const EARLIER: &str = "a receipt of an earlier run";
 /// The exits of `row` with the outcome of each.
 const OUTCOMES: [&str; 4] = ["credited", "mismatch", "tool-failure", "incomplete"];
 
@@ -1048,6 +1071,9 @@ const CASES: &[Case] = &[
     Case { name: "no receipt asked for",
         shows: "the verdict without a receipt: the run writes nothing",
         receipt: "", said: CREDITED, leaves: "", ..GOOD },
+    Case { name: "a receipt under a directory that another user can write",
+        shows: "RW4: the place is resolved at a run's start and written at its end, so the receipt's directory is held to one the caller alone controls; exit 2, and the earlier receipt there is left as it stood",
+        standin: "shared-receipts", said: "which another user owns or can write", ..REFUSED },
 ];
 
 /// The table of the runs in a scratch copy: the lane's own recipe from a clean tree, and the

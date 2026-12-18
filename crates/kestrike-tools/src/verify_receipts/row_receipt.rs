@@ -4,7 +4,15 @@
 //! Invariants: a `key` holds the judge's words, the tool with the verifier's source digest and
 //! the digests of the row's statement file and mutant target, and no time, host, evidence path
 //! or absolute path. A receipt's place lies outside the checkout, its Git directories and the
-//! lane's evidence, and a run that ends without a receipt leaves no file there.
+//! lane's evidence, in a directory that the caller alone controls: no directory from the root
+//! to the receipt's own is one that another user owns or can write, as the run's start reads
+//! them. A run that ends without a receipt leaves no file at a place it took, and a place it
+//! refuses is left as it stood.
+//!
+//! Limits: the place is resolved at the run's start and written by its path at the run's end,
+//! behind the lane's run. The hold on the directories above it leaves that path to the caller
+//! alone, so a change of one of them by the caller's own processes during the run is not
+//! caught.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +20,7 @@ use std::path::{Path, PathBuf};
 use super::fault::Fault;
 use super::report::TOOL;
 use crate::json::{self, Object, Text, Value};
+use crate::ownership::{PathError, shared_directories};
 use crate::paths::realpath;
 use crate::{hit_gate, judges};
 
@@ -71,10 +80,28 @@ pub(super) fn absolute(text: &str) -> bool {
 /// its last component, read of the path's bytes as they are given, is empty, `.` or `..`, a
 /// spelling the system opens as a directory alone and which names no file to remove;
 /// its place lies inside one of
-/// `closed`: the checkout's top, its Git directories and the lane's evidence, or an entry that
+/// `closed`: the checkout's top, its Git directories and the lane's evidence; another user
+/// owns or can write the place's directory or a directory above it, by
+/// [`shared_directories`] over the resolved directory, the rule the command holds its
+/// temporary directory to, which holds for a place under a plain `/tmp`; or an entry that
 /// is no regular file stands there: a link, a directory, a FIFO, a socket or a device. A
 /// refused path is not removed.
 pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
+    placed_by(receipt, closed, &shared_directories)
+}
+
+/// `placed_by` is [`placed`] with `shared` in the place of [`shared_directories`]: the reading
+/// of the directories, from a resolved directory up to the root, that another user owns or
+/// can write.
+///
+/// # Errors
+///
+/// The refusals of [`placed`], and a `shared` that fails.
+pub(super) fn placed_by(
+    receipt: &Path,
+    closed: &[PathBuf],
+    shared: &dyn Fn(&Path) -> Result<Vec<PathBuf>, PathError>,
+) -> Result<PathBuf, Fault> {
     let shown = receipt.display();
     let unplaced = || refusal(format!("--receipt {shown} names no file in a directory"));
     let spelled = receipt.as_os_str().as_encoded_bytes();
@@ -103,6 +130,13 @@ pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Faul
                 "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
             )));
         }
+    }
+    let held = shared(&parent).map_err(|unread| Fault::system(unread.path(), unread.error()))?;
+    if let Some(directory) = held.first() {
+        let directory = directory.display();
+        return Err(refusal(format!(
+            "--receipt {shown} names a file under {directory}, which another user owns or can write, and so can put another entry in the place of the receipt or of a directory above it; name a file in a directory only you control"
+        )));
     }
     let found = match fs::symlink_metadata(&place) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(place),

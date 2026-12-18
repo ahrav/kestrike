@@ -2,11 +2,19 @@
 //! key, the place of a receipt and the receipt's two objects.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, written};
+use super::fault::Fault;
+use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed_by, written};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+
+/// `placed` is the command's placing of a receipt with each directory above the place read as
+/// the caller's alone, whoever owns the temporary directory of the host the cases run on and
+/// the directories above it: a case's scratch directory stands there.
+fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
+    placed_by(receipt, closed, &|_| Ok(Vec::new()))
+}
 
 #[test]
 fn each_outcome_has_its_exit_and_its_word() {
@@ -148,6 +156,45 @@ fn a_path_spelled_as_a_directory_names_no_file_and_removes_none() {
         let read = fs::read_to_string(&held).expect("the file stands");
         assert_eq!(read, "a receipt of an earlier run", "{ending}");
     }
+}
+
+/// RW4: a receipt's directory is the caller's alone. Where the reading of the directories from
+/// the place's resolved directory up to the root names one that another user owns or can
+/// write, the place is refused with a sentence that names `--receipt` and that directory,
+/// and a file that stands there is left as it stood: the refusal comes ahead of the removal.
+/// The reading is asked of the resolved directory, so a link to it leads to the same refusal.
+#[test]
+fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
+    let scratch = Scratch::new("row-receipt-shared");
+    let open = scratch.0.join("open");
+    fs::create_dir(&open).expect("a directory is made");
+    std::os::unix::fs::symlink(&open, scratch.0.join("link")).expect("a link is made");
+    let held = open.join("r.json");
+    fs::write(&held, "a receipt of an earlier run").expect("a file is written");
+    let resolved = open.canonicalize().expect("the directory resolves");
+    let above = resolved.parent().expect("the scratch directory").to_owned();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let shared = |directory: &Path| {
+        asked.borrow_mut().push(directory.to_owned());
+        Ok(vec![above.clone()])
+    };
+    for place in [held.clone(), scratch.0.join("link/r.json")] {
+        let refused = placed_by(&place, &[], &shared).expect_err("a shared directory is refused");
+        let reason = refused.reason().to_string();
+        let names = format!(
+            "--receipt {} names a file under {}",
+            place.display(),
+            above.display()
+        );
+        assert!(reason.starts_with(&names), "{reason}");
+        assert!(
+            reason.contains("which another user owns or can write"),
+            "{reason}"
+        );
+        let read = fs::read_to_string(&held).expect("the file stands");
+        assert_eq!(read, "a receipt of an earlier run");
+    }
+    assert_eq!(asked.into_inner(), [resolved.clone(), resolved]);
 }
 
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's

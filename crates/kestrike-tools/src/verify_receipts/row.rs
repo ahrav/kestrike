@@ -608,7 +608,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// # Errors
 ///
 /// A request the command refuses: the refusals of [`asked`]; a receipt named twice or at no
-/// path, or at a place inside the tree, its Git directories or the evidence; an `EVIDENCE`
+/// path, at a place inside the tree, its Git directories or the evidence, or in or below a
+/// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row or a project file that
