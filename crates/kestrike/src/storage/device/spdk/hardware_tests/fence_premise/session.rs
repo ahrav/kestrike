@@ -46,17 +46,68 @@ pub(super) struct Inputs {
 /// region ahead of its attach.
 pub(super) const REGION_MOST: u64 = 1 << 28;
 
-/// The most slots one trial's window holds: 65,536, the window over the interval and one.
+/// The most slots one trial's window holds: 65,536, the window over the interval and one. The inputs take a
+/// window that is no multiple of the interval: the last planned slot then stands the window over the interval,
+/// rounded down, intervals behind the fence's end, ahead of the window's end.
 pub(super) const SLOTS_A_TRIAL: u64 = 1 << 16;
 
-/// The most slots a run's trials hold together: 4,194,304. A scanning side keeps a row of 64 bytes for each
-/// slot of each trial until its end, a scan or a missed slot, in vectors that hold at most twice their rows:
-/// 4,194,304 rows are 268,435,456 bytes, and at most 536,870,912 as kept. With the two scans of a region at
-/// [`REGION_MOST`], 536,870,912 bytes, and one trial's rows as its line is written, at most 16,777,216 bytes at
-/// [`SLOTS_A_TRIAL`], a side's history stays within 1,090,519,040 bytes, under the 2,147,483,648 bytes these
-/// bounds budget a side. Both sides read the same inputs, so each refuses a plan past either bound ahead of
-/// its attach.
+/// The bytes a slot costs a scanning side until the run's end, at most: 128. A slot is a scan or a missed
+/// slot. A scan is a row of 64 bytes and a missed slot a number of 8, each in a vector that grows by doubling
+/// and so holds at most twice its entries.
+pub(super) const SLOT_KEPT: u64 = 128;
+
+/// What a trial costs a scanning side until the run's end beside its slots, counted in slots: 256, which are
+/// 32,768 bytes at [`SLOT_KEPT`]. Read from the scanning side's code, a kept trial holds its record of scans,
+/// 544 bytes, in a vector of at most twice the trials, 1,088 bytes; its two vectors' least capacity of four
+/// entries, 288 bytes; the path of its window's last image at up to twice its length, at most 8,192 bytes,
+/// since the record's own path is one the kernel took, under 4,096 bytes; and its word in the record, 24
+/// bytes: 9,592 bytes. The one trial that ends a run adds a landing's two paths, 16,384 bytes, and a failure's
+/// words. What the allocator adds to a trial's three blocks is unmeasured, and the rest of the 32,768 bytes
+/// is left to it.
+pub(super) const TRIAL_AS_SLOTS: u64 = 1 << 8;
+
+/// The most slots a run's trials hold together, each trial counted as its own slots and [`TRIAL_AS_SLOTS`]
+/// more: 4,194,304. So a run holds at most 16,320 trials, of one slot each, and a scanning side's rows and
+/// trials stay within 536,870,912 bytes until its end, whatever the plan. Both sides read the same inputs, so
+/// each refuses a plan past either bound ahead of its attach.
 pub(super) const SLOTS_A_RUN: u64 = 1 << 22;
+
+/// The bytes a row of a trial's line costs while the line is written: 448. The line's value holds, for each
+/// scan, a value of 32 bytes, an array of four values, 128 bytes, and the 64 digits of its digest; the value is
+/// built once as a list and once more as the member of the line, and both stand until the second is whole. A
+/// missed slot costs 32 bytes there. The line itself is written a buffer's length at a time.
+pub(super) const ROW_WRITTEN: u64 = 448;
+
+/// The bytes these bounds budget a side's history: 2,147,483,648.
+pub(super) const HISTORY_MOST: u64 = 1 << 31;
+
+/// The bytes of history a scanning side holds at most over a plan of `trials` trials of `slots` slots each on
+/// regions of `region_bytes`: its slots and trials until its end; two scans of a region, each with 24 bytes a
+/// unit for its image's vector, and one scan's ranges of 16 bytes a unit; and one trial's line as it is
+/// written.
+///
+/// Unmeasured, and no part of the sum: what the allocator adds to each block; a trial's Reports, notes and
+/// fence while its line is written; the arena and the driver's own memory; and, in the restart's form, the
+/// earlier incarnation's writes, which the writer's budget bounds and which stand until the trial's line is
+/// written.
+pub(super) const fn history(slots: u64, trials: u64, region_bytes: u64) -> u64 {
+    let kept = (slots + TRIAL_AS_SLOTS) * trials * SLOT_KEPT;
+    let scans = 2 * region_bytes + region_bytes / UNIT as u64 * (2 * 24 + 16);
+    kept + scans + slots * ROW_WRITTEN
+}
+
+/// The bound as an inequality, each side computed from the admitted figures. Every plan the inputs admit
+/// keeps at most [`SLOTS_A_RUN`] slots, its trials counted in, of at most [`SLOTS_A_TRIAL`] a trial, on regions
+/// of at most [`REGION_MOST`]: 4,194,304 slots of 128 bytes are 536,870,912 bytes; two scans of 268,435,456
+/// bytes with their 16,384 units are 537,919,488; a line of 65,536 rows of 448 bytes is 29,360,128. The sum,
+/// 1,104,150,528 bytes, is under the 2,147,483,648 of [`HISTORY_MOST`].
+const _: () = {
+    let kept = SLOTS_A_RUN * SLOT_KEPT;
+    let scans = history(0, 0, REGION_MOST);
+    let line = SLOTS_A_TRIAL * ROW_WRITTEN;
+    assert!(kept == 536_870_912 && scans == 537_919_488 && line == 29_360_128);
+    assert!(kept + scans + line == 1_104_150_528 && kept + scans + line <= HISTORY_MOST);
+};
 
 impl Inputs {
     /// The inputs `lookup` holds under the names of the module documentation, with its defaults.
@@ -67,7 +118,7 @@ impl Inputs {
     /// whole number, text that is no UTF-8 among it, whether or not it has a default; a count of milliseconds
     /// whose nanoseconds pass 63 bits; a region that is no positive count of whole units; an interval or a trial
     /// count of zero; trials whose regions end past 64 bits; a region longer than [`REGION_MOST`]; and a plan of
-    /// more slots than [`SLOTS_A_TRIAL`] a trial or [`SLOTS_A_RUN`] a run.
+    /// more slots than [`SLOTS_A_TRIAL`] a trial or, with [`TRIAL_AS_SLOTS`] more a trial, [`SLOTS_A_RUN`] a run.
     pub(super) fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let number = |name: &str, default: Option<u64>| {
             let name = format!("KESTRIKE_FENCE_{name}");
@@ -121,12 +172,14 @@ impl Inputs {
             ));
         }
         let slots = inputs.window / inputs.interval + 1;
-        if slots > SLOTS_A_TRIAL || slots * u64::from(inputs.trials) > SLOTS_A_RUN {
+        let trials = u64::from(inputs.trials);
+        if slots > SLOTS_A_TRIAL || (slots + TRIAL_AS_SLOTS) * trials > SLOTS_A_RUN {
             let plan = "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS";
-            let held = "a scanning side keeps a row for each slot of each trial";
+            let held = "a scanning side keeps a row for each slot and a record for each trial";
             return Err(format!(
-                "{plan} gives {slots} slots a trial, at most {SLOTS_A_TRIAL}, and with \
-                 KESTRIKE_FENCE_TRIALS at most {SLOTS_A_RUN} a run: {held}"
+                "{plan} gives {slots} slots a trial, at most {SLOTS_A_TRIAL}, and KESTRIKE_FENCE_TRIALS \
+                 trials of them, each counted as {TRIAL_AS_SLOTS} slots more, at most {SLOTS_A_RUN} a run: \
+                 {held}"
             ));
         }
         Ok(inputs)

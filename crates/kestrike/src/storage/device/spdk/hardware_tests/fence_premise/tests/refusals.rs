@@ -12,7 +12,8 @@ use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::session::{
-    Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, hold, holding, pair, settle, take,
+    HISTORY_MOST, Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, TRIAL_AS_SLOTS, history, hold,
+    holding, pair, settle, take,
 };
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::Writer;
@@ -109,30 +110,127 @@ fn a_region_longer_than_its_bound_is_refused_by_its_name() {
     assert_eq!(longer.err().as_deref(), Some(refusal));
 }
 
+/// The inputs of a plan of `trials` trials at a window and an interval in milliseconds, on regions of `region`
+/// bytes.
+fn plan((window, interval): (u64, u64), trials: u32, region: u64) -> Result<Inputs, String> {
+    let set = |name, value: u64| (name, OsString::from(value.to_string()));
+    inputs(&[
+        set("WINDOW_MS", window),
+        set("INTERVAL_MS", interval),
+        set("TRIALS", u64::from(trials)),
+        set("REGION_BYTES", region),
+    ])
+}
+
+/// The refusal of a plan of `slots` slots a trial past a bound on its slots.
+fn past(slots: u64) -> Option<String> {
+    Some(format!(
+        "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS gives {slots} slots a trial, at most 65536, \
+         and KESTRIKE_FENCE_TRIALS trials of them, each counted as 256 slots more, at most 4194304 a run: a \
+         scanning side keeps a row for each slot and a record for each trial"
+    ))
+}
+
 /// A plan of more slots than its bounds is refused by its variables' names, ahead of any attach: a scanning
 /// side keeps a row for each slot of each trial, and the writer reads the same inputs. A window of 65,535
 /// intervals holds 65,536 slots and is taken, and one interval longer is refused. At the default window and
-/// interval a trial holds 1,201 slots: 3,492 trials hold 4,193,892 and are taken, and one trial more is
-/// refused.
+/// interval a trial holds 1,201 slots and counts as 1,457: 2,878 trials count 4,193,246 and are taken, and one
+/// trial more is refused.
 #[test]
 fn a_plan_of_more_slots_than_its_bounds_is_refused_by_its_names() {
-    let plan = |window: u64, trials: u32| {
-        let window = ("WINDOW_MS", window.to_string().into());
-        let interval = ("INTERVAL_MS", if trials == 1 { "1" } else { "100" }.into());
-        inputs(&[window, interval, ("TRIALS", trials.to_string().into())])
-    };
     assert_eq!((SLOTS_A_TRIAL, SLOTS_A_RUN), (1 << 16, 1 << 22));
-    let refusal = |slots: u64| {
-        format!(
-            "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS gives {slots} slots a trial, at most \
-             65536, and with KESTRIKE_FENCE_TRIALS at most 4194304 a run: a scanning side keeps a row for \
-             each slot of each trial"
+    let unit = u64::from(UNIT);
+    assert!(plan((65_535, 1), 1, unit).is_ok());
+    assert_eq!(plan((65_536, 1), 1, unit).err(), past(65_537));
+    assert!(plan((120_000, 100), 2_878, unit).is_ok());
+    assert_eq!(plan((120_000, 100), 2_879, unit).err(), past(1_201));
+}
+
+/// A trial's own cost is counted in the run's bound: a scanning side keeps a record, two vectors' least
+/// capacity and a saved path for each trial, whatever its slots, so each trial counts as its slots and 256
+/// more. A plan of one slot a trial, a window under its interval, is refused from 16,321 trials on, and a plan
+/// of 65,536 slots a trial from 64 trials on, each by the variables' names. With the trials' own cost out of
+/// the count all three plans are taken: their slots alone, 16,321, 4,194,304 and 4,194,304, stand within the
+/// run's bound.
+#[test]
+fn a_plan_whose_trials_pass_the_runs_bound_by_their_own_cost_is_refused_by_its_names() {
+    assert_eq!(TRIAL_AS_SLOTS, 256);
+    let unit = u64::from(UNIT);
+    assert_eq!(plan((50, 100), 16_321, unit).err(), past(1));
+    assert_eq!(plan((65_535, 1), 64, unit).err(), past(65_536));
+    assert_eq!(plan((0, 100), 4_194_304, unit).err(), past(1));
+}
+
+/// The largest plans the bounds allow are taken, on regions at their bound, and the history a scanning side
+/// holds over each stays under the bytes the bounds budget a side: 16,320 trials of one slot, which count
+/// 4,194,240 slots; 63 trials of 65,536 slots, which count 4,144,896; and 2,878 trials at the default window
+/// and interval.
+#[test]
+fn the_largest_plans_the_bounds_allow_are_taken_within_the_budgeted_history() {
+    let held = |timing: (u64, u64), trials: u32| {
+        let inputs = plan(timing, trials, REGION_MOST).unwrap();
+        let slots = inputs.window / inputs.interval + 1;
+        let trials = u64::from(inputs.trials);
+        let counted = (slots + TRIAL_AS_SLOTS) * trials;
+        (counted, history(slots, trials, inputs.region_bytes))
+    };
+    let largest = [
+        held((50, 100), 16_320),
+        held((65_535, 1), 63),
+        held((120_000, 100), 2_878),
+    ];
+    let expected = [
+        (4_194_240, 1_074_782_656),
+        (4_144_896, 1_097_826_304),
+        (4_193_246, 1_075_193_024),
+    ];
+    assert_eq!(largest, expected);
+    let within =
+        |(counted, history): &(u64, u64)| *counted <= SLOTS_A_RUN && *history <= HISTORY_MOST;
+    assert!(largest.iter().all(within));
+    assert_eq!(HISTORY_MOST, 2_147_483_648);
+}
+
+/// Two plans whose window is no multiple of the interval are taken: 30 trials at a window of 120,050
+/// milliseconds and 270 trials at a window of 10,050 milliseconds, each at an interval of 100 milliseconds. They
+/// hold 1,201 and 101 slots a trial, 36,030 and 27,270 a run, and count 43,710 and 96,390 of the run's
+/// 4,194,304. The last planned slot of each stands 50 milliseconds ahead of its window's end. A scanning
+/// side's history over each is 8,234,176 and 14,484,416 bytes on regions of the default length, and 544,052,416
+/// and 550,302,656 bytes on regions at their bound, each under the 2,147,483,648 bytes the bounds budget a
+/// side.
+#[test]
+fn two_plans_whose_window_is_no_multiple_of_the_interval_are_taken_with_each_side_of_the_bound() {
+    let sides = |window: u64, trials: u32| {
+        let default = inputs(&[]).unwrap().region_bytes;
+        let inputs = plan((window, 100), trials, default).unwrap();
+        let (slots, trials) = (inputs.window / inputs.interval + 1, u64::from(trials));
+        // The last planned slot, and what the window holds behind it.
+        let last = (slots - 1) * inputs.interval;
+        (
+            (slots, slots * trials, (slots + TRIAL_AS_SLOTS) * trials),
+            (last / MS, (inputs.window - last) / MS),
+            (
+                history(slots, trials, default),
+                history(slots, trials, REGION_MOST),
+            ),
         )
     };
-    assert!(plan(65_535, 1).is_ok());
-    assert_eq!(plan(65_536, 1).err(), Some(refusal(65_537)));
-    assert!(plan(120_000, 3_492).is_ok());
-    assert_eq!(plan(120_000, 3_493).err(), Some(refusal(1_201)));
+    let longer = (
+        (1_201, 36_030, 43_710),
+        (120_000, 50),
+        (8_234_176, 544_052_416),
+    );
+    let shorter = (
+        (101, 27_270, 96_390),
+        (10_000, 50),
+        (14_484_416, 550_302_656),
+    );
+    let plans = [sides(120_050, 30), sides(10_050, 270)];
+    assert_eq!(plans, [longer, shorter]);
+    let within = plans.iter().all(|((.., counted), _, (_, history))| {
+        *counted <= SLOTS_A_RUN && *history <= HISTORY_MOST
+    });
+    assert!(within);
 }
 
 /// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last

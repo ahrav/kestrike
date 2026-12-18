@@ -34,11 +34,25 @@
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
 //! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
 //! seconds behind the fence's meeting; and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
-//! scans. A trial's window holds at most 65,536 slots, the window over the interval and one, and a run's trials
-//! at most 4,194,304 together. A scanning side keeps a row of 64 bytes for each slot of each trial to its end:
-//! 4,194,304 rows are 268,435,456 bytes, at most 536,870,912 in vectors that hold up to twice their rows. With
-//! the two scans of a region at its bound, 536,870,912 bytes, and one trial's rows as its line is written, at
-//! most 16,777,216 bytes, that is 1,090,519,040 bytes, under the 2,147,483,648 bytes the bounds budget a side.
+//! scans. A trial's window holds at most 65,536 slots, the window over the interval and one. A window that is
+//! no multiple of the interval is taken: its last planned slot stands the window over the interval, rounded
+//! down, intervals behind the fence's end, ahead of the window's end. A run's trials hold at most 4,194,304
+//! slots together, each trial counted as its own slots and 256 more, so a run has at most 16,320 trials.
+//!
+//! Those bounds hold a scanning side's history under the 2,147,483,648 bytes they budget a side, and `session`
+//! states the inequality in code. A slot kept to the run's end costs at most 128 bytes, a row of 64 bytes in a
+//! vector that holds up to twice its rows, and a trial beside its slots at most 32,768 bytes, the 256 slots:
+//! its record of scans, its vectors' least capacity and the path of its last image. So 4,194,304 slots are at
+//! most 536,870,912 bytes. The two scans of a region at its bound, with their vectors of units, are
+//! 537,919,488 bytes. One trial's line as its value is built, 448 bytes a row for 65,536 rows, is 29,360,128
+//! bytes. The sum is 1,104,150,528 bytes. A plan of 30 trials at a window of 120,050 milliseconds holds 1,201
+//! slots a trial and counts 43,710 of the 4,194,304; on regions at their bound its sum is 544,052,416 bytes.
+//! A plan of 270 trials at a window of 10,050 milliseconds holds 101 slots a trial and counts 96,390; its sum
+//! is 550,302,656 bytes. In each the last planned slot stands 50 milliseconds ahead of the window's end.
+//! Unmeasured, and in no sum: what the allocator adds to each block, a trial's Reports and notes while its
+//! line is written, the arena and the driver's memory, and, in the restart's form, the earlier incarnation's
+//! writes, which the writer's budget bounds.
+//!
 //! The region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write,
 //! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
 //! refused by its name.
@@ -65,7 +79,10 @@
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, so a record that
 //! holds its header alone is a side that ended ahead of its first trial's end, a failed attach among the causes.
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
-//! proven stop, with no line behind the refused one. The issuer takes its closing scans only while it holds the
+//! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
+//! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
+//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The issuer takes its
+//! closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
 //! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
 //! trial that read `counted` or `apart` and had no closing scan keeps its word and its line, and `RESULT` counts

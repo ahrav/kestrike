@@ -112,6 +112,55 @@ fn an_attach_that_fails_clean_returns_and_one_that_kept_its_controller_parks() {
     );
 }
 
+/// An attach whose own rollback detach is refused leaves its lease counted by its own code, and the bring-up
+/// parks. The scripted controller gives no namespace data, so the attach fails its capture behind the lease it
+/// took. With the rollback's detach taken, that failure returns as a value and nothing stays attached. With
+/// the script refusing that detach, the attach leaves its address attached and its lease counted, no driver is
+/// forgotten, and the bring-up parks in the connect module's hold. The case reads the park through that
+/// module's held hook, on the bring-up's own thread: the hold's words name the attach's failure and the
+/// controller it kept.
+#[test]
+fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_counted() {
+    in_child(
+        "an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_counted",
+        || {
+            const CLEAN: &str = "0000:ab:10.0";
+            const KEPT: &str = "0000:ab:11.0";
+            let failure = format!("attach: {}", SpdkAttachError::Capture);
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let registration = registration_tests::registered(&env, &arena);
+            let attach = scripted(CLEAN);
+            SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
+            let Err(clean) = readied(attach, registration, Refused::Stops(WITHIN)) else {
+                panic!("an attach with no namespace data fails the bring-up");
+            };
+            assert_eq!(clean, failure);
+            assert!(
+                !attached().contains(CLEAN),
+                "the rollback's detach removed the address"
+            );
+            let (holding, held) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::registered(&env, &arena);
+                let attach = scripted(KEPT);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.namespace_data = None;
+                    script.detach.push_back(-libc::ENOMEM);
+                });
+                connect::HELD.set(Some(Box::new(move |why: &str| {
+                    holding.send(why.to_owned()).unwrap();
+                })));
+                drop(readied(attach, registration, Refused::Stops(WITHIN)));
+            });
+            let kept =
+                format!("{failure}\nkestrike: the refused attach kept the controller attached");
+            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept));
+            assert!(attached().contains(KEPT));
+        },
+    );
+}
+
 /// A diagnostic that standard error refuses is dropped: with every write to standard error failing, the
 /// bring-up passes both diagnostics and returns its driver, which then stops clean.
 #[test]

@@ -110,17 +110,22 @@ pub(super) struct Met {
 }
 
 /// How the writes in flight at the meeting ended, as the trial stands: the counts sum to the meeting's count in
-/// flight. The witness of a counted trial is a write the fence aborted, and nothing else: a write that ended with
-/// a reservation conflict was refused by the device, one that ended with success may have completed ahead of the
-/// fence, and one with no end shows nothing. The counts say which of these a trial without a witness held, and
-/// each write's row holds its status, so an abort by the fence reads apart from any other abort.
+/// flight. The witness of a counted trial differs by the form. In the other keys' form it is a write the fence
+/// aborted, counted under `aborted`, and nothing else: a write that ended with a reservation conflict was
+/// refused by the device, one that ended with success may have completed ahead of the fence, and one with no
+/// end shows nothing. In the restart's form the meeting is the controller's disable, which ends the writes in
+/// flight with no status: there the witness is a write with no end, counted under `none`, and no status of
+/// the fence is read for it. The counts say which of these a trial without a witness held, and each write's
+/// row holds its status, so an abort by the fence reads apart from any other abort.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
-    /// Ended with the preempt's abort status, generic code 0x1b: the fence aborted the write.
+    /// Ended with the preempt's abort status, generic code 0x1b: the fence aborted the write. The witness of
+    /// the other keys' form.
     pub(super) aborted: usize,
     /// Ended with a reservation conflict.
     pub(super) conflict: usize,
-    /// No terminal with a status was seen: the write is still at the device, or a proven stop ended it.
+    /// No terminal with a status was seen: the write is still at the device, or a proven stop ended it. The
+    /// witness of the restart's form, whose meeting is such a stop.
     pub(super) none: usize,
     /// Ended with another status that is no success, an abort under another status among them.
     pub(super) other: usize,
@@ -391,12 +396,13 @@ impl Writer {
     }
 
     /// Whether a trial the fence met is counted apart: no write of it had ended with success in a round ahead of
-    /// the meeting's, or no write in flight at the meeting is a witness. The witness of a counted trial is a write
-    /// that the fence aborted and nothing else: one that ended with the preempt's abort status, generic code
-    /// 0x1b. A write that ended with success is none, since its end on this clock may lie behind a completion
-    /// that came ahead of the fence; a reservation conflict is none, an abort under another status is none, and
-    /// a write with no end is none. In the restart's form the meeting is the controller's disable, which ends the
-    /// writes in flight with no status, so there a write without an end is what the meeting holds.
+    /// the meeting's, or no write in flight at the meeting is a witness. In the other keys' form the witness is a
+    /// write that the fence aborted and nothing else: one that ended with the preempt's abort status, generic
+    /// code 0x1b. A write that ended with success is none, since its end on this clock may lie behind a
+    /// completion that came ahead of the fence; a reservation conflict is none, an abort under another status is
+    /// none, and a write with no end is none. In the restart's form the meeting is the controller's disable,
+    /// which ends the writes in flight with no status, so there the witness is a write without an end, and a
+    /// write that ended with any status is none.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
