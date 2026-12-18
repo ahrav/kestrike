@@ -968,8 +968,11 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// opens with `./` is judged as the path behind it. A link to a
 /// directory is named and not entered, and a link to a file is read as the file by the link's
 /// own name, also where the file it leads to is no Rust source by its name. An `include!` call
-/// in the code of a root whose name holds an escape is named with its literal, which the reader
-/// would splice by its spelling. A `#[path]` attribute whose literal is raw is named with its
+/// in a root's code whose literal holds an escape is named with the literal, which the reader
+/// would splice by its spelling, also behind `::core::`; a call whose literal holds no
+/// backslash, the call of a longer macro whose name ends in the word, and a literal below a
+/// line comment that ends in the call's opening are not named. A `#[path]` attribute whose
+/// literal is raw is named with its
 /// offset, also where the path that the walk's pattern takes from it names a file below the
 /// directory: the planted literal holds a quote and a `]`, and the pattern ends at them. A
 /// `#[path]` attribute whose `#` a space parts from its `[`, on a line of its own above its
@@ -1013,11 +1016,18 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "#!/usr/bin/env tool /*\n*/ fn main() {}\n",
     )
     .unwrap();
-    fs::write(other.join("lib.rs"), "include!(\"c\\x61ses.rs\");\n").unwrap();
+    let included = "include!(\"c\\x61ses.rs\");\n\
+                    include!(\"plain.rs\");\n\
+                    // the cases come by include!(\n\
+                    \"comm\\x65nted.rs\";\n\
+                    my_include!(\"long\\x65r.rs\");\n\
+                    ::core::include!(\"qu\\x61lified.rs\");\n";
+    fs::write(other.join("lib.rs"), included).unwrap();
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
     std::os::unix::fs::symlink(source.join("notes.txt"), source.join("again.rs")).unwrap();
     let held = [
         "j/src/lib.rs: include!(\"c\\x61ses.rs\")",
+        "j/src/lib.rs: include!(\"qu\\x61lified.rs\")",
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
         "k/src/again.rs: byte 6",
         "k/src/last.rs: byte 9",
