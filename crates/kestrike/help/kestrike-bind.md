@@ -390,17 +390,25 @@ the command or a file it names caused, the tool prints two lines more:
 conditions the code stands for where the refusal carries no fact that tells
 them apart, and `kestrike-bind: remedy:` with the act that answers it,
 naming the option, file or module to correct. These refusals carry the two
-lines: `choose one action`; a state directory that another user owns or
-can write, that stands on a remote file system, or that is no directory; a
-manifest the reader refuses; a module file that is absent, owned by another
-user than root or writable by others; `Wc(Kernel)`, `Wc(Module(..))` and
-`Wc(Loaded(..))`; `Posture`; `Request`; `AlreadyBound`; an absent record or
-`--other-state-dir` (`Mappings(Io(..))` of kind `NotFound`) and an
-`--other-state-dir` that is no directory (`Mappings(Format("state directory"))`);
-the identity codes `not-found`, `duplicate`, `kind-model`, `kind-pci`,
-`serial-stated` and `serial-missing`; and `Eni(NotFound)`, `Eni(Primary)`
-and `Eni(NextHop(..))`. Every other refusal prints its first line alone.
-The exit status is the same with the two lines or without them.
+lines: `choose one action`; a state directory, or an entry on the way to it,
+that another user owns or can write, whose owner reads as the overflow user
+of an unmapped owner, that stands on a remote file system type or cannot be
+opened, whose path does not resolve, or that is no directory; a manifest
+that is absent, a symbolic link, a directory, refused its open or read, not
+UTF-8, owned by another user than root or writable by others, or whose line
+the parser refuses; a module file that is absent or unreadable, owned by
+another user than root or writable by others; `Wc(Kernel)`,
+`Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
+than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
+(`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
+no directory (`Mappings(Format("state directory"))`); the identity codes
+`not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
+`kind-model` and `kind-pci` with the model or pair they read; and
+`Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
+refusal prints its first line alone. The exit status is the same with the
+two lines or without them. A remedy names no removal of a record and no
+change of an entry another user could have written: it names another
+`--state-dir`, or a file the approving deployment installs again.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: `Binder::release` applies the running

@@ -59,6 +59,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             &[][..],
             &["--release"],
             &["--wc-manifest", "m", "--volume", "vol-0"],
+            &["--release", "--volume", "vol-0"],
         ] {
             let mut args: Vec<&OsStr> = state_dir.to_vec();
             args.extend(ahead.iter().map(OsStr::new));
@@ -98,6 +99,72 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         let stderr = String::from_utf8_lossy(&valued.stderr);
         assert_eq!(stderr, "kestrike-bind: must run as root\n");
         assert!(!state.exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[track_caller]
+fn assert_usage_lines(stderr: &str) {
+    let lines: Vec<&str> = stderr.lines().collect();
+    match lines[0].starts_with("kestrike-bind: choose one action; give --wc-manifest") {
+        true => {
+            assert_eq!(lines.len(), 3, "{stderr}");
+            assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+            assert!(lines[2].starts_with("kestrike-bind: remedy: "), "{stderr}");
+        }
+        false => assert_eq!(lines.len(), 1, "{stderr}"),
+    }
+}
+
+#[test]
+fn choose_one_action_names_the_condition_the_request_meets() {
+    let dir = scratch("choose-one");
+    let state = dir.join("state");
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["--release", "--peer", "10.0.0.1"],
+            "--release came with --peer, an option of a bind",
+        ),
+        (
+            &["--wc-manifest", "m"],
+            "the command gives none of --release, --volume and --eni",
+        ),
+        (
+            &["--wc-manifest", "m", "--eni", "eni-0123456789abcdef0"],
+            "--eni came with no --peer",
+        ),
+        (
+            &[
+                "--wc-manifest",
+                "m",
+                "--volume",
+                "vol-0123456789abcdef0",
+                "--peer",
+                "10.0.0.1",
+            ],
+            "--peer came with no --eni",
+        ),
+    ];
+    for (extra, cause) in cases {
+        let mut args: Vec<&OsStr> = vec!["--state-dir".as_ref(), state.as_os_str()];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 3, "{extra:?}: {stderr}");
+        assert_eq!(lines[0], usage, "{extra:?}");
+        assert_eq!(
+            lines[1],
+            format!("kestrike-bind: cause: {cause}"),
+            "{extra:?}"
+        );
+        assert!(
+            lines[2].starts_with("kestrike-bind: remedy: "),
+            "{extra:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{extra:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -274,6 +341,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             stderr.contains("; give --wc-manifest"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
@@ -408,6 +476,7 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
                 && stderr.contains("[--kind <ebs|nvme|hdd>] [--serial <text>]"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{case:?} created the state directory");
         if case.iter().any(|arg| arg == "--eni") {
             assert!(
