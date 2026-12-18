@@ -154,9 +154,9 @@ fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
             return Err(format!("{name}: {situation} never fired"));
         }
     }
-    for member in LARGER_FAULTS {
-        if w.affected[member as usize] == 0 {
-            return Err(format!("{name}: {member:?} never affected an operation"));
+    for fault in LARGER_FAULTS {
+        if w.affected[fault as usize] == 0 {
+            return Err(format!("{name}: {fault:?} never affected an operation"));
         }
     }
     Ok(())
@@ -232,8 +232,8 @@ fn fire_all_but_the_failed_terminal(w: &mut Witnesses) {
     for situation in LARGER_SITUATIONS {
         w.saw(situation);
     }
-    for member in LARGER_FAULTS {
-        w.fault(member);
+    for fault in LARGER_FAULTS {
+        w.fault(fault);
     }
 }
 

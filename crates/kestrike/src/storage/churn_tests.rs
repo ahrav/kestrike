@@ -1674,7 +1674,9 @@ impl Churn {
     /// Releases `token` and delivers its terminal by single rounds, since
     /// `settle` waits for an idle device and `held` other writes stay held.
     /// The helper compares counts and reads no token: the volume counts one
-    /// more write end and the device lists `held` commands.
+    /// more write end, under the helper's first text, and the device lists
+    /// `held` commands, under a text of its own, so a round that only
+    /// changed what the device lists does not fail by the terminal's text.
     fn end_held_write(&mut self, token: CommandToken, held: usize) {
         let ended = self.dev.volume.write_ends();
         self.dev.control.release(token);
@@ -1685,9 +1687,15 @@ impl Churn {
             self.dev.volume.write_ends() > ended
         });
         assert_eq!(
-            (self.dev.volume.write_ends(), self.dev.control.outstanding()),
-            (ended + 1, held),
+            self.dev.volume.write_ends(),
+            ended + 1,
             "one write terminal arrives beside the held writes\n{}",
+            self.dev.control.describe()
+        );
+        assert_eq!(
+            self.dev.control.outstanding(),
+            held,
+            "the terminal's round left the other writes held\n{}",
             self.dev.control.describe()
         );
     }
@@ -3341,7 +3349,8 @@ fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
 /// stay held. The helper compares counts and reads no token: the device
 /// lists `held` commands ahead of the round, so a command beside the held
 /// writes fails the entry, and behind the round the volume counts no
-/// further write end and the device lists `held` commands still.
+/// further write end, under the round's text, and the device lists `held`
+/// commands still, under a text of its own.
 fn idle_round(churn: &mut Churn, held: usize) {
     assert_eq!(
         churn.dev.control.outstanding(),
@@ -3353,12 +3362,15 @@ fn idle_round(churn: &mut Churn, held: usize) {
     let mut out = Vec::with_capacity(4);
     step(&mut churn.dev.volume, &churn.dev.control, &mut out);
     assert_eq!(
-        (
-            churn.dev.volume.write_ends(),
-            churn.dev.control.outstanding()
-        ),
-        (ended, held),
+        churn.dev.volume.write_ends(),
+        ended,
         "a round beside the held writes ended no write\n{}",
+        churn.dev.control.describe()
+    );
+    assert_eq!(
+        churn.dev.control.outstanding(),
+        held,
+        "the idle round left the held writes at the device\n{}",
         churn.dev.control.describe()
     );
 }
@@ -3463,7 +3475,11 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// in the witnesses, read from outside the action. The action runs on a
 /// fresh churn of each seed for a fill of the churn's largest body, whose
 /// three writes it holds, once in an action of even number and once in one
-/// of odd number. Where its draw takes the step, the volume counts one
+/// of odd number, both numbers that a seeded run's actions take. The case
+/// reads the step's draw from a copy of the churn's generator ahead of the
+/// action, whose first draw on this fixture it is, and holds the terminals
+/// and the witnesses to that draw. Where the draw takes the step, the
+/// volume counts one
 /// written and two failed write terminals across the even action, the
 /// first failure and the failed last terminal, and two written and one
 /// failed across the odd one, and the witness of the write custody across
@@ -3473,7 +3489,7 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// seeds reach both draws in both actions.
 #[test]
 fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
-    for action in [0, 1] {
+    for action in [2, 1] {
         // The number of seeds whose draw left the step out, and of those
         // whose draw took it.
         let mut seeds = [0; 2];
@@ -3484,6 +3500,11 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
                 super::writable_tests::reserve(churn.storage, &key_of(1), 0, BODY_CAP).unwrap();
             let bytes = super::writable_tests::bytes(BODY_CAP, 1);
             let mut w = Witnesses::default();
+            // The step's draw, from a copy of the generator, so the action
+            // draws as it would without this reading. The action's three
+            // held writes make it draw, and no draw of the action stands
+            // ahead of this one: a draw added there would move it.
+            let stepped = churn.rng.clone().next_u64().is_multiple_of(2);
             let before = churn.dev.volume.report();
             churn.abort_with_held_write(fill, &bytes, &mut w);
             let after = churn.dev.volume.report();
@@ -3496,7 +3517,6 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
                 Situation::WriteCustodyAcrossFailedTerminal,
             ]
             .map(|situation| w.situations[situation as usize]);
-            let stepped = ended.1 > 0;
             let scripted = match (stepped, action % 2 == 0) {
                 (false, _) => (3, 0),
                 (true, true) => (1, 2),
@@ -3521,11 +3541,15 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
 /// delivers two terminals where one is owed beside a write still held. The
 /// helper fails by its text: a terminal of a sibling released ahead of the
 /// round does not pass for the terminal the next custody reading stands
-/// behind.
+/// behind. The fixture ends a write through the same helper, so a panic
+/// of the fixture would carry the plant's text: the control holds the
+/// fixture to pass under a text of its own.
 #[test]
 #[should_panic(expected = "one write terminal arrives beside the held writes")]
 fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
-    let (mut churn, _id, mut held) = failed_beside_held_writes();
+    let Ok((mut churn, _id, mut held)) = catch_unwind(failed_beside_held_writes) else {
+        panic!("the fixture must pass ahead of the plant");
+    };
     let token = held.pop().unwrap();
     churn.dev.control.release(held[0]);
     churn.end_held_write(token, held.len());
@@ -3617,9 +3641,9 @@ fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
 /// published object stands at the device, pending and unexecuted as a
 /// fill's writes are, when a fill goes through the hold: the hold returns
 /// that fill's three writes and leaves the read out by its operation, so
-/// the count comparison holds. The fill's custody reading passes beside
-/// the read, which ends in the settle that ends the fill's writes, and
-/// the return reading passes behind that settle.
+/// the count comparison holds. The fill's custody reading passes while
+/// its three writes are held, and the return reading passes behind the
+/// settle that ends them; the case reads nothing of the read's own end.
 #[test]
 fn a_pending_read_stays_out_of_a_later_hold() {
     let mut w = Witnesses::default();
@@ -3710,16 +3734,18 @@ fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
     let (_id, held) = churn.abort_holding_writes(fill, &bytes);
+    assert_eq!(held.len(), 3, "the second fill's held writes");
     churn.end_last_writes(held, false);
 }
 
 /// The comparison behind the end of a fill's last writes refuses each rise
 /// of the two counters other than the scripted one. It passes the scripted
 /// rise of two writes, written and failed in turn, which the control holds
-/// to pass under a text of its own, and refuses by its own text four rises
+/// to pass under a text of its own, and refuses by its own text six rises
 /// that each differ from the scripted one in one count alone: the written
-/// count one short, a failed terminal beside the written ones, the failed
-/// count one short and a written terminal beside the failed ones. Last it
+/// count one short and one over, a failed terminal beside the written
+/// ones, the failed count one short and one over, and a written terminal
+/// beside the failed ones. Last it
 /// is handed two failed terminals where written ones are scripted.
 #[test]
 #[should_panic(expected = "the fill's last terminal ended in its scripted status")]
@@ -3734,8 +3760,10 @@ fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_w
     );
     let planted = [
         ((ENDED - 1, 0), false),
+        ((ENDED + 1, 0), false),
         ((ENDED, 1), false),
         ((0, ENDED - 1), true),
+        ((0, ENDED + 1), true),
         ((1, ENDED), true),
     ];
     for (rise, fails) in planted {
@@ -3945,6 +3973,7 @@ fn later_fill_on_a_returned_slot() -> (Churn, AllocationId, AllocationId) {
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
     let (later, held) = churn.abort_holding_writes(fill, &bytes);
+    assert_eq!(held.len(), 3, "the later fill's held writes");
     assert_eq!(
         later.slot_index(),
         first.slot_index(),
@@ -4009,9 +4038,11 @@ fn a_refused_service_call_fails_the_custody_reading() {
 
 /// What the refusal's control rests on. Under its arming one service call
 /// is refused as contended and changes nothing the custody reading reads:
-/// the slot is retired under its one write right ahead of the call and
-/// behind it, so the control's panic is the refusal's and no later
-/// assertion's. The arming's one decision is spent with that firing: the
+/// the refusal leaves the pool gate open, which one quiet attempt reads
+/// ahead of every waiting read, and the slot is retired under its one
+/// write right ahead of the call and behind it, so the control's panic is
+/// the refusal's and no later assertion's. The arming's one decision is
+/// spent with that firing: the
 /// custody reading then runs under it and passes, its service call taking
 /// the gate while the chooser refuses the point's next decision as short
 /// of input, so a reading that asked again behind a refusal would end.
@@ -4038,6 +4069,13 @@ fn a_gate_refusal_scripted_for_one_reach_changes_no_reading_and_lets_the_next_ca
         acting(|| spend(|b| storage.service(b))),
         Err(ServiceError::Gate(GateError::Contended))
     );
+    // One quiet attempt outside `acting`, which takes no decision of the
+    // chooser: a refusal that left the gate held fails here by name, where
+    // the waiting reads below would not return.
+    assert!(
+        storage.live_pool().unwrap().try_lock_quiet().is_ok(),
+        "the refused call left the pool gate open"
+    );
     assert_eq!(
         read(),
         ahead,
@@ -4057,7 +4095,7 @@ fn a_gate_refusal_scripted_for_one_reach_changes_no_reading_and_lets_the_next_ca
 /// stop uncovered. The reading passes the report with the flag clear and
 /// both counts full, which the control holds to pass under a text of its
 /// own, and refuses by its violation text each report that differs from
-/// it in the named members alone: either pass's count one short, both
+/// it in the named fields alone: either pass's count one short, both
 /// counts at half the positions, and last the exhaustion flag set with
 /// both counts full.
 #[test]
