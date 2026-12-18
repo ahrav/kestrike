@@ -876,7 +876,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     Target::UnitWrite { .. } | Target::UnitRead { .. }
                 )
             });
+        let success = matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. });
         let admits = checkpoint_unit
+            && success
             && !self.observe_driver_loss()
             && !self.closed
             && !self.readiness().stops_metadata()

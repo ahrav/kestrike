@@ -442,8 +442,14 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     const BYTES: u64 = 4 << 20;
     let mut files = Vec::new();
     for directory in ["", "owner_tests", "measure"] {
-        let entries = std::fs::read_dir(cell.join(directory)).unwrap();
-        for entry in entries.take(ENTRIES) {
+        let entries: Vec<_> = (std::fs::read_dir(cell.join(directory)).unwrap())
+            .take(ENTRIES + 1)
+            .collect();
+        assert!(
+            entries.len() <= ENTRIES,
+            "{directory}: above {ENTRIES} entries"
+        );
+        for entry in entries {
             let entry = entry.unwrap();
             let path = entry.path();
             let name = path
@@ -453,8 +459,9 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
                 .unwrap()
                 .to_owned();
             let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
-            let regular = entry.file_type().unwrap().is_file();
-            if regular && name.ends_with(".rs") && !own.contains(&name.as_str()) {
+            if name.ends_with(".rs") && !own.contains(&name.as_str()) {
+                let regular = entry.file_type().unwrap().is_file();
+                assert!(regular, "{name}: a source that is no regular file");
                 files.push((name, path));
             }
         }
