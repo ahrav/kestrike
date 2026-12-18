@@ -39,7 +39,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading a host report](README.md#reading-a-host-report)).
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
-- **Deviation:** the field no longer reads it: the condition ended; record it. `report-forged` fires on a rise of its
+- **Deviation:** the field no longer reads it: the condition ended; record it. For `shard-silent`, a `status.json`
+  document whose `format` reads 4 or above with no row of class `Silent` is no such reading: it is the zero of
+  that tick and no end of the firing. `report-forged` fires on a rise of its
   count, and the loop counts a run of equal refused reports once: a count that stands still shows no new refused
   report, not that the refusals ended; go to step G2. While the read of the sealed status is blocked the count is
   not read, and an alarm record carries none (`Fired` of the reference evaluator in
