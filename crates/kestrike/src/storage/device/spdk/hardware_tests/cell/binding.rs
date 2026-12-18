@@ -226,6 +226,11 @@ pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Re
     Ok(())
 }
 
+pub(crate) fn joins(join: u32) -> bool {
+    let _ = join;
+    true
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {

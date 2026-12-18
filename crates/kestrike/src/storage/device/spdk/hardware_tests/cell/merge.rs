@@ -1156,7 +1156,8 @@ impl Shaped {
         let granted = granted(IO_UNIT as u64, &values);
         let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
         let join = values.write_join;
-        let joined = granted.is_ok_and(|granted| join <= granted.transfer);
+        let joined =
+            granted.is_ok_and(|granted| join <= granted.transfer) && super::binding::joins(join);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
                 self.read_commands,
