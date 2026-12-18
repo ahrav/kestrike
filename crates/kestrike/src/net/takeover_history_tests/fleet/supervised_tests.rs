@@ -1663,6 +1663,143 @@ fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_t
     assert_eq!(taken(&mut fleet, 0, volume), []);
 }
 
+/// A final status an incarnation published itself reaches the host's agent behind a start that publishes
+/// nothing, on a seeded fleet. An incarnation of H0's process for s1 publishes its held final status to the
+/// volume's cell, as a restart held behind its bump publishes one, and ends: its supervisor reads the end with no
+/// final status left unpublished. The host next runs the process with a start that announces nothing
+/// ([`Fleet::run_or_start`]). That start takes nothing from the cell, whoever published the status it holds: the
+/// agent's next turn, which builds no status of the volume, receives the held final status, the one status of
+/// the volume, under the ended run, and the cell is empty behind the take.
+#[test]
+fn a_final_status_an_incarnation_published_reaches_the_agent_behind_a_start_that_publishes_nothing()
+{
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let placement = fleet.cells[KILLED].placement;
+    let (_, first, _, wire) = fleet.start(0, KILLED);
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(placement.shard, placement.volume, first, Phase::Held)
+    };
+    assert!(wire.link.status.publish(held), "the volume's cell is free");
+    fleet.end_child(0, KILLED, None);
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert!(
+        wire.link.status.waiting(),
+        "the start that announces nothing left the status in the cell"
+    );
+    assert_eq!(
+        taken(&mut fleet, 0, placement.volume),
+        [(first, Phase::Held)],
+        "the agent receives the held final status the incarnation published"
+    );
+    assert!(!wire.link.status.waiting(), "the take emptied the cell");
+}
+
+/// A final status a hand-over published stays the hand-over's across an announcing start whose take the cell
+/// refused, and the successor's log keeps its own announcement alone. On the host-loss layout with no fault
+/// scripted, the supervisor of H1's process for s5 hands a final status over, and the process's next
+/// incarnation starts while the volume's cell is held, as its publishing side holds it for the instant of a
+/// publication: the start's take returns nothing, the status stands in the cell, and the hand-over's marker
+/// stands with it. The cell is free again ahead of the incarnation's `begin`. The reading of the clock that
+/// dates the incarnation's start takes the final status as the link side takes a cell, which clears the marker,
+/// and the log keeps no `Starting` entry for it: the incarnation's one `Starting` entry is its own publication's,
+/// under the run its start gave, and its recovery follows it. The agent's next turn receives the final status
+/// and then the successor's `Starting` status, in the order the volume published them.
+#[test]
+fn a_final_status_a_refused_take_left_in_the_cell_is_no_starting_entry_of_the_successor() {
+    use super::super::owners;
+    let config = Config::host_loss(1);
+    let (fleet, draws) = unscripted(&config);
+    let _inline = Inline::set();
+    let (at, member) = (hosts::HANDOFF_CELL, 1);
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let of = fleet.topology.members[member];
+        let placement = fleet.cells[at].placement;
+        let first = fleet.run_or_start(member, at);
+        let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+        fleet.end_child(member, at, Some(Box::new(last)));
+        let wire = fleet.wire(member, at);
+        assert!(wire.handed.get(), "the hand-over published the status");
+        let logged = fleet.cells[at].supervised.borrow().len();
+        let started = {
+            let held = wire.link.status.hold();
+            let started = fleet.start(member, at);
+            assert_eq!(*held, Some(last), "the refused take left the status");
+            started
+        };
+        assert!(
+            wire.handed.get(),
+            "the hand-over's marker stands behind the take the cell refused"
+        );
+        let next = started.1;
+        let local = fleet.cells[at].local_of(member);
+        let (pair, local) = local.expect("the standby's local record");
+        let ground = slots.take(member);
+        let mut client = fleet.owner_client(member, at);
+        let mut local = owners::OwnerLocal(local);
+        let mut plane = crate::failover::fresh::tests::plane();
+        let mut refusals = crate::failover::fresh::Refusals::default();
+        let sources = (&mut local, &mut plane, &mut refusals);
+        let cell = (&fleet.cells[at], of, pair);
+        let incarnation = owners::incarnate(cell, started, ground.0, &mut client, sources);
+        assert!(
+            matches!(incarnation, owners::Incarnation::Waits(_)),
+            "the record names H1 standby"
+        );
+        drop(incarnation);
+        drop(client);
+        assert!(
+            !wire.handed.get(),
+            "the link side's take of the final status cleared the marker"
+        );
+        let own: Vec<Supervised> = (fleet.cells[at].supervised.borrow()[logged..].iter())
+            .filter(|entry| entry.host() == of.host)
+            .copied()
+            .collect();
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(live, member, now);
+        let received: Vec<(Run, Phase)> = (statuses.iter())
+            .filter(|status| status.volume == placement.volume)
+            .map(|status| (status.run(), status.phase))
+            .collect();
+        read = Some((first, next, own, received));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (first, next, own, received) = read.expect("the script ran");
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let [
+        Supervised::Start {
+            incarnation: granted,
+            ended: None,
+            ..
+        },
+        Supervised::Starting {
+            run: announced,
+            phase: Phase::Starting,
+            requests: 0,
+            commands: 0,
+            ..
+        },
+        Supervised::Recovered { run: recovered, .. },
+    ] = own[..]
+    else {
+        panic!("the successor's start, its one Starting entry and its recovery: {own:?}");
+    };
+    assert_eq!((granted, announced, recovered), (next.1, next, next));
+    assert_eq!(
+        received.get(..2),
+        Some(&[(first, Phase::Serving), (next, Phase::Starting)][..]),
+        "the agent receives the final status and then the successor's Starting status: {received:?}"
+    );
+}
+
 /// A replacement keeps what the link side took for a host's agent that runs on, and a host's boot drops it, on
 /// a seeded fleet. An incarnation of H0's process for s1 publishes `Starting`, and the link side takes the
 /// status ahead of the agent's turn. Where the cell's supervisors then end with a displaced volume

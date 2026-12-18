@@ -58,8 +58,14 @@
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
 //! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
 //! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). A status
-//! that the volume's next start finds untaken is not
-//! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
+//! that the volume's next start that announces finds untaken is not
+//! delivered: the successor's `Starting` status replaces it. A start that announces nothing takes nothing from
+//! the cell, whoever published the status it holds, so a status an incarnation published itself reaches the
+//! agent's next turn behind such a start. Where the cell refuses an announcing start's take, held by its
+//! publishing side at that instant, the status stays, with the marker of a hand-over's: the link side takes it
+//! at the successor's first reading of its clock, ahead of the successor's own publication, the agent receives
+//! both in that order, and the log keeps no `Starting` entry for the predecessor's. The `Withdrawn` status the
+//! fleet makes for an older
 //! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
 //! newer one's start.
 //!
@@ -226,13 +232,22 @@ pub(super) struct Wire {
     /// The statuses the link side took from the cell ahead of the agent's turn, oldest first. That turn hands
     /// them to the agent ([`Fleet::announced`]).
     taken: RefCell<Vec<Status>>,
+    /// Whether the status the cell holds is one a hand-over of the volume's supervisor published, and not one
+    /// of an incarnation. The marker stands until a take returns that status: the agent's turn
+    /// ([`Fleet::handed_over`]), the start of a child that announces ([`Fleet::start_child`]), or the link
+    /// side's take ahead of the agent's turn ([`Wire::take`]). A take the cell refuses leaves the status in the
+    /// cell and the marker with it.
+    handed: std::cell::Cell<bool>,
 }
 
 impl Wire {
     /// The link side's take of the cell ahead of the agent's turn, as the take an incarnation's `begin` waits
-    /// on: the status the cell held, which the agent's next turn receives, and none from an empty cell.
+    /// on: the status the cell held, which the agent's next turn receives, and none from an empty cell. A
+    /// status a hand-over published leaves the cell here as any other does, so the cell holds no hand-over's
+    /// status behind the take.
     pub(super) fn take(&self) -> Option<Status> {
         let status = self.link.status.take()?;
+        self.handed.set(false);
         self.taken.borrow_mut().push(status);
         Some(status)
     }
@@ -246,11 +261,9 @@ pub(super) struct Supervisor {
     /// The volume's link on the host, whose status cell the supervisor shares with its children and the link
     /// side: the cell takes each publication of an incarnation and each hand-over's publish tries, and keeps
     /// the later one until the host's agent takes it ([`Fleet::handed_over`], [`Fleet::announced`]) or the
-    /// supervisor's next child publishes over it ([`Fleet::start_child`]).
+    /// supervisor's next child that announces publishes over it ([`Fleet::start_child`]). The link keeps the
+    /// marker of a status a hand-over published ([`Wire`]).
     wire: Rc<Wire>,
-    /// Whether the status the cell holds is one a hand-over of the supervisor published, and not one of an
-    /// incarnation.
-    handed: bool,
     /// The last reading of the supervisor's clock.
     read_us: u64,
     /// The incarnation the supervisor's last child published as.
@@ -269,7 +282,6 @@ impl Supervisor {
             keeper: Unpublished::new(),
             child: None,
             wire: Rc::default(),
-            handed: false,
             read_us: 0,
             stamped: None,
             deferred: None,
@@ -305,7 +317,9 @@ impl Supervisor {
         loop {
             let status = self.keeper.status(incarnation);
             let accepted = status.is_some_and(|status| self.wire.link.status.publish(*status));
-            self.handed |= accepted;
+            if accepted {
+                self.wire.handed.set(true);
+            }
             let answer = Event::Published {
                 incarnation,
                 accepted,
@@ -402,9 +416,13 @@ impl Fleet<'_> {
     /// keeps the child's handle and logs the start. Returns the incarnation the child publishes as. A status
     /// the agent has not taken, a final status a hand-over published or one its predecessor published, leaves
     /// the volume's cell at the start of a child that `announces`: the child's first publication replaces it
-    /// there, as the cell keeps the later publication. A child that announces nothing, as a wait's child does
-    /// ([`Fleet::run_or_start`]), publishes nothing over a final status a hand-over published: that status
-    /// stands in the cell for the agent's take ([`Fleet::handed_over`]).
+    /// there, as the cell keeps the later publication. A take the cell refuses, held by its publishing side at
+    /// that instant, leaves the status in the cell, and a hand-over's marker with it: the link side takes it
+    /// ahead of the child's own publication, and the agent receives both. A child that announces nothing, as a
+    /// wait's child does ([`Fleet::run_or_start`]), publishes nothing and takes nothing from the cell, whoever
+    /// published the status it holds: a final status a hand-over published stands there for the agent's take
+    /// ([`Fleet::handed_over`]), and one an incarnation published itself, as a restart held behind its bump
+    /// publishes its held status, stands there for the agent's turn ([`Fleet::announced`]).
     ///
     /// Under [`Plant::EarlyStart`] a supervisor whose hand-over still waits for its first publish try starts
     /// the child itself, with the number the core's rule gives: the core answers that start's tick with
@@ -436,9 +454,9 @@ impl Fleet<'_> {
             }
             None => match of.core.step(Event::Tick { now_us }) {
                 Some(Output::Start { incarnation, ended }) => {
-                    if announces || !of.handed {
-                        let _ = of.wire.link.status.take();
-                        of.handed = false;
+                    // The marker of a handed-over status clears where the take returns the status.
+                    if announces && of.wire.link.status.take().is_some() {
+                        of.wire.handed.set(false);
                     }
                     (incarnation, ended)
                 }
@@ -816,10 +834,10 @@ impl Fleet<'_> {
                 };
                 self.cells[at].supervised.borrow_mut().push(closed);
             }
-            if supervisor.handed
+            if supervisor.wire.handed.get()
                 && let Some(status) = supervisor.wire.link.status.take()
             {
-                supervisor.handed = false;
+                supervisor.wire.handed.set(false);
                 taken.push(status);
             }
         }
@@ -837,7 +855,7 @@ impl Fleet<'_> {
         let mut taken = Vec::new();
         for (_, supervisor) in own {
             taken.append(&mut supervisor.wire.taken.borrow_mut());
-            if !supervisor.handed {
+            if !supervisor.wire.handed.get() {
                 taken.extend(supervisor.wire.link.status.take());
             }
         }

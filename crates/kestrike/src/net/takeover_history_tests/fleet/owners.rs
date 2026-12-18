@@ -275,7 +275,9 @@ pub(super) fn unread<S: Store, L: WatermarkLog>(
 /// commands the volume counted between the incarnation's start and the take, which the Starting-order oracle
 /// reads. The store requests are the reads and writes of the shard's record and of the volume's record, the two
 /// records the role read reads, and the log keeps the same two counts at the return of the role read and the
-/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time. The `Starting`
+/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time. A reading that
+/// takes a status of another run, a predecessor's that stood in the cell across the start, hands it to the
+/// agent's next turn and logs no `Starting` entry for it. The `Starting`
 /// status carries `ended`, the label the run was started with. A restart that ends held behind its bump hands
 /// its held status over to the same cell, where it stands for the agent's next turn
 /// ([`Fleet::announced`](super::Fleet::announced)).
@@ -339,9 +341,15 @@ where
     };
     let from = counted();
     // The incarnation starts at the round's time on the host agents' clock, which dates its report entry. A
-    // reading that finds a status in the volume's cell is the link side's take of it.
+    // reading that finds a status in the volume's cell is the link side's take of it, and the agent's next
+    // turn receives it. The log keeps a status of the incarnation's own run as its announcement. A status of
+    // another run is a predecessor's that the start's take left in a cell held at that instant: the reading
+    // that dates the start takes it ahead of the incarnation's own publication, and it is no announcement of
+    // this incarnation.
     let now_us = || {
-        if let Some(status) = wire.take() {
+        if let Some(status) = wire.take()
+            && status.run() == run
+        {
             let (requests, commands) = counted();
             cell.supervised.borrow_mut().push(Supervised::Starting {
                 host: of.host,
