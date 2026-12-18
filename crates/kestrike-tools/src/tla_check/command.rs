@@ -431,6 +431,8 @@ fn execute(
     #[cfg(test)]
     tests::encoded();
     check_interrupt(facts.interrupt)?;
+    #[cfg(test)]
+    tests::checked();
     let published = write_with_close(
         &evidence.join("results.json"),
         bytes.as_bytes(),

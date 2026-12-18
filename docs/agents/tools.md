@@ -1317,7 +1317,11 @@ The runner prints the evidence directory first, retains model and configuration 
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
 SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
-An interruption before the summary write leaves no `results.json`. Once the
+Behind the summary's encode the runner reads the signal record for the last time ahead of the
+summary write, and a signal recorded by that read leaves no `results.json`. A signal recorded behind
+that read leaves `results.json` whole and stops the next write of a standard stream, so the command
+exits 129, 130 or 143 beside a whole file. Exit 0, and not the file's presence, shows an
+uninterrupted run, and the TLC judge refuses a nonzero exit ahead of its read of the summary. Once the
 entry's stream writer observes a recorded signal, it refuses further writes.
 A failure of a step on a Java child, the pipe of its captured output, the reader thread, a read of
 the output or the wait for and the end of the child, names that step ahead of the system's error,
