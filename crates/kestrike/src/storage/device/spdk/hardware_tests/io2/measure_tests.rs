@@ -4079,18 +4079,50 @@ fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
 /// The test runs in a child process because lowering the process-wide `RLIMIT_NOFILE` soft limit to 0 would affect other tests in the same process.
 #[test]
 fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
+    use std::time::{Duration, Instant};
+
     use super::super::cell::record::RECORD;
-    const CHILD: &str = "KESTRIKE_CELL_CASE_UNOPENED";
-    if std::env::var_os(CHILD).is_none() {
-        let case = "a_regular_record_whose_open_fails_stays_and_the_command_says_so";
-        let said = said_by_a_child(case, CHILD);
+    use crate::exact_child::{self, ExactChild};
+    /// `PutBack` restores the soft descriptor limit on drop, including during a panic's unwind.
+    struct PutBack(libc::rlimit);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `self.0` lives until the call returns.
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const self.0) };
+        }
+    }
+    let id = concat!(
+        module_path!(),
+        "::a_regular_record_whose_open_fails_stays_and_the_command_says_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let limit = || {
+        let mut open = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `open` is a live `rlimit` of this frame.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut open) };
+        assert_eq!(read, 0, "premise: the descriptor limit is read");
+        open
+    };
+    if !exact_child::is_child(id) {
+        let before = limit().rlim_cur;
+        let child = ExactChild::spawn(id, &[]).expect("the case's own child");
+        let (ended, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+        assert!(exact_child::credited(id, &ended), "{ended:?}");
         let kind = std::io::Error::from_raw_os_error(libc::EMFILE).kind();
         let line = format!(
-            "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name\n"
+            "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name"
         );
-        assert_eq!(said.matches(&line).count(), 1, "{said}");
+        let told = said.iter().filter(|said| **said == line).count();
+        assert_eq!(told, 1, "{said:?}");
+        let behind = limit().rlim_cur;
+        assert!(before > 0, "premise: the parent may open descriptors");
+        assert_eq!(behind, before, "the parent's soft limit stays");
         return;
     }
+    exact_child::report(&exact_child::entered(id));
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -4099,13 +4131,7 @@ fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
     published["undelivered"] = Value::Null;
     assert_eq!(published["exit"], 0, "premise");
     let name = run.state.path().join(RECORD);
-    let mut open = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `open` is a live `rlimit` of this frame.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut open) };
-    assert_eq!(read, 0, "premise: the descriptor limit is read");
+    let open = limit();
     let limited = |to: libc::rlimit| {
         // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `to` lives until the call returns.
         let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const to) };
@@ -4115,19 +4141,25 @@ fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
         rlim_cur: 0,
         ..open
     };
-    let unopened = Cell::new(None);
+    let (unopened, lowered) = (Cell::new(None), Cell::new(None));
     let mut out = RefusingFrom {
         lines: 0,
         refused: 0,
-        at_refusal: || limited(closed),
+        at_refusal: || {
+            let put_back = lowered.take().unwrap_or_else(|| PutBack(open));
+            limited(closed);
+            lowered.set(Some(put_back));
+        },
     };
     let hold = || {
         let regular = name.symlink_metadata().is_ok_and(|entry| entry.is_file());
         let refused = std::fs::File::open(&name).map_err(|error| error.raw_os_error());
         unopened.set(Some((regular, refused.err())));
-        limited(open);
+        drop(lowered.take());
     };
     let exit = finished_sealed(&inputs, ended, true, &mut out, hold);
+    let restored = limit().rlim_cur;
+    assert_eq!(restored, open.rlim_cur, "premise: the limit is put back");
     let unopened = unopened.take();
     let regular_and_refused = Some((true, Some(Some(libc::EMFILE))));
     assert_eq!(unopened, regular_and_refused, "premise: the open failed");
