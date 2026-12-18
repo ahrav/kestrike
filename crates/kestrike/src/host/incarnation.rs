@@ -1067,9 +1067,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// difference, or a cell held across the tries of that long, does. Between two calls the driver reads the stop flag, which ends the
 /// park. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
-/// through the owner's teardown, the caller's stop and the lane's end. An unwind reaches a boundary of the
-/// incarnation behind the process's panic hook, which runs on the owner's thread: a hook that writes is the
-/// process's to bound, as its writers are. `stop` and `park` run outside every unwind
+/// through the owner's teardown, the caller's stop and the lane's end. A panic raised on the owner's thread runs
+/// the process's panic hook there, ahead of the boundary that catches its unwind. A payload that
+/// `resume_unwind` raises runs no hook: the lane's end resumes a panic of the lane's thread that way, and that
+/// panic ran the hook on the lane's thread. So a hook that writes is the process's to bound on every thread that
+/// can panic, as its writers are. `stop` and `park` run outside every unwind
 /// boundary of the incarnation: an unwind of either leaves through `incarnate`. So does an unwind of
 /// [`bring_up`]'s setup ahead of its first turn, where the attach-shape check, the volume's attach and the owner's
 /// start call the disk and the transport: the driver and the transport drop in the frame that unwound.
