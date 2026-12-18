@@ -459,8 +459,10 @@ struct World {
     /// a history adds to A's list is no reference for its own bytes. A block that a suffix history lands behind
     /// the build stands on a delta unit and is not in the image.
     image: Vec<u8>,
-    /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
-    /// bootstrap ([`open`]); `None` leaves each device its own bound.
+    /// The bound a history lowers the device capture of each later successor that [`open`] starts to, ahead of
+    /// the successor's bootstrap; `None` leaves each such device its own bound. The bound reaches the tenures
+    /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
+    /// its device's own bound.
     capture_bound: Option<usize>,
 }
 
@@ -1155,6 +1157,11 @@ impl World {
     /// covered unit that held the image's bytes ahead of the landing and
     /// holds other bytes behind it, as a unit does whose own later write the landing left out, is left stale: the
     /// world records a damage row for it, which also stands behind each earlier repair of the unit.
+    ///
+    /// # Panics
+    ///
+    /// When a unit that the landing repaired or left stale has a number no `u32` holds, with that number: a
+    /// repair and a damage row name their unit in a `u32`, and a narrowed number would name another unit.
     fn land_again(&mut self, unit: u32) -> usize {
         let size = IO_UNIT as u64;
         let landing =
@@ -1172,10 +1179,16 @@ impl World {
             landed += 1;
         }
         for of in covered {
+            // A repair and a damage row name their unit in a `u32`.
+            let named = || match u32::try_from(of) {
+                Ok(unit) => unit,
+                Err(_) => panic!("the landing covered unit {of}, which no u32 names"),
+            };
             if self.as_written(of) {
-                self.repairs.push((of as u32, self.damage_rows(of as u32)));
+                let unit = named();
+                self.repairs.push((unit, self.damage_rows(unit)));
             } else if whole.contains(&of) {
-                self.events.push(Event::Damaged { unit: of as u32 });
+                self.events.push(Event::Damaged { unit: named() });
             }
         }
         landed
