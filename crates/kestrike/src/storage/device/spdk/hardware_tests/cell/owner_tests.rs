@@ -1640,6 +1640,28 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
 }
 
 #[test]
+fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_record() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+    std::fs::write(dir.join("record.tmp"), b"a cut publish's file\n").unwrap();
+    let error = state::publish(dir, "record", b"two\n").unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    assert_eq!(
+        std::fs::read(dir.join("record.tmp")).unwrap(),
+        b"a cut publish's file\n"
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();

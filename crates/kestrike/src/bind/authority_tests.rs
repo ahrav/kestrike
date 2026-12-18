@@ -6082,3 +6082,31 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
         );
     }
 }
+
+#[test]
+fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_open_names_it() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "staged", 0o700);
+    super::prepare_state_dir(&state, owner).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    mappings_tests::sample(None)
+        .write(&state.join("mappings"))
+        .unwrap();
+    let cut = &record().encode().unwrap()[..100];
+    private(&state.join("authority.tmp"), cut);
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    let kept: Vec<String> = lock.kept().iter().map(ToString::to_string).collect();
+    let written = lock.persist_local(&record());
+    let left = (
+        fs::read(state.join("authority.tmp")).unwrap(),
+        state.join("authority").exists(),
+    );
+    drop(lock);
+    fs::remove_dir_all(&state).unwrap();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(written, Err(AdmissionError::DurableWrite));
+    assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
+}

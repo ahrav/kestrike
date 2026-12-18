@@ -3858,7 +3858,11 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
     let (Some((_, ahead)), Some((names, held))) = (seen.first(), seen.last()) else {
         panic!("the observer read no step: {fails}");
     };
-    assert_eq!(seen.len(), place.min(1) + 1, "the observer's reads: {fails}");
+    assert_eq!(
+        seen.len(),
+        place.min(1) + 1,
+        "the observer's reads: {fails}"
+    );
     let stored = Some(marked.to_owned());
     let expected = match staged {
         true => (None, stored),

@@ -556,13 +556,7 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
     let rows = [
-        (
-            RecordStep::Link,
-            9,
-            Some(earlier),
-            None,
-            RecordStep::Link,
-        ),
+        (RecordStep::Link, 9, Some(earlier), None, RecordStep::Link),
         (
             RecordStep::Link,
             18,

@@ -6377,3 +6377,38 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
         "the record stays for a retry"
     );
 }
+
+#[test]
+fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() {
+    let fixture = Fixture::new(4096);
+    let staged = fixture.state_dir().join("mappings.tmp");
+    fs::write(&staged, b"format=4\ninstance=cut").unwrap();
+    let binder = new_binder(&fixture);
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, kept) = binder.bind_kept(&request);
+    let Err(BindError::Step {
+        step: "mappings",
+        error: Some(error),
+        ..
+    }) = &bound
+    else {
+        panic!("the bind refuses at its record: {bound:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"format=4\ninstance=cut");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+    assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
+}

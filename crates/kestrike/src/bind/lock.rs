@@ -106,7 +106,7 @@ use super::mappings::{
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
 /// removal: `mappings`, `authority`, `authority-refused-<digest>`, and `authority-unconfirmed-<digest>`, where
 /// `<digest>` matches `[0-9a-f]{64}`.
-const OWNER_RECORDS: [Family; 2] = [
+pub(super) const OWNER_RECORDS: [Family; 2] = [
     Mappings::FAMILY,
     Family {
         names: authority_record,

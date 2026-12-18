@@ -537,3 +537,41 @@ fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
         },
     );
 }
+
+#[test]
+fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_directory_there() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("unnamed-link");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut file = held.unnamed().unwrap();
+    file.write_all(b"the staged record").unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "an unnamed file");
+    std::os::unix::fs::symlink("nowhere", dir.join("dangling.tmp")).unwrap();
+    fs::create_dir(dir.join("directory.tmp")).unwrap();
+    let refused = ["dangling.tmp", "directory.tmp"].map(|name| {
+        let linked = held.link(&file, OsStr::new(name));
+        linked.map_err(|error| error.kind())
+    });
+    held.link(&file, OsStr::new("record.tmp")).unwrap();
+    let staged = fs::symlink_metadata(dir.join("record.tmp")).unwrap();
+    let own = file.metadata().unwrap();
+    let kept = (
+        fs::read_link(dir.join("dangling.tmp")).unwrap(),
+        fs::symlink_metadata(dir.join("directory.tmp"))
+            .unwrap()
+            .is_dir(),
+        fs::read(dir.join("record.tmp")).unwrap(),
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, [Err(ErrorKind::AlreadyExists); 2]);
+    assert_eq!(
+        kept,
+        ("nowhere".into(), true, b"the staged record".to_vec()),
+        "(the link's target, the directory, the linked file's bytes)"
+    );
+    assert_eq!(
+        (staged.dev(), staged.ino(), staged.mode() & 0o777),
+        (own.dev(), own.ino(), 0o600)
+    );
+}

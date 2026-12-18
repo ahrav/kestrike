@@ -82,7 +82,10 @@ fn init_refuses_a_used_directory_without_a_watermark() {
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
     let refused = State::open(&path).unwrap_err();
     assert!(matches!(refused, StateError::Staging(_)), "{refused}");
-    assert!(refused.to_string().contains("\"watermark.tmp\""), "{refused}");
+    assert!(
+        refused.to_string().contains("\"watermark.tmp\""),
+        "{refused}"
+    );
     assert_eq!(fs::read(path.join("watermark.tmp")).unwrap(), b"partial");
     fs::remove_file(path.join("watermark.tmp")).unwrap();
     let state = State::open(&path).unwrap();
@@ -110,7 +113,11 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
             .and_then(|mut file| std::io::Write::write_all(&mut file, &staged))
             .unwrap();
         let state = State::open(&path).unwrap();
-        assert!(!path.join("watermark.tmp").exists(), "{} bytes", staged.len());
+        assert!(
+            !path.join("watermark.tmp").exists(),
+            "{} bytes",
+            staged.len()
+        );
         state.init().unwrap();
         assert_eq!(state.log().unwrap().load().unwrap(), Watermark::default());
     }

@@ -325,6 +325,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod staging_sweep_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
