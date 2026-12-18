@@ -5,8 +5,8 @@ use super::SlotState;
 use super::StorageCharges;
 use super::StorageConfig;
 use super::completed::Completed;
-use super::device::sim::Event;
-use super::device::{BufferArena, CommandToken, Operation};
+use super::device::sim::{Capture, Captured, Event};
+use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_from};
@@ -615,8 +615,14 @@ pub(crate) fn with_maintenance_held<R>(
     during()
 }
 
-/// Poisons the root's maintenance gate, as an unwinding maintenance call would.
+/// Poisons the root's maintenance gate, as an unwinding maintenance call would. The gate lies in the root mapping,
+/// which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose own
+/// check of that precondition is a debug assertion.
 pub(crate) fn poison_maintenance(storage: &Storage<TestPlatform>) {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the maintenance gate"
+    );
     storage.maintenance_gate().try_lock().unwrap().poison();
 }
 
@@ -691,21 +697,32 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
         .collect()
 }
 
+/// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order. An
+/// overflowed capture holds a prefix of the device's events alone, so the selector refuses it ahead of the first
+/// write it yields.
+pub(crate) fn captured_writes_from(
+    capture: &Capture,
+    from: u64,
+) -> impl Iterator<Item = (CommandToken, DeviceRange)> {
+    assert!(
+        !capture.overflow,
+        "premise: the device's capture holds every event of the run"
+    );
+    capture.events.iter().filter_map(move |event| match *event {
+        Captured::Submitted {
+            token,
+            operation: Operation::Write,
+            device,
+            ..
+        } if device.start() >= from => Some((token, device)),
+        _ => None,
+    })
+}
+
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
-    control
-        .capture()
-        .events
-        .iter()
-        .filter_map(|event| match *event {
-            super::device::sim::Captured::Submitted {
-                token,
-                operation: Operation::Write,
-                device,
-                ..
-            } if device.start() >= from => Some(token),
-            _ => None,
-        })
+    captured_writes_from(&control.capture(), from)
+        .map(|(token, _)| token)
         .collect()
 }
 
@@ -856,7 +873,7 @@ pub(crate) fn with_duplicate_binding<R>(
     key: &Key,
     planted: impl FnOnce() -> R,
 ) -> R {
-    let (bucket, _) = key_bucket(storage, key);
+    let (bucket, _, _) = key_chain(storage, key);
     let identity = bucket.identities().next().expect("a bound bucket");
     with_planted(bucket, identity, planted)
 }
@@ -867,17 +884,28 @@ pub(crate) fn with_shadow_binding<R>(
     id: AllocationId,
     planted: impl FnOnce() -> R,
 ) -> R {
-    let (bucket, tag) = key_bucket(storage, key);
+    let (bucket, _, tag) = key_chain(storage, key);
     with_planted(bucket, Identity::new(tag, id), planted)
 }
 
-fn key_bucket<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, u16) {
+/// `key`'s base bucket in `storage`'s index, the summary word of the chain that bucket heads, and the key's tag.
+pub(crate) fn key_chain<'s>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+) -> (&'s Bucket, &'s std::sync::atomic::AtomicU64, u16) {
     let route = storage.route(key).expect("a route");
     let index = storage.index().expect("an index");
     let shard = index.image.shard(route.shard()).expect("a shard");
-    // SAFETY: the index mapping is owned and initialized while the storage is live, which `index` checked.
-    let bucket = &unsafe { shard.buckets(&index.mapping) }[route.bucket()];
-    (bucket, route.tag())
+    // SAFETY: the storage's live index holds this image and the mapping it was laid out for, owned and initialized
+    // while the storage is live, which `index` checked, and every shared field of a bucket and of a summary is an
+    // atomic.
+    let tables = unsafe { shard.tables(&index.mapping) };
+    let (buckets, summaries) = (tables.buckets, tables.summaries);
+    (
+        &buckets[route.bucket()],
+        &summaries[route.bucket()],
+        route.tag(),
+    )
 }
 
 fn with_planted<R>(bucket: &Bucket, identity: Identity, planted: impl FnOnce() -> R) -> R {
@@ -1115,8 +1143,14 @@ pub(crate) fn arena_on<P: super::os::Platform>(
     super::volume_fixture::pools_on(platform, (read, BUFFER), (receive, BUFFER), HARDWARE_UNIT)
 }
 
-/// Registration records of `storage`, each of which a certification pass visits.
+/// Registration records of `storage`, each of which a certification pass visits. The records lie in the root
+/// mapping, which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose
+/// own check of that precondition is a debug assertion.
 pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the registration records"
+    );
     storage.registrations().len()
 }
 
@@ -1259,4 +1293,22 @@ fn writes_logged_from_reads_an_empty_suffix_at_the_log_end() {
 fn writes_logged_from_refuses_a_cursor_past_the_log_end() {
     let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
     let _past = writes_logged_from(&control, control.logged() + 1);
+}
+
+/// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any
+/// reference into the root mapping the finalization released.
+#[test]
+fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    assert_eq!(
+        refusal(|| poison_maintenance(&storage)),
+        "a live storage whose root mapping holds the maintenance gate",
+        "poison_maintenance"
+    );
+    assert_eq!(
+        refusal(|| registration_records(&storage)),
+        "a live storage whose root mapping holds the registration records",
+        "registration_records"
+    );
 }

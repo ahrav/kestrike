@@ -1,6 +1,8 @@
 pub const NAME: &str = "native-install";
 
 #[cfg(target_os = "linux")]
+mod apply;
+#[cfg(target_os = "linux")]
 pub mod cleared;
 #[cfg(target_os = "linux")]
 mod command;
@@ -12,6 +14,8 @@ pub mod prefix;
 pub mod register;
 #[cfg(target_os = "linux")]
 pub mod scratch;
+#[cfg(target_os = "linux")]
+mod sums;
 
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};

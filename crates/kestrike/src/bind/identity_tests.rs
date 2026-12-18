@@ -14,17 +14,19 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_NETDEV, Fixture, INSTANCE, RELEASE, TRACER, VOLUME, hold_readers,
     hold_ring, inotify_premise, make_fifo, mountinfo, release, ring_info, temp_base,
     tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::identity::{Controller, ControllerIdentity, IdentityError, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
+use super::reading_label_tests::printed;
 use super::rings::Kernel;
-use super::walk::{Directory, Node};
+use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
 
 /// The check's result is no wider with the path of the claimed node beside
@@ -912,9 +914,15 @@ fn a_walk_without_the_ptrace_capability_is_unverifiable() {
         "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
     );
     assert_eq!(fixture.host.opened(|_| true), None);
+    let refused = fixture.host.opened_through(|_| true, true);
+    assert_eq!(refused, Err(Unanswered::Capability));
+    assert_eq!(
+        refused.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fixture.file(
         "proc/self/status",
@@ -940,10 +948,83 @@ fn a_walk_outside_the_initial_user_namespace_is_unverifiable() {
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fs::remove_file(&user).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a namespace file the walk cannot read shows no place in the initial namespace"
+    );
+}
+
+/// The kernel refuses a caller without `CAP_SYS_PTRACE`, or outside the
+/// initial user namespace, the descriptors of another user's process, and
+/// the check's first reading of the processes, a ring reading, meets that
+/// refusal as a failed read of its own. The check tests its caller ahead
+/// of that reading, so such a caller reads the capability's label. Each
+/// fixture's one process shows a file where its descriptor table stands,
+/// which no reading can open: under a status with the capability and the
+/// initial namespace's file that table refuses the check as `rings-unread`,
+/// which `a_table_or_descriptor_that_cannot_be_read_fails_the_walk` holds.
+#[test]
+fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_ring_reading() {
+    let capability = Fixture::new(4096);
+    capability.process(55);
+    capability.file("proc/55/fd", "");
+    // Every capability of Linux 6.12 but bit 19, `CAP_SYS_PTRACE`.
+    capability.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    let refused = capability.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(
+        refused,
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability"
+    );
+    assert_eq!(
+        refused.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
+    // The check a bind makes first, without closing passes, tests its
+    // caller the same way.
+    assert_eq!(
+        (capability.host)
+            .check_unused_through("nvme1n1", false)
+            .map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability, in the check without closing passes"
+    );
+    // A cover of an entry the readings judge still answers first: the
+    // test of the caller stands behind the test for a cover.
+    let covered = Fixture::new(4096);
+    covered.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    covered.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+         tmpfs /proc/stat tmpfs rw 0 0\n",
+    );
+    assert_eq!(
+        covered.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "a cover answers ahead of the test of the caller"
+    );
+    let namespace = Fixture::new(4096);
+    namespace.process(55);
+    namespace.file("proc/55/fd", "");
+    // An ordinary inode, as every user namespace but the initial one has.
+    let user = namespace.host.proc.join("self/ns/user");
+    fs::remove_file(&user).unwrap();
+    fs::write(&user, "").unwrap();
+    assert_eq!(
+        namespace.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller outside the initial user namespace"
+    );
 }
 
 #[test]
@@ -958,8 +1039,13 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     table.file("proc/55/fd", "");
     assert_eq!(table.host.opened(|_| true), None);
     assert_eq!(
+        table.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
         table.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
     let descriptor = Fixture::new(4096);
     descriptor.process(56);
@@ -972,6 +1058,15 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     );
     std::os::unix::fs::symlink("3", fd.join("3")).unwrap();
     assert_eq!(descriptor.host.opened(|_| true), None);
+    assert_eq!(
+        descriptor.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
+        descriptor.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-unread")),
+        "a ring reading reads the link's text and passes it; the walk cannot identify its file"
+    );
 }
 
 #[test]
@@ -998,7 +1093,9 @@ fn a_thread_s_table_is_read_when_the_process_leader_s_is_empty() {
 /// processes under one ID, of which the walk read the first alone. The
 /// walk then has no answer and the check cannot show the namespace unused,
 /// whether the process table shows a start tick for other processes or for
-/// none.
+/// none. The check's first reading of the processes, a ring reading, lists
+/// the process twice as well, so the check refuses under that reading's
+/// label for a failed read.
 #[test]
 fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer() {
     for others in [0, 3] {
@@ -1015,7 +1112,7 @@ fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer
         assert_eq!(fixture.host.opened(|_| true), None, "{others} others");
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-unread")),
             "{others} others"
         );
     }
@@ -1475,6 +1572,45 @@ fn a_walker_that_panics_fails_the_walk() {
     let fixture = Fixture::new(4096);
     fixture.open(7, &fixture.host.dev.join("nvme1n1"));
     assert_eq!(fixture.host.opened(|_| panic!("the matcher panics")), None);
+    assert_eq!(
+        (fixture.host).opened_through(|_| panic!("the matcher panics"), true),
+        Err(Unanswered::Walker)
+    );
+}
+
+/// A walker thread that cannot start fails the walk as a failed walker. A
+/// filter answers this thread's calls that start a thread with `EAGAIN`,
+/// as a host at its limit of threads does, so no walker starts and the
+/// table of the one process that holds the device stays unread. The walk
+/// runs without closing passes, so no pass of the calling thread reads
+/// that table in a walker's place: it has no answer, where the same walk
+/// ahead of the filter names the device, and the check prints the cause
+/// under the walker label.
+#[test]
+fn a_walker_that_cannot_start_fails_the_walk_under_the_walker_label() {
+    exact_child::run(
+        "bind::identity_tests::a_walker_that_cannot_start_fails_the_walk_under_the_walker_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let device = fixture.host.dev.join("nvme1n1");
+            fixture.open(7, &device);
+            let held = Host::node(&device).unwrap();
+            assert_eq!(
+                (fixture.host).opened_through(|node| node == held, false),
+                Ok(vec![held]),
+                "premise: a walk whose walkers start names the device"
+            );
+            super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
+            super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+            let refused = (fixture.host).opened_through(|node| node == held, false);
+            assert_eq!(refused, Err(Unanswered::Walker));
+            assert_eq!(
+                refused.map_err(|cause| printed(walk_label(cause))),
+                Err("kestrike-bind: identity: unverifiable what=processes-walker".to_owned())
+            );
+        },
+    );
 }
 
 #[test]
@@ -1503,8 +1639,13 @@ fn a_vanished_thread_is_skipped_and_an_unreadable_thread_table_fails_the_walk() 
     unreadable.file("proc/93/task/94/fd", "");
     assert_eq!(unreadable.host.opened(|_| true), None);
     assert_eq!(
+        unreadable.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
         unreadable.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
 }
 
@@ -2397,12 +2538,10 @@ fn a_ring_pass_beside_exiting_threads_completes() {
         let every = |_: &str| true;
         let reads = || {
             let mut names = BTreeSet::new();
-            (fixture.host)
-                .ring_runs(kernel, &every, &mut names)
-                .is_some()
+            (fixture.host).ring_runs(kernel, &every, &mut names).is_ok()
                 && (fixture.host)
                     .ring_closing(kernel, &every, &mut names)
-                    .is_some()
+                    .is_ok()
         };
         let complete =
             (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
@@ -2472,7 +2611,9 @@ fn a_namespace_registered_with_an_io_uring_and_closed_is_in_use() {
 /// A ring's registered-file table the check cannot read whole leaves the
 /// namespace unverifiable, not unused: a kernel that cannot take the ring's
 /// lock prints the table's count and no slot, so a count with no slot line
-/// after it, or a ring with no count, may hide the namespace. A ring that
+/// after it, or a ring with no count, may hide the namespace. So may a ring
+/// whose `fdinfo` is missing while its descriptor stands: no pass read its
+/// table, and the check refuses under the rings' passes label. A ring that
 /// vanished with its `fdinfo` holds nothing.
 #[test]
 fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
@@ -2491,14 +2632,23 @@ fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
         hold_ring(&fixture, "4242", 5, info);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-reads")),
             "{info}"
         );
     }
     let fixture = Fixture::new(4096);
     hold_ring(&fixture, "4242", 5, &whole);
     fs::remove_file(fixture.root.join("proc/4242/fdinfo/5")).unwrap();
-    assert!(fixture.host.check_unused("nvme1n1").is_ok());
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-passes")),
+        "a ring's link with no record"
+    );
+    fs::remove_file(fixture.root.join("proc/4242/fd/5")).unwrap();
+    assert!(
+        fixture.host.check_unused("nvme1n1").is_ok(),
+        "a ring that vanished with its record"
+    );
 }
 
 /// Linux 6.12 prints a registered file's name as it is, a line break
@@ -5605,11 +5755,11 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ),
         ("/sys/block/nvme1n1/holders", "holders"),
         ("/sys/class/nvme/nvme1/dev", "devices"),
-        ("/proc/loadavg", "processes"),
-        ("/proc/uptime", "processes"),
-        ("/proc/stat", "processes"),
-        ("/proc/sys/kernel/osrelease", "processes"),
-        ("/proc/sys", "processes"),
+        ("/proc/loadavg", "processes-covered"),
+        ("/proc/uptime", "processes-covered"),
+        ("/proc/stat", "processes-covered"),
+        ("/proc/sys/kernel/osrelease", "processes-covered"),
+        ("/proc/sys", "processes-covered"),
     ];
     let mut read = Vec::new();
     for (covered, label) in rows {
@@ -5794,7 +5944,8 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
     }
     let admitted: Vec<(bool, &str)> = cases()
         .filter(|&(ring, at)| {
-            checked(ring, Some(at), Some(at)) != Err(IdentityError::Unverifiable("processes"))
+            checked(ring, Some(at), Some(at))
+                != Err(IdentityError::Unverifiable("processes-covered"))
         })
         .collect();
     assert!(
@@ -5990,7 +6141,7 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
         let mut names = BTreeSet::new();
         let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        made.map(|()| names.into_iter().collect())
+        made.ok().map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -7394,6 +7545,11 @@ fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
     fixture.file("proc/thread-self/status", &format!("{thread} "));
     assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a status the walk refuses to read shows no capability"
+    );
     fixture.file("proc/thread-self/status", &thread);
     fixture.file("proc/self/status", &format!("{leader} "));
     assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
@@ -7425,6 +7581,11 @@ fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
     torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
     fs::write(proc.join("thread-self/status"), torn).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a malformed `CapEff` line shows no capability"
+    );
     let mut other = leader.clone();
     other.truncate(leader.len() - 1);
     other.extend_from_slice(b"\xff\n");
@@ -9386,10 +9547,11 @@ fn a_mount_in_a_process_directory_covers_from_the_place_the_table_names_the_proc
 }
 
 /// The in-use check refuses a controller where a mount covers a process's directory below a `proc` mount the table
-/// names under another spelling than the base's canonical name. The control row is the same table without that
-/// mount, which the check passes. Both rows read the result of the process walk, which runs only in the initial
-/// user namespace and with the capability to trace every process. On a host without them the walk refuses both
-/// rows under the label the mount's row expects, so the rows judge only on a host where the walk runs.
+/// names under another spelling than the base's canonical name: the cover test refuses it under its own label,
+/// ahead of the process readings. The control row is the same table without that mount, which the check passes.
+/// The control reads the result of the process walk, which runs only in the initial user namespace and with the
+/// capability to trace every process. On a host without them the check refuses the control under the capability's
+/// label, so the case judges only on a host where the walk runs.
 #[test]
 fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_proc_mount() {
     let fixture = respelled();
@@ -9410,7 +9572,7 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
     );
     assert_eq!(
         check("24 22 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n"),
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("processes-covered")),
         "a mount at a descriptor table, named from the place of the proc mount"
     );
 }
@@ -9942,7 +10104,7 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
         Ok(()),
         "premise: two whole procfs mounts at /proc"
     );
-    let covered = Err(IdentityError::Unverifiable("processes"));
+    let covered = Err(IdentityError::Unverifiable("processes-covered"));
     for (parent, expected) in [(23, covered.clone()), (22, Ok(()))] {
         let tmpfs = format!("24 {parent} 0:40 / /proc/4242/fd rw - tmpfs tmpfs rw\n");
         assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
@@ -10329,7 +10491,7 @@ fn a_cover_recorded_at_the_resolved_path_of_a_linked_proc_base_is_seen() {
         );
         assert_eq!(
             check(linked, "tmpfs /proc/4242/fd tmpfs rw 0 0\n"),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("processes-covered")),
             "a mount inside a process's directory, proc linked: {linked}"
         );
     }

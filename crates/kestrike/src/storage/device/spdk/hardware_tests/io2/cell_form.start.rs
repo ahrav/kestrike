@@ -1,0 +1,90 @@
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+
+use std::path::Path;
+
+use super::super::cell::binding::Recorded;
+use super::super::cell::measure::{self, Steps, Tenures};
+use super::super::cell::owner::Shape;
+use super::super::cell::record::Unjudged;
+
+/// The cell's guard of a judge run: `judge` runs only where `kept` says the samples file was published, and its lines stand where the reading of `clock` behind it lies inside `limit_us`. The start commit's cell takes what was kept as a `bool` and states the refusal's words itself.
+pub(super) fn guarded(
+    kept: bool,
+    judge: impl FnOnce() -> Result<Vec<String>, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_us: u64,
+) -> Result<Vec<String>, Unjudged> {
+    measure::guarded(kept, judge, clock, limit_us)
+}
+
+/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` reads the numbers itself, from the open descriptor of that directory it is lent, and refuses a tenure it reads none for ahead of its bind, and one whose lock holds another directory directly behind it: over this cell that hold is the only one. The numbers handed here pin nothing: the tenure is held to the directory behind the descriptor that `stand::tenured` is lent, which stands open through its comparisons.
+pub(super) fn tenures<'t>(
+    (state, admitted): (&'t Path, Option<(u64, u64)>),
+    binding: &'t Recorded,
+    shape: &'t Shape,
+    scope: (&'t str, u64),
+    limit_us: u64,
+    boot: &'t str,
+    binder: &'t dyn Steps,
+) -> Tenures<'t> {
+    let _ = admitted;
+    Tenures {
+        state,
+        binding,
+        shape,
+        scope,
+        limit_us,
+        boot,
+        binder,
+    }
+}
+
+/// Whether `of`, the cell's values of a tenure, state the admitted directory by the numbers `admitted`. The start commit's cell holds no member for the numbers, so its values agree with every numbers: `stand::tenured` holds a tenure to the numbers it reads from the descriptor it is lent and to nothing in these values.
+pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
+    let _ = (of, admitted);
+    true
+}
+
+/// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the temporary directory in its canonical form where [`scratch_checked`] takes it. The start commit's crate selects no base with a second place to fall back to, so a temporary directory that the rule refuses ends the case here, with the path the rule refuses it with.
+pub(super) fn scratch_base() -> std::path::PathBuf {
+    let temp = std::env::temp_dir();
+    scratch_checked(&temp).unwrap_or_else(|entry| {
+        let (temp, entry) = (temp.display(), entry.display());
+        panic!("the scratch base {temp} is refused at {entry}")
+    })
+}
+
+/// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the error is one of three paths: the file of the kernel's overflow user, `/proc/sys/kernel/overflowuid`, where its text is not one user ID followed by one newline or names that user or root, since an owner the kernel reports by that ID could then be read as that user's or as root's; `base` as it was handed, where it has no canonical form; and otherwise the first entry, from the root of the file system down to the canonical form, that cannot be read, is no directory or that the rule refuses. The start commit's crate holds no such check, so this form makes its reads itself: the owner and the mode of each level, by which it takes a sticky directory that root owns as well, and the file of the kernel's overflow user, whose text it holds to one user ID and one newline and trims of nothing. The user is the calling thread's effective one, which the later tree's form hands its crate's rule as well. This form reads no file system type, which the later tree's rule can also ask.
+pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    let overflow = "/proc/sys/kernel/overflowuid";
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let unmapped = std::fs::read_to_string(overflow).ok();
+    let parsed = (unmapped.as_deref())
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match parsed {
+        Some(id) if id != owner && id != 0 => {}
+        _ => return Err(PathBuf::from(overflow)),
+    }
+    let canonical = std::fs::canonicalize(base).map_err(|_| base.to_owned())?;
+    let chain: Vec<&Path> = canonical.ancestors().collect();
+    for entry in chain.into_iter().rev() {
+        let meta = std::fs::symlink_metadata(entry).map_err(|_| entry.to_owned())?;
+        let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
+        let sticky_root = meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+        if !meta.is_dir() || !(private || sticky_root) {
+            return Err(entry.to_owned());
+        }
+    }
+    Ok(canonical)
+}
+
+/// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item. The start commit's `Reads` ends at `resolved`, which the read behind its release asks for the serial's controller, so this form expands to no item.
+macro_rules! forward_located {
+    () => {};
+}
+pub(super) use forward_located;

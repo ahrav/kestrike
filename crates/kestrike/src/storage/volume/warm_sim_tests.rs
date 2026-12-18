@@ -278,11 +278,24 @@ pub(crate) struct TenureA {
     pub(crate) writer: (u64, u64),
     /// Every write A's device executed, in order: its payload fills, then its checkpoint units.
     pub(crate) attempts: Vec<super::super::super::device::sim::Attempt>,
+    /// The publications of A that stored no portable pair, as A's volume counted them.
+    pub(crate) absent: u64,
 }
 
 /// [`tenure_a`] whose object `n` holds `content(n)`, four metadata bytes then the body, with A's write attempts.
 pub(crate) fn tenure_a_with(count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
     tenure_replacing(predecessor_session(), count, content, None).0
+}
+
+/// [`tenure_a_with`] whose object `untrusted`, one of two or more, is published last, under an untrusted reading of
+/// A's provider, so its slot and its checkpoint row hold the absent pair.
+pub(crate) fn tenure_a_untrusted(
+    count: u8,
+    untrusted: u8,
+    content: impl Fn(u8) -> Vec<u8>,
+) -> TenureA {
+    let session = predecessor_session();
+    tenure_on(shard(), session, count, content, None, Some(untrusted)).0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -292,7 +305,7 @@ pub(crate) fn tenure_a_on(
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
     let session = crate::storage::session_on(shard, 3, 3);
-    tenure_on(shard, session, count, content, None).0
+    tenure_on(shard, session, count, content, None, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -332,15 +345,19 @@ pub(crate) fn tenure_replacing(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    tenure_on(shard(), session, count, content, replaced)
+    tenure_on(shard(), session, count, content, replaced, None)
 }
 
+/// The tenure reads a scripted provider whose reading is the fixture's trusted one. With `untrusted`, that object
+/// is published behind the others, a millisecond of the monotonic clock later and under one queued untrusted
+/// reading, which the tenure's later publications share.
 fn tenure_on(
     shard: crate::net::ownership::Shard,
     session: crate::storage::Session,
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
     replaced: Option<(u8, Vec<u8>)>,
+    untrusted: Option<u8>,
 ) -> (
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
@@ -350,13 +367,30 @@ fn tenure_on(
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();
     let authority = crate::storage::ServingAuthority::fixture_under(session);
-    let (mut volume, control) =
-        super::super::super::volume_fixture::attach_under(&storage, &buffers, &store, authority)
-            .expect("attach");
+    let (clock, readings) = ScriptedClock::with_script();
+    readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    let (mut volume, control) = super::super::super::volume_fixture::attach_under_clock(
+        &storage, &buffers, &store, authority, clock,
+    )
+    .expect("attach");
     bootstrap(&mut volume, &control);
     control.record_attempts();
     let mut dev = Device { volume, control };
-    for n in 1..=count {
+    for n in (1..=count).filter(|&n| Some(n) != untrusted) {
+        publish_object(&storage, &mut dev, n, &content(n));
+    }
+    if let Some(n) = untrusted {
+        use super::super::super::portable::{Reading, Untrusted};
+        assert!(
+            count > 1,
+            "an earlier publication reads the trusted reading"
+        );
+        // Publications inside one millisecond of the monotonic clock share one provider reading, so the sample
+        // steps a millisecond before this publication reads the queued one.
+        let sample = storage.platform.last_sample();
+        let sample = sample.expect("the earlier publications sampled the clock");
+        storage.platform.ticks(&[Some(sample + 1_000_000)]);
+        readings.queue(&[Reading::untrusted(Untrusted::Stale)]);
         publish_object(&storage, &mut dev, n, &content(n));
     }
     let pass = storage.start_capture(1024, true, 1024).unwrap();
@@ -444,6 +478,7 @@ fn tenure_on(
         named,
         writer,
         attempts: dev.control.attempts(),
+        absent: dev.volume.report().clock.absent.total(),
     };
     (a, record)
 }
@@ -936,6 +971,19 @@ fn a_range_past_the_last_lsn_is_refused() {
 /// The storage key of object `n`.
 pub(crate) fn object_key(n: u8) -> [u8; 32] {
     key(n)
+}
+
+/// The index shard that the key of object `n` routes to under `storage`'s hasher and geometry, and the first slot of
+/// the key's placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window, or
+/// the first free slot after it when the window holds none.
+pub(crate) fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
+    let route = (storage.route(&key(n))).expect("an indexed storage with an enabled shard");
+    let slots = storage.pool().descriptor().slot_count;
+    let window = crate::storage::free::window_of(route.fingerprint(), slots);
+    (
+        route.shard().0,
+        window.expect("a pool of one window or more"),
+    )
 }
 
 /// The device unit that holds the slot row of the entry at `index` of `named`'s capture order: a slot of one-extent
