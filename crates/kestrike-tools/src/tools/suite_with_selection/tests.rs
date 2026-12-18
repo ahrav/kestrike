@@ -169,7 +169,10 @@ fn a_work_file_is_read_through_its_descriptor_whatever_stands_at_its_name() {
 /// descriptors' directory, with a FIFO under the look's number whose read end the case holds. The
 /// open is refused for the directory, and no writer has opened the FIFO: its read end reports no
 /// hang-up, which it reports once a writer has opened and closed it. An open that reaches for the
-/// numbered entry ahead of the check of its directory opens the FIFO for writing.
+/// numbered entry ahead of the check of its directory opens the FIFO for writing. Under a
+/// directory that the case passes for a procfs, the look at the numbered entry finds another file
+/// than the one the entry holds, and the open is refused there, again with no writer on the FIFO:
+/// an open that compares only behind its open for data has opened the FIFO by then.
 #[test]
 fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procfs() {
     let scratch = Scratch::new("suite-appended-within");
@@ -197,14 +200,21 @@ fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procf
             numbers.display()
         )
     );
-    let mut polled = libc::pollfd {
-        fd: reader.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
+    let unopened = |what: &str| {
+        let mut polled = libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
+        assert_eq!((ready, polled.revents), (0, 0), "{what}");
     };
-    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-    let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
-    assert_eq!((ready, polled.revents), (0, 0), "a writer opened the FIFO");
+    unopened("a writer opened the FIFO under a directory that is no procfs");
+    let another = appended_within(&numbers, |_| Ok(true), &checked, &found)
+        .expect_err("the entry of the look's number names another file");
+    assert_eq!(another.to_string(), "its second open reached another file");
+    unopened("a writer opened the FIFO ahead of the look at the entry");
 }
 
 /// The entry takes a regular file of its own user with one name, and each refusal rests on one
