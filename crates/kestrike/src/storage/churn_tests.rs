@@ -3453,6 +3453,63 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
     }
 }
 
+/// What the seeded action's failed-terminal step leaves at the volume and
+/// in the witnesses, read from outside the action. The action runs on a
+/// fresh churn of each seed for a fill of the churn's largest body, whose
+/// three writes it holds, once in an action of even number and once in one
+/// of odd number. Where its draw takes the step, the volume counts one
+/// written and two failed write terminals across the even action, the
+/// first failure and the failed last terminal, and two written and one
+/// failed across the odd one, and the witness of the write custody across
+/// a failed terminal fired once. Where the draw leaves the step out, the
+/// three writes ended written and that witness did not fire. The witness
+/// of the write custody after cancellation fired once either way, and the
+/// seeds reach both draws in both actions.
+#[test]
+fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
+    for action in [0, 1] {
+        // The seeds whose draw left the step out, and those whose draw
+        // took it.
+        let mut seeds = [0; 2];
+        for seed in 0..SEEDS {
+            let mut churn = Churn::new(seed, false, false);
+            churn.action = action;
+            let fill =
+                super::writable_tests::reserve(churn.storage, &key_of(1), 0, BODY_CAP).unwrap();
+            let bytes = super::writable_tests::bytes(BODY_CAP, 1);
+            let mut w = Witnesses::default();
+            let before = churn.dev.volume.report();
+            churn.abort_with_held_write(fill, &bytes, &mut w);
+            let after = churn.dev.volume.report();
+            let ended = (
+                after.writes_done - before.writes_done,
+                after.writes_failed - before.writes_failed,
+            );
+            let fired = [
+                Situation::WriteCustodyAfterCancellation,
+                Situation::WriteCustodyAcrossFailedTerminal,
+            ]
+            .map(|situation| w.situations[situation as usize]);
+            let stepped = ended.1 > 0;
+            let scripted = match (stepped, action % 2 == 0) {
+                (false, _) => (3, 0),
+                (true, true) => (1, 2),
+                (true, false) => (2, 1),
+            };
+            assert_eq!(
+                (ended, fired),
+                (scripted, [1, usize::from(stepped)]),
+                "the written and failed terminals and the two witnesses of seed {seed} in action {action}"
+            );
+            seeds[usize::from(stepped)] += 1;
+        }
+        assert!(
+            seeds[0] > 0 && seeds[1] > 0,
+            "the seeds reach an abort without the step and one with it in action {action}: {seeds:?}"
+        );
+    }
+}
+
 /// The control of the round that ends one held write: a second held write
 /// is released ahead of it, so the round's tick executes both and its poll
 /// delivers two terminals where one is owed beside a write still held. The
