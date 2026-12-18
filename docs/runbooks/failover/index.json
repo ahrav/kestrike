@@ -396,6 +396,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/bind/local_fs.rs",
+     "symbol": "pub(crate) fn local",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/count.rs",
      "symbol": "pub(super) fn recount",
      "sha256": null
