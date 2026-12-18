@@ -183,7 +183,8 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
 /// and maps a wanted name, and its descriptor 5 is on a file that is gone, as an ended process leaves
 /// it. Task 300 holds a ring with an unlinked file registered. Each `net` directory refuses its listing,
 /// as the kernel does for a process that ended and is not reaped, and no scan may open one. The read
-/// prints the three holders, each behind the mark of its scan, and then the error of task 100 with no
+/// prints the three holders, each behind the mark of its scan and each line of a scan by name with one
+/// blank for a run of blanks, and then the error of task 100 with no
 /// mark, nothing for the descriptor that is gone, and exits 1.
 /// The mode of a `net` directory refuses a user that directory modes bind: under root, which passes
 /// them, a scan that opened a `net` directory would list it without an error, so there the case passes
@@ -244,8 +245,14 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
         ran.lines(),
         [
             format!("{CONFIRMED}regular file 0:0 {}/fd/4", task("200")),
-            format!("{NAME_ONLY}{}/maps:{mapping}", task("200")),
-            format!("{NAME_ONLY}{}/fdinfo/3:{slot}", task("300")),
+            format!(
+                "{NAME_ONLY}{}/maps:ffff8000-ffff9000 rw-s 00000000 103:00 12 /dev/nvme7n1",
+                task("200")
+            ),
+            format!(
+                r"{NAME_ONLY}{}/fdinfo/3: 0: /dev/nvme7n1\040(deleted)",
+                task("300")
+            ),
             format!("grep: {}/maps: Is a directory", task("100")),
         ]
     );
@@ -472,8 +479,10 @@ enum Holder {
     MappedBare,
     MappedLinked,
     MappedVeiled,
+    MappedPadded,
     Ring,
     RingVeiled,
+    RingPadded,
     Unreadable,
     Ended,
 }
@@ -481,14 +490,23 @@ enum Holder {
 const NEAR: &str = "ffff6000-ffff7000 rw-s 00000000 103:09 12                    /dev/nvme7n10\n\
                     ffff7000-ffff8000 rw-s 00000000 103:0a 13                    /dev/xnvme7n1";
 
-/// `line` as a scan by name prints it: `?` stands for each byte outside printable ASCII.
+/// `line`, the text of a scan by name behind its mark, as that scan prints it: `?` stands for each byte
+/// outside printable ASCII, one blank for each run of blanks, and `?` for each blank between the words
+/// of a mark.
 fn printable(line: &str) -> String {
-    line.bytes()
-        .map(|byte| match byte {
+    let mut shown = String::new();
+    for byte in line.bytes() {
+        let each = match byte {
             b' '..=b'~' => char::from(byte),
             _ => '?',
-        })
-        .collect()
+        };
+        if each != ' ' || !shown.ends_with(' ') {
+            shown.push(each);
+        }
+    }
+    shown
+        .replace("device confirmed:", "device?confirmed:")
+        .replace("name match only:", "name?match?only:")
 }
 
 impl Holder {
@@ -496,11 +514,15 @@ impl Holder {
     fn place(self, task: &Path, scratch: &Path) -> Vec<String> {
         let zero = device("/dev/zero").0;
         let shown = task.display();
-        let maps = |line: &str| {
+        let mapped = |line: &str| {
             fs::write(task.join("maps"), format!("{NEAR}\n{line}\n")).expect("the maps is written");
-            vec![printable(&format!("{NAME_ONLY}{shown}/maps:{line}"))]
         };
-        let ring = |slot: &str| {
+        let maps = |line: &str| {
+            mapped(line);
+            let printed = printable(&format!("{shown}/maps:{line}"));
+            vec![format!("{NAME_ONLY}{printed}")]
+        };
+        let registered = |slot: &str| {
             symlink("anon_inode:[io_uring]", task.join("fd/3")).expect("the ring is linked");
             fs::create_dir(task.join("fdinfo")).expect("the listing's directory is made");
             fs::write(
@@ -508,12 +530,25 @@ impl Holder {
                 format!("UserFiles:\t1\n{slot}\nUserBufs:\t0\n"),
             )
             .expect("the ring's listing is written");
-            vec![printable(&format!("{NAME_ONLY}{shown}/fdinfo/3:{slot}"))]
+        };
+        let ring = |slot: &str| {
+            registered(slot);
+            let printed = printable(&format!("{shown}/fdinfo/3:{slot}"));
+            vec![format!("{NAME_ONLY}{printed}")]
         };
         // A name with a carriage return, an escape sequence, a delete character and a character outside
         // ASCII, which would redraw the line's start on a terminal: a scan by name prints `?` for each
         // such byte.
         let veiled = format!("/srv/\r{CONFIRMED}\x1b[K\x7f\u{9b}/nvme7n1");
+        // A name that pads itself with blanks to the width of a terminal's row, so that the words of
+        // each mark and a line as the scan by device number prints it would start the rows behind it:
+        // a scan by name prints one blank for each run and breaks the words of each mark.
+        let pad = " ".repeat(200);
+        let padded = format!(
+            "/srv/x{pad}{NAME_ONLY}{pad}{CONFIRMED}block special file 103:7 /proc/1/task/1/fd/nvme7n1"
+        );
+        let unpadded = "/srv/x name?match?only: device?confirmed: block special file 103:7 \
+                        /proc/1/task/1/fd/nvme7n1";
         match self {
             Self::Nothing => Vec::new(),
             Self::Descriptor => {
@@ -554,8 +589,21 @@ impl Holder {
             Self::MappedVeiled => maps(&format!(
                 "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    {veiled}"
             )),
+            // The expected line is written out, and not taken from `printable`.
+            Self::MappedPadded => {
+                mapped(&format!(
+                    "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    {padded}"
+                ));
+                vec![format!(
+                    "{NAME_ONLY}{shown}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 {unpadded}"
+                )]
+            }
             Self::Ring => ring("    0: /dev/nvme7n1"),
             Self::RingVeiled => ring(&format!("    0: {veiled}")),
+            Self::RingPadded => {
+                registered(&format!("    0: {padded}"));
+                vec![format!("{NAME_ONLY}{shown}/fdinfo/3: 0: {unpadded}")]
+            }
             Self::Unreadable => {
                 fs::remove_file(task.join("maps")).expect("the maps is removed");
                 fs::create_dir(task.join("maps")).expect("the unreadable maps is made");
@@ -586,8 +634,10 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         Holder::MappedBare,
         Holder::MappedLinked,
         Holder::MappedVeiled,
+        Holder::MappedPadded,
         Holder::Ring,
         Holder::RingVeiled,
+        Holder::RingPadded,
         Holder::Unreadable,
         Holder::Ended,
     ] {
@@ -644,7 +694,11 @@ fn the_bind_read_marks_a_holder_s_line_by_its_scan_and_exits_1_for_either_mark()
         if named {
             let mapped = task(&proc, "300");
             fs::write(mapped.join("maps"), format!("{mapping}\n")).expect("the maps is written");
-            printed.push(format!("{NAME_ONLY}{}/maps:{mapping}", mapped.display()));
+            // The scan of `maps` prints one blank for the run of blanks ahead of the path.
+            printed.push(format!(
+                "{NAME_ONLY}{}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 /srv/other/nvme7n1",
+                mapped.display()
+            ));
         }
         let row = format!("confirmed: {confirmed}, named: {named}");
         let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);

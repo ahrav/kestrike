@@ -220,7 +220,9 @@ statements, and what does not:
   behind `device confirmed: `, the line of a mapping by name and of a ring's registered file behind
   `name match only: `, and a scan's error with no mark. A `maps` line whose name was linked to a node of a
   looked-for number printed behind `name match only: `, and one whose name held a carriage return and an
-  escape character printed with `?` in their places. In a tree, beside one process's entry with a descriptor
+  escape character printed with `?` in their places. A `maps` line and a ring's listing whose name held
+  two runs of 200 blanks and the words of both marks printed with one blank for each run and with
+  `name?match?only:` and `device?confirmed:` for those words. In a tree, beside one process's entry with a descriptor
   on the node whose number the tree's sysfs gives the namespace's character device and a second's whose
   `maps` named a file of the namespace's name on another
   device it printed one line of each mark and exited 1, and it exited 1 beside either entry alone. From
@@ -323,7 +325,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   heading. A line of the two scans by name, of a thread's mappings and of a ring's registered files, starts
   `name match only: `: the last name of the file is one of the names of the first heading, and the scan
   compared no device number, so a file of that name on another device prints the same line. In such a line
-  each byte outside printable ASCII prints as `?`, since a file's name is text that a process chose. The
+  each byte outside printable ASCII prints as `?`, each run of blanks as one blank, and the words of a mark
+  with `?` in the place of each blank between them, as `device?confirmed:` and `name?match?only:`, since a
+  file's name is text that a process chose. The
   script makes
   no read of its own to confirm a name match, and a line of either mark ends it with exit 1. Behind those it
   prints one line for each error of a scan, which carries no mark and starts with the name of the program that
@@ -363,8 +367,10 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Deviation:** a line: a holder stands, a file of a looked-for name is held, or a scan could not read. Do not
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
   `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
-  script's output alone: a file's name can hold the words of a mark, and a terminal wraps a line that is
-  longer than its row. Where a line wraps, run this step again with its output written to a new file in
+  script's output alone, and a terminal wraps a line that is longer than its row. No file's name puts a
+  mark at the start of a terminal's row, whatever the row's width, and none pads a row with blanks: behind
+  its own mark, a line of the two scans by name holds the words of a mark with `?` in the place of each
+  blank between them, as `device?confirmed:`, and no two blanks in a row. Where a line wraps, run this step again with its output written to a new file in
   `/run`, which root alone writes: first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then
   `{ date -u; sh scripts/bind-holders.sh "$ctrl"; echo "exit $?"; } >| "$out" 2>&1`, and read that file
   with wrapping off, `less -S "$out"`. The file is new and root's alone: the capture opens no name that
@@ -383,9 +389,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   number: a file of that name on another device prints the same line, and a process that holds such a file
   holds no device of the namespace. Stop nothing on that line alone. The line names a task, the
   `/proc/PID/task/TID` behind its mark, and a path, which runs up to the line's end. In a line of `maps` the
-  path stands behind the blanks that follow the fifth field behind `maps:` (the range, the permissions, the
+  path stands behind the blank that follows the fifth field behind `maps:` (the range, the permissions, the
   offset, the device and the inode). In a line of a ring's `fdinfo`, behind `fdinfo/<descriptor>:` stand
-  blanks, the slot's number, a colon and one blank, and the path is the text behind that blank. The path is
+  one blank, the slot's number, a colon and one blank, and the path is the text behind that blank. The path is
   text that the process chose. Where `readlink /proc/PID/task/TID/ns/mnt` prints nothing, the task has
   ended: run this step again from its start. For a line of `maps`, first read the mapping itself, as root
   in the same shell: `stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
