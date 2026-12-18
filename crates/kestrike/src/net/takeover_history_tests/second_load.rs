@@ -18,11 +18,13 @@
 //! slot, and is lost. C takes the shard over and loads warm, and the simulated device answers the load's read of
 //! the slot's first data unit with success and with every byte changed (`Fault::CorruptSuccess`), while the media
 //! keep the unit's bytes. The unit's record header fails on the bytes read, so the load opens, counts that one unit
-//! failed and installs only the entries with their row on the other data unit, which leaves the payload units of
-//! the lost entries to C's fills. C opens its suffix and publishes a fill of [`FILLED`], the key of no object of
-//! the cut, and the history requires from C's resident set that the fill's record took the payload unit of a lost
-//! entry. C is lost with its device idle. The reconciler designates a fresh host D, which takes the shard over and
-//! loads warm with every read honest, and a client asks D for the lost entry's key.
+//! failed and installs only the entries with their row on the other data unit. C's allocator then lists free the
+//! payload unit of each lost entry and of no other object of the cut, which the history requires from the
+//! allocator's free set and which leaves those units to C's fills. C opens its suffix and publishes a fill of
+//! [`FILLED`], the key of no object of the cut, and the history requires from C's resident set that the fill's
+//! record took the payload unit of a lost entry. C is lost with its device idle. The reconciler designates a fresh
+//! host D, which takes the shard over and loads warm with every read honest, and a client asks D for the lost
+//! entry's key.
 //!
 //! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
 //! behind C's end:
@@ -65,12 +67,12 @@
 //! entry's exact bytes.
 //!
 //! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
-//! D's allocator's hold of the lost entry's payload unit, the record on that unit and the blocks of C's suffix on
-//! the media, and the client's outcome with the owner's count of lookup false positives around the GET; the history
-//! oracle's verdict on the history lies outside them. The fault is the history's own, armed by
-//! [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
-//! history's last successor alone, and the history holds no damage row for it: here a second successor follows the
-//! one whose read is faulted.
+//! C's allocator's free set over the payload units of the cut's objects, D's allocator's hold of the lost entry's
+//! payload unit, the record on that unit and the blocks of C's suffix on the media, and the client's outcome with
+//! the owner's count of lookup false positives around the GET; the history oracle's verdict on the history lies
+//! outside them. The fault is the history's own, armed by [`attached_under_a_corrupt_read`] outside the world's
+//! list of lies ([`World::lies`]), which holds a lie for a history's last successor alone, and the history holds no
+//! damage row for it: here a second successor follows the one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
@@ -171,11 +173,15 @@ fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
 ///
 /// # Panics
 ///
-/// When C's load ends other than open with that one unit failed by its header, when it loses other objects than
-/// those with a row on the unit, in a fill arm when the fill's unit is the payload unit of no lost object, and
-/// when a command waits on C's device at the tenure's end. Each premise of the arm panics where it fails to form:
-/// an object of the cut has its row off the faulted unit, C's suffix opens, the fill publishes and is resident,
-/// the INVALIDATE removes the filled entry and is acknowledged, and the control's object is one that the load lost.
+/// - when C's load ends other than open with that one unit failed by its header;
+/// - when it loses other objects than those with a row on the unit;
+/// - when C's allocator lists free the payload units of other objects of the cut than those the load lost;
+/// - in a fill arm, when the fill's unit is the payload unit of no lost object;
+/// - when a command waits on C's device at the tenure's end.
+///
+/// Each premise of the arm panics where it fails to form: an object of the cut has its row off the faulted unit,
+/// C's suffix opens, the fill publishes and is resident, the INVALIDATE removes the filled entry and is
+/// acknowledged, and the control's object is one that the load lost.
 fn first_successor(world: &mut World, arm: Arm) -> u8 {
     let faulted = row_unit(world.a.named, 0);
     let grounds = Grounds::over(storage(1));
@@ -204,6 +210,15 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
     assert!(
         lost.len() < world.objects.len(),
         "premise: an object of the cut has its row off the faulted unit"
+    );
+    // The allocator counts units from the pool's first, behind the volume's metadata prefix.
+    let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
+        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - PREFIX, 1)))
+        .collect();
+    assert_eq!(
+        free, lost,
+        "{arm:?}: C's allocator lists free the payload unit of each object its load lost and of no other object \
+         of the cut"
     );
     assert!(
         serving.open_suffix(&world.records),
