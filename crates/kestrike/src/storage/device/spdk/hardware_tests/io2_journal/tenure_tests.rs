@@ -389,34 +389,106 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
-/// The cases' state directory is removed through the descriptor its fixture holds on its root, and the root's name only where that name still holds the root. The case moves its fixture's root to another name and puts a directory with a file at the root's name. The fixture's drop empties the root it holds, at the name the case moved it to, leaves the directory at the root's name and the file in it as they stand, and ends with an error for the name it left, which the case reads as the drop's unwind. The case reads those three facts ahead of its own removals, removes the file and the two names it made beside the fixture's root, each with whatever stands in it and with the removal's result dropped, and holds the facts behind the removals, so a run that fails leaves nothing under the cases' base.
+/// A private directory of a case: made with mode 0700 in a state directory of the cases' fixture, opened as a directory with no following of a link, and held by that descriptor. The case makes its own entries in it and lists each by its name as it makes it. The removal takes the listed entries, the last made first, each by its own name through the held descriptor and by the call that removes an empty directory alone, and then the directory by its name; it removes no entry the case did not list and descends into none. A case that ends in order makes the removal itself and holds its result; a drop that finds it not made, which is an unwind out of the case, makes it and writes a failure to the error stream, since an unwind takes no second panic. An entry that the file system keeps is left to the fixture the directory stands in, whose drop removes what stands in its root; a process that ends ahead of the drop leaves what it made.
+struct Private {
+    path: PathBuf,
+    held: std::fs::File,
+    made: Vec<std::ffi::OsString>,
+    removed: bool,
+}
+
+impl Private {
+    fn under(parent: &Path) -> Self {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let path = parent.join("private");
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&path);
+        made.expect("the case's private directory");
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut options = std::fs::OpenOptions::new();
+        let held = options.read(true).custom_flags(flags).open(&path);
+        Self {
+            held: held.expect("the private directory, opened"),
+            path,
+            made: Vec::new(),
+            removed: false,
+        }
+    }
+
+    /// The path of the entry `name` of the held directory, through the descriptor.
+    fn entry(&self, name: &std::ffi::OsStr) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        let held = format!("/proc/self/fd/{}", self.held.as_raw_fd());
+        Path::new(&held).join(name)
+    }
+
+    /// Removes the listed entries and then the directory, and returns the first failure among them behind every removal's try.
+    fn removal(&mut self) -> std::io::Result<()> {
+        self.removed = true;
+        let made = std::mem::take(&mut self.made);
+        let entries = made.iter().rev().map(|name| self.entry(name));
+        let removals: Vec<_> = entries.map(std::fs::remove_dir).collect();
+        let own = std::fs::remove_dir(&self.path);
+        removals.into_iter().chain([own]).collect()
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        if !self.removed
+            && let Err(error) = self.removal()
+        {
+            let path = self.path.display();
+            eprintln!("the case's private directory {path} keeps an entry: {error}");
+        }
+    }
+}
+
+/// The cases' state directory is removed through the descriptor its fixture holds on its root, and the root's name only where that name still holds the root, by its device and inode. The case holds a private directory of its own, in a state directory of the fixture, and makes a second fixture rooted in it: that fixture's root, the name the case parks it at and the stand-in at the root's name are children of the private directory, and nothing of the case stands in the cases' base but the first fixture's root. The case parks the second fixture's root at another name, by a rename that replaces no entry, and puts an empty directory at the root's name. The fixture's drop empties the root it holds, which the case reads through a descriptor of its own on that root, leaves the stand-in standing as the directory it was, by its numbers, and ends with an error for the name it left, which the case reads as the drop's unwind. A drop that removed the root's name with no comparison would remove the empty stand-in and end in order. The case reads those facts, removes its own entries and its private directory as [`Private`] states, and holds the facts and that removal's result behind it. The io2 module's own case holds the same refusal for the fixture itself, with a stand-in that holds a file.
 #[test]
 fn the_cases_directory_leaves_what_took_its_roots_name() {
-    use std::os::unix::fs::DirBuilderExt;
-    let dir = Dir::new();
-    let root = dir.path().parent().expect("the fixture's root").to_owned();
-    let mut moved = root.clone().into_os_string();
-    moved.push("-moved");
-    let moved = PathBuf::from(moved);
-    state::publish(dir.path(), state::OWNER, b"the case's own\n").unwrap();
-    std::fs::rename(&root, &moved).unwrap();
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let own = Dir::new();
+    let mut private = Private::under(own.path());
+    let taken = Dir::rooted(&private.path);
+    let taken = taken.unwrap_or_else(|entry| panic!("refused at {}", entry.display()));
+    let root = taken
+        .path()
+        .parent()
+        .expect("the fixture's root")
+        .to_owned();
+    let name = root.file_name().expect("the root's name").to_owned();
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut options = std::fs::OpenOptions::new();
+    let held = options.read(true).custom_flags(flags).open(&root);
+    let held = held.expect("the fixture's root, opened by the case");
+    std::fs::write(taken.path().join("left"), b"the case's own\n").unwrap();
+    let parked = std::ffi::OsString::from("parked");
+    state::aside(&root, &private.path.join(&parked)).unwrap();
+    private.made.push(parked);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)
         .unwrap();
-    let sentinel = root.join("another");
-    std::fs::write(&sentinel, b"another's bytes\n").unwrap();
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(dir)));
+    private.made.push(name);
+    let numbers = |path: &Path| {
+        let read = std::fs::symlink_metadata(path).map_err(|error| error.kind())?;
+        Ok::<_, std::io::ErrorKind>((read.dev(), read.ino(), read.is_dir()))
+    };
+    let stand_in = numbers(&root);
+    assert!(matches!(stand_in, Ok((.., true))), "premise: {stand_in:?}");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(taken)));
     let unwound = dropped.is_err();
-    let kept = std::fs::read(&sentinel).map_err(|error| error.kind());
-    let left = std::fs::read_dir(&moved).map(Iterator::count);
-    let left = left.map_err(|error| error.kind());
-    let _ = std::fs::remove_file(&sentinel);
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&moved);
+    let stands = numbers(&root);
+    let through = format!("/proc/self/fd/{}", held.as_raw_fd());
+    let emptied = std::fs::read_dir(through).map(|mut entries| entries.next().is_none());
+    let emptied = emptied.map_err(|error| error.kind());
+    drop(held);
+    let removed = private.removal().map_err(|error| error.kind());
     assert!(unwound, "the drop names the root's name it left");
-    assert_eq!(kept.as_deref(), Ok(&b"another's bytes\n"[..]));
-    assert_eq!(left, Ok(0), "the held root is emptied");
+    assert_eq!(stands, stand_in, "the stand-in, by its numbers");
+    assert_eq!(emptied, Ok(true), "the held root, through its descriptor");
+    assert_eq!(removed, Ok(()), "the case's own removals");
 }
 
 /// The open removes an owner file of the state directory and the device's authorization ahead of the driver's attach: at the attach neither stands, so an open of the device by the cell that finds what this open left is not warm.

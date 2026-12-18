@@ -49,7 +49,7 @@ impl Dir {
     }
 
     /// A state directory in a root made under `base` and trusted to the calling thread's effective user, the user that `cell_form::scratch_checked` trusts on the way to `base`: [`rooted_for`](Self::rooted_for) with that user.
-    fn rooted(base: &Path) -> Result<Self, PathBuf> {
+    pub(in super::super) fn rooted(base: &Path) -> Result<Self, PathBuf> {
         Self::rooted_for(base, own_euid())
     }
 
