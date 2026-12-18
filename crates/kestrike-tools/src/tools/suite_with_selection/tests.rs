@@ -574,7 +574,8 @@ fn judged_as_it_stands(line: &str) -> bool {
 /// would leave `imed out`, which is no marker. Each row is a line of a standard-error file and the
 /// marker kept for it, with the replacement character where the pass left an escape character: the
 /// kept line is the row's, and the judge reads it as it stands, as a marker. The first row's line
-/// with its escape character kept is none the judge reads so.
+/// with its escape character kept is none the judge reads so. A line that holds a byte which is no
+/// UTF-8 text is read with the replacement character in that byte's place, and is a marker with it.
 #[test]
 fn a_carried_marker_is_a_marker_that_the_judge_s_reader_leaves_as_it_stands() {
     let rows = [
@@ -599,4 +600,12 @@ fn a_carried_marker_is_a_marker_that_the_judge_s_reader_leaves_as_it_stands() {
         assert!(judged_as_it_stands(kept), "{written:?}");
     }
     assert!(!judged_as_it_stands("##[error]x \u{1b}[timed out"));
+    // A byte sequence that is no UTF-8 text reads as the replacement character, and the line is
+    // read for a marker with it: it is no line that the tool passes over.
+    let mut undecoded = Markers::within(selector::READ_BYTES);
+    undecoded
+        .take(b"##[error]\xff was canceled\n")
+        .expect("a line that is no UTF-8 text is read");
+    assert_eq!(undecoded.found(), ["##[error]\u{fffd} was canceled"]);
+    assert!(judged_as_it_stands("##[error]\u{fffd} was canceled"));
 }

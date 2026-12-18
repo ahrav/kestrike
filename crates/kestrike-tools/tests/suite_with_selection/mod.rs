@@ -2288,9 +2288,11 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
 /// lines it writes ahead of the marker's line fill the first 65,536 bytes of the section, the piece by
 /// which the tool copies a file, but for the marker's first ten bytes: the marker's line stands across
 /// two pieces of the copy, and a tool that read each piece's lines alone would find no marker in
-/// either. A test program of the last stream writes the line `Terminated` with no line end, behind a
+/// either. A test program of the second stream writes the line `Terminated` with no line end, behind a
 /// text that ends at a carriage return and no line feed: the judge's reader cuts a line there, and so
-/// does the tool.
+/// does the tool. A test program of the last stream writes a plain line: the tool ends a section's
+/// last line where the section ends, so `Terminated` is a line of its own and not the head of a line
+/// that the next section's first bytes end.
 /// The judge refuses the run for the first marker, the tool ends with the judge's status behind the
 /// closing line that names it, and each stream's status stays 0. The file the tool hands the judge,
 /// which the first listing call copies for the case, holds the three streams' text and behind it the
@@ -2315,9 +2317,14 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
         .push(chunk(Writer::Program, written));
     let returned = format!("a text that ends at a carriage return\r{terminated}");
     planned
-        .step("others")
+        .step("library")
         .chunks
         .insert(1, chunk(Writer::Program, returned));
+    let plain = "a line of a test program of the last stream\n";
+    planned
+        .step("others")
+        .chunks
+        .insert(1, chunk(Writer::Program, plain.to_owned()));
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 4, "{}", ended.err);
     let judged = report(&planned, &ended.out);
