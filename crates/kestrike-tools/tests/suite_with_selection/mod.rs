@@ -5336,6 +5336,52 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
     );
 }
 
+/// A program that starts behind the entry's line feed has SIGXFSZ unblocked where the entry was
+/// started with it unblocked: the entry blocks the signal for its write and unblocks it behind
+/// the write. The case starts the entry with SIGXFSZ unblocked at its default action, both set
+/// in the started process, over a file whose last line stands open, so the entry appends its
+/// line feed. The program records its mask of blocked signals from its own status, and the bit
+/// of SIGXFSZ is clear there; the stream's file holds the line feed and the program's line. An
+/// entry that leaves the signal blocked behind its write hands the program another mask: a
+/// write of that program past its file size limit then fails where the default action would
+/// end the program.
+#[test]
+fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_entry_had_it() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "open").expect("the stream's file is made");
+    let [recorder, record] = ["recorder", "record"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&recorder, &status_recorder("SigBlk:*"));
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .args([&file, &recorder])
+        .arg("a line\n")
+        .arg(&record);
+    // SAFETY: `default_sigxfsz` and `unblock` make async-signal-safe system calls alone, set no
+    // handler and touch no memory the parent shares.
+    unsafe {
+        command.pre_exec(|| {
+            default_sigxfsz()?;
+            unblock(libc::SIGXFSZ)
+        });
+    }
+    let (status, printed, errors) = ran(command, "the program did not end");
+    assert_eq!(
+        (status.code(), printed.as_str(), errors.as_str()),
+        (Some(0), "", ""),
+        "{status:?}"
+    );
+    let recorded = record_at(&record);
+    assert_eq!(
+        mask_of(&recorded, "SigBlk:") & (1 << (libc::SIGXFSZ - 1)),
+        0,
+        "SIGXFSZ is blocked in the program: {recorded:?}"
+    );
+    assert_eq!(ending(&file, 13), b"open\na line\n");
+}
+
 /// Sets the whole mask of blocked signals of the thread that calls it to `mask`, a mask as a
 /// process's status shows one, through the kernel's own call and not through the C library's,
 /// which takes the signals it keeps for itself out of a mask it is given: the kernel blocks
