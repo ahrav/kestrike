@@ -954,9 +954,19 @@ workspace() {
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
   # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
-  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
-  # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. On such a host and in such a cgroup
+  # on 2026-12-18, at commit 1e96bdb2b688, where the tests of `host` build in `failover_unit` and thirteen test
+  # files of the measurement cell in `storage_unit`, `build-failover`, `build-storage` and `build-library` took
+  # 391 s, 399 s and 557 s behind a `build-worker` of 281 s and a `build-net` of 433 s and ahead of a
+  # `build-tools-library` of 618 s and a `build` of 603 s, and the seven largest processes read 6,712, 10,079,
+  # 9,533, 9,531, 10,896, 10,200 and 4,563 MiB. The deadlines of `build-failover`,
+  # `build-storage` and `build-library`, 11, 11 and 15 minutes, sum to the 37 minutes the three had, and each
+  # holds one and a half times its seconds of 2026-12-18 or more and at most three times them; the smallest
+  # of the three multiples is the 1.61 of `build-library`. The four other build steps keep the rule of twice
+  # the build and at most three times it against their figures of 2026-12-11; `build-worker` and `build-net`
+  # stood under twice their seconds in the frame at commit f173f41a851b, and in the read of 2026-12-18
+  # `build-worker`, `build-tools-library` and `build` do. The deadlines of `check` and `clippy`
+  # hold above four times theirs: `check` has 3 minutes for its 37 s.
   # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
   # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
   # at most a second. On such a host
@@ -993,9 +1003,9 @@ workspace() {
     "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"

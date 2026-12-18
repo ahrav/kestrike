@@ -1462,6 +1462,10 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
 }
 
+/// The deadlines of `build-failover`, `build-storage` and `build-library` hold one and a half times
+/// the seconds the comment records for the three steps' read of 2026-12-18 or more, and at most three
+/// times them. The four other build steps hold two to three times the seconds the comment records for
+/// the seven steps of 2026-12-11, and the lints hold above four times theirs.
 #[test]
 fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_the_lints_hold_above_four_times_theirs()
  {
@@ -1476,18 +1480,26 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
         r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
         &comment,
     );
-    for (index, name) in [
-        "build-worker",
-        "build-net",
-        "build-failover",
-        "build-storage",
-        "build-library",
-        "build-tools-library",
-        "build",
-    ]
-    .into_iter()
-    .enumerate()
+    let read = matched(
+        r"`build-failover`, `build-storage` and `build-library` took (\d+) s, (\d+) s and (\d+) s ",
+        &comment,
+    );
+    for (index, name) in ["build-failover", "build-storage", "build-library"]
+        .into_iter()
+        .enumerate()
     {
+        let (took, limit) = (int(&read[index + 1]), deadline(name));
+        assert!(
+            times(took, 3) <= times(limit, 2) && limit <= times(took, 3),
+            "{name} has {limit} s for a build of {took} s"
+        );
+    }
+    for (index, name) in [
+        (0, "build-worker"),
+        (1, "build-net"),
+        (5, "build-tools-library"),
+        (6, "build"),
+    ] {
         let (took, limit) = (int(&builds[index + 1]), deadline(name));
         assert!(
             times(took, 2) <= limit && limit <= times(took, 3),

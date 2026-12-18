@@ -227,17 +227,17 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
-   18, 18 and 18
+   target directory holds none. The steps have deadlines of 8, 15, 11, 11,
+   15, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
-   the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
-   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   `build.txt` in the evidence. The 11, 11 and 15 minutes of
+   `build-failover`, `build-storage` and `build-library` sum to the 37
+   minutes the three had and are set from the read of 2026-12-18 below,
+   each at one and a half times its 391, 399 and 557 s or more, and
    the 18 minutes of each of
-   `build-library`, `build-tools-library` and `build` are twice the 532,
+   `build-tools-library` and `build` are twice the
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
    298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
@@ -332,8 +332,23 @@ Pull requests and pushes to `main` run, in dependency order:
    supervisor library's test compiler, together read 5,304 MiB. That
    run started each step's Cargo with `--timings` and ran outside the
    lane, with no lint ahead of the steps.
-   Each build step's deadline holds
-   twice its build and at most three times it, and the deadlines of check
+   In a read on 2026-12-18, on such a host and in such a cgroup, from an
+   empty target directory, at commit `1e96bdb2b688`, where the tests of
+   `host` build in `failover_unit` and thirteen test files of the
+   measurement cell in `storage_unit`, `build-failover`, `build-storage`
+   and `build-library` took 391, 399 and 557 seconds behind a
+   `build-worker` of 281 and a `build-net` of 433 and ahead of a
+   `build-tools-library` of 618 and a `build` of 603, and the seven
+   largest processes read 6,712, 10,079, 9,533, 9,531, 10,896, 10,200 and
+   4,563 MiB.
+   The deadlines of `build-failover`, `build-storage` and `build-library`
+   each hold one and a half times those seconds of 2026-12-18 or more and
+   at most three times them; the smallest of the three multiples is the
+   1.61 of `build-library`. The four other build steps keep the rule of
+   twice the build and at most three times it against their figures of
+   2026-12-11; `build-worker` and `build-net` stood under twice their
+   seconds in the frame at commit `f173f41a851b`, and in the read of
+   2026-12-18 `build-worker`, `build-tools-library` and `build` do. The deadlines of check
    and clippy hold above four times theirs. Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -453,7 +468,7 @@ Pull requests and pushes to `main` run, in dependency order:
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that, as each build step's deadline holds twice its build.
+   twice that, as the `build` step's deadline holds twice its build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -5589,6 +5604,18 @@ target in `build-tools-library` and the selections held alike by
 `storage_unit`, 10,394 MiB for the library's test target, 9,345 MiB for the
 tools library's and 4,064 MiB for `build`, with no kill, and `build` found
 both library test targets built.
+On 2026-12-18 the library's test compiler stood above the bound again: on
+an aarch64 host of 16 CPUs outside a cgroup, on two Cargo jobs from an
+empty target directory, it read 12,813 MiB, and the lane failed at that
+step's figure. The unit tests of `host` then moved to `failover_unit` and
+thirteen test files of the measurement cell to `storage_unit`; on that host
+the library's compiler read 11,555 MiB with the first move alone and
+10,893 MiB with both. In the lane's frame, at commit `1e96bdb2b688`, the
+seven steps read 6,712 MiB for the worker's target, 10,079 MiB for
+`net_unit`, 9,533 MiB for `failover_unit`, 9,531 MiB for `storage_unit`,
+10,896 MiB for the library's test target, 368 MiB under the bound, 10,200
+MiB for the tools library's and 4,563 MiB for `build`, with no
+kill. The two moves do not bring the library's compiler to 10,240 MiB.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
@@ -5598,9 +5625,10 @@ the lane's run on an x64 registration states that runner's figures. A compiler s
 wrapper that does not pass Cargo's jobserver on runs its code generation on
 every core and reads more than a gibibyte higher, so read the figure from
 the lane's own steps. When the library's test target passes the bound, move
-another module's unit tests to a target of their own, as the tests of `net`
-moved to `net_unit`, those of `failover` to `failover_unit` and those of
-`storage` to `storage_unit`; each lane that runs tests of the moved module
+another module's unit tests out of it, to a target of their own or to a
+unit target that stands, as the tests of `net` moved to `net_unit`, those
+of `failover` to `failover_unit`, those of `storage` to `storage_unit` and
+those of `host` to `failover_unit`; each lane that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
 there or follows such a move. A compiler that finds the crate's incremental state

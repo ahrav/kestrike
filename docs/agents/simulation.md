@@ -1141,7 +1141,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
-minutes, twice the 325 s the step took behind the steps ahead of it; the
+minutes, 1.65 times the 399 s the step took in the lane's frame on
+2026-12-18, with the cell's thirteen test files in the target; the
 lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
