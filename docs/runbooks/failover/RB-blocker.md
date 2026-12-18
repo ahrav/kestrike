@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -49,8 +49,18 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 - **Precondition:** an entry point fired, or an entry point's report entry was read by hand.
 - **Target proof:** the shard number from the alarm's series, the `status.json` row, or the report entry's
   `entries.shard`.
-- **Action:** read the shard's row in `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
-  `state`, `blocker`, `target`. The class `blocked` that `shard-blocked` counts holds the states
+- **Action:** list every row of `status.json` whose `class` reads `Blocked`, from one read of the document
+  ([reading the reconciler status](README.md#reading-the-reconciler-status) gives the command), and record beside
+  the list that document's `zone`, `tick` and `observed_at_us`. A row's `class` is the class its tick counted for
+  the shard, so the list names every shard that tick counted as blocked, not only the one an entry point named. A
+  document whose `observed_at_us` is after the alarm's firing time comes from a later tick than the firing: label
+  its list as later. A document whose `format` reads below 4 prints no `class`, and its empty list shows nothing.
+  An empty list does not show that no owner is parked: the reconciler of this tree reads no host report
+  ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. The shard
+  of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the
+  directory lists the owner's host retired), and that owner's report entry is the read. Then read the row of each
+  listed shard, and of the shard an entry point named: `state`, `blocker`, `target`. The class `blocked` that
+  `shard-blocked` counts holds the states
   `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`, and, at `E > 0` while the owner's report is fresh,
   an owner entry at the record's tenure, `entries.tenure` `(g, 2E)`, that reads held, parked, hold `held` or
   metadata unloadable (`ShardState::class` in `zone_loop/status.rs`, `entry_class` in `report/status/build.rs`).
@@ -81,7 +91,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   `status.json`, read the next documents, and escalate to `{escalation_owner}` with them when the blocker stays.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the row and the document's `tick` and `observed_at_us`.
+- **Evidence:** the list of rows of class `Blocked` with its document's `zone`, `tick` and `observed_at_us`, marked
+  later where that document is after the alarm's firing time, and each row read.
 
 ### Step 2: Read the owner's recovery fields
 

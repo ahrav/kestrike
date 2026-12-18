@@ -58,7 +58,8 @@ fn bounds_with(
 /// Each tick's part equals what that tick's survey rows give: a shard that needs a standby is counted by its
 /// state, its need and an exception row, and after its designation the next tick counts it under a named standby,
 /// its row reading `named` and the class it keeps with no owner entry. The class counts add up to the survey's shards
-/// and the rows list exactly its shards outside the served class. The test feeds the builder only through
+/// and the rows list exactly its shards outside the served class, and the tick keeps one class for each survey row,
+/// which tally to the part's class counts. The test feeds the builder only through
 /// `ZoneLoop::tick`.
 #[test]
 fn each_tick_builds_its_part_from_its_own_survey_rows() {
@@ -111,6 +112,13 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
             .map(|row| row.shard)
             .collect();
         assert_eq!(rows, survey, "no shard of this zone reads served");
+        let mut kept = [0; CLASSES.len()];
+        for kept_class in &tick.classes {
+            let at = CLASSES.iter().position(|listed| listed == kept_class);
+            kept[at.unwrap()] += 1;
+        }
+        assert_eq!(tick.classes.len(), survey.len(), "one class a row");
+        assert_eq!(kept, tick.part.classes, "the classes the part counted");
     }
     assert_eq!(second.part.rows[0].standby, Standby::Named);
 }

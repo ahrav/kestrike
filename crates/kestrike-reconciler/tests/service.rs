@@ -21,7 +21,7 @@ use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
@@ -530,9 +530,13 @@ mod runs {
     }
 
     /// Each of the three ticks printed one status line and published a document and a sealed status that the
-    /// status reader accepts in sequence, whose zone part counts the document's shards, blockers, sources, census
-    /// and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
+    /// status reader accepts in sequence, whose zone part counts the document's shards, classes, blockers, sources,
+    /// census and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
     /// paused tick, which standard error names as longer than `tick_us`, reads `overran`.
+    ///
+    /// The rows of each class number what the sealed part's `classes` holds for the same tick. The scenario reaches
+    /// two classes, `Silent` and `Fresh`: the service's report source answers for no host, so no owner entry classes
+    /// a row here, and the comparison for `Blocked` holds no row of that class against a sealed count of 0.
     ///
     /// Each seal uses its document's `observed_at_us` as its stamp unless the wall clock moves backward, in which
     /// case the seal retains the previous stamp. Each `observed_at_us` is a wall-clock reading: it lies within
@@ -565,7 +569,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(3));
+            assert_eq!(document["format"], json!(4));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -605,6 +609,11 @@ mod runs {
                 "{document}"
             );
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
+            assert_eq!(
+                (&shards[0]["class"], &shards[1]["class"]),
+                (&json!("Silent"), &json!("Fresh")),
+                "{document}"
+            );
             assert_eq!(status.sequence, tick as u64);
             let [part] = &status.zones[..] else {
                 panic!("{status:?}");
@@ -612,6 +621,11 @@ mod runs {
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
+            for (class, counted) in CLASSES.iter().zip(part.classes) {
+                let named = json!(format!("{class:?}"));
+                let rows = shards.iter().filter(|shard| shard["class"] == named);
+                assert_eq!(rows.count(), counted as usize, "{class:?}: {document}");
+            }
             assert_eq!(
                 document["unnamed_volumes"],
                 json!(part.unnamed_volumes),

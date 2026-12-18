@@ -2,13 +2,14 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure and overdue flag, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
 //!   `None` for them, and a shard's closed
 //!   cause is `null` when its `ShardStatus` holds none. Its states, blockers and closed causes are `ZoneStatus`'s
-//!   own values under their variant names; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
+//!   own values under their variant names, and a shard's class is the one the status builder counted for it on the
+//!   same tick ([`Tick::classes`]), under its variant name; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
 //!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it.
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
@@ -21,7 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{Class, StoreAlarm};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -29,7 +30,7 @@ use serde_json::{Map, Value, json};
 
 use crate::state::within;
 
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -127,7 +128,7 @@ fn shard(status: &ShardStatus) -> Value {
 
 /// What one tick's status reports beside its `ZoneStatus`.
 #[derive(Debug, Clone, Copy)]
-pub struct Context {
+pub struct Context<'a> {
     pub zone: u16,
     /// The store client's alarm after the tick.
     pub alarm: StoreAlarm,
@@ -141,13 +142,16 @@ pub struct Context {
     pub tick_us: u64,
     /// The tick's wall-clock time, in microseconds since the Unix epoch.
     pub wall_us: u64,
+    /// One class for each row of the tick's `ZoneStatus`, in the rows' order: the class the status builder counted
+    /// for the row's shard on the tick ([`Tick::classes`]).
+    pub classes: &'a [Class],
 }
 
-impl Context {
+impl<'a> Context<'a> {
     /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
     /// the tick period `tick_us`, and started at `wall_us` on the wall clock.
     pub fn of(
-        tick: &Tick,
+        tick: &'a Tick,
         zone: u16,
         (now_us, ended_us): (u64, u64),
         tick_us: u64,
@@ -162,6 +166,7 @@ impl Context {
             ended_us,
             tick_us,
             wall_us,
+            classes: &tick.classes,
         }
     }
 
@@ -176,10 +181,26 @@ impl Context {
     }
 }
 
-/// The `status.json` document of `status` in `context`.
+/// The `status.json` document of `status` in `context`. Each shard's row carries as `class` the class
+/// `context.classes` holds at the row's place, under its variant name.
+///
+/// # Panics
+///
+/// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
+/// holds one class for each row of its tick's own survey status.
 pub fn document(status: &ZoneStatus, context: &Context) -> Value {
     let alarm = context.alarm;
     let complete = status.complete;
+    assert_eq!(
+        status.shards.len(),
+        context.classes.len(),
+        "the context holds one class for each row of the status"
+    );
+    let rows = (status.shards.iter().zip(context.classes)).map(|(status, class)| {
+        let mut row = shard(status);
+        row["class"] = json!(format!("{class:?}"));
+        row
+    });
     let verdicts = status.verdicts.map(|verdicts| {
         json!({
             "live": verdicts.live,
@@ -226,7 +247,7 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
                 "reason": reason.map(|reason| format!("{reason:?}")),
             })
         }),
-        "shards": status.shards.iter().map(shard).collect::<Vec<_>>(),
+        "shards": rows.collect::<Vec<_>>(),
     })
 }
 

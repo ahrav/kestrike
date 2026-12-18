@@ -164,6 +164,17 @@ fn build_fed(
     bounds: &Bounds,
     now_us: u64,
 ) -> ZonePart {
+    build_classed(hosts, shards, memory, bounds, now_us).0
+}
+
+/// The part [`build_fed`] builds, beside the class `Builder::shard` returned for each of `shards`, in their order.
+fn build_classed(
+    hosts: &[(&HostView, bool)],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    memory: &mut Memory,
+    bounds: &Bounds,
+    now_us: u64,
+) -> (ZonePart, Vec<Class>) {
     let mut status = zone_status(shards.iter().map(|(row, _)| *row).collect());
     let views: Vec<HostView> = hosts.iter().map(|(view, _)| (*view).clone()).collect();
     status.verdicts = Some(VerdictCounts::of(&views));
@@ -176,14 +187,37 @@ fn build_fed(
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
-    for (row, records) in shards {
-        builder.shard(row, records.as_ref(), false);
-    }
-    builder.finish()
+    let classes = (shards.iter())
+        .map(|(row, records)| builder.shard(row, records.as_ref(), false))
+        .collect();
+    (builder.finish(), classes)
 }
 
 fn wide() -> Bounds {
     Bounds::new(8, 2, 100, 10, 20, 5).unwrap()
+}
+
+/// A survey state of shard 1 and its owner's accepted entries, beside the class they give.
+type ServingClass = (ShardState, Vec<(Host, VolumeEntry)>, Class);
+
+/// The table of serving classes, under a live owner whose report is fresh.
+fn serving_classes() -> [ServingClass; 7] {
+    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
+    let recovering = owner_entry(1, |e| {
+        e.serving = None;
+        e.phase = Some(Phase::Recovering);
+    });
+    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let serving = owner_entry(1, |_| {});
+    [
+        (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
+        (ShardState::Protected, vec![recovering], Class::Recovering),
+        (ShardState::Protected, vec![held], Class::Blocked),
+        (ShardState::Protected, vec![], Class::Silent),
+        (ShardState::Initial, vec![], Class::Fresh),
+        (ShardState::ReplacementHeld, vec![], Class::Cold),
+        (ShardState::VolumeImpaired, vec![serving], Class::Blocked),
+    ]
 }
 
 /// ONE-CLASSIFICATION: each survey state and owner entry gives its class. An owner entry that reads `unloadable`
@@ -213,22 +247,7 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
         class(ShardState::Protected, vec![owner_entry(1, |_| {})]),
         (Class::Served, vec![])
     );
-    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
-    let recovering = owner_entry(1, |e| {
-        e.serving = None;
-        e.phase = Some(Phase::Recovering);
-    });
-    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
-    let serving = owner_entry(1, |_| {});
-    for (state, entries, expected) in [
-        (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
-        (ShardState::Protected, vec![recovering], Class::Recovering),
-        (ShardState::Protected, vec![held], Class::Blocked),
-        (ShardState::Protected, vec![], Class::Silent),
-        (ShardState::Initial, vec![], Class::Fresh),
-        (ShardState::ReplacementHeld, vec![], Class::Cold),
-        (ShardState::VolumeImpaired, vec![serving], Class::Blocked),
-    ] {
+    for (state, entries, expected) in serving_classes() {
         assert_eq!(class(state, entries).0, expected, "{state:?}");
     }
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
@@ -258,6 +277,32 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
         (vec![released], Class::Withdrawn),
     ] {
         assert_eq!(class(ShardState::Protected, entries).0, expected);
+    }
+}
+
+/// The class `Builder::shard` returns for a row is the class it counted for the row into the part's `classes`: over
+/// the table of serving classes and a served row, which the builder reads with their records, and for an unread
+/// row, which returns ahead of the record counts.
+#[test]
+fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
+    let host = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let served = (
+        ShardState::Protected,
+        vec![owner_entry(1, |_| {})],
+        Class::Served,
+    );
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let table = (serving_classes().into_iter().chain([served]))
+        .map(|(state, entries, class)| (state, Some(records(1, v3(), entries)), class))
+        .chain([(unread, None, Class::Silent)]);
+    for (state, records, expected) in table {
+        let shards = [(row(1, state, None), records)];
+        let fed = [(&host, false)];
+        let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, expected)] = 1;
+        assert_eq!(part.classes, counted, "{state:?}");
+        assert_eq!(returned, [expected], "{state:?}");
     }
 }
 

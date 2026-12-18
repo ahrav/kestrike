@@ -360,8 +360,14 @@ impl<'a> Builder<'a> {
     }
 
     /// One shard: the survey's `status` row, for a shard the tick read its `records`, and whether the tick's plan
-    /// admitted a census reservation for it (`reserved`).
-    pub fn shard(&mut self, status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) {
+    /// admitted a census reservation for it (`reserved`). Returns the class it counted for the shard into the part's
+    /// `classes`: the class a caller names for the row.
+    pub fn shard(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        reserved: bool,
+    ) -> Class {
         let class = self.class(status, records);
         count_one(&mut self.part.classes[at(CLASSES, class)]);
         let standby = standby(status, records, reserved, |host| self.verdict(host));
@@ -388,7 +394,7 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            return;
+            return class;
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
@@ -421,6 +427,7 @@ impl<'a> Builder<'a> {
         self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
         self.generation = self.generation.max(Some(record.generation.get()));
         self.stale(record);
+        class
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
