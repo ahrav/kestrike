@@ -4475,7 +4475,7 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
     let at = hosts::FAULTED;
     let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
         let owner = fleet.record_now(at).owner;
-        let waiter = fleet.topology.members[1].host;
+        let waiter = fleet.topology.members[2].host;
         assert_ne!(owner, waiter);
         let mut aged = RecoveryStatus::NO_ATTEMPT;
         for _ in 0..3 {
