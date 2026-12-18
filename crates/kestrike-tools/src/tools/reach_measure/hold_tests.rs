@@ -31,10 +31,13 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
         (vec![root.to_owned(), proc("rw")], true),
         (vec![proc("rw,hidepid=0")], true),
         (vec![proc("rw,hidepid=off,subset=pid")], true),
+        (vec![proc("rw,hidepid=1")], true),
+        (vec![proc("rw,hidepid=noaccess")], true),
         (vec![proc("rw,hidepid=invisible")], false),
         (vec![proc("rw,hidepid=2")], false),
-        (vec![proc("rw,hidepid=noaccess")], false),
         (vec![proc("rw,hidepid=ptraceable")], false),
+        (vec![proc("rw,hidepid=4")], false),
+        (vec![proc("rw,hidepid=noaccess,hidepid=invisible")], false),
         (vec![root.to_owned()], false),
         (
             vec![

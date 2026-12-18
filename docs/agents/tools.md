@@ -2754,8 +2754,11 @@ sent, else its answer
 by the command's own status, so that answer comes behind the end of every member;
 `timeout --foreground` leaves each batch worker in that group. A scan counts only where the last
 entry at `/proc` of the tool's mount table is a procfs whose `hidepid` option, where it has one,
-reads `0` or `off`: a procfs mounted with another `hidepid` can leave a member out of its listing,
-so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. The two paths where the tool cannot
+reads `0`, `off`, `1` or `noaccess`: a procfs mounted with `2`, `invisible`, `4` or `ptraceable`
+can leave a member out of its listing,
+so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. Under `1` or
+`noaccess` the listing holds every process of the PID namespace, and the read of a member's record
+that the mount refuses fails with `EPERM`, which fails that scan. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
 end unreaped and drain its group the same way ahead of their 125; a read of the child's state that
 fails there reads as no end, so they still send the SIGKILL at 60 seconds. Each read of a child's

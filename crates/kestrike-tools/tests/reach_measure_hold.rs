@@ -1825,18 +1825,22 @@ fn unshared(words: &[&str]) -> bool {
     false
 }
 
-#[test]
-fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
+/// `drained_under` returns `None` if the probe fails to create the namespaces, mount `/proc`, or
+/// find its mountinfo entry.
+fn drained_under(option: &str) -> Option<(Option<String>, Duration, String, Option<i32>)> {
     let spaces = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
-    let mounted = "mount -t proc -o hidepid=invisible proc /proc && exec \"$0\" \"$@\"";
+    let mounted = format!(
+        "mount -t proc -o {option} proc /proc && grep ' /proc ' /proc/self/mountinfo >&2 && \
+         exec \"$0\" \"$@\""
+    );
     let mut probe = spaces.to_vec();
-    probe.extend(["sh", "-c", mounted, "true"]);
+    probe.extend(["sh", "-c", &mounted, "true"]);
     if !unshared(&probe) {
-        return;
+        return None;
     }
     let case = Case::new();
     let mut command = Command::new("unshare");
-    command.args(spaces).args(["sh", "-c", mounted, BINARY]);
+    command.args(spaces).args(["sh", "-c", &mounted, BINARY]);
     command.args([".", "reach-measure", "hold", "--group", "3", "4", "true"]);
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::through(&case, command, (false, err.into()), pipe(), |_| {});
@@ -1844,16 +1848,39 @@ fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
     let began = Instant::now();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    Some((line, took, log, code))
+}
+
+#[test]
+fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
+    let Some((line, took, log, code)) = drained_under("hidepid=invisible") else {
+        return;
+    };
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
-    assert!(log.contains("hidepid=invisible"), "{log}");
+    assert!(log.contains("mounted with hidepid=invisible"), "{log}");
     assert!(
         took >= ESCALATE - LOOK,
         "the drain ended {took:?} after the leader's end"
     );
-    hold.stop();
-    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
+}
+
+/// A procfs mounted with `hidepid=noaccess` lists every process of its PID namespace, so a scan
+/// that finds no running member there ends the drain with the command's status.
+#[test]
+fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
+    let Some((line, took, log, code)) = drained_under("hidepid=noaccess") else {
+        return;
+    };
+    assert!(
+        log.contains("hidepid=noaccess") || log.contains("hidepid=1"),
+        "premise: the mount table names the option at `/proc`: {log}"
+    );
+    assert_eq!(line.as_deref(), Some("0\n"), "{took:?}: {log}");
+    assert_eq!(code, Some(0), "{log}");
 }
 
 #[test]

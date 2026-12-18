@@ -665,7 +665,10 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 const TABLE: u64 = 1 << 20;
 
 /// `whole` accepts the mount table `table` where its last entry at `/proc` is of type `proc` and
-/// every `hidepid` option of that entry is either `hidepid=0` or `hidepid=off`.
+/// every `hidepid` option of that entry is `0`, `off`, `1` or `noaccess`. Under each of the four
+/// values the listing of `/proc` names every process of the PID namespace. Under `1` and
+/// `noaccess` the mount returns `EPERM` for a denied `stat` read, and [`live`] returns that error
+/// when `getpgid` names the scanned group for the PID.
 fn whole(table: &Path) -> io::Result<()> {
     let refused = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
     let mut text = String::new();
@@ -711,7 +714,7 @@ fn whole(table: &Path) -> io::Result<()> {
     let hiding = options.split(',').find(|option| {
         option
             .strip_prefix("hidepid=")
-            .is_some_and(|value| !matches!(value, "0" | "off"))
+            .is_some_and(|value| !matches!(value, "0" | "off" | "1" | "noaccess"))
     });
     if let Some(option) = hiding {
         return Err(refused(format!(
