@@ -87,8 +87,10 @@ pub(crate) struct Trace {
 /// It then returns `fixture model digest` for another digest, the error of [`plain`], `fixture
 /// states` if `states` is not an array, and `fixture length` if the array is empty or `steps`
 /// differs from its length minus one.
+///
+/// For a duplicate member named `<name>`, the parser error includes `fixture member <name> repeated`.
 pub(crate) fn opened<N: Number>(json: &str, model: &[u8], family: &str) -> Result<Trace, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut trace = parsed(json)?;
     let digest: String = Sha256::digest(model)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -111,9 +113,83 @@ pub(crate) fn opened<N: Number>(json: &str, model: &[u8], family: &str) -> Resul
     Ok(Trace { states, meta })
 }
 
-/// `edited` panics if `serde_json` rejects `json`.
+/// `edited` panics before calling `edit` if `json` fails to parse or any object repeats a member
+/// name.
 pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
-    let mut trace: Value = serde_json::from_str(json).unwrap();
+    let mut trace = parsed(json).unwrap();
     edit(&mut trace);
     trace.to_string()
+}
+
+fn parsed(json: &str) -> Result<Value, String> {
+    let Unique(value) = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+/// Each object in the JSON value has distinct member names.
+struct Unique(Value);
+
+impl<'de> serde::Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Values)
+    }
+}
+
+struct Values;
+
+impl<'de> serde::de::Visitor<'de> for Values {
+    type Value = Unique;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Unique, E> {
+        Ok(Unique(value.into()))
+    }
+
+    fn visit_unit<E>(self) -> Result<Unique, E> {
+        Ok(Unique(Value::Null))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Unique(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Unique(Value::Array(items)))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
+        let mut members = serde_json::Map::new();
+        while let Some(name) = map.next_key::<String>()? {
+            let Unique(value) = map.next_value()?;
+            if members.contains_key(&name) {
+                let repeated = format!("fixture member {name} repeated");
+                return Err(serde::de::Error::custom(repeated));
+            }
+            members.insert(name, value);
+        }
+        Ok(Unique(Value::Object(members)))
+    }
 }

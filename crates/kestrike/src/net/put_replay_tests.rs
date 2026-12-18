@@ -1227,6 +1227,21 @@ fn negative_control_a_number_outside_the_model_fails_the_replay() {
             .unwrap_err()
             .to_string())
     );
+    let zero = r##"{"#bigint":"0"}"##;
+    let repeated = fixture("step_a").replacen(zero, r##"{"#bigint":"-5","#bigint":"0"}"##, 1);
+    assert_ne!(repeated, fixture("step_a"));
+    let refused = replay(&repeated, Driver::Faithful).unwrap_err();
+    assert!(
+        refused.starts_with("fixture member #bigint repeated"),
+        "{refused}"
+    );
+    let twice = fixture("step_a").replacen(r#""steps":"#, r#""steps":0,"steps":"#, 1);
+    assert_ne!(twice, fixture("step_a"));
+    let refused = replay(&twice, Driver::Faithful).unwrap_err();
+    assert!(
+        refused.starts_with("fixture member steps repeated"),
+        "{refused}"
+    );
     // Truncating the first edited DATA argument to 32 bits would yield fragment number 1.
     for fragment in [(1_u64 << 32) + 1, 2, u64::from(u32::MAX), u64::MAX] {
         assert_eq!(
