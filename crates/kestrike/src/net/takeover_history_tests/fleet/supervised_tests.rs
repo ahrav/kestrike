@@ -1143,13 +1143,16 @@ fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_run() {
 }
 
 /// The witness of the supervised restart is the killed run's successor serving on the killed owner's host. The
-/// legal report of root 1 reaches both witnesses. Each of seven edits of it leaves the restart's witness missing:
+/// legal report of root 1 reaches both witnesses. Each of eight edits of it leaves the restart's witness missing:
 /// the swept recovery behind the kill on another host, as a standby's takeover records one; a tenure of the
 /// shard activated on another host; the successor's start under an exit label; the successor's `Starting`
 /// status under another number than its start gave; the successor's role read never returned, with its
 /// `Recovered` entry gone; the successor ended at a failed role read and a retry behind it, under a later
-/// incarnation, as the incarnation that recovered and swept; and a recovery with no sweep as the shard's last,
-/// behind the swept one.
+/// incarnation, as the incarnation that recovered and swept; a successor that announced nothing and ended under
+/// no label between the hand-over's close and the start of the child that announced, recovered and swept; and a
+/// recovery with no sweep as the shard's last, behind the swept one. The silent successor's log keeps the
+/// witness of the final status handed over and passes the Starting-order oracle, which holds a start that
+/// announces nothing to its number and to no open hand-over alone.
 #[test]
 fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host() {
     let report = passing(&Config::supervised_kill(1));
@@ -1242,6 +1245,58 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
             },
         ]);
     }));
+    // The core's next start behind the kill announced nothing and ended under no label, and the child behind
+    // it announced, recovered and swept: the silent child takes the number the legal successor carried, and the
+    // serving child's entries the next one.
+    let mut silent = report.clone();
+    {
+        let log = &mut silent.shards[KILLED].supervised;
+        let own = |entry: &Supervised| entry.host().get() == H0;
+        let start = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Start { .. });
+        let at = log.iter().rposition(start).expect("the successor's start");
+        let Supervised::Start {
+            host,
+            incarnation: next,
+            ended: None,
+        } = log[at]
+        else {
+            panic!("the successor's start under no label: {log:?}");
+        };
+        let serving = crate::host::link::Incarnation::new(next.get() + 1);
+        let serving = serving.expect("a number above zero");
+        for entry in log[at..].iter_mut().filter(|entry| own(entry)) {
+            match entry {
+                Supervised::Start { incarnation, .. } => *incarnation = serving,
+                Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => {
+                    run.1 = serving;
+                }
+                Supervised::End { .. } | Supervised::HandedOver { .. } => {}
+            }
+        }
+        let ended = Supervised::End {
+            host,
+            incarnation: next,
+            label: None,
+            unpublished: false,
+        };
+        let started = Supervised::Start {
+            host,
+            incarnation: next,
+            ended: None,
+        };
+        log.insert(at, ended);
+        log.insert(at, started);
+    }
+    assert_eq!(
+        starting_order(&silent),
+        None,
+        "the oracle passes the lifetime of a child that announces nothing"
+    );
+    assert_eq!(
+        kill_witnesses(&silent),
+        [(true, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)],
+        "the child that served is no successor of the killed run"
+    );
     // The shard's last recovery ran no sweep.
     assert!(missing(&|shard| {
         let last = shard.recoveries.last();

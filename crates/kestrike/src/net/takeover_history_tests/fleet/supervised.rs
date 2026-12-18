@@ -1015,13 +1015,14 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
 /// The witnesses of [`Scenario::SupervisedKill`](super::hosts::Scenario): in the log of the killed cell
 /// ([`KILLED`]), on its owner's host, an end under no label that left a final status unpublished; the close of
 /// that status's hand-over as published, ahead of the host's next `Starting` status ([`FINAL_HANDED_OVER`]); and
-/// behind it the killed run's successor, the host's next `Starting` status with the start ahead of it: both
-/// under no label and under one incarnation, a greater one than the killed run's. The successor is the
-/// incarnation that serves: its own `Recovered` entry follows its `Starting` status, the host's log holds no end
-/// and no start behind it, and the shard's last recovery is one of that host after the loss whose sweep ran,
-/// with no tenure of the shard activated on another host ([`SUPERVISED_RESTART`]). A successor whose role read
-/// fails, and whose retry serves under a later incarnation, earns no witness, and a standby's takeover of the
-/// shard is no supervised restart.
+/// behind it the killed run's successor, the child of the host's first start behind the killed end: a start
+/// under no label and under a greater incarnation than the killed run's. The successor is the incarnation that
+/// serves: its own `Starting` status, under its start's incarnation and no label, and its own `Recovered` entry
+/// are the two entries behind its start, the host's log holds no end and no start behind them, and the shard's
+/// last recovery is one of that host after the loss whose sweep ran, with no tenure of the shard activated on
+/// another host ([`SUPERVISED_RESTART`]). A successor that announces nothing or whose role read fails, and whose
+/// retry serves under a later incarnation, earns no witness, and a standby's takeover of the shard is no
+/// supervised restart.
 pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let missing = vec![(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)];
     let Some(shard) = report.shards.get(KILLED) else {
@@ -1050,38 +1051,42 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let handed = behind[..started.unwrap_or(behind.len())].iter().any(|entry| {
         matches!(entry, Supervised::HandedOver { incarnation: of, published: true, .. } if *of == incarnation)
     });
-    let successor = started.is_some_and(|started| {
-        let given = behind[..started].last().and_then(|entry| match **entry {
-            Supervised::Start {
-                incarnation: next,
-                ended: None,
-                ..
-            } => Some(next),
+    // The killed run's successor is the child of the host's first start behind the killed end, whichever
+    // child announces behind it: under no label and above the killed incarnation.
+    let next = behind
+        .iter()
+        .position(|entry| matches!(entry, Supervised::Start { .. }));
+    let successor = next.and_then(|at| match *behind[at] {
+        Supervised::Start {
+            incarnation: next,
+            ended: None,
+            ..
+        } if next > incarnation => Some((at, next)),
+        _ => None,
+    });
+    // The successor's own service: its `Starting` status and its `Recovered` entry are the two entries behind
+    // its start, with no end and no start of the host behind them, so the incarnation whose sweep ran is the
+    // successor and no retry of it.
+    let recovered = successor.is_some_and(|(at, next)| {
+        let mut later = behind[at + 1..].iter();
+        let announced = later.next().and_then(|entry| match **entry {
+            Supervised::Starting {
+                run, ended: None, ..
+            } if run.1 == next => Some(run),
             _ => None,
         });
-        matches!(*behind[started], Supervised::Starting { run, ended: None, .. }
-            if Some(run.1) == given && run.1 > incarnation)
-    });
-    // The successor's own recovery: its `Recovered` entry behind its `Starting` status, with no end and no
-    // start of the host behind that, so the incarnation whose sweep ran is the successor and no retry of it.
-    let recovered = started.is_some_and(|started| {
-        let Supervised::Starting { run, .. } = *behind[started] else {
-            return false;
-        };
-        let mut later = behind[started + 1..].iter();
-        let own = matches!(later.next(), Some(Supervised::Recovered { run: of, .. }) if *of == run);
-        own && later
-            .all(|entry| !matches!(entry, Supervised::End { .. } | Supervised::Start { .. }))
+        let own = matches!(later.next(), Some(Supervised::Recovered { run, .. }) if Some(*run) == announced);
+        announced.is_some()
+            && own
+            && later
+                .all(|entry| !matches!(entry, Supervised::End { .. } | Supervised::Start { .. }))
     });
     let own = |host: Host| host == shard.owner;
     let swept = (shard.recoveries.last()).is_some_and(|recovery| {
         recovery.after_crash && recovery.sweep.is_some() && own(recovery.host)
     });
     let served = recovered && swept && shard.activated.iter().all(|(_, host)| own(*host));
-    vec![
-        (handed, FINAL_HANDED_OVER),
-        (successor && served, SUPERVISED_RESTART),
-    ]
+    vec![(handed, FINAL_HANDED_OVER), (served, SUPERVISED_RESTART)]
 }
 
 #[cfg(test)]
