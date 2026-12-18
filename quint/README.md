@@ -5948,11 +5948,13 @@ Abstractions:
   length of a run of 2^24 - 1 units or more, a run reservation with its
   count and tail, `publish`, `retire` and the restoring constructors are
   omitted.
-- `held` holds the extents reserved and not returned. The caller returns
-  only an extent it holds or one the allocator refuses; a return that names
-  taken units of another extent is outside the model, as it is outside the
-  allocator's held check. `misplaced` is history the fit invariant reads.
-  The allocator keeps neither.
+- `held` holds the extents reserved and not returned. `held` names no
+  owner. A return of a range that equals a held extent is accepted, whoever
+  returns it; a return of a range that covers a free unit or passes the
+  volume's end runs and is refused `NotHeld`; and a return of any other
+  range, one inside the volume whose units are all taken and that equals no
+  held extent, is not enabled, so it is outside the model. `misplaced` is
+  history the fit invariant reads. The allocator keeps neither.
 
 | Property | Guarantee | Record clause |
 |---|---|---|
