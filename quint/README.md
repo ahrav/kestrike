@@ -288,9 +288,9 @@ shards judged with no run identity or with another run's. A passing shard's
 artifact is kept 14 days and a failed one's 90, a join whose workflow uploads
 its `shards` directory keeps the shard files it received under `shards/` of
 its own artifact, both shard runs where both reached it, for the 14 days of a
-passing join or the 90 of any other, and a refused join's shards are also
-kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join that received both
-shard runs and wrote its saved files is re-derivable while those artifacts
+passing join or the 90 of any other, and any shard files the extra step uploads on failure from the prepared path are
+also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join that received both
+shard runs and wrote its saved files can be checked as above while those artifacts
 or a saved copy of them exist.
 
 Outside GitHub the two shards and their join run under a host run, which
