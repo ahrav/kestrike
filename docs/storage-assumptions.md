@@ -9,7 +9,7 @@ promise that the places do not make. The cited places were read at commit
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/durability-guarantees.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
-quotation that the working tree no longer holds. The guarantees that rest on
+quotation that stands on no line of its path in the working tree. The guarantees that rest on
 these rows stand in `docs/durability-guarantees.md`. The decisions that name both records stand in
 `docs/DECISIONS.md` under the heading "Checkpoint and recovery correctness".
 
@@ -29,7 +29,8 @@ claim that rests on EXPIRY-CLOCK rests on them.
   name: STORE-CONTRACT, SAME-VOLUME, PUBLISH-INTERVAL, STOPPED-ENDS-LANDING and DEPLOYED-COMPOSITION.
 - **Stating places.** A place is a path, a named item and a few of its words in quotation marks. A search of
   the path for the quoted words finds the place. A quotation belongs to the path named last before it in its
-  section. A quotation never runs past the end of its source line, so
+  section. No quotation follows this record's own path: its own line would hold its words, and the tool
+  `record-places` reports one as a fault. A quotation never runs past the end of its source line, so
   two quotations side by side, with only a space between them, are consecutive lines of one passage. Every
   word outside quotation marks is this record's restatement. No row holds a line number. The tool
   `record-places` makes the search for every quotation, where the head of this record says a
@@ -59,7 +60,7 @@ claim that rests on EXPIRY-CLOCK rests on them.
 | ONE-SLOT-COUNT | Every tenure that can write or read a volume's retained history runs one effective pool slot count, and that count is at most the volume layout's entry cap. | `crates/kestrike/src/storage/recovery/suffix.rs`, the module's documentation: "ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests". | The deployment. The same place says: "No code enforces either half". | `external assumption` |
 | PUBLISH-INTERVAL | The caller of `publish` keeps every attach, restored install and load commit of the storage from running between its read of the capture epoch and the settlement of the Publish's write. A write of unknown outcome stays unsettled past the call's return, so the interval stays open until the acknowledged success of a later own exact-version write of the shard record settles it. | `crates/kestrike/src/storage/checkpoint.rs`, the documentation of `publish`: "The caller keeps every attach, restored install and load commit of that" "storage from running between that read and the settlement of this Publish's write: the store's acknowledged" "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A" "write whose outcome is unknown stays unsettled when this call returns"; a replacement inside the interval lets "the write name a cut taken before the replacement, so the checkpoint may omit live members". The module's documentation names the record of those writes: "capture writes, the Publish and Confirm writes on the shard record, and the named-slot reader." | The caller of `publish`. In the owner composition that caller is the capture pass of the duties, which states how it meets the duty (`crates/kestrike/src/host/duties_capture.rs`: no replacement of the "membership runs between that read and the settlement of the Publish's write"). | `external assumption` |
 | STOPPED-ENDS-LANDING | A write without an observed completion may still land until the driver's quiesce reports `Stopped`, and that report is taken as the end of the landing window. | `crates/kestrike/src/storage/device/profile.rs`, the landing rule of the module's documentation: such a write may still land "until the driver's quiesce reports `QuiesceStatus::Stopped`, an assumed" "end of the landing window". The driver seam states another thing of `Stopped`, the end of device access to host memory (`crates/kestrike/src/storage/device/disk.rs`, the guarantee I6 of the trait `Disk`: "No command accepted before the call can access memory again or be reported afterwards"). | "not stated": the place calls the end assumed and names no party. | `external assumption` |
-| DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built behind three gates. Test builds open each of them, and a build under the lab cfg opens two; no manifest, Cargo configuration, workflow or unit file sets that cfg. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. The decision of 2026-12-18 in `docs/DECISIONS.md` on the gates' constructors stands: it narrows the decision of 2026-12-15 on the owner composition. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
+| DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built behind three gates. Test builds open each of them, and a build under the lab cfg opens two; no manifest, Cargo configuration, workflow or unit file sets that cfg. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. The decision of 2026-12-18 in `docs/DECISIONS.md` on the gates' constructors stands: it narrows the decision of 2026-12-15 on the owner composition and the decision of 2026-12-16 on HOST-GATE. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
 
 ## END as production reaches it
 
@@ -211,16 +212,18 @@ The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the c
   `OperatorRelease::diagnosed` (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(test)]`,
   with the sentence
   "Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on"
-  the gate's type. `HostGate::lab` (`crates/kestrike/src/host/gate.rs`) and `StandbyGate::lab`
+  the gate's type. `HostGate::serving` stands under `#[cfg(test)]` beside `HostGate::qualified`.
+  `HostGate::lab` (`crates/kestrike/src/host/gate.rs`) and `StandbyGate::lab`
   (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(kestrike_lab)]`, with the sentence
   "Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:".
 
 The places differ: `crates/kestrike/src/host/mod.rs` says that
 "Test builds construct one, and so does a build under the lab cfg",
-`crates/kestrike/src/host/gate.rs` says "Crate tests can call `HostGate::qualified`", and
+`crates/kestrike/src/host/gate.rs` says "Crate tests can call `HostGate::qualified`",
 the decision of 2026-12-15 in `docs/DECISIONS.md` that the last paragraph of this section cites says that the
-composition "is built by test builds alone". The decision of 2026-12-18 in `docs/DECISIONS.md` narrows that
-one and stands. It opens
+composition "is built by test builds alone", and the decision of 2026-12-16 there on HOST-GATE says
+"No build outside the crate's tests constructs a gate". The decision of 2026-12-18 in `docs/DECISIONS.md`
+narrows those two and stands. It opens
 "No shipped build constructs a gate: the gates are constructed in the crate's test build and in a lab build under `kestrike_lab`",
 and it names the one place that sets the cfg: "the lab step of the `workspace` lane in `scripts/rust-lane.sh`".
 

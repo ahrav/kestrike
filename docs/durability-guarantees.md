@@ -11,7 +11,7 @@ One change adds this record, `docs/storage-assumptions.md` and the section of de
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
-quotation that the working tree no longer holds.
+quotation that stands on no line of its path in the working tree.
 
 A guarantee names the assumptions it rests on by their names in `docs/storage-assumptions.md`. It carries no
 class: a class belongs to the claim that a later change holds against it. Two premises that a guarantee can
@@ -30,7 +30,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
 
 - **Stating places.** A place is a path, a named item and a few of its words in quotation marks. A search of
   the path for the quoted words finds the place. A quotation belongs to the path named last before it in its
-  section. A quotation never runs past the end of its source line, so
+  section. No quotation follows this record's own path: its own line would hold its words, and the tool
+  `record-places` reports one as a fault. A quotation never runs past the end of its source line, so
   two quotations side by side, with only a space between them, are consecutive lines of one passage. A
   quotation whose source line holds a straight quotation mark stands in curved marks. Every
   word outside quotation marks is this record's restatement. No row holds a line number.

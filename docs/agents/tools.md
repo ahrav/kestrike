@@ -2925,16 +2925,24 @@ and names once the commit its places were read at. `pinned` reads each quotation
 head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
 store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
-and reports each place that tree no longer holds. `bash scripts/tool.sh record-places -h` states the
+and reports each one that stands on no line of its path there. A quotation behind its own record's
+path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
-The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools` starts
+The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
+path of the working tree names no file where a part of it reads `.git`, in either case, once its
+trailing dots and spaces are taken off. A reading holds for a tree that no other process changes
+while it runs.
+
+The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools`, which
+is compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
 then the case runs where an author or a landing check runs that test target. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
-`moved`: a change to a line that a record quotes passes every check, and `moved` is the command by
-which an author or a reader finds it.
+`moved`. A change to a quoted line of `docs/DECISIONS.md` or of the other record fails `pinned`,
+which reads those quotations in the working tree. A change to any other quoted line passes every
+check, and `moved` is the command by which an author or a reader finds it.
 
 After a change to a record, run both readings. Where `moved` reports a place, read the place and its
 row, and bring the row to the tree's words. Then name in the record a commit whose tree holds every
