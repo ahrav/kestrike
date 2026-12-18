@@ -169,6 +169,8 @@ struct Scene<'s, 'm> {
     strays: Vec<Vec<u8>>,
     /// Each distinct request field a PUT BEGIN toward the owner carried.
     begins: BTreeSet<u64>,
+    /// Each PUT BEGIN and each PUT CANCEL frame the driver's client sent toward the owner: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
+    put_frames: BTreeSet<(u8, u64, u64, u64)>,
     /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
     hellos: Vec<u64>,
     last_hello: u64,
@@ -375,6 +377,7 @@ fn scene_of(
         lost: false,
         strays: Vec::new(),
         begins: BTreeSet::new(),
+        put_frames: BTreeSet::new(),
         hellos: Vec::new(),
         last_hello: 0,
         allocated: 0,
@@ -420,6 +423,7 @@ impl<'m> Scene<'_, 'm> {
             lost,
             strays,
             begins,
+            put_frames,
             hellos,
             last_hello,
             allocated,
@@ -453,6 +457,8 @@ impl<'m> Scene<'_, 'm> {
                 let kind = header.map(|header| header.kind);
                 let begin = header.filter(|_| kind == Some(Kind::PutBegin));
                 begins.extend(begin.map(|header| header.request));
+                let put = header.filter(|h| matches!(h.kind, Kind::PutBegin | Kind::PutCancel));
+                put_frames.extend(put.map(|h| (h.kind as u8, h.request, h.epoch, h.sequence)));
                 let hello = header.filter(|header| header.kind == Kind::Hello);
                 if let Some(sent) = hello.filter(|hello| hello.sequence > *last_hello) {
                     *last_hello = sent.sequence;
@@ -552,6 +558,12 @@ impl<'m> Scene<'_, 'm> {
 
     fn take(&mut self, id: OperationId) -> Taken {
         self.counted(|driver| driver.take(id))
+    }
+
+    /// How many frames of `kind`, PUT BEGIN or PUT CANCEL, the driver's client sent toward the owner under the request field `request`.
+    fn put_frames_of(&self, kind: Kind, request: u64) -> usize {
+        let named = |frame: &&(u8, u64, u64, u64)| (frame.0, frame.1) == (kind as u8, request);
+        self.put_frames.iter().filter(named).count()
     }
 
     /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.

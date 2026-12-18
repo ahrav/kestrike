@@ -1134,7 +1134,7 @@ fn negative_control_a_cancel_weighed_as_a_wait_shows_silence_behind_a_cancelled_
     a_sent_get_is_cancelled_behind_a_relaunch_in_place();
 }
 
-/// A put the caller cancels behind its first frame is weighed as any put the engine ends `Unknown`: the cancel hides no silence. The owner is relaunched in place, its successor up at once, while the session reads up at the driver with no silence deadline. A put is admitted, a send call takes its BEGIN, the successor's session table refuses it and answers nothing, and the caller cancels the put. The engine sends the put's cancel and its resends, each refused alike, and while they run the record stays up with no deadline. With the resends spent the engine ends the put `Unknown`, behind the floor past its admission and ahead of its deadline, with no datagram since that admission: the turn that writes the terminal shows the policy its silence and opens, one HELLO leaves in the next turn, and a put and its get are served under the second generation. One BEGIN of the cancelled put ever left.
+/// A put the caller cancels behind its first frame is weighed as any put the engine ends `Unknown`: the cancel hides no silence. The owner is relaunched in place, its successor up at once, while the session reads up at the driver with no silence deadline. A put is admitted, a send call takes its BEGIN, the successor's session table refuses it and answers nothing, and the caller cancels the put. The engine sends the put's cancel and its resends, each refused alike, and while they run the record stays up with no deadline. With the resends spent the engine ends the put `Unknown`, behind the floor past its admission and ahead of its deadline, with no datagram since that admission: the turn that writes the terminal shows the policy its silence and opens, one HELLO leaves in the next turn, and a put and its get are served under the second generation. The scene reads the put's frames off the link: one BEGIN of the cancelled put ever left, and its PUT CANCEL left once and at each of its resends.
 #[test]
 fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_session() {
     let (put, sent) = put_of(20_000, 6);
@@ -1146,17 +1146,16 @@ fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_s
         scene.kill();
         scene.launch();
         assert_eq!(reads(&scene), FIRST_UP, "premise: no trigger stands");
-        let begun = scene.begins.len();
+        let earlier = scene.begins.clone();
         let admitted_us = scene.now();
         let cancelled = scene.submit(key(1), put, &sent, wait_us);
         // The first round's turn admits the put, and the next round's poll hands its BEGIN to the transport.
         scene.round();
         scene.round();
-        assert_eq!(
-            scene.begins.len() - begun,
-            1,
-            "premise: a send call took the put's BEGIN"
-        );
+        let begun: Vec<u64> = scene.begins.difference(&earlier).copied().collect();
+        let [wire] = begun[..] else {
+            panic!("premise: a send call took the put's BEGIN, and no other put's: {begun:?}");
+        };
         assert!(scene.cancel(cancelled), "a pending put takes its cancel");
         let ended = loop {
             assert!(
@@ -1183,6 +1182,14 @@ fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_s
                 && ended.decided_us < admitted_us + wait_us,
             "premise: the cancel's resends ran out behind the floor and ahead of the deadline"
         );
+        assert_eq!(
+            (
+                scene.put_frames_of(Kind::PutBegin, wire),
+                scene.put_frames_of(Kind::PutCancel, wire)
+            ),
+            (1, upload.attempts as usize + 1),
+            "one BEGIN of the cancelled put left, and its PUT CANCEL left once and at each of its resends"
+        );
         let report = (scene.owner.as_ref()).expect("an owner stands").report();
         let refused = report.dropped_by[crate::net::owner::DropReason::Session as usize];
         assert!(report.received >= 2, "premise: the put's frames arrived");
@@ -1207,9 +1214,12 @@ fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_s
         );
         serve(&mut scene, 2, false);
         assert_eq!(
-            scene.begins.len() - begun,
-            2,
-            "one BEGIN of the cancelled put ever left, and one of the put behind the READY"
+            (
+                scene.put_frames_of(Kind::PutBegin, wire),
+                scene.begins.len() - earlier.len()
+            ),
+            (1, 2),
+            "one BEGIN of the cancelled put ever left, and one request field began behind the READY"
         );
         scene.drain();
     });
