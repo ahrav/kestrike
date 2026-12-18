@@ -1944,6 +1944,48 @@ fn an_input_below_a_link_whose_text_leads_elsewhere_is_held_by_the_entry_the_loo
     assert_eq!(beside(Path::new("plain")), None, "a file beside them");
 }
 
+/// `reserved_numbers_by` reserves each soak-store marker and its `.tmp` form by device and inode even when the state directory listing is empty. On a case-folding filesystem, `aliased_beside` returns `Some("KESTRIKE_CELL_WORKLOAD")` when the workload path resolves to a staging entry under different capitalization.
+#[test]
+fn the_store_s_markers_and_their_staging_names_are_looked_up_by_name() {
+    use super::measure::{aliased_beside, reserved_numbers_by};
+    use std::os::unix::fs::MetadataExt;
+    let markers = ["soak-store.retiring", "soak-store.keeping"];
+    let source = include_str!("../cell/owner.rs");
+    for (constant, name) in ["RETIRING", "KEEPING"].into_iter().zip(markers) {
+        let spelled = format!("pub(super) const {constant}: &str = \"{name}\";");
+        assert_eq!(source.matches(&spelled).count(), 1, "{spelled}");
+    }
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let absent = outside.path().join("no-directory");
+    let unlisted = |dir: &Path| std::fs::read_dir(if dir == held { outside.path() } else { dir });
+    let staged = markers.map(|name| format!("{name}.tmp"));
+    for name in markers.into_iter().chain(staged.iter().map(String::as_str)) {
+        let entry = held.join(name);
+        std::fs::write(&entry, "7 11\n").unwrap();
+        let found = std::fs::symlink_metadata(&entry).unwrap();
+        let (numbers, _) = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+        assert_eq!(numbers, [(found.dev(), found.ino())], "{name}");
+        std::fs::remove_file(&entry).unwrap();
+    }
+    let (numbers, _) = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+    assert_eq!(numbers, [], "no entry gives no numbers");
+
+    std::fs::write(held.join("a"), "").unwrap();
+    let folds = std::fs::symlink_metadata(held.join("A")).is_ok();
+    std::fs::remove_file(held.join("a")).unwrap();
+    if folds {
+        let input = held.join("SOAK-STORE.retiring.tmp");
+        std::fs::write(&input, "an operator's input\n").unwrap();
+        let given = Inputs {
+            workload: input,
+            ..inputs(held, false)
+        };
+        let refused = aliased_beside(&unset, &given, held, &absent);
+        assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "another case");
+    }
+}
+
 /// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
 fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
