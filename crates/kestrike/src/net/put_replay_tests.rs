@@ -10,7 +10,6 @@
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. Each trace starts on a fresh scene, which stands for state 0: the
 //! result `reached` labels state 0 `init`, and the checks start at state 1.
-//! State 0 must record `published` 0, the model's initial value.
 //! After every step the replay requires the replies' projection (each reply's kind, a READY's grant, an ACK's base, an error's status) of what the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
 //! the key's visibility to match the model state. At the DATA where the
@@ -153,16 +152,21 @@ fn published_of(model: &Value) -> Result<u64, String> {
 }
 
 const TURN: &str = "putCase::put::turn";
+/// The ITF writer adds these state members alongside the model variables.
+const ENVELOPE: [&str; 3] = ["#meta", "mbt::actionTaken", "mbt::nondetPicks"];
 
-/// `first` requires `state`, state 0 of a trace, to hold the values that `init` of `quint/put.qnt`
-/// assigns: each field of `st` and `turn` 0.
+/// `first` checks `st` and `turn` of `state`, state 0 of a trace, against the assignments of `init`
+/// in `quint/put.qnt`, and requires the writer's `mbt::actionTaken` label to equal `"init"`. It
+/// compares a `#map` field by its rows in any order.
 ///
 /// # Errors
 ///
 /// `first` checks the fields of `st` in `init` array order and returns `<field> <value> at 0` for
 /// the first field whose value differs, with `null` for a missing field. It returns `<field> at 0,
-/// a field init does not assign` for any other field of `st`, and `turn <value> at 0` for a `turn`
-/// other than 0.
+/// a field init does not assign` for any other field of `st`, `turn <value> at 0` for a `turn`
+/// other than 0, `<member> at 0, a variable init does not assign` for a member of the state other
+/// than `st`, `turn` and the writer's members, and `action <label> at 0` for a label other than
+/// `init`.
 fn first(state: &Value) -> Result<(), String> {
     let zeros = || serde_json::json!({ "#map": [[0, 0], [1, 0]] });
     let init = [
@@ -189,7 +193,7 @@ fn first(state: &Value) -> Result<(), String> {
     ];
     let st = &state[STATE];
     for (field, value) in &init {
-        if st[field] != *value {
+        if !same(&st[field], value) {
             return Err(format!("{field} {} at 0", st[field]));
         }
     }
@@ -201,7 +205,37 @@ fn first(state: &Value) -> Result<(), String> {
     if state[TURN] != 0 {
         return Err(format!("turn {} at 0", state[TURN]));
     }
+    let variable = |member: &&String| ![STATE, TURN].contains(&member.as_str());
+    let mut members = state.as_object().into_iter().flat_map(|state| state.keys());
+    if let Some(member) =
+        members.find(|member| variable(member) && !ENVELOPE.contains(&member.as_str()))
+    {
+        return Err(format!("{member} at 0, a variable init does not assign"));
+    }
+    if state["mbt::actionTaken"] != "init" {
+        return Err(format!("action {} at 0", state["mbt::actionTaken"]));
+    }
     Ok(())
+}
+
+/// When `wanted` is an object whose only member is a `#map` array, `same` requires `found` to have
+/// the same shape and row count and to contain every row in `wanted`. Otherwise, `same` uses
+/// `Value` equality.
+fn same(found: &Value, wanted: &Value) -> bool {
+    let rows = |map: &Value| {
+        map.as_object()
+            .filter(|map| map.len() == 1)
+            .and_then(|map| map.get("#map"))
+            .and_then(Value::as_array)
+            .cloned()
+    };
+    match (rows(found), rows(wanted)) {
+        (Some(found), Some(wanted)) => {
+            found.len() == wanted.len() && wanted.iter().all(|row| found.contains(row))
+        }
+        (_, Some(_)) => false,
+        _ => found == wanted,
+    }
 }
 
 /// `counted` requires the device's `held` outstanding commands to be the `idle` commands it held
@@ -1113,6 +1147,36 @@ fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
         first(&|state| state[TURN] = one.clone()),
         Err("turn 1 at 0".into())
     );
+    assert_eq!(
+        first(&|state| state["putCase::put::other"] = false.into()),
+        Err("putCase::put::other at 0, a variable init does not assign".into())
+    );
+    assert_eq!(
+        first(&|state| state["mbt::actionTaken"] = "begin".into()),
+        Err(r#"action "begin" at 0"#.into())
+    );
+    assert_eq!(
+        first(&|state| {
+            state.as_object_mut().unwrap().remove("mbt::actionTaken");
+        }),
+        Err("action null at 0".into())
+    );
+    let reversed = first(&|state| {
+        for field in ["credit", "data", "ws", "bytes"] {
+            state[STATE][field]["#map"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+        }
+    });
+    assert!(reversed.is_ok(), "{reversed:?}");
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows[1] = rows[0].clone();
+        }),
+        Err(r##"credit {"#map":[[0,0],[0,0]]} at 0"##.into())
+    );
 }
 
 #[test]
@@ -1146,6 +1210,22 @@ fn negative_control_a_number_outside_the_model_fails_the_replay() {
             trace["#meta"]["put"]["steps"] = serde_json::json!({ "#bigint": "-5" });
         }),
         Err("fixture number".into())
+    );
+    assert_eq!(
+        edited("step_a", &|trace| trace["states"] = Value::Null),
+        Err("fixture states".into())
+    );
+    assert_eq!(
+        edited("step_a", &|trace| trace["#meta"]["put"]["recipe"] =
+            Value::Null),
+        Err("fixture recipe".into())
+    );
+    let unparsed = r#"{"states":1e}"#;
+    assert_eq!(
+        replay(unparsed, Driver::Faithful),
+        Err(serde_json::from_str::<Value>(unparsed)
+            .unwrap_err()
+            .to_string())
     );
     // Truncating the first edited DATA argument to 32 bits would yield fragment number 1.
     for fragment in [(1_u64 << 32) + 1, 2, u64::from(u32::MAX), u64::MAX] {
