@@ -4473,7 +4473,11 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
 /// owner runs unrecorded and owes no reading. The gated check then passes the verdict of the cell's judgment
 /// over the second tenure: one `RESULT` line of the cell's six members with `ok` true, the `CLOCK` line and
 /// the report as one `READING` line. The check passes a cycle only where a unit was held and reads as its
-/// hold requires, so the kill is one that came with a kept hold standing.
+/// hold requires, and this tenure ran with no hold armed. So the case plants a kept hold behind the kill,
+/// its line and its trip record, at a piece inside the exercise's bytes that no write of the tenure named,
+/// and makes the start's reading again, under the cap the tenure's driver stood under. The planted hold
+/// stands for a kept one and is none the wrapper reached: the case of the nine states
+/// ([`each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires`]) holds those.
 #[test]
 fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check_passes() {
     let setup = owner_setup();
@@ -4485,8 +4489,12 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let medium = rig.media.borrow().clone();
     let unread = bound(&setup, &scratch, &host, None);
     assert_eq!(standing(&setup.state), Ok(None), "no reading, no report");
-    let node = prebind(&host, &medium, Fault::None);
-    assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
+    // The node's reads end inside the bytes the tenure's driver stood under, as a start's do.
+    let capped = || Prebind {
+        bytes: rig.bytes,
+        ..prebind(&host, &medium, Fault::None)
+    };
+    assert_eq!(bound(&setup, &scratch, &host, Some(capped())), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
     assert_eq!(
         lined(&report),
@@ -4518,11 +4526,19 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     );
     let arming = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1)).unwrap();
     assert!(matches!(arming, Arming::Plain), "nothing is left to read");
-    // The kill came with a hold standing: a kept unit of the payload's last piece, which no write of the
-    // tenure touched and which reads as it stood. The start's reading is made again beside the trip record.
-    kept_beside(&setup.state, &medium, medium.len() as u64 - UNIT);
-    let node = prebind(&host, &medium, Fault::None);
-    assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
+    // The tenure ran with no hold armed. A kept hold is planted behind the kill to stand for one: its line
+    // and its trip record, at the last piece inside the exercise's bytes, which no write of the tenure
+    // named and which reads as it stood. The start's reading is made again beside the trip record.
+    let planted = rig.bytes - UNIT;
+    let record = std::fs::read(setup.state.join(WRITES)).unwrap();
+    let named = replay(&record).unwrap().plan;
+    let untouched = named.iter().all(|piece| piece.start != planted);
+    assert!(untouched, "no write of the tenure names the planted piece");
+    kept_beside(&setup.state, &medium, planted);
+    assert_eq!(bound(&setup, &scratch, &host, Some(capped())), unread);
+    let report = standing(&setup.state).unwrap().expect("the start's report");
+    let read = (report.held.map(|unit| unit.whole), report.observed.unread);
+    assert_eq!(read, (Some("old"), None), "the planted unit, as it stood");
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let dir = setup.state.clone();
