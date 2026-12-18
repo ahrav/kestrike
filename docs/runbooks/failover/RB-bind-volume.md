@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
-| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
+| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`; the read of the record printed `1 1`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. |
 | Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
@@ -566,7 +566,7 @@ done
   name but a link: another user can change the script that runs as root, and its output shows nothing. Run
   no script, and escalate to `{escalation_owner}` with the lines.
   A line of the type read that opens with another type, as a FUSE file system (`65735546`) and the network
-  file systems (NFS `6969`, SMB `517b`) do, that holds an error, but for the missing script's below, or that says `path: not absolute`, `links: more than 40` or `link: unread:`: the
+  file systems (NFS `6969`, CIFS `ff534d42`, SMB2 `fe534d42`) do, that holds an error, but for the missing script's below, or that says `path: not absolute`, `links: more than 40` or `link: unread:`: the
   owner and mode that `namei` printed for that name can be what a daemon or a server reports, and its output
   shows nothing. Run no script, and escalate to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from the blob
   of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed
@@ -994,5 +994,5 @@ What the read does not see:
   contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
   runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
   and the reads above.
-- **Evidence:** the command as run and its start time, the tool's output and exit status, the `driver` link
-  read after it, and at the timeout its reads.
+- **Evidence:** the command as run and its start time, the tool's output and exit status, the `driver` link read after it, the read
+  of the record with its output, and at the timeout its reads.
