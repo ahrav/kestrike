@@ -505,6 +505,8 @@ impl<'a> Takeover<'a> {
             return Err(Check::Predecessor);
         }
         let mark = volume.value().deposed(self.target.owner);
+        #[cfg(test)]
+        let mark = mark.or_else(tests::unfenced);
         let mark = mark.ok_or(Check::Unfenced)?;
         Ok((shard, volume, mark))
     }
@@ -544,7 +546,10 @@ impl<'a> Takeover<'a> {
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
         self.judge(shard, volume.value(), Some((own, attach)))?;
-        if volume.value().deposed(self.target.owner) != Some(mark) {
+        let reread = volume.value().deposed(self.target.owner);
+        #[cfg(test)]
+        let reread = reread.or_else(tests::unfenced);
+        if reread != Some(mark) {
             return Err(Check::Unfenced);
         }
         enrolled(&self.restart.holder, volume.value(), own).map_err(Check::Local)?;

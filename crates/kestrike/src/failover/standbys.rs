@@ -516,7 +516,8 @@ pub enum Closed {
     PairCap,
     /// The host's own entry blocks a new attach (ATTACH-AFTER-GONE). A retained `Ended` entry blocks it until
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
-    /// host's latest, since only an `Ended` entry turns gone.
+    /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
+    /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -574,14 +575,15 @@ impl Closed {
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
-/// attach, and it holds a retained `Ended` entry or its latest event is a format-2 detach or force-detach.
+/// attach, and it holds a retained `Ended` entry or its latest event, read behind a takeover fence's mark, is a
+/// format-2 detach or force-detach.
 pub(crate) fn own_entry_closed(volume: &VolumeRecord, host: Host) -> bool {
     let ended = volume
         .events
         .iter()
         .any(|event| event.host == host && event.kind == EventKind::Ended);
     let detached = volume
-        .latest(host)
+        .latest_entry(host)
         .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
     volume.live(host).is_none() && (ended || detached)
 }

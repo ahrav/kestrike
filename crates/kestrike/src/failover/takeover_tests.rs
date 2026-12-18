@@ -247,6 +247,30 @@ pub(crate) fn volume_first() -> bool {
     VOLUME_FIRST.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static UNFENCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn unfenced() -> Option<(u32, InstanceId)> {
+    let planted = UNFENCED.with(std::cell::Cell::get);
+    planted.then(|| (u32::MAX, instance_of(owner_host())))
+}
+
+pub(crate) struct Unfenced;
+
+impl Unfenced {
+    pub(crate) fn set() -> Self {
+        UNFENCED.with(|planted| planted.set(true));
+        Self
+    }
+}
+
+impl Drop for Unfenced {
+    fn drop(&mut self) {
+        UNFENCED.with(|planted| planted.set(false));
+    }
+}
+
 /// Sets [`VOLUME_FIRST`] for its lifetime.
 pub(crate) struct VolumeFirst;
 

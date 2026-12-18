@@ -1021,7 +1021,9 @@ fn end_race(cas: Cas) -> EndRace {
     use crate::failover::takeover::tests::{fence_owner, takeover_of, try_designate_fresh_host};
     staged(|mut stage| {
         let store = stage.store.clone();
-        fence_owner(&store);
+        if crate::failover::takeover::tests::unfenced().is_none() {
+            fence_owner(&store);
+        }
         let key = Key::Volume(volume_id());
         let earlier = store.0.borrow().current(&key).cloned().unwrap();
         end_named_c(&store);
@@ -1070,7 +1072,9 @@ fn end_race(cas: Cas) -> EndRace {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
-                fence_owner(&store);
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = crate::failover::takeover::tests::a_holds_c_registered();
                 let mut card =
                     crate::failover::takeover::tests::Card::new(d_record.pair(), &reservation);
@@ -1112,6 +1116,7 @@ fn a_standbys_takeover_cas_that_commits_after_its_end_leaves_the_shard_recoverab
 #[test]
 fn negative_control_a_drop_of_a_named_standbys_pair_strands_the_shard() {
     let _planted = Unguarded::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let refused = Err(Stranded::Reconciler(
         crate::failover::reconcile::ReconcileError::Conflict,
     ));
@@ -1233,7 +1238,9 @@ fn open_order() -> OpenOrder {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
-                fence_owner(&store);
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = holds_registered(fresh_own(), &[keyed_c()]);
                 let mut card = Card::new(d_record.pair(), &reservation);
                 takeover_of(&store, d_host())
@@ -1279,6 +1286,7 @@ fn the_open_end_race_order_refuses_the_takeover_before_its_cas_and_a_fresh_host_
 #[test]
 fn negative_control_a_volume_first_takeover_strands_the_shard_in_the_open_order() {
     let _planted = crate::failover::takeover::tests::VolumeFirst::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let order = open_order();
     assert_eq!(order.shard_first, Some(false), "{order:?}");
     assert!(order.dropped, "the drop removed C's pair: {order:?}");

@@ -1642,10 +1642,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         };
         let clean = (listings.iter()).all(|listing| omits(listing.instances, Some(instance)));
-        if !settled(timing, first.at, second.at) || !clean || held.events.len() >= MAX_EVENTS {
+        if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
         }
         let mut next = held.clone();
+        if held.events.len() >= MAX_EVENTS {
+            let absent = |gone: InstanceId| {
+                (listings.iter()).all(|listing| omits(listing.instances, Some(gone)))
+            };
+            let shed = held.removable_gone(owner).find(|&at| held.events[at].instance.is_some_and(absent));
+            next.events.remove(shed.ok_or(ReconcileError::Conflict)?);
+        }
         (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
         Ok(())
