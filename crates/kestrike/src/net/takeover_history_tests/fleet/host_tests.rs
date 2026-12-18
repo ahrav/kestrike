@@ -2492,10 +2492,14 @@ fn a_drawn_cycle_under_the_wide_cap_plant_targets_and_judges_the_extra_loop() {
         let roster = Roster::of(&config);
         let (_, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
             .expect("a drawn script");
-        let mut aimed = rounds.iter().filter(|(kind, _)| fault(*kind));
-        aimed.any(|&(_, target)| target == 3)
+        let aimed = |at: u64| (rounds.iter()).any(|&(kind, target)| fault(kind) && target == at);
+        // `Reconciled::reaches` needs a second loop of the fault's zone that ticks through the window, and under the
+        // plant zone 2 keeps one loop, reconciler 2.
+        aimed(3) && !aimed(2)
     });
-    let root = named.expect("a root of 1 to 64 draws a store fault of the extra loop");
+    let root = named.expect(
+        "a root of 1 to 64 draws a store fault of the extra loop and none of zone 2's loop",
+    );
     let config = planted(root);
     let roster = Roster::of(&config);
     let report = run(&config).expect("the planted cycle runs");
@@ -7470,21 +7474,25 @@ fn a_limiter_bypass_that_admits_no_charge_above_its_room_leaves_the_run_unplante
 /// Each shard's owner, by member index, after the drawn `rounds` ran from the boot placement, as the draw's slot
 /// ledger moves it. A loss, a pause, an isolation and a loss with an unknown takeover reply clear their host's
 /// standby roles and hand each shard it owns to the shard's standby. A restart with an unknown bump reply hands each
-/// shard its host owns to the shard's standby. A shard that changed owner names no standby, and no other kind moves
-/// an owner.
+/// shard its host owns to the shard's standby. A stall targets a shard and holds its owner's restart, so each shard
+/// that owner holds at that round passes to its standby. A shard that changed owner names no standby, and no other
+/// kind moves an owner.
 fn owners_after(topology: &super::topology::Topology, rounds: &[super::cycles::Drawn]) -> Vec<u64> {
     use super::cycles::Kind;
     let placements = topology.placements.iter();
     let mut owner: Vec<u64> = placements.clone().map(|p| p.owner as u64).collect();
     let mut standby: Vec<Option<u64>> = placements.map(|p| Some(p.standby as u64)).collect();
-    for &(kind, member) in rounds {
+    for &(kind, target) in rounds {
         let lost = matches!(
             kind,
             Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
         );
-        if !lost && kind != Kind::RestartUnknown {
-            continue;
-        }
+        let member = match kind {
+            Kind::Stall => owner[target as usize],
+            Kind::RestartUnknown => target,
+            _ if lost => target,
+            _ => continue,
+        };
         for at in 0..owner.len() {
             if lost && standby[at] == Some(member) {
                 standby[at] = None;
@@ -7498,8 +7506,8 @@ fn owners_after(topology: &super::topology::Topology, rounds: &[super::cycles::D
 }
 
 /// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
-/// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply hands the
-/// owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
+/// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply or a stall
+/// hands the owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
 /// those hand-overs from the boot placement ([`owners_after`]), and on each of 64 roots the first such round targets
 /// a host that owns a shard at that round. Some of the roots hand a shard over before that round.
 #[test]
