@@ -235,7 +235,7 @@ fn a_caller_s_taken_turns_carry_a_replay_s_wait_past_the_rig_s_patience() {
     for waiting in [Readiness::Loaded, Readiness::Replaying] {
         let mut every = Turns {
             taken: REOPENS,
-            then: Turn::Over,
+            then: Some(Turn::Over),
         };
         let taken = reopening::<SHORT>(waiting, &mut every);
         taken.waited_closed(waiting);
@@ -259,7 +259,7 @@ fn a_caller_s_over_or_cut_on_a_replay_turn_ends_the_wait_ahead_of_that_turn_s_po
     for waiting in [Readiness::Loaded, Readiness::Replaying] {
         let mut granted = Turns {
             taken: REOPENS,
-            then: Turn::Over,
+            then: Some(Turn::Over),
         };
         let warm = reopening::<{ 1 << 20 }>(waiting, &mut granted);
         warm.waited_closed(waiting);
@@ -274,6 +274,7 @@ fn a_caller_s_over_or_cut_on_a_replay_turn_ends_the_wait_ahead_of_that_turn_s_po
         for (then, code, cut) in denials {
             let at = format!("{then:?} at {waiting:?}");
             let taken = REOPENS - 1;
+            let then = Some(then);
             let mut denied = Turns { taken, then };
             let got = reopening::<{ 1 << 20 }>(waiting, &mut denied);
             got.waited_closed(waiting);
@@ -423,7 +424,7 @@ fn a_warm_single_reach_open_whose_caller_ends_the_wait_in_its_replay_is_refused_
     const TAKEN: usize = 64;
     let mut turns = Turns {
         taken: TAKEN,
-        then: Turn::Over,
+        then: Some(Turn::Over),
     };
     let (second, owner, (warm, _)) = outwaited_in_its_replay::<{ 1 << 20 }>(&mut turns);
     assert_eq!(

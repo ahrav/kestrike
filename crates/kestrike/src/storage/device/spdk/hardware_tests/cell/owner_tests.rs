@@ -2038,7 +2038,7 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
 
 struct Turns {
     taken: usize,
-    then: Turn,
+    then: Option<Turn>,
 }
 
 impl owner::Attach for Turns {
@@ -2047,18 +2047,15 @@ impl owner::Attach for Turns {
     }
 
     fn turn(&mut self) -> Turn {
-        match self.taken.checked_sub(1) {
-            Some(left) => {
-                self.taken = left;
-                Turn::Taken
-            }
-            None => {
-                let then = std::mem::replace(&mut self.then, Turn::Patience);
-                let asked = "the wait asked for a turn behind the answer that ended it";
-                assert_ne!(then, Turn::Patience, "{asked}");
-                then
-            }
+        if let Some(left) = self.taken.checked_sub(1) {
+            self.taken = left;
+            return Turn::Taken;
         }
+        if self.then == Some(Turn::Patience) {
+            return Turn::Patience;
+        }
+        let asked = "the wait asked for a turn behind the answer that ended it";
+        self.then.take().expect(asked)
     }
 }
 
@@ -2071,7 +2068,7 @@ fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
     let storages = Storages::default();
     let mut every = Turns {
         taken: WARM_STEPS,
-        then: Turn::Over,
+        then: Some(Turn::Over),
     };
     let (record, tenure) = open(&mut rig, granted.path(), &shape(), &storages, &mut every);
     assert_eq!(
@@ -2087,7 +2084,7 @@ fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
         let over = Scratch::new();
         let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, over.path()));
         let storages = Storages::default();
-        let then = Turn::Over;
+        let then = Some(Turn::Over);
         let mut turns = Turns { taken, then };
         let (record, tenure) = open(&mut rig, over.path(), &shape(), &storages, &mut turns);
         assert_eq!(
@@ -2105,7 +2102,7 @@ fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
             let cut = Scratch::new();
             let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, cut.path()));
             let storages = Storages::default();
-            let then = Turn::Cut(ended.clone());
+            let then = Some(Turn::Cut(ended.clone()));
             let mut turns = Turns { taken, then };
             let (record, tenure) = open(&mut rig, cut.path(), &shape(), &storages, &mut turns);
             assert!(tenure.is_none(), "{taken}");
@@ -2128,6 +2125,32 @@ fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
             assert_eq!(record.open, Opened::Warm, "{taken} {record:?}");
             stop(&mut rig, tenure.unwrap()).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_patience_answer_behind_taken_turns_counts_the_polls_those_turns_granted() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    let polls = WARM_STEPS - 1;
+    for taken in [1, WARM_STEPS / 2, polls] {
+        let scratch = Scratch::new();
+        let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, scratch.path()));
+        let storages = Storages::default();
+        let then = Some(Turn::Patience);
+        let mut turns = Turns { taken, then };
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut turns);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{taken} {record:?}"
+        );
+        assert_eq!(turns.taken, 0, "{taken}");
+        let seen = rig.seen.take();
+        assert_eq!(seen[..2 * polls], loading.repeat(polls), "{taken}");
+        assert_eq!(seen[2 * polls], Seen::Latch, "{taken}");
+        assert_ne!(seen[2 * polls + 1], loading[1], "{taken}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
     }
 }
 
