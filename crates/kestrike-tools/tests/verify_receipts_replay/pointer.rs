@@ -3064,6 +3064,37 @@ fn based_on(
     )
 }
 
+/// A replacement object of the caller's repository stands in for no object of the base. The
+/// base's project file freezes two directories, a `refs/replace` entry puts a blob that lists
+/// the first of them alone in the place of that file's blob, and the head's list holds that
+/// one alone. The comparison reads the blob the base's tree names as the repository stores it,
+/// so the head is refused for the entry its list lacks, where a read through the replacement
+/// finds the two lists alike and passes the head.
+#[test]
+fn a_replacement_object_stands_in_for_no_project_file_of_the_base() {
+    const BOTH: &str =
+        "frozen_paths:\n  - verification/e/statements/\n  - verification/e/others/\n";
+    const ONE: &str = "frozen_paths:\n  - verification/e/statements/\n";
+    let left = |top: &Path| {
+        let said = |words: &[&str]| {
+            let printed = git(top, words).expect("git runs in the checkout");
+            let printed = String::from_utf8(printed).expect("git prints UTF-8");
+            printed.trim().to_owned()
+        };
+        let stored = said(&["rev-parse", &format!("HEAD:{E_PROJECT}")]);
+        write(top, E_PROJECT, ONE);
+        let replacement = said(&["hash-object", "-w", "--", E_PROJECT]);
+        said(&["replace", &stored, &replacement]);
+        let replaced = said(&["cat-file", "blob", &stored]);
+        assert_eq!(replaced, ONE.trim(), "the repository reads the replacement");
+    };
+    let (code, stdout) = based_on(|top| write(top, E_PROJECT, BOTH), &[], left, |_| ());
+    let lacked = stdout.contains(
+        "the head's frozen_paths lack verification/e/others/, which the base's list holds",
+    );
+    assert!(code == 1 && lacked, "exit {code}, report {stdout}");
+}
+
 /// A submodule's entry under a frozen path is refused beside a credited row, with no change of
 /// the commit it names: Git lists the files under such an entry nowhere and compares none of
 /// them, so a file that comes to stand there would pass unseen.
