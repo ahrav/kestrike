@@ -502,7 +502,9 @@ declares a case adds its row there and leaves the recorded documents as they are
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
 registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
-outcome and shard. The same change adds a case to the family's test file for the new case's
+outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` removes
+the added cases from the registry and the roster that each start of the judge's replay reads.
+The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
 

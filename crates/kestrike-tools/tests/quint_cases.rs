@@ -92,7 +92,7 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
-fn added() -> Vec<String> {
+pub(crate) fn added() -> Vec<String> {
     let document = include_str!("../src/quint_check/added_cases.json");
     let Ok(Value::Object(document)) = json::parse_unique(document) else {
         panic!("the added cases are a JSON object");
