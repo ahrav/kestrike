@@ -115,7 +115,7 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   [the store guide](RB-route-store.md#a-record-that-does-not-decode) does.
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
   evidence. A read made again after `key refused` or `no decoder` is made twice at most; where the
-  third read prints the same outcome, escalate to `{escalation_store}` with the printed lines.
+  third read leaves the record unread, whatever it prints, escalate to `{escalation_store}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the item's `ver`, the decoded `(g, owner, E)` and standby, and the read time.
 

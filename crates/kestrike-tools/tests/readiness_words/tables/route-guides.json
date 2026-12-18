@@ -890,7 +890,7 @@
                        "act": "Record the volume as unlisted and unmatched; lone loss."},
                       {"row": 9,
                        "shown": "A shard record cannot be read or decoded, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume of S in state `error`",
-                       "act": "Record that the counted volume was not seen; lone loss."},
+                       "act": "Record the unread record and that the page matched no volume of S to it; lone loss."},
                       {"row": 12,
                        "shown": "None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11",
                        "act": null}]}},

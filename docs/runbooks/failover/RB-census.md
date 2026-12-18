@@ -119,7 +119,7 @@
   `val:` lines among them where the decoder refused the value, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode).
 - **Retry or reconcile:** a read made again after its fault is corrected, as the Deviation states, twice at
-  most for one record; where the third read prints the same outcome, record the row undecided and escalate to
+  most for one record; where the third read leaves the record unread, whatever it prints, record the row undecided and escalate to
   `{escalation_owner}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries.

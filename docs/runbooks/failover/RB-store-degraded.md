@@ -62,7 +62,7 @@
   reports of one tenure, as step 3 does. A rise of `entries.store.refused` shows refused writes of any kind: a
   write that was not sent shares the counter with a condition that did not hold, a rejected request and a
   denied principal. Check the table's health with the provider:
-  `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
@@ -217,7 +217,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
-  `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
   Before a planned restore this read names the table the processes opened. On a detected entry it comes after the
   event and names the table the name points at now.
 - **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file

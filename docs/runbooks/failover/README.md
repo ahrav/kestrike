@@ -391,13 +391,14 @@ consistent, and take the item's `ver` and its `val` from the same reply
 (`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. Run the
-first line alone and paste the key at the prompt it waits on: the key enters
-as data, and the decoder's key check reads it as written.
+first line alone and paste the key on one line at the prompt it waits on: the
+key enters as data, and the decoder's key check reads it as written. A key of
+the store holds no newline, so a text that spans lines is no key to paste.
 
 ```bash
 IFS= read -r pk
 (
-  LC_ALL=C
+  LC_ALL=C; shopt -u nocasematch
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -420,8 +421,9 @@ IFS= read -r pk
   printf '%s' "$val" | base64 -d > /dev/null ||
     { echo 'item unreadable'; exit 2; }
   echo "ver: $ver"; set -o pipefail
-  printf '%s' "$val" | base64 -d | kestrike-record "$pk" ||
+  fields=$(printf '%s' "$val" | base64 -d | kestrike-record "$pk") ||
     { s=$?; echo "val: $val"; exit "$s"; }
+  printf '%s\n' "$fields"
 )
 ```
 
@@ -458,10 +460,12 @@ version, a value and a 16-byte write ID the store writes prints
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
-`val:` line for the record. The commands' exit status is the decoder's: a step
-reads the printed fields only where it is 0, and a decode that ends with
-another status, or that a signal ends, leaves the record undecoded whatever
-lines it printed. `key refused` and `no decoder` are faults of the key or of
+`val:` line for the record. Behind the `ver:` line the commands print the
+decoder's fields only where the second conversion and the decoder both exit
+0, and their status is then the decoder's, or the conversion's where it fails:
+a decode that ends with another status, or that a signal ends, prints the
+`val:` line and no field, and leaves the record undecoded. Each outcome word
+above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
 the operator's host: correct the key or the decoder's build, and read again.
 `read failed` also covers a fault of the operator's side, a profile that does
 not resolve or credentials that have expired among them, which the AWS CLI's
@@ -482,7 +486,8 @@ the endpoint and authenticates no table. The commands check the item's `ver`,
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
 CLI on `PATH` whatever alias or function the shell defines under that name,
-and set `LC_ALL=C`, so the checks of the reply match ASCII characters alone.
+and set `LC_ALL=C` with `nocasematch` off, so the checks of the reply match
+ASCII characters alone and in their case.
 Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it

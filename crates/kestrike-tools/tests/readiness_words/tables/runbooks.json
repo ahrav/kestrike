@@ -121,6 +121,8 @@
           "stays recorded, and no owner drop frees it",
           "[RB-attach-slots step K1](RB-attach-slots.md#step-k1-find-the-registering-host)"],
    "out": ["The owner past its fencing boundary drops it once a Report shows its key absent."]},
+  {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it", "document": "docs/runbooks/failover/RB-store-degraded.md", "region": [], "out": ["<!--"]},
+  {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it", "document": "docs/runbooks/failover/RB-store-degraded.md", "region": [{"flat": true}], "count": {"`AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`": 2}},
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"flat": true}],

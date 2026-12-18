@@ -9,7 +9,7 @@
   {"case": "a_committed_orphan_proof_reads_every_shard_record_of_the_zone",
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
    "region": [{"step": "2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
-   "in": ["every shard record and every receipt of the store table",
+   "in": ["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb scan", "every shard record and every receipt of the store table",
           "aws dynamodb scan",
           "--consistent-read",
           "`shard#`",
