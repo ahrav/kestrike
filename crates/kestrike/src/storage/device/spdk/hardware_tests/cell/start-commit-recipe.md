@@ -74,11 +74,12 @@ tree expands to nothing.
 
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
 (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
-plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), and the cases of a
-nonzero `write_join`, one block in each of `cell/owner_tests.rs`, `cell/shape_tests.rs` and
-`cell/merge_tests.rs`, since the start form refuses such a join at the plan. The case
-`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in each of those
-five files and in `cell/binding_tests.rs`, and none in any other file of this directory. The capped driver's
+plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), and the bodies of
+the cases of a nonzero `write_join`: two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and
+`cell/merge_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
+join at the plan; the start form declares each such case with an empty body. The case
+`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds those uses, one in
+`cell/binding_tests.rs`, and none in any other file of this directory. The capped driver's
 forward of the single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case
 stand in the binding file, as the next paragraph states.
 
