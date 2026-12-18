@@ -938,6 +938,19 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
     key(n)
 }
 
+/// The index shard that the key of object `n` routes to under `storage`'s hasher and geometry, and the first slot of
+/// the key's placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window, or
+/// the first free slot after it when the window holds none.
+pub(crate) fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
+    let route = (storage.route(&key(n))).expect("an indexed storage with an enabled shard");
+    let slots = storage.pool().descriptor().slot_count;
+    let window = crate::storage::free::window_of(route.fingerprint(), slots);
+    (
+        route.shard().0,
+        window.expect("a pool of one window or more"),
+    )
+}
+
 /// The device unit that holds the slot row of the entry at `index` of `named`'s capture order: a slot of one-extent
 /// entries holds [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) rows a data unit, after its unit 0.
 pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
