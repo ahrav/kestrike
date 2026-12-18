@@ -6110,7 +6110,7 @@ const HOSTED: &str = "host::serve_tests::a_case_no_source_defines";
 fn the_checkout_hands_the_tests_of_host_to_failover_unit() {
     let scratch = Top::new();
     let loaded = scratch.loaded();
-    let (named, _) = super::library_placed(&loaded, &mut |_| Ok(None)).expect("the names read");
+    let (named, _) = super::library_placed(&loaded, &|_| Ok(None)).expect("the names read");
     let routing = match super::HOST.routing(&loaded, &named, &super::loom_named(&loaded)) {
         Ok(Ok(routing)) => routing,
         Ok(Err(problem)) => panic!("{problem}"),
@@ -6132,7 +6132,7 @@ fn the_checkout_hands_the_tests_of_host_to_failover_unit() {
     let entry = committed_names(&FAILOVER_UNIT_TESTS);
     let missing: Vec<&String> = hosted.iter().filter(|test| !entry.contains(test)).collect();
     assert_eq!(missing, Vec::<&String>::new());
-    assert_eq!(rule(&scratch, super::host_unit_cited), [""; 0]);
+    assert_eq!(rule(&scratch, super::host_cited), [""; 0]);
     assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
 }
 
@@ -6168,9 +6168,9 @@ fn a_host_root_that_loses_its_unit_test_or_misplaces_it_is_a_problem() {
     for (text, by, problem) in rows {
         let scratch = Top::new();
         let host = with_module(&scratch, "host");
-        assert_eq!(rule(&scratch, super::host_unit_cited), [""; 0]);
+        assert_eq!(rule(&scratch, super::host_cited), [""; 0]);
         replace_in(&host.join("mod.rs"), text, &by);
-        found.push((by.clone(), rule(&scratch, super::host_unit_cited)));
+        found.push((by.clone(), rule(&scratch, super::host_cited)));
         expected.push((by, vec![problem]));
     }
     assert_eq!(found, expected);
@@ -6182,101 +6182,122 @@ fn a_file_of_host_that_defines_its_own_unit_test_is_a_problem() {
     let host = with_module(&scratch, "host");
     append_to(&host.join("exit_tests.rs"), KEEPER);
     assert_eq!(
-        rule(&scratch, super::host_unit_cited),
+        rule(&scratch, super::host_cited),
         ["the modules of host that define their own unit_test! are ['exit_tests.rs'], not []"]
     );
+}
+
+/// A change of one committed document of a scratch top.
+type Change = Box<dyn Fn(&mut Value)>;
+/// A document, a change of it and the one problem a rule gives behind the change.
+type Placed = (&'static str, Change, String);
+/// A document, a change of it and the problems a rule gives behind the change.
+type Row = (&'static str, Change, Vec<String>);
+/// The problems of each row of a table, by the row's place.
+type Read = Vec<(usize, Vec<String>)>;
+
+/// `placements` gives each place that puts a name in the library's target, with the problem the
+/// rule of `tree` gives for it where `target` builds the name: a lane's list, an `ordinary` and a
+/// `miri` row of the registry, a hardware profile, and the library's `tests`, `modules` and asan
+/// `tests` in the inventory. `name` is a test of `tree` that `target` builds, and `module` a
+/// module of such tests.
+fn placements(name: &'static str, module: &'static str, tree: &str, target: &str) -> Vec<Placed> {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    const REGISTRY: &str = "scripts/test-registry.json";
+    let named = format!(
+        "the test {name} of {tree} that a lane runs in the library's target by name builds in {target}"
+    );
+    let library = |list: &str, held: &str| {
+        format!("the library's {list} in {INVENTORY} name {held}, which {target} builds")
+    };
+    let row = |cfg: &'static str| -> Change {
+        Box::new(move |registry| {
+            let mut row = first_row(registry, cfg, "kestrike").clone();
+            set(&mut row, "id", name);
+            rows(registry).push(row);
+        })
+    };
+    let pushed = |path: &'static [&'static str], held: &'static str| -> Change {
+        Box::new(move |inventory| push_name(inventory, path, held))
+    };
+    let profile: Change = Box::new(move |profiles| {
+        let path = ["profiles", "clockbound-host", "roles", "host", "cases"];
+        let Value::Array(cases) = at_mut(profiles, &path) else {
+            panic!("the role holds its cases");
+        };
+        let mut case = cases[0].clone();
+        set(&mut case, "id", name);
+        cases.push(case);
+    });
+    let library_tests = &["ordinary", "kestrike", "required", "kestrike", "tests"];
+    let library_modules = &["ordinary", "kestrike", "required", "kestrike", "modules"];
+    vec![
+        (
+            INVENTORY,
+            pushed(&["miri_sweep", "tests"], name),
+            named.clone(),
+        ),
+        (REGISTRY, row("ordinary"), named.clone()),
+        (
+            REGISTRY,
+            row("miri"),
+            format!(
+                "the registry's miri row of {name} binds a test of {target} to the library's target"
+            ),
+        ),
+        ("scripts/hardware-profiles.json", profile, named),
+        (
+            INVENTORY,
+            pushed(library_tests, name),
+            library("tests", name),
+        ),
+        (
+            INVENTORY,
+            pushed(library_modules, module),
+            library("modules", module),
+        ),
+        (
+            INVENTORY,
+            pushed(&["asan", "required", "kestrike", "tests"], name),
+            library("asan tests", name),
+        ),
+    ]
+}
+
+/// `placed` applies each row's change to a scratch top of its own and returns the problems `rule`
+/// gives there beside the problems the row expects.
+fn placed(rows: Vec<Row>, rule: super::Rule) -> (Read, Read) {
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (at, (file, change, problems)) in rows.into_iter().enumerate() {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        scratch.edit(file, |value| change(value));
+        found.push((
+            at,
+            shown(&rule(&scratch.loaded()).expect("the rule reads its inputs")),
+        ));
+        expected.push((at, problems));
+    }
+    (found, expected)
 }
 
 /// A lane's list, a registry row, a hardware profile and the library's lists of the inventory each
 /// place a name in the library's target, which builds no test of `host`.
 #[test]
 fn a_name_that_places_a_test_of_host_in_the_library_s_target_is_a_problem() {
-    const INVENTORY: &str = "scripts/test-inventory.json";
-    type Change = fn(&mut Value);
-    let named = format!(
-        "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
-    );
-    let rows: [(&str, Change, String); 8] = [
-        (
-            INVENTORY,
-            |inventory| push_name(inventory, &["miri_sweep", "tests"], HOSTED),
-            named.clone(),
-        ),
-        (
-            "scripts/test-registry.json",
-            |registry| {
-                let mut row = first_row(registry, "ordinary", "kestrike").clone();
-                set(&mut row, "id", HOSTED);
-                rows(registry).push(row);
-            },
-            named.clone(),
-        ),
-        (
-            "scripts/test-registry.json",
-            |registry| {
-                let mut row = first_row(registry, "miri", "kestrike").clone();
-                set(&mut row, "id", HOSTED);
-                rows(registry).push(row);
-            },
-            format!(
-                "the registry's miri row of {HOSTED} binds a test of failover_unit to the library's target"
-            ),
-        ),
-        (
-            "scripts/hardware-profiles.json",
-            |profiles| {
-                let cases = at_mut(
-                    profiles,
-                    &["profiles", "clockbound-host", "roles", "host", "cases"],
-                );
-                let Value::Array(cases) = cases else {
-                    panic!("the role holds its cases");
-                };
-                set(&mut cases[0], "id", HOSTED);
-            },
-            named.clone(),
-        ),
-        (
-            INVENTORY,
-            |inventory| {
-                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
-                push_name(inventory, &path, HOSTED);
-            },
-            format!(
-                "the library's tests in scripts/test-inventory.json name {HOSTED}, which failover_unit builds"
-            ),
-        ),
-        (
-            INVENTORY,
-            |inventory| {
-                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
-                push_name(inventory, &path, "host::serve_tests");
-            },
-            "the library's modules in scripts/test-inventory.json name host::serve_tests, which failover_unit builds".to_owned(),
-        ),
-        (
-            INVENTORY,
-            |inventory| {
-                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
-                push_name(inventory, &path, "host");
-            },
-            "the library's modules in scripts/test-inventory.json name host, which failover_unit builds".to_owned(),
-        ),
-        (
-            INVENTORY,
-            |inventory| push_name(inventory, &["asan", "required", "kestrike", "tests"], HOSTED),
-            format!(
-                "the library's asan tests in scripts/test-inventory.json name {HOSTED}, which failover_unit builds"
-            ),
-        ),
-    ];
-    let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (at, (file, change, problem)) in rows.into_iter().enumerate() {
-        let scratch = Top::new();
-        scratch.edit(file, change);
-        found.push((at, rule(&scratch, super::host_unit_cited)));
-        expected.push((at, vec![problem]));
-    }
+    let mut rows: Vec<_> = placements(HOSTED, "host::serve_tests", "host", "failover_unit")
+        .into_iter()
+        .map(|(file, change, problem)| (file, change, vec![problem]))
+        .collect();
+    rows.push((
+        "scripts/test-inventory.json",
+        Box::new(|inventory| {
+            let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+            push_name(inventory, &path, "host");
+        }),
+        vec!["the library's modules in scripts/test-inventory.json name host, which failover_unit builds".to_owned()],
+    ));
+    let (found, expected) = placed(rows, super::host_cited);
     assert_eq!(found, expected);
 }
 
@@ -6294,7 +6315,7 @@ fn a_cited_test_of_host_missing_from_failover_unit_s_entry_is_a_problem() {
         }
     });
     assert_eq!(
-        rule(&scratch, super::host_unit_cited),
+        rule(&scratch, super::host_cited),
         [format!(
             "the cited test {dropped} of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
         )]
@@ -6313,7 +6334,7 @@ fn a_name_in_failover_unit_s_entry_is_held_to_the_target_s_two_trees() {
         scratch.edit("scripts/test-inventory.json", |inventory| {
             push_name(inventory, &FAILOVER_UNIT_TESTS, name);
         });
-        let host = rule(&scratch, super::host_unit_cited);
+        let host = rule(&scratch, super::host_cited);
         (rule(&scratch, super::failover_unit_cited), host)
     };
     let uncited = |name: &str| {
@@ -6399,7 +6420,7 @@ fn a_catalog_that_cites_no_test_of_host_is_a_problem() {
         }
     });
     assert_eq!(
-        rule(&scratch, super::host_unit_cited),
+        rule(&scratch, super::host_cited),
         ["no test of host in failover_unit is cited by a record of the workspace job"]
     );
 }
@@ -6427,7 +6448,7 @@ const CELL_KEPT: &str =
 fn the_checkout_returns_the_cell_s_moved_test_modules_to_storage_unit() {
     let scratch = Top::new();
     let loaded = scratch.loaded();
-    let (named, _) = super::library_placed(&loaded, &mut |_| Ok(None)).expect("the names read");
+    let (named, _) = super::library_placed(&loaded, &|_| Ok(None)).expect("the names read");
     let routing = match super::STORAGE.routing(&loaded, &named, &super::loom_named(&loaded)) {
         Ok(Ok(routing)) => routing,
         Ok(Err(problem)) => panic!("{problem}"),
@@ -6478,6 +6499,13 @@ fn a_returner_that_loses_its_unit_test_or_misplaces_it_is_a_problem() {
             "\nemits_a_module!();\nmod cap_tests;".to_owned(),
             format!(
                 "{CELL_ROOT} calls the macro emits_a_module below its unit_test!, which can declare a module this check does not read"
+            ),
+        ),
+        (
+            "\nmod cap_tests;",
+            "\n#[test]\nfn late() {}\nmod cap_tests;".to_owned(),
+            format!(
+                "{CELL_ROOT} holds a test below its unit_test!, which builds in storage_unit under no module the returner returns"
             ),
         ),
     ];
@@ -6585,98 +6613,37 @@ fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
 /// A test under a returned prefix builds in `storage_unit`, so a lane's list, a registry row, a
 /// hardware profile, the barrier scan's record and the library's lists of the inventory each name
 /// a test the library's executable does not list, as they do for any other test of that target.
+/// A lane's filter names a returned module by its path, with no `::` behind it, and is refused
+/// the same way.
 #[test]
 fn a_name_that_places_a_returned_test_in_the_library_s_target_is_a_problem() {
-    const INVENTORY: &str = "scripts/test-inventory.json";
     const BARRIERS: &str = "verification/barriers/expected.json";
-    type Change = fn(&mut Value);
-    let named = format!(
-        "the test {RETURNED} of storage that a lane runs in the library's target by name builds in storage_unit"
-    );
-    let rows: [(&str, Change, Vec<String>); 8] = [
-        (
-            INVENTORY,
-            |inventory| push_name(inventory, &["miri_sweep", "tests"], RETURNED),
-            vec![named.clone()],
-        ),
-        (
-            "scripts/test-registry.json",
-            |registry| {
-                let mut row = first_row(registry, "ordinary", "kestrike").clone();
-                set(&mut row, "id", RETURNED);
-                rows(registry).push(row);
-            },
-            vec![named.clone()],
-        ),
-        (
-            "scripts/test-registry.json",
-            |registry| {
-                let mut row = first_row(registry, "miri", "kestrike").clone();
-                set(&mut row, "id", RETURNED);
-                rows(registry).push(row);
-            },
-            vec![format!(
-                "the registry's miri row of {RETURNED} binds a test of storage_unit to the library's target"
-            )],
-        ),
-        (
-            "scripts/hardware-profiles.json",
-            |profiles| {
-                let path = ["profiles", "clockbound-host", "roles", "host", "cases"];
-                let Value::Array(cases) = at_mut(profiles, &path) else {
-                    panic!("the role holds its cases");
-                };
-                let mut case = cases[0].clone();
-                set(&mut case, "id", RETURNED);
-                cases.push(case);
-            },
-            vec![named.clone()],
-        ),
-        (
-            BARRIERS,
-            |barriers| push_name(barriers, &["callers"], RETURNED),
-            vec![
-                named.clone(),
-                format!(
-                    "{BARRIERS} names the caller '{RETURNED}', which is no test of a module that keeps its tests in the library's target"
-                ),
-            ],
-        ),
-        (
-            INVENTORY,
-            |inventory| {
-                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
-                push_name(inventory, &path, RETURNED);
-            },
-            vec![format!(
-                "the library's tests in scripts/test-inventory.json name {RETURNED}, which storage_unit builds"
-            )],
-        ),
-        (
-            INVENTORY,
-            |inventory| {
-                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
-                let module = "storage::device::spdk::hardware_tests::cell::rules_tests";
-                push_name(inventory, &path, module);
-            },
-            vec!["the library's modules in scripts/test-inventory.json name storage::device::spdk::hardware_tests::cell::rules_tests, which storage_unit builds".to_owned()],
-        ),
-        (
-            INVENTORY,
-            |inventory| push_name(inventory, &["asan", "required", "kestrike", "tests"], RETURNED),
-            vec![format!(
-                "the library's asan tests in scripts/test-inventory.json name {RETURNED}, which storage_unit builds"
-            )],
-        ),
-    ];
-    let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (at, (file, change, problems)) in rows.into_iter().enumerate() {
-        let scratch = Top::new();
-        own_copy(&scratch, "verification/barriers");
-        scratch.edit(file, change);
-        found.push((at, rule(&scratch, super::storage_unit_cited)));
-        expected.push((at, problems));
-    }
+    const MODULE: &str = "storage::device::spdk::hardware_tests::cell::rules_tests";
+    let named = |name: &str| {
+        format!(
+            "the test {name} of storage that a lane runs in the library's target by name builds in storage_unit"
+        )
+    };
+    let mut rows: Vec<_> = placements(RETURNED, MODULE, "storage", "storage_unit")
+        .into_iter()
+        .map(|(file, change, problem)| (file, change, vec![problem]))
+        .collect();
+    rows.push((
+        BARRIERS,
+        Box::new(|barriers| push_name(barriers, &["callers"], RETURNED)),
+        vec![
+            named(RETURNED),
+            format!(
+                "{BARRIERS} names the caller '{RETURNED}', which is no test of a module that keeps its tests in the library's target"
+            ),
+        ],
+    ));
+    rows.push((
+        "scripts/test-inventory.json",
+        Box::new(|inventory| push_name(inventory, &["miri_sweep", "tests"], MODULE)),
+        vec![named(MODULE)],
+    ));
+    let (found, expected) = placed(rows, super::storage_unit_cited);
     assert_eq!(found, expected);
 }
 
@@ -6748,4 +6715,85 @@ fn a_returned_name_is_no_name_a_lane_runs_under_the_keeper_above_its_returner() 
     );
     let kept = routed(&[RETURNED, CELL_KEPT]);
     assert!(!kept.contains(&keeper) && kept.contains(&stray), "{kept:?}");
+}
+
+/// The returner's file is mounted by the `mod` items from the root of `storage` down to its own,
+/// which stands in the keeper's file. The check refuses an own item it does not read. Where a
+/// link above the keeper is unread, the keeper's problem stands for both, since the returner
+/// hangs on the same links.
+#[test]
+fn a_returner_whose_mount_the_check_does_not_read_is_a_problem() {
+    const KEEPER_FILE: &str = "device/spdk/hardware_tests.rs";
+    let root = "crates/kestrike/src/storage/";
+    let returner = |words: &str| {
+        format!(
+            "the returner {CELL_ROOT} has no mount this check reads: {root}{KEEPER_FILE} {words}"
+        )
+    };
+    let rows = [
+        (
+            KEEPER_FILE,
+            "\nmod cell;\n",
+            "\n#[cfg(any())]\nmod cell;\n",
+            returner(&format!("declares the returner cell{UNREAD}")),
+        ),
+        (
+            KEEPER_FILE,
+            "\nmod cell;\n",
+            "\nmod cell;\n#[path = \"hardware_tests/cell/mod.rs\"]\nmod other_cell;\n",
+            returner("declares the returner cell under another name through #[path]"),
+        ),
+        (
+            KEEPER_FILE,
+            "\nmod cell;\n",
+            "\n",
+            returner("holds no mod line of the returner cell"),
+        ),
+        (
+            "device/spdk/mod.rs",
+            "#[cfg(test)]\nmod hardware_tests;\n",
+            "#[cfg(any())]\nmod hardware_tests;\n",
+            unmounted_in(
+                "storage",
+                KEEPER_FILE,
+                &format!("device/spdk/mod.rs declares the keeper hardware_tests{UNREAD}"),
+            ),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, text, by, problem) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(file), text, by);
+        found.push((by, rule(&scratch, super::storage_unit_cited)));
+        expected.push((by, vec![problem]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A returner returns tests that a keeper above it would keep. One whose module stands under no
+/// keeper's prefix returns nothing the tree's root does not already give its target.
+#[test]
+fn a_returner_below_no_keeper_is_a_problem() {
+    let directory = top().join("crates/kestrike/src/storage");
+    let returner = &super::STORAGE_RETURNERS[0];
+    let path = directory.join(returner.file);
+    let text = fs::read_to_string(&path).expect("the returner reads");
+    let items = super::unit_tests(&path, &text).expect("the returner tokenizes");
+    let found = |split: &super::Split| {
+        let mut parents = super::Parents::new();
+        let problems = split.returns(&directory, returner, &items, &[], &mut parents);
+        shown(&problems.expect("the sources read"))
+    };
+    assert_eq!(found(&super::STORAGE), [""; 0]);
+    let unkept = super::Split {
+        library: &[],
+        ..super::STORAGE
+    };
+    assert_eq!(
+        found(&unkept),
+        [format!(
+            "the returner {CELL_ROOT} stands below no keeper of storage"
+        )]
+    );
 }

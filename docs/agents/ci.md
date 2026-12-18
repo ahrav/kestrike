@@ -149,8 +149,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `scripts/hardware-profiles.json` among them, and holds the returner and
    the modules below it to `STORAGE_RETURNERS` beside that list, both ways:
    a `unit_test!` below a keeper that the list lacks, a returned module the
-   list lacks and a listed module the source does not declare below the
-   returner are refused, and a name under a returned module counts as
+   list lacks, a listed module the source does not declare below the
+   returner and a test that stands below the returner beside those modules
+   are refused, and a name under a returned module counts as
    `storage_unit`'s wherever the check asks which target builds a test. It holds `host` to
    `failover_unit` by the rule it holds `failover` to it, with no keeper:
    `crates/kestrike/src/host/mod.rs` hands its tests to that target by one

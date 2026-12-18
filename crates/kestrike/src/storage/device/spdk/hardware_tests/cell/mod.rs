@@ -42,11 +42,13 @@ pub(super) mod workload;
 // so their tests build in the library's target: the entry modules, whose
 // cases the hardware lane, a gate sheet or an exercise starts by name in the
 // library's test executable, and the test files that start that executable
-// with the name of a case that stays in it, that call such a case as a
-// function, that build a name from the crate's name, or whose case the
-// start commit's recipe reads in that executable's listing. The test
-// modules declared below take this macro, so their tests build in
-// `storage_unit`, with the other tests of `storage`.
+// with the name of a case that stays in it, whose case such a file starts
+// by name, that call such a case as a function, that build a name from the
+// crate's name, or whose case the start commit's recipe reads in that
+// executable's listing. The test modules declared below take this macro, so
+// their tests build in `storage_unit`, with the other tests of `storage`.
+// A test stands in a module below, never beside the modules here, where it
+// would build in `storage_unit` under no name the check gives that target.
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
 }
