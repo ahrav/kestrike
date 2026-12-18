@@ -1466,7 +1466,7 @@ fn a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_st
             let item = lines[..held]
                 .iter()
                 .rev()
-                .find(|line| line.starts_with("  - 12."))
+                .find(|line| line.starts_with("  - 12.") || line.starts_with("- **"))
                 .is_some_and(|line| line.starts_with(&opening));
             assert!(
                 item,

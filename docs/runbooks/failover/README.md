@@ -428,14 +428,16 @@ and exits 2; a value that names another shard, volume or zone than the key
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field. A reply
 that holds no item prints `ver: None`, and the decoder then reads no byte and
-exits 2: the strongly consistent read shows that no item stands under the key,
-and the step that reads the key says what that absence means there. Build the
-decoder in a checkout of this repository with
-`cargo build --release -p kestrike --bin kestrike-record`, run it as
+exits 2: the strongly consistent read shows that no item stands under the key.
+A step that states a rule for that absence follows it, and every other step
+takes the reply as it takes a record that cannot be read. Build the decoder in a
+clean checkout of `main`'s head with
+`cargo build --release -p kestrike --bin kestrike-record`, record that
+checkout's commit (`git rev-parse HEAD`) when it builds, run the binary as
 `target/release/kestrike-record` or from a directory on `PATH`, and record the
-checkout's commit (`git rev-parse HEAD`) with each decode: a decoder older than
-a record's writer refuses a later format with `Length` or `Version`, and such a
-refusal shows no damage of the record. A
+commit with each decode. A decoder older than a record's writer refuses a later
+format with `Length` or `Version`: on either refusal, build again from a later
+`main` and decode again before the step takes its branch for a refused value. A
 coverage page holds no shard or page number of its own, so a page value read
 under another page's key decodes and prints as that key's page: only the key
 says which page the value is.

@@ -83,7 +83,7 @@ that a change of an input of step 12's retake rule bears on.
 | Step 11's descriptor reads | Step 11 | 787 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 861 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
 | Step 12's time source | Step 12 | 971 | the read of a host's time source and its leap-second policy (check 12.6) |
-| Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.10 to 12.14 wait on it as well |
+| Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
 | Step 12's clock contract | Step 12 | 965 | the read of the contract's record across the lineage (check 12.5) |
 | Step 12's clock contract | Step 12 | 986 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
