@@ -1661,7 +1661,7 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_one_hit_reads_its_figure(
     assert_eq!(unseen, no_hit, "no hit seen in a span of no hit");
 }
 
-/// The checker reads the record that stands for the run and cycle, whichever measure published it, and its three texts say so: the module's doc, the usage text and the doc of `resulted` each state that a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured. Here the record of an earlier measure stands in the state directory and no later measure has published: the checker prints that record's `ok`, with nothing of a later attempt.
+/// The checker reads the record that stands for the run and cycle, whichever measure published it, and its three texts say so: the module's doc, the usage text and the doc of `resulted` each state that a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured. Here the record of an earlier measure stands in the state directory and no later measure has published: the checker prints that record's `ok`, with nothing of a later attempt. Each of the three texts states the replacement of an earlier record by a run whose retirement was refused with its condition: the run ends with the owner lock held, and its pins, its identity record and its identity claim still stand under that lock.
 #[test]
 fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_precondition() {
     let source = include_str!("judged.rs");
@@ -1676,6 +1676,15 @@ fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_pre
             "regular earlier record that stood unchanged by its own record of exit 1",
             3,
         ),
+        ("only where it ends with the owner lock held", 3),
+        (
+            "its pins of the three output names, its identity record and",
+            3,
+        ),
+        ("identity claim still stand under that lock", 3),
+        ("leaves the earlier record in place where one of them", 3),
+        ("by its own record of exit 1;", 0),
+        ("by its own record of exit 1,", 0),
         ("one that retires none of them", 0),
         ("or that retired none", 0),
     ] {
