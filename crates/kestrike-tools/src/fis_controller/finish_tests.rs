@@ -29,8 +29,8 @@ const ROWS: &str = include_str!("finish_receipts.jsonl");
 
 /// `removed` hands `scratch` to the helper's entry of that name, the one removal of its tree,
 /// which consumes the value and returns the removal's error, and then reads the name absent by
-/// the link's own status. A case that removed the tree by name under its live value left the drop
-/// to remove by a released name, which another process can take.
+/// the link's own status. A case that removes the tree by name under its live value leaves the
+/// drop to remove by a released name, which another process can take.
 fn removed(scratch: Scratch) {
     let root = scratch.0.clone();
     if let Err(error) = scratch.removed() {
