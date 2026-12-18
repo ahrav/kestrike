@@ -76,8 +76,9 @@
 // tests allows the dead code they leave.
 //
 // Clippy lints the tests and their fixtures together here: under
-// `cfg(clippy)` this target keeps every test, `net_unit` and `failover_unit`
-// keep none, and no allowance for dead code applies to this target.
+// `cfg(clippy)` this target keeps every test, `net_unit`, `failover_unit`
+// and `storage_unit` are empty crates, and no allowance for dead code
+// applies to this target.
 #![cfg_attr(
     all(test, not(clippy)),
     allow(

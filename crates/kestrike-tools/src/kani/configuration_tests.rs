@@ -2,8 +2,9 @@
 //! enforces: the Cargo config file is the one `target` table the GenMC judge admits and the one
 //! tracked Cargo config entry, the module tree opens with the guard, the crate manifest selects the
 //! roots and build script this check reads, each root opens with the include of the module tree, and
-//! the build script leaves every exemption cfg unset. [`configuration_faults`] returns one sentence
-//! for each departure, in that order.
+//! the build script leaves every exemption cfg unset. A unit-test root alone may hold one
+//! crate-level `cfg` ahead of its include, [`NOT_CLIPPY`], which leaves it an empty crate under
+//! Clippy. [`configuration_faults`] returns one sentence for each departure, in that order.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -37,6 +38,14 @@ const ROOTS: [&str; 5] = [
     "failover_unit.rs",
     "storage_unit.rs",
 ];
+
+/// The unit-test roots, each of which may hold [`NOT_CLIPPY`] ahead of its include. Under Clippy
+/// such a root is an empty crate: a check emits no machine code for the guard to refuse, and the
+/// same Cargo run checks the library's targets, which hold the guard, under the same flags.
+const UNIT_ROOTS: [&str; 3] = ["net_unit.rs", "failover_unit.rs", "storage_unit.rs"];
+
+/// The one crate-level `cfg` a root of [`UNIT_ROOTS`] may hold, with every whitespace run removed.
+const NOT_CLIPPY: &str = "#![cfg(not(clippy))]";
 
 /// The guard item: its attribute, then one call of the builtin through its absolute path, which no
 /// `use` import or macro named `compile_error` can rebind, holding one cooked string literal and at
@@ -79,9 +88,10 @@ fn checkout() -> PathBuf {
 /// `first_item` holds where the item at byte `start` of `code` is the first item of `masked`, the
 /// [`masked_literals`] view of `code`: only inner attributes whose text holds no `cfg`, followed by
 /// white space and an opening parenthesis, stand ahead of it, so no earlier item, outer attribute,
-/// macro or crate-level `cfg` disables or wraps it. `first_item` counts the code points of
+/// macro or crate-level `cfg` disables or wraps it. An inner attribute that is `admitted` with its
+/// white space removed stands ahead of it as well. `first_item` counts the code points of
 /// `code[..start]` and cuts `masked` behind that many code points.
-fn first_item(masked: &str, code: &str, start: usize) -> bool {
+fn first_item(masked: &str, code: &str, start: usize, admitted: Option<&str>) -> bool {
     let points = code[..start].chars().count();
     let end = masked
         .char_indices()
@@ -105,12 +115,19 @@ fn first_item(masked: &str, code: &str, start: usize) -> bool {
         let Some(close) = close else {
             return false;
         };
-        if has_cfg(&rest[..close - 3]) {
+        if has_cfg(&rest[..close - 3])
+            && admitted.is_none_or(|admitted| unspaced(&prefix[..=close]) != admitted)
+        {
             return false;
         }
         prefix = strip_str(&prefix[close + 1..]);
     }
     prefix.is_empty()
+}
+
+/// `unspaced` returns `text` without its white space.
+fn unspaced(text: &str) -> String {
+    text.chars().filter(|c| !is_space(u32::from(*c))).collect()
 }
 
 fn has_cfg(text: &str) -> bool {
@@ -282,7 +299,7 @@ fn configuration_faults(inputs: &Inputs) -> Vec<String> {
         let item = found.get(0).expect("the match");
         let attribute = found.get(1).expect("the attribute");
         outside_literals(&code, attribute.range()) == GUARD
-            && first_item(&masked, &code, item.start())
+            && first_item(&masked, &code, item.start(), None)
     });
     match guard {
         None => faults.push("the module tree does not open with the guard".to_owned()),
@@ -295,9 +312,10 @@ fn configuration_faults(inputs: &Inputs) -> Vec<String> {
     for (name, text) in &inputs.roots {
         let code = code_text(text, Path::new(name)).expect("the root's comments close");
         let masked = masked_literals(&code);
+        let admitted = UNIT_ROOTS.contains(name).then_some(NOT_CLIPPY);
         if !INCLUDE_TREE
             .find_iter(&code)
-            .any(|found| first_item(&masked, &code, found.start()))
+            .any(|found| first_item(&masked, &code, found.start(), admitted))
         {
             faults.push(format!(
                 "{name} does not open with the include of the module tree"
@@ -640,6 +658,11 @@ fn each_planted_fault_gives_its_sentence_and_each_admitted_change_gives_none() {
         ("an include inside a discarding macro", planted.include("lib.rs", "discard!(\n;\nINCLUDE\n);"), unopened("lib.rs")),
         ("a crate-level cfg on a root", planted.root("lib.rs", "#![cfg(not(target_arch = \"aarch64\"))]\n#![cfg_attr(", "#![cfg_attr("), unopened("lib.rs")),
         ("a cfg_attr applying a crate-level cfg", planted.root("lib.rs", "#![cfg_attr(target_arch = \"aarch64\", cfg(any()))]\n#![cfg_attr(", "#![cfg_attr("), unopened("lib.rs")),
+        ("the unit-test roots' crate-level cfg on the library's root", planted.root("lib.rs", "#![cfg(not(clippy))]\n#![cfg_attr(", "#![cfg_attr("), unopened("lib.rs")),
+        ("the unit-test roots' crate-level cfg on the worker's root", planted.root("worker.rs", "#![cfg(not(clippy))]\n#![allow(", "#![allow("), unopened("worker.rs")),
+        ("a unit-test root that is empty outside Clippy", planted.root("net_unit.rs", "#![cfg(clippy)]", NOT_CLIPPY), unopened("net_unit.rs")),
+        ("a unit-test root's crate-level cfg with a second predicate", planted.root("storage_unit.rs", "#![cfg(not(any(clippy, test)))]", NOT_CLIPPY), unopened("storage_unit.rs")),
+        ("a second crate-level cfg on a unit-test root", planted.root("failover_unit.rs", "#![cfg(not(clippy))]\n#![cfg(any())]", NOT_CLIPPY), unopened("failover_unit.rs")),
         ("a nested Cargo config file", planted.listed(b"crates/kestrike/.cargo/config.toml\0"), "the repository holds Cargo config files ['.cargo/config.toml', 'crates/kestrike/.cargo/config.toml']".to_owned()),
         ("a nested legacy Cargo config file", planted.listed(b"crates/kestrike/.cargo/config\0"), "the repository holds Cargo config files ['.cargo/config.toml', 'crates/kestrike/.cargo/config']".to_owned()),
     ]);
@@ -667,12 +690,20 @@ fn each_planted_fault_gives_its_sentence_and_each_admitted_change_gives_none() {
             EXEMPTION.to_owned(),
         ));
     }
-    assert_eq!(faults.len(), 52);
+    assert_eq!(faults.len(), 57);
     for (name, inputs, fault) in &faults {
         assert_eq!(configuration_faults(inputs), [fault.as_str()], "{name}");
     }
 
-    let admitted: [(&str, Inputs); 12] = [
+    let admitted: [(&str, Inputs); 14] = [
+        (
+            "a unit-test root without its crate-level cfg",
+            planted.root("net_unit.rs", "", "#![cfg(not(clippy))]\n"),
+        ),
+        (
+            "a unit-test root's crate-level cfg with white space",
+            planted.root("failover_unit.rs", "#![ cfg( not( clippy ) ) ]", NOT_CLIPPY),
+        ),
         (
             "a bracket inside a doc literal",
             planted.include("lib.rs", "#![doc = \"{ ]\"]\nINCLUDE"),

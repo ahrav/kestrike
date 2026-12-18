@@ -13,7 +13,7 @@
 //! [`bounded`] checks a word edge at each end of a match that is a character of [`WORD`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -767,7 +767,8 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
 }
 
 /// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
-/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy.
+/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy. A root that
+/// holds the crate-level `cfg(not(clippy))` is an empty crate under Clippy and keeps no test there.
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
@@ -893,11 +894,19 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
             (group.as_str(), (root_macro, path_use))
         })
         .collect();
+    let empty_under_clippy = |text: &str| text.contains("\n#![cfg(not(clippy))]\n");
+    assert!(
+        !empty_under_clippy(roots[OsStr::new("lib.rs")]),
+        "the library's root compiles the module tree under Clippy"
+    );
     for clippy in [false, true] {
         for (group, paths) in &groups {
             let (root_macro, path_use) = &patterns[group.as_str()];
             let mut kept = Vec::new();
             for (root, text) in &roots {
+                if clippy && empty_under_clippy(text) {
+                    continue;
+                }
                 let name = Path::new(root).display();
                 let found: Vec<(&str, &str)> = root_macro
                     .captures_iter(text)
