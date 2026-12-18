@@ -823,12 +823,17 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// the caller's stop, and a stop request whose signal handler restarts the call does not end that write. A
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
-    /// held, outside every unwind boundary. A caller whose writer reaches a descriptor sets those signals
-    /// ignored for the process, or blocks them on each thread that writes to it, the thread that drains a
-    /// handoff among them, ahead of the incarnation, so that
-    /// such a write fails as a write. A block stays on its thread for the thread's life, since the kernel keeps
-    /// a refused write's signal pending there and an unblock would deliver it. `record` and `sink` are written
-    /// on the owner's thread too, and a caller that passes a descriptor for one owes it the same.
+    /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
+    /// the terminal's `TOSTOP` is set, is answered with `SIGTTOU`, whose default action stops the whole
+    /// process with its custody held until it is continued: the owner's thread stops with the thread that
+    /// wrote, so a handoff drained on another thread keeps no such stop from the owner, and the caller's stop
+    /// does not run meanwhile. A caller whose writer reaches a descriptor sets those three signals ignored
+    /// for the process, or blocks them on each thread that writes to it, the thread that drains a handoff
+    /// among them, ahead of the incarnation: a write that `SIGXFSZ` or `SIGPIPE` would answer then fails as a
+    /// write, and one that `SIGTTOU` would answer goes to the terminal. A block stays on its thread for the
+    /// thread's life, since the kernel keeps the `SIGXFSZ` or `SIGPIPE` of a refused write pending there and
+    /// an unblock would deliver it. `record` and `sink` are written on the owner's thread too, and a caller
+    /// that passes a descriptor for one owes it the same.
     pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
