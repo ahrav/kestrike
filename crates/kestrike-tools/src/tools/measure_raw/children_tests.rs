@@ -815,19 +815,25 @@ fn the_last_wait_gives_a_left_start_s_thread_a_stop_s_patience_ahead_of_a_signal
     };
     let made = Arc::new(AtomicU32::new(0));
     let (mark, seen) = (set.clone(), Arc::clone(&made));
+    let (release, gate) = mpsc::channel::<()>();
     let start = move || {
         let script = format!("trap '' TERM; : > \"$1\"; {LOOP}");
         let child = shell(&script, &[&mark], Stdio::null());
         ready(&mark);
         seen.store(child.id(), Ordering::Release);
+        // The limit is below the launch's bound: a launch that waits on this start fails the case.
+        let _ = gate.recv_timeout(Duration::from_secs(45));
         Ok(child)
     };
+    let asked = Instant::now();
     let Err(reason) = launched(start, "own", later(), &interrupt, &patience, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
+    assert!(asked.elapsed() < Duration::from_secs(30), "{reason}");
     let mut wait = || Ok(Wait::Childless);
     let (grace, stop) = (Duration::from_millis(50), Duration::from_secs(30));
     let begun = Instant::now();
+    drop(release);
     let alone = reaped_to(later(), &interrupt, (grace, stop), &starts, &mut wait);
     assert_eq!(alone, Ok(0), "{reason}");
     assert!(begun.elapsed() >= grace, "{:?}", begun.elapsed());
