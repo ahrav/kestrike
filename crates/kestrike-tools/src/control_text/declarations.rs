@@ -13,9 +13,12 @@ use super::generated::attributed;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
-/// Rust permits whitespace and comments between `pub` and a visibility restriction.
+/// Rust permits whitespace and comments between `pub` and a visibility restriction. The
+/// restriction's parentheses hold no parenthesis, as `crate`, `super`, `self` and `in path`
+/// hold none: a search gives up on a `pub(` at the next `(`, where one that took any
+/// character but `)` read on to the text's end behind each `pub(` that nothing closes.
 pub(super) fn visibility() -> String {
-    format!(r"pub(?:{SPACE}*\([^)]*\))?")
+    format!(r"pub(?:{SPACE}*\([^()]*\))?")
 }
 
 fn header_prefix() -> String {

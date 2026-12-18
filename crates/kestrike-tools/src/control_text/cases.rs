@@ -472,7 +472,10 @@ fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SCANNED, cases_within, table_cases, table_dispatch, table_place};
+    use super::{
+        DECLARED, SCANNED, cases_within, compiled, table_cases, table_dispatch, table_place,
+        visibility,
+    };
 
     fn modules(text: &str) -> Result<Vec<String>, String> {
         table_place(text).map(|place| place.modules)
@@ -614,6 +617,51 @@ mod tests {
             assert_eq!(modules(&own), Ok(Vec::new()), "{spelled}");
             let placed = table_place(&format!("#[cfg(any())]\n{own}"));
             assert!(placed.is_err(), "{spelled}: {placed:?}");
+        }
+    }
+
+    /// A visibility's parentheses hold no parenthesis: `pub(crate)`, `pub(super)`,
+    /// `pub(self)` and `pub(in path)` are read at a constant and at the table, each with a
+    /// gate ahead of it. A `pub(` whose parenthesis holds a further `(` is no visibility of
+    /// the declaration behind it: the declaration's item starts behind that `(`, at its own
+    /// visibility or at its keyword, so the search for it gives up on the `pub(` there. A
+    /// search that took any character but `)` read on to the text's end for each `pub(`
+    /// that nothing closes.
+    #[test]
+    fn a_pub_whose_parenthesis_holds_a_parenthesis_is_no_visibility_of_the_declaration_behind_it() {
+        let whole = compiled(&format!(r"\A{}\z", visibility()));
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for spelled in [
+            "pub",
+            "pub(crate)",
+            "pub(super)",
+            "pub(self)",
+            "pub(in crate::cases)",
+        ] {
+            assert!(whole.is_match(spelled), "{spelled}");
+            let plain = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let item = DECLARED.find(&plain).map(|found| found.start());
+            assert_eq!(item, Some(0), "{spelled}");
+            let read = table_cases(&format!("{plain}{table}"));
+            assert_eq!(read.unwrap(), ["plain::case"], "{spelled}");
+            let read = table_cases(&format!("#[cfg(any())] {plain}{table}"));
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(read.as_ref().is_err_and(unbound), "{spelled}: {read:?}");
+            let own = format!("{spelled} const CASES: [Case; 0] = [];\n");
+            assert_eq!(modules(&own), Ok(Vec::new()), "{spelled}");
+            let placed = table_place(&format!("#[cfg(any())]\n{own}"));
+            assert!(placed.is_err(), "{spelled}: {placed:?}");
+        }
+        for (spelled, starts) in [
+            ("pub((crate)", 12),
+            ("pub(in (crate)", 15),
+            ("pub(crate()", 12),
+            ("pub( pub(crate)", 5),
+        ] {
+            assert!(!whole.is_match(spelled), "{spelled}");
+            let text = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let item = DECLARED.find(&text).map(|found| found.start());
+            assert_eq!(item, Some(starts), "{spelled}");
         }
     }
 
