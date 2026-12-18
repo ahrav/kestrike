@@ -94,6 +94,58 @@ fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
 }
 
+/// How the admission's `saved-join-only` notice opens on standard error.
+const NOTICE: &str = "verify-receipts: saved-join-only: ";
+
+/// The admission prints the `saved-join-only` notice, and lists the records under that name in
+/// its report, exactly while the workflow's `evidence-quint` upload lists no shards directory.
+/// The checkout is the pointer cases' fixture, whose one Quint record is the binder's, with
+/// the `blocked` mapping of its Quint declaration emptied, so no gate withholds that record.
+/// Under the fixture's workflow, whose upload lists the directory, the run prints no such
+/// notice and its report lists no record. With the upload's one listed path replaced by the
+/// join's report, the run prints one notice line that counts the one record and its report
+/// lists that record, under the same exit status.
+#[test]
+fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_shards_directory() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    pointer::fixture(&top);
+    let read = |path: &str| fs::read_to_string(top.join(path)).expect("the planted file reads");
+    let Ok(json::Value::Object(mut declared)) = json::parse(&read(pointer::EXPECTED)) else {
+        panic!("the Quint declaration is an object");
+    };
+    declared.insert("blocked", json::Value::Object(json::Object::new()));
+    let declared = json::line(&json::Value::Object(declared));
+    pointer::write(&top, pointer::EXPECTED, &declared);
+    let admitted = || {
+        let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+        let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+        let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+        let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
+        let Ok(json::Value::Object(report)) = json::parse(&stdout) else {
+            panic!("the run prints a report: {stdout} {stderr}");
+        };
+        let listed = report.get("saved-join-only").map(json::line);
+        let notices = stderr.lines().filter(|line| line.starts_with(NOTICE));
+        (code, listed, notices.map(str::to_owned).collect::<Vec<_>>())
+    };
+    assert_eq!(admitted(), (0, Some("[]".to_owned()), Vec::new()));
+    let workflow = read(pointer::WORKFLOW);
+    let shards = "            ${{ env.EVIDENCE }}/shards\n";
+    let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+    assert_ne!(
+        unlisted, workflow,
+        "the fixture's upload lists the directory"
+    );
+    pointer::write(&top, pointer::WORKFLOW, &unlisted);
+    let notice = format!(
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
+    );
+    let listed = format!(r#"["{}"]"#, pointer::RECORD);
+    assert_eq!(admitted(), (0, Some(listed), vec![notice]));
+}
+
 const CREDIT: &str = include_str!("credit_replay_recorded.json");
 
 #[test]
