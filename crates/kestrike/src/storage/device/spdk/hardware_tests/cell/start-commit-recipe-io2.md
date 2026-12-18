@@ -188,6 +188,9 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
   that run read the entry as the file it lodged, once the command has returned and `fio-run` and every
   fio process it started have exited and no process holds the node, and where no other command of the
   cell has run in that state directory since that `RECORD`; where one has, a reboot alone lifts the entry.
+  The operator removes the entry only where the state path has named the same directory since that
+  `RECORD`; where a mount, a link or a name on that path changed in between, a reboot alone lifts the
+  entry.
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link
