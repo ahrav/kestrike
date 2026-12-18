@@ -10,9 +10,9 @@ use std::process::Stdio;
 
 use super::NAME;
 use super::judge::{Reading, judged};
+use super::top::{CEILING, ceiling};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
 use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
-use crate::kani::top::{CEILING, ceiling};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::tools::record_places::{NAME, RECORDS};
 
+use crate::native_install::modules;
 use crate::pre_push_checks::push::{BINARY, finished, spawn_with_input, top};
 use crate::scan_research_artifacts::Repo;
 
@@ -642,4 +643,47 @@ fn the_checkout_s_two_records_pass_pinned() {
         let counted = run.stdout.lines().filter(|line| line.starts_with(&counts));
         assert_eq!(counted.count(), 1, "{record}: {}", run.stdout);
     }
+}
+
+#[test]
+fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate() {
+    let source = top().join("crates/kestrike-tools/src");
+    let library = fs::read_to_string(source.join("lib.rs")).expect("the library's root reads");
+    let (linux_only, _) = modules(&library);
+    assert!(
+        linux_only.contains("kani") && linux_only.contains("process"),
+        "the reader finds the library's Linux gates: {linux_only:?}"
+    );
+    assert!(!linux_only.contains("tools") && !linux_only.contains("paths"));
+    let tool = source.join("tools/record_places");
+    let mut files: Vec<String> = fs::read_dir(&tool)
+        .expect("the tool's directory lists")
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .map(|name| name.into_string().expect("a name is UTF-8"))
+        .filter(|name| name.ends_with(".rs") && !name.ends_with("_tests.rs"))
+        .collect();
+    files.sort();
+    assert!(files.contains(&"command.rs".to_owned()), "{files:?}");
+    let (mut gated, mut bare) = (Vec::new(), Vec::new());
+    for file in &files {
+        let text = fs::read_to_string(tool.join(file)).expect("a source file reads");
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let named = line.split("crate::").skip(1).any(|rest| {
+                let end = rest.find(|at: char| !(at.is_ascii_alphanumeric() || at == '_'));
+                linux_only.contains(&rest[..end.unwrap_or(rest.len())])
+            });
+            let above = at.checked_sub(1).map(|above| lines[above].trim());
+            match (named, above == Some("#[cfg(target_os = \"linux\")]")) {
+                (false, _) => {}
+                (true, true) => gated.push(format!("{file}:{}", at + 1)),
+                (true, false) => bare.push(format!("{file}:{}: {}", at + 1, line.trim())),
+            }
+        }
+    }
+    assert_eq!(bare, Vec::<String>::new());
+    assert!(
+        gated.iter().any(|place| place.starts_with("command.rs:")),
+        "the reader finds the gated import of the SIGCHLD check: {gated:?}"
+    );
 }

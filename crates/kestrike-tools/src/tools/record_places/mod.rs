@@ -6,6 +6,7 @@ mod command;
 mod judge;
 mod record;
 mod source;
+mod top;
 
 pub use command::run;
 pub use judge::RECORDS;
