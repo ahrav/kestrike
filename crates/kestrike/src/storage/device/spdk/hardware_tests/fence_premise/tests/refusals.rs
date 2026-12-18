@@ -412,9 +412,13 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     assert_eq!(steps, [&json!("first"), &json!("held")]);
     assert_eq!(shown["registrants"][0]["holder"], json!(true));
     let log = &rig.registry.borrow().log;
-    let handed_back =
-        |command: &ReservationCommand| matches!(command, ReservationCommand::PreemptLineage(_));
-    assert_eq!(log.iter().filter(|command| handed_back(command)).count(), 1);
+    // The run's one Preempt-and-Abort is the hand-back, and the key it preempts is the issuer's.
+    let preempted = |command: &ReservationCommand| match command {
+        ReservationCommand::PreemptLineage(lineage) => Some(lineage.preempted()),
+        _ => None,
+    };
+    let preempted: Vec<_> = log.iter().filter_map(preempted).collect();
+    assert_eq!(preempted, [pair(2).key]);
     // Trial 1's region starts nine units into the volume.
     assert_eq!(second["region"], json!(9 * u64::from(UNIT)));
     let stamped = Stamp::at(&rig.pace.devices[0].device(9 * UNIT as usize, BLOCK), 0);
