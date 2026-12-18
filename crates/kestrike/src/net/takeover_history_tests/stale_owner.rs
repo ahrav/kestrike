@@ -232,6 +232,7 @@ fn install(
     let record = designate_fresh_host(records);
     let mut card = Card::new(record.pair(), reservation);
     let local = restart_tests::Stored(Ok(record.clone()));
+    super::fence_ahead(records, shard(), d_host());
     let taken = takeover_of(records, d_host()).run(&mut store_client(records), &local, &mut card);
     Installed {
         record,

@@ -994,7 +994,7 @@ pub(crate) fn ended_pair_dropped(versions: &[(u64, VolumeRecord)], host: Host) -
     use crate::failover::records::EventKind;
     versions.windows(2).any(|pair| {
         let (before, after) = (&pair[0].1, &pair[1].1);
-        let Some((seq, entry)) = before.latest(host) else {
+        let Some((seq, entry)) = before.latest_entry(host) else {
             return false;
         };
         let pinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_some();
@@ -1011,7 +1011,7 @@ pub(crate) fn ended_entry_gone(versions: &[(u64, VolumeRecord)], host: Host) -> 
     use crate::failover::records::EventKind;
     versions.windows(2).any(|pair| {
         let (before, after) = (&pair[0].1, &pair[1].1);
-        let Some((seq, entry)) = before.latest(host) else {
+        let Some((seq, entry)) = before.latest_entry(host) else {
             return false;
         };
         let unpinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_none();

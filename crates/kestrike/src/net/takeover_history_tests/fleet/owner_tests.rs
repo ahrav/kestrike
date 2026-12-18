@@ -430,6 +430,8 @@ fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
             target: crate::failover::retire::Target::of(&before),
             until_us: u64::MAX,
         };
+        let host = fleet.topology.members[member].host;
+        assert!(super::super::fence_ahead(&fleet.store, before.shard, host));
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         while !fleet.rises.is_empty() {
             fleet.turn(live);

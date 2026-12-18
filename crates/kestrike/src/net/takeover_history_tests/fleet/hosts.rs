@@ -5322,7 +5322,7 @@ impl<'c> Fleet<'c> {
             let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
-                    .latest(host)
+                    .latest_entry(host)
                     .is_some_and(|(_, event)| reads(host, event))
             })
         })
@@ -5675,9 +5675,20 @@ impl<'c> Fleet<'c> {
         // its role read returned, as a view period's does, and logs the reply of each shard-record write.
         let returned = std::rc::Rc::default();
         let acked = super::owners::Acked::default();
+        let zone = self.zone_of(at);
+        // When the witness is live at `read_at` and `self.double(zone)` is `None`, the fleet fences the lost owner on
+        // the zone loop's behalf before the takeover.
+        let acts = read_at < witness.until_us;
+        let fence = (acts && self.double(zone).is_none())
+            .then(|| (self.store.clone(), shard, of.host, witness.target));
+        let fenced = std::rc::Rc::default();
         let logged = super::owners::AckLogged {
             inner: super::owners::Returning {
-                inner: self.owner_store(member, at),
+                inner: super::owners::Fencing {
+                    inner: self.owner_store(member, at),
+                    fence,
+                    commits: std::rc::Rc::clone(&fenced),
+                },
                 returned: std::rc::Rc::clone(&returned),
                 written: Default::default(),
             },
@@ -5695,6 +5706,7 @@ impl<'c> Fleet<'c> {
             persist,
         );
         drop(period_client);
+        self.fence_commits += fenced.get();
         if !fresh {
             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read
             // rerun reads no witness. Any device command and any shard-record write the period issued, whatever its

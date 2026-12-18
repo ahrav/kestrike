@@ -3703,6 +3703,8 @@ struct Fleet<'c> {
     uncommitted: std::cell::Cell<bool>,
     /// The volume-record commits in the store once every cell is seeded.
     seeded_volumes: usize,
+    /// The volume-record commits of the owner fences `Fleet::take_over` runs for a zone with no zone double.
+    fence_commits: usize,
     hosts: Vec<HostActor>,
     faults: Faults,
     log: HostLog,
@@ -4069,6 +4071,7 @@ impl<'c> Fleet<'c> {
             volume_reads: std::cell::RefCell::new(Vec::new()),
             uncommitted: std::cell::Cell::new(false),
             seeded_volumes: 0,
+            fence_commits: 0,
             hosts: Vec::new(),
             faults,
             log: HostLog::default(),
@@ -4473,6 +4476,20 @@ impl<'c> Fleet<'c> {
         keys.map(|key| store.commit_count(key)).sum()
     }
 
+    /// A volume-record commit counts when both versions decode and its only change is to remove one or more ended
+    /// pairs.
+    fn drop_commits(&self) -> usize {
+        let store = self.store.0.borrow();
+        let keys = store.keys().filter(|key| matches!(key, Key::Volume(_)));
+        let dropped = |key: &Key| {
+            let versions = store.versions(key).windows(2);
+            versions
+                .filter(|pair| drops_ended_pairs(&pair[0].value, &pair[1].value))
+                .count()
+        };
+        keys.map(dropped).sum()
+    }
+
     /// When reconcilers run, their attach records and the hosts' enrollments rewrite volume records, so only the
     /// volume records created after seeding count as volume writes. The counts leave out each shard whose volume the
     /// injector marked lost: its generation-changing commits, the volume records its create steps returned, its
@@ -4498,7 +4515,8 @@ impl<'c> Fleet<'c> {
             .sum();
         let volume_writes = match self.repairs() {
             true => (self.keys(|key| matches!(key, Key::Volume(_))) - seeded).saturating_sub(made),
-            false => self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes,
+            false => (self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes)
+                .saturating_sub(self.fence_commits + self.drop_commits()),
         };
         Volumes {
             flips: (self.store.0.borrow().flips.len()).saturating_sub(flipped),

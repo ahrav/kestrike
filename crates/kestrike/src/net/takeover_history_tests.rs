@@ -162,6 +162,38 @@ fn first(n: u8) -> Label {
     Label(u64::from(n))
 }
 
+/// `fence_ahead` models the owner fence that precedes `standby`'s takeover of `shard`. Its guard reads the store's
+/// current items directly, preserving the scheduled arm queue when `fence_ahead` returns `false`.
+pub(crate) fn fence_ahead(
+    records: &Shared,
+    shard: crate::net::ownership::Shard,
+    standby: Host,
+) -> bool {
+    use crate::failover::records::{Reach, VolumeRecord, VolumeState};
+    use crate::storage::store::Key;
+    let current = |key: Key| (records.0.borrow().current(&key)).map(|item| item.value.clone());
+    let Some(record) =
+        current(Key::Shard(shard)).and_then(|bytes| ShardRecord::decode(&bytes).ok())
+    else {
+        return false;
+    };
+    let named = record.standby == Some(standby) && record.owner != standby;
+    if !named || record.attempts == 0 || record.reach != Reach::Shared {
+        return false;
+    }
+    let volume = current(Key::Volume(record.active));
+    let Some(volume) = volume.and_then(|bytes| VolumeRecord::decode(&bytes).ok()) else {
+        return false;
+    };
+    let enrolled = (volume.live(standby)).and_then(|seq| volume.pinned(standby, seq));
+    let live = volume.live(record.owner).is_some();
+    if enrolled.is_none() || !live || volume.state >= VolumeState::Retired {
+        return false;
+    }
+    crate::failover::takeover::tests::fence_of(records, shard);
+    true
+}
+
 /// The tenure of session `session`.
 fn tenure_of(session: u64) -> Tenure {
     Tenure {
@@ -1126,6 +1158,7 @@ impl World {
     /// emits nothing.
     fn takeover(&self, host: Host) -> (Result<Restarted, Refused>, Vec<&'static str>) {
         let (mut card, local) = self.host(host);
+        fence_ahead(&self.records, self.shard, host);
         let path = takeover_of(&self.records, host);
         let taken = path.run(&mut store_client(&self.records), &local, &mut card);
         if let Ok(taken) = &taken {
@@ -2873,6 +2906,7 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
 fn a_warm_load_names_the_checkpoint_of_its_warm_source_not_the_one_the_fence_read() {
     let mut world = World::new(4, false);
     let (mut card, local) = world.host(c_host());
+    fence_ahead(&world.records, world.shard, c_host());
     let path = takeover_of(&world.records, c_host());
     let taken = path.run(&mut store_client(&world.records), &local, &mut card);
     let taken = taken.expect("the takeover");
@@ -3103,6 +3137,7 @@ fn owner_and_standby_loss_and_a_successor_lost_around_its_preempt_recover_by_the
         if lost == Lost::SuccessorBeforePreempt {
             let (mut card, local) = world.host(c_host());
             card.stop_at = Some(3);
+            fence_ahead(&world.records, world.shard, c_host());
             let refused = takeover_of(&world.records, c_host())
                 .run(&mut store_client(&world.records), &local, &mut card)
                 .unwrap_err();
@@ -3213,6 +3248,7 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     let local = hooked(stored_c(), move || {
         *designated.borrow_mut() = Some(designate_fresh_host(&records));
     });
+    fence_ahead(&world.records, world.shard, c_host());
     let refused = takeover_of(&world.records, c_host())
         .run(&mut store_client(&world.records), &local, &mut card)
         .unwrap_err();
@@ -3247,6 +3283,7 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     let mut world = World::new(4, false);
     let before = world.evidence();
     let (mut card, local) = world.host(c_host());
+    fence_ahead(&world.records, world.shard, c_host());
     let path = takeover_of(&world.records, c_host());
     for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
         world.records.schedule(arm);
