@@ -2922,9 +2922,13 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
     crate::bind::PROCFS_USER.set(Some(("/proc/self", user.checked_add(1).unwrap())));
     let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
     let removed = !client.state.join("ready.tmp").exists();
-    staged_record(&client.state.join("ready.tmp"), b"");
+    let other = Client::new("serve", false);
+    mappings(false)
+        .write(&other.bound.join("mappings"))
+        .unwrap();
+    staged_record(&other.state.join("ready.tmp"), b"");
     crate::bind::PROCFS_USER.set(Some(("/proc/thread-self", user.checked_add(1).unwrap())));
-    let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let refused = super::hosted::admitted(&other.start, Duration::ZERO).map(drop);
     crate::bind::PROCFS_USER.set(None);
     assert_eq!((admitted, removed), (Ok(()), true));
     let kept =
@@ -2934,7 +2938,7 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
         Err(kept),
         "the start holds a staging file to the calling thread's user"
     );
-    assert!(client.state.join("ready.tmp").exists());
+    assert!(other.state.join("ready.tmp").exists());
 }
 
 #[test]
