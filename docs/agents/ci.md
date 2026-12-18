@@ -604,11 +604,16 @@ the sequence. Other terminal formatting stays in the line, for the tool and
 for the judge alike: it hides a marker that has to start its line or to be
 the whole line, as `##[error]`, `Killed` and `Terminated` have to, and a line
 that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` behind it is still
-found, with one exception. A line that has the form of Cargo's `Running`
-header of a target, once the control sequences are out of it and the space
-around it is off, is a header to the selector's parser, which reads a line as
-a header ahead of its look for a marker: such a line is no marker, whatever
-signal text its path holds, and the tool does not carry it. Ahead of that reader the tool reads each byte sequence of a
+found, with one exception. A line that the selector's parser reads as Cargo's
+`Running` header of a target, once the control sequences are out of it and
+the space around it is off, is no marker, whatever signal text its path
+holds, and the tool does not carry it: the parser reads a line as a header
+ahead of its look for a marker. It reads as that header the word `Running`,
+then `unittests` or not, then one word that holds no space, and behind one
+space a path in parentheses that ends the line, whose part behind its last
+slash holds no parenthesis. A `Running` line of another form, as one whose
+source holds a space, is no header to the parser: it is read for a marker as
+every other line, and the tool carries it where it holds such a signal text. Ahead of that reader the tool reads each byte sequence of a
 standard-error line that is no UTF-8 text as the replacement character, where
 the judge refuses a run's text that holds such bytes. No other line of a test program's standard error enters the
 judged text. A marker is carried where a line of the standard-error file
@@ -677,13 +682,24 @@ each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 write of the tool's output to standard output, or of the judged text, that
 fails while commands run sends each of them
 SIGTERM, as each other fault of the tool does then, whatever stop signal went
-to it before. Where the kernel refuses a
+to it before. One command gets no such SIGTERM: the command whose own wait
+failed, where that failure is the fault. Behind a wait of its own that
+failed, there or in the wait behind a fault, the tool sends a command nothing
+further and does not wait for it again, since its process id may by then
+name another process, but for the command that stops under a trace, which it
+ends as stated below. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
-the error: the line goes to standard error in pieces, each where the stream
-takes data at once, and where the stream takes none, or a write fails, the
-line or its rest is dropped, so a run's output can lack the line of a send
+the error: the line goes to standard error in pieces, each once a `poll`
+that does not wait reports that the stream takes data. The write that
+follows can wait all the same: where the stream is a pipe that another
+writer fills between the two, the write waits until the pipe's reader drains
+it, and while it waits the tool looks at no command and reads no stop
+signal. Where the stream takes no data, or a write moves no
+byte or fails, the line or its rest is dropped; a write that `EINTR`
+interrupts is no such failure and is tried again, where the stream then
+takes data. A run's output can so lack the line of a send
 that the kernel refused. One command it
 does not wait for in that way: a command that stops under a trace, whose stop
 the kernel reports to the tool's wait as a status that is no end. The tool

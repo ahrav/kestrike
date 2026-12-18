@@ -127,11 +127,16 @@
 //! ahead of the parser. Other terminal formatting stays in the line, for the tool and for the judge
 //! alike: it hides a marker that has to start its line or to be the whole line, as `##[error]`,
 //! `Killed` and `Terminated` have to, and a line that holds `(signal: N, SIGKILL` or
-//! `(signal: N, SIGTERM` behind it is still found, with one exception. A line that has the form of
-//! Cargo's `Running` header of a target, once the control sequences are out of it and the space
-//! around it is off, is a header to the selector's parser, which reads a line as a header ahead of
-//! its look for a marker: such a line is no marker, whatever signal text its path holds, and the
-//! tool does not carry it. Ahead of that reader the tool does one thing that
+//! `(signal: N, SIGTERM` behind it is still found, with one exception. A line that the
+//! selector's parser reads as Cargo's `Running` header of a target, once the control sequences
+//! are out of it and the space around it is off, is no marker, whatever signal text its path
+//! holds, and the tool does not carry it: the parser reads a line as a header ahead of its look
+//! for a marker. It reads as that header the word `Running`, then `unittests` or not, then one
+//! word that holds no space, and behind one space a path in parentheses that ends the line,
+//! whose part behind its last slash holds no parenthesis. A `Running` line of another form, as
+//! one whose source holds a space, is no header to the parser: it is read for a marker as every
+//! other line, and the tool carries it where it holds such a signal text. Ahead of that reader
+//! the tool does one thing that
 //! the judge does not do for a run's text: it reads each byte sequence of a standard-error line
 //! that is no UTF-8 text as the replacement character, where the judge refuses a text that holds
 //! such bytes. A line is
@@ -893,8 +898,13 @@ mod linux {
             self.cut(&joined)
         }
 
-        /// Cuts `run` into lines: bytes of the file from a place where no character that an
-        /// earlier byte opened is still open. Each line that a line break of `run` ends is held
+        /// Cuts `run` into lines: the next bytes of the file, a piece of it or, where bytes of
+        /// the piece before stand apart, those bytes and the piece behind them. `run` starts at
+        /// no boundary of a character that its caller holds it to: [`opened`] holds apart two
+        /// bytes at most, so the last byte of a character of four bytes, whose first three the
+        /// piece before ended with, starts the next run, as a continuation byte behind bytes
+        /// that are no UTF-8 text can. [`line_break`] reads a continuation byte with no lead
+        /// byte ahead of it in `run` as no line break. Each line that a line break of `run` ends is held
         /// and read, without the line break. Of the bytes behind the last line break, those that
         /// [`opened`] counts are held apart, and the others are held as the start of the next
         /// line.
@@ -1422,8 +1432,9 @@ mod linux {
     /// first stop signal alone, so a stop signal that arrives during the write is read there only
     /// where it is the first that the tool records, as it can be during the line of a refused
     /// SIGTERM of the fault; one that arrives during the line of a refused stop signal is read by
-    /// no step. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
-    /// is dropped.
+    /// no step. Where the stream takes no data, or a write moves no byte or fails for another
+    /// cause than an interruption, the rest of the line is dropped; a write that `EINTR`
+    /// interrupts is tried again, behind a new look whether the stream takes data.
     fn say(line: &str) {
         let mut left = line.as_bytes();
         while !left.is_empty() && takes() {
