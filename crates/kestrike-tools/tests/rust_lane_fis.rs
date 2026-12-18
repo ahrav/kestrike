@@ -134,6 +134,11 @@ fn the_fis_lane_builds_the_library_tests_before_its_campaign() {
             "127",
             "the fis-controller tool did not build for the campaign; see fis.txt",
         ),
+        (
+            "STUB_CAMPAIGN_EXIT",
+            "126",
+            "the fis-controller tool did not build for the campaign; see fis.txt",
+        ),
     ] {
         for file in ["at-campaign", "evidence/failure.txt"] {
             match fs::remove_file(fis.lane.path(file)) {
