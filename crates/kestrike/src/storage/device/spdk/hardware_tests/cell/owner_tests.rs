@@ -10849,6 +10849,7 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 
 mod reach;
 
+super::binding::head_form! {
 /// The key count yields one count unit and four data units.
 fn stopped_in_runs(join: u32) -> (Vec<u32>, u32, u64) {
     use crate::storage::device::sim::Captured;
@@ -10921,4 +10922,5 @@ fn a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_sa
     let (runs, joined_units, joined_installed) = stopped_in_runs(16384);
     assert_eq!(runs, [16384, 4096]);
     assert_eq!((joined_units, joined_installed), (units, installed));
+}
 }

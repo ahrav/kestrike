@@ -58,6 +58,10 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
+| `joined` | the volume's checkpoint-unit write join, set to the shape's `write_join` | a `write_join` of 0 alone: the plan refuses any other, since the start commit's volume joins no checkpoint units |
+| `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
+| `stage_run` | the volume's run staging, one checkpoint-unit write over the run's units | the unit write of the run's one unit, and `Range` for a run of another count |
+| `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -68,13 +72,15 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
-single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
-module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
-The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver's forward of the
-single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
-binding file, as the next paragraph states.
+`head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
+(`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
+plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), and the cases of a
+nonzero `write_join`, one block in each of `cell/owner_tests.rs`, `cell/shape_tests.rs` and
+`cell/merge_tests.rs`, since the start form refuses such a join at the plan. The case
+`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in each of those
+five files and in `cell/binding_tests.rs`, and none in any other file of this directory. The capped driver's
+forward of the single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case
+stand in the binding file, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
@@ -115,6 +121,16 @@ span's interval, ahead of the cold open and of the span's first operation, and t
 executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
 inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
 comparison of their rows.
+
+The binding file also holds the functions `joined`, `checkpoint_run`, `stage_run` and `run_written`, which
+`cell/owner.rs` calls for a shape's write join at its plan and for each checkpoint-unit write of a clean stop. In
+`cell/binding.rs` they forward to the volume's write join, its checkpoint run and its run staging, and build the
+run's `Written` result with its count, so a clean stop writes its units in runs of at most the checkpoint run. In
+`cell/binding_start.rs` the plan takes a `write_join` of 0 alone, the run is one unit, a run stages the unit write
+of its one unit, and the result is the start commit's `Written`, so a clean stop writes one unit a command, as the
+start commit's stop does. A shape with no `write_join` member reads 0 in both forms, so a baseline on the start
+form and a run on the head form under such a shape each write one unit a command; under a nonzero join the head
+form writes runs and the start form refuses the shape at its plan.
 
 The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
 calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach

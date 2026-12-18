@@ -444,7 +444,10 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 1),
+        ("merge_tests.rs".to_owned(), 1),
+        ("owner_tests.rs".to_owned(), 1),
         ("owner_tests/reach.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
     .into();
@@ -637,6 +640,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const RUN: &str = "run";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -762,8 +766,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
+const REPLACEMENTS: [(&str, &str, &str); 57] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -896,6 +900,40 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         VERDICT,
         "    Area::new(profile, units, facts.block_write)\n",
         concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
+    ),
+    (
+        RUN,
+        concat!("    volume.write_join = join;\n", "    Ok(())\n"),
+        concat!(
+            "    let _ = volume;\n",
+            "    match join {\n",
+            "        0 => Ok(()),\n",
+            "        _ => Err(\"write_join: the start form joins no checkpoint units\".to_owned()),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        "    volume.checkpoint_run()\n",
+        concat!("    let _ = volume;\n", "    1\n"),
+    ),
+    (
+        RUN,
+        "    volume.stage_unit_run(possible, stage, (unit, count))\n",
+        concat!(
+            "    match count {\n",
+            "        1 => volume.stage_unit_write(possible, stage, unit),\n",
+            "        _ => Err(crate::storage::UnitRefused::Range),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        "    crate::storage::UnitDone::Written { slot, unit, count }\n",
+        concat!(
+            "    let _ = count;\n",
+            "    crate::storage::UnitDone::Written { slot, unit }\n",
+        ),
     ),
     (
         VERDICT,

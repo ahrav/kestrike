@@ -525,6 +525,7 @@ fn a_member_at_the_largest_value_of_its_type_reads_that_value_and_one_above_it_i
     }
 }
 
+super::binding::head_form! {
 #[test]
 fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero()
  {
@@ -561,6 +562,7 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
         unknown.as_ref().is_some_and(|text| text.ends_with(why)),
         "{unknown:?}"
     );
+}
 }
 
 #[test]

@@ -26,7 +26,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -343,7 +343,7 @@ impl Shape {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        volume.write_join = values.write_join;
+        super::binding::joined(&mut volume, values.write_join)?;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -1503,9 +1503,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
     while unit < units {
         // A refusal ends the unit writes.
         admit()?;
-        let count = volume.checkpoint_run().min(units - unit);
-        volume
-            .stage_unit_run(&possible, &mut stage, (unit, count))
+        let count = super::binding::checkpoint_run(volume).min(units - unit);
+        super::binding::stage_run(volume, &possible, &mut stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1527,11 +1526,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("read-step {failure}")));
         }
         let done = done.transpose()?.flatten();
-        let written = UnitDone::Written {
-            slot: stage.slot(),
-            unit,
-            count,
-        };
+        let written = super::binding::run_written(stage.slot(), unit, count);
         if done != Some(written) {
             return Err(Cut::new(format!("checkpoint-unit {done:?}")));
         }

@@ -3163,6 +3163,32 @@ fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String>
     super::inputs_tests::refusal(&whole, &[("SHAPE", file.to_str().unwrap())])
 }
 
+super::binding::head_form! {
+    #[test]
+    fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
+        let other = "cell-record is not of the form the measure command writes";
+        let unit = IO_UNIT as u64;
+        let changed = |join: u64| {
+            let mut shape = shape("a", 0);
+            shape["write_join"] = join.into();
+            shape
+        };
+        for join in [unit + unit / 2, 5 * unit] {
+            let shape = changed(join);
+            let checked = input_refusal(&shape);
+            let agreed = checked.as_ref().is_some_and(|why| why.starts_with("shape-record: WriteJoin"));
+            assert!(agreed, "{join}: {checked:?}");
+            let refusal = form_refused("shape", shape);
+            assert!(refusal.ends_with(other), "{join}: {refusal}");
+        }
+        let shape = changed(4 * unit);
+        assert_eq!(input_refusal(&shape), None);
+        let mut pair = Pair::golden();
+        reshaped(&mut pair, &shape);
+        shape_admitted(&pair, &shape);
+    }
+}
+
 #[test]
 fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_admits_at_each_bound_merges()
  {
@@ -3190,13 +3216,11 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let stated =
         "records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes";
     assert!(usage.contains(stated));
-    let outside: [(&[(&str, u64)], &str); 18] = [
+    let outside: [(&[(&str, u64)], &str); 16] = [
         (
             &[("table_depth", burst - 1), ("read_commands", 1)],
             "BurstAboveDepth",
         ),
-        (&[("write_join", unit + unit / 2)], "WriteJoin"),
-        (&[("write_join", 5 * unit)], "WriteJoin"),
         (&[("table_depth", 193)], "Table"),
         (&[("buffer_bytes", 1)], length),
         (&[("buffer_bytes", unit / 2)], length),
@@ -3236,9 +3260,8 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         assert!(refusal.ends_with(&stated), "{changes:?}: {refusal}");
     }
     let commands: [(&str, u64); 2] = [("read_commands", 1), ("metadata_commands", 3)];
-    let inside: [&[(&str, u64)]; 9] = [
+    let inside: [&[(&str, u64)]; 8] = [
         &[("table_depth", burst), ("read_commands", 4)],
-        &[("write_join", 4 * unit)],
         &[("table_depth", 16), ("read_commands", 12)],
         &[("table_depth", 192)],
         &[("read_commands", 3), ("metadata_commands", 2)],
