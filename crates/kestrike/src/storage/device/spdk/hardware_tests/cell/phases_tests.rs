@@ -814,6 +814,50 @@ fn a_restart_whose_span_ends_at_a_turn_of_its_warm_wait_falls_back_cold_as_boots
         );
         let polls = (watch.attached_at.len(), watch.loading[1]);
         assert_eq!(polls, (2, turn as usize - 1), "{at}");
+
+        let admitted_us = at_us + STEP_US;
+        let replayed_us = admitted_us + PREPARE_US + STEP_US;
+        let limits = [
+            (at_us + 1, None),
+            (admitted_us, None),
+            (admitted_us + 1, Some("limit")),
+            (at_us + 2 * STEP_US, Some("limit")),
+            (replayed_us, Some("limit")),
+            (replayed_us + 1, Some(behind.as_str())),
+        ];
+        for (limit_us, cold) in limits {
+            let (scratch, at) = (Scratch::new(), format!("{at}, limit {limit_us}"));
+            let limited = Plan {
+                limit_us,
+                ..plan.clone()
+            };
+            let watch = strained::<{ WARM_TURNS - 1 }>(&limited, WARM_TAPE, &scratch, late);
+            let reads = &watch.log[(command + turn) as usize - 1..];
+            let last = &watch.ran.opens[1];
+            let stopped = last.cut.as_ref().map(|cut| cut.what.as_str());
+            let entry = (last.open, last.reason_code.as_str(), stopped);
+            let owner = state::read(scratch.path(), state::OWNER).unwrap();
+            assert_eq!(watch.ran.opens.len(), 2, "{at}");
+            assert_eq!(watch.loading[1], turn as usize - 1, "{at}");
+            assert_eq!((watch.starts, watch.attached), (watch.stops, false), "{at}");
+            let (_, _, begun) = form(watch.ran.samples.text());
+            assert_eq!(names(&begun), PHASES[..4], "{at}");
+            assert_eq!((begun[3].end_us, begun[3].rows.len()), (None, 0), "{at}");
+            let Some(cut) = cold else {
+                assert_eq!(reads, [at_us, admitted_us], "{at}");
+                assert_eq!(cut_of(&watch.ran), Some("limit"), "{at}");
+                assert_eq!(entry, (Opened::Refused, "attach", Some("limit")), "{at}");
+                assert_eq!(watch.attached_at.len(), 2, "{at}");
+                assert!(owner.is_some(), "{at}");
+                continue;
+            };
+            assert_eq!(reads, [at_us, admitted_us, replayed_us], "{at}");
+            assert_eq!(cut_of(&watch.ran), Some(cut), "{at}");
+            assert_eq!(entry, (Opened::Cold, "Bootstrapping", None), "{at}");
+            assert_eq!((last.owner_file, last.fallback), (true, true), "{at}");
+            assert_eq!(watch.attached_at[2..], [replayed_us - STEP_US], "{at}");
+            assert_eq!(owner, None, "{at}");
+        }
     }
     let under = landing(last, until_us - 1);
     let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), under);
@@ -974,7 +1018,7 @@ fn the_usage_text_states_the_restart_s_warm_wait_in_the_words_of_its_runs() {
         format!("{{\"phase\":\"restart\",\"begin_us\":{begin_us},\"command_us\":{command_us}}}\n");
     assert!(text.contains(&line), "{text}");
     let first = reading_of(&whole, command_us) + 1;
-    let late = Faults {
+    let jumped = Faults {
         jump: Some((first, plan.restart_span_s * SECOND_US - STEP_US)),
         ..none
     };
@@ -986,20 +1030,48 @@ fn the_usage_text_states_the_restart_s_warm_wait_in_the_words_of_its_runs() {
         limit_us: whole.log[first as usize - 1],
         ..plan.clone()
     };
-    let late = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), late);
+    let late = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), jumped);
     let failed = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), clock);
     let limit = strained::<{ WARM_TURNS - 1 }>(&limited, WARM_TAPE, &Scratch::new(), none);
+    let over_us = late.log[first as usize - 1];
+    assert_eq!(over_us, command_us + plan.restart_span_s * SECOND_US);
+    let limits = (over_us + STEP_US, over_us + 2 * STEP_US);
+    let under = |limit_us: u64| {
+        let limited = Plan {
+            limit_us,
+            ..plan.clone()
+        };
+        strained::<{ WARM_TURNS - 1 }>(&limited, WARM_TAPE, &Scratch::new(), jumped)
+    };
+    let (unadmitted, replayed) = (under(limits.0), under(limits.1));
+    let reads = |watch: &Watch| watch.log[first as usize - 1..].to_vec();
+    assert_eq!(reads(&unadmitted), [over_us, limits.0]);
+    assert_eq!(unadmitted.attached_at.len(), 2);
+    let replay_us = *replayed.log.last().unwrap();
+    assert_eq!(reads(&replayed), [over_us, limits.0, replay_us]);
+    assert!(limits.0 < limits.1 && limits.1 <= replay_us);
+    assert_eq!(replayed.attached_at.len(), 3);
     let (fallback, refused) = (&late.ran.opens[1], &failed.ran.opens[1]);
+    let (unattached, cold) = (&unadmitted.ran.opens[1], &replayed.ran.opens[1]);
     let behind = cut_of(&late.ran).and_then(|cut| cut.split(':').next());
     let outcomes = format!(
-        "At a reading at or past that instant with the load still running, the open shuts the warm volume and attaches {} as the fallback with the reason {}; the span has then passed, and the restart is cut as {} where a row was due the slack or more before the span's end. A failed reading in that wait, or one at or past the command's limit, shuts the warm volume and cuts the run with {} or {}, and that open's entry reads {} with the reason {}.",
-        fallback.open.word(),
-        fallback.reason_code,
+        "At a reading at or past that instant and under the command's limit with the load still running, the open shuts the warm volume and, where the reading ahead of the fallback's attach stands under the limit too, attaches {} as the fallback with the reason {}; the span has then passed, and the restart is cut with {} where the first reading of its replay stands at or past the command's limit, and as {} where that reading stands under the limit and a row was due the slack or more before the span's end. Where the reading ahead of the fallback's attach stands at or past the limit, the open starts no {} attach, the run is cut with {}, and that open's entry reads {} with the reason {}. A failed reading in that wait, or one at or past the command's limit, shuts the warm volume and cuts the run with {} or {}, and that open's entry reads {} with the reason {}.",
+        cold.open.word(),
+        cold.reason_code,
+        cut_of(&replayed.ran).unwrap(),
         behind.unwrap(),
+        fallback.open.word(),
+        cut_of(&unadmitted.ran).unwrap(),
+        unattached.open.word(),
+        unattached.reason_code,
         cut_of(&failed.ran).unwrap(),
         cut_of(&limit.ran).unwrap(),
         refused.open.word(),
         refused.reason_code,
+    );
+    assert_eq!(
+        (cold.open, &cold.reason_code),
+        (fallback.open, &fallback.reason_code)
     );
     let stated = super::inputs_tests::usage_words();
     assert_eq!(stated.matches(&outcomes).count(), 1, "{outcomes}");
