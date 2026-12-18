@@ -21,6 +21,14 @@
 //! line and is unclosed: `RESULT` and the end line count it under no word but as `unclosed`, a count of its own,
 //! so no count of `RESULT` credits a trial whose final comparison was not taken. A landing and a failure keep
 //! their counts. A side that took no scans says no such count.
+//!
+//! In the other keys' form three more lines stand between two trials' lines. An issuer's record holds a
+//! `handoff` line behind the line of each trial that read `counted` or `apart`: the word it saved for the
+//! holder as a file beside the record, or why it withheld one, with both clocks read behind the save. A
+//! holder's record holds, ahead of the line of each trial behind its first, an `admitted` line with the
+//! issuer's word whole, the name of the file it stood in and both clocks; or, where no such word came, one
+//! `unadmitted` line with the trial the holder did not start and why. An `unadmitted` line ends the side's
+//! trials, and the side then ends at a status other than 0.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -57,6 +65,8 @@ pub(super) struct Record {
     unwritten: Option<String>,
     /// The first line the side's output refused, in words. Behind it the output takes nothing more.
     unsaid: Option<String>,
+    /// Whether the side wrote an `unadmitted` line: it then ends at a status other than 0.
+    unadmitted: bool,
 }
 
 /// The record's file and its digest as one sink: the digest takes each run of bytes once the file took it.
@@ -127,6 +137,7 @@ impl Record {
             digest,
             unwritten: None,
             unsaid: None,
+            unadmitted: false,
         })
     }
 
@@ -244,11 +255,71 @@ impl Record {
         }
     }
 
+    /// The issuer's hand-off of `trial`: saves the word, where `word` holds one, with its newline as the file
+    /// `<stem>.word-<trial>` beside the record, writes the record's `handoff` line, synced, with `clocks` read
+    /// behind the save, and says the word on the side's output. The file appears whole or not at all: its
+    /// bytes are written and synced under a name of their own and then given the word's name, where nothing
+    /// stands. A word that was not saved, and one the side withheld, leave the line with why and say nothing.
+    pub(super) fn handoff(
+        &mut self,
+        trial: u32,
+        word: Result<String, String>,
+        clocks: impl FnOnce() -> Value,
+    ) {
+        let handed = word.and_then(|word| {
+            let mut path = self.stem.clone().into_os_string();
+            path.push(format!(".word-{trial}"));
+            let mut part = path.clone();
+            part.push(".part");
+            let (path, part) = (PathBuf::from(path), PathBuf::from(part));
+            let save = || {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                let mut file = File::create_new(&part)?;
+                writeln!(file, "{word}")?;
+                file.sync_all()?;
+                std::fs::rename(&part, &path)?;
+                crate::bind::Mappings::sync_directory_of(&path)
+            };
+            let saved = save().map_err(|error: std::io::Error| {
+                format!("the word's file was not saved: {:?}", error.kind())
+            });
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            saved.map(|()| (word, name.to_string_lossy().into_owned()))
+        });
+        let (word, file, withheld) = match &handed {
+            Ok((word, file)) => (Some(word), Some(file), None),
+            Err(why) => (None, None, Some(why)),
+        };
+        let line = json!({"clocks": clocks(), "file": file, "trial": trial, "withheld": withheld, "word": word});
+        self.append(&json!({"handoff": line}));
+        if let Ok((word, _)) = &handed {
+            self.say(word);
+        }
+    }
+
+    /// Writes the holder's `admitted` line, synced: `trial` starts behind the issuer's `word` on the trial before
+    /// it, which stood in `file` of the record directory, at `clocks`.
+    pub(super) fn admitted(&mut self, trial: u32, (file, word): (&str, &str), clocks: &Value) {
+        let line = json!({"clocks": clocks, "file": file, "trial": trial, "word": word});
+        self.append(&json!({"admitted": line}));
+    }
+
+    /// Writes the holder's `unadmitted` line, synced: `trial` is not started, and why, at `clocks`. The side
+    /// then ends at a status other than 0.
+    pub(super) fn unadmitted(&mut self, trial: u32, why: &str, clocks: &Value) {
+        self.unadmitted = true;
+        let line = json!({"clocks": clocks, "trial": trial, "why": why});
+        self.append(&json!({"unadmitted": line}));
+    }
+
     /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken, the unclosed trials
     /// and the four words' counts, and says `RESULT` with those counts, the count of unclosed trials where the
     /// side took scans, and the record's SHA-256, where neither sink has refused a line. An unclosed trial, one
     /// that owes its closing scan and read `counted` or `apart`, stands in no word's count. Returns whether the
-    /// side ends at status 0: a trial recorded, no landing, no failure, and no line refused.
+    /// side ends at status 0: a trial recorded, no landing, no failure, no line refused, and no trial the side
+    /// was not admitted to.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
         let unclosed = |(number, word): &(u32, Word)| !word.stops() && self.owed.contains(number);
         let count = |word: Word| {
@@ -269,6 +340,6 @@ impl Record {
             self.say(&format!("RESULT {form} {said} record-sha256={digest}"));
         }
         let stopped = self.words.iter().any(|(_, word)| word.stops());
-        self.refused().is_none() && !self.words.is_empty() && !stopped
+        self.refused().is_none() && !self.words.is_empty() && !stopped && !self.unadmitted
     }
 }

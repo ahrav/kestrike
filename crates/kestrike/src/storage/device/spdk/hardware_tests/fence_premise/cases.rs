@@ -1,6 +1,8 @@
 //! The cases on the bound volume. Each attaches its drivers, runs the trials of its form through the steps of
 //! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
-//! stop, and only then reports its status. The holder quiesces its table through `session` ahead of its record's
+//! stop, and only then reports its status. Behind each trial the issuer records, it hands the holder its word,
+//! and the holder's loop starts a trial behind its first only behind that word. The holder quiesces its table
+//! through `session` ahead of its record's
 //! end, so that its last trial holds each terminal the stop returns; a quiesce that stays unproven within the
 //! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
@@ -17,7 +19,7 @@ use super::super::super::native::Native;
 use super::super::{
     AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound, stop_released,
 };
-use super::issue::{close, fence};
+use super::issue::{close, fence, recorded};
 use super::pace::Wall;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
@@ -213,7 +215,7 @@ pub(super) fn issuer() {
         // SAFETY: `guard` aborts the process on an unwind; the driver comes from its attach or from the idle table of the trial before, so it holds no command; a failed scan reads `failure`, which ends the trials, and the driver then ends through the proven stop below.
         let (released, mut trial) = unsafe { fence(&mut side, disk, &arena, number, holder) };
         held = released;
-        let word = side.record.trial(&trial);
+        let word = recorded(&mut side, &trial);
         holds = trial.scans.is_some();
         watched.extend(trial.scans.take().map(|scans| (number, scans)));
         if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {

@@ -39,6 +39,7 @@ const MS: u64 = 1_000_000;
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
+mod handoff;
 mod refusals;
 mod rounds;
 mod stops;
@@ -167,6 +168,7 @@ impl Rig {
             trials: 1,
             window,
             interval,
+            word: 60_000 * MS,
         };
         let steps = Steps::new(pair(role), limits(), &self.pace);
         let about = ("boot", &[(name, pair(role))][..]);
@@ -430,6 +432,7 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(line["region"], json!(UNIT));
     assert_eq!(header["nonce"], json!(format!("{:#018x}", side.nonce)));
     assert_eq!(header["seed"], json!("0x0000000000000009"));
+    assert_eq!(header["word_ns"], json!(60_000 * MS));
     assert!(header["start"]["realtime_ns"].is_string(), "{header}");
     let stated = header["limits"].as_array().map(Vec::len);
     assert_eq!(

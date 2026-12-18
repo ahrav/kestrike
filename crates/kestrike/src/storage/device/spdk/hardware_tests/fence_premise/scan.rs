@@ -3,14 +3,16 @@
 //! it: a block that differs between two ordered scans is a landing. A slot that passed is recorded as missed and
 //! never made up, and a change ahead of a block's first read is never seen.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::cell::tools::hex;
+use super::handoff::HOLDERS_MOST;
 use super::pace::Pace;
-use super::stamp::{BLOCK, Stamp, UNIT};
+use super::stamp::{BLOCK, Form, Stamp, UNIT};
 use crate::storage::device::persistence_contract::{first_difference, read_units};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceRange, Disk};
@@ -367,22 +369,7 @@ impl Scans {
         view: &View<'_>,
     ) -> Self {
         let mut closing = Self::default();
-        let last = self.last.clone().ok_or("the window left none".to_owned());
-        let read = last.and_then(|(scan, image)| {
-            let file = image?;
-            let whole = |file: &std::fs::Metadata| file.len() == view.region_bytes;
-            let read = crate::bind::Mappings::read_bytes(&file, view.region_bytes, whole);
-            let image = read.map_err(|error| match error.kind() {
-                std::io::ErrorKind::InvalidData => {
-                    "it is no regular file of the region's length".to_owned()
-                }
-                kind => format!("{kind:?}"),
-            })?;
-            let same = Sha256::digest(&image)[..] == scan.digest;
-            let read = same.then_some((scan, image, file));
-            read.ok_or("its SHA-256 is not its scan's".to_owned())
-        });
-        match read {
+        match self.read_back(view.region_bytes) {
             Ok((scan, bytes, file)) => {
                 let units = bytes.chunks(UNIT as usize).map(<[u8]>::to_vec);
                 let image: Vec<Vec<u8>> = units.collect();
@@ -399,10 +386,58 @@ impl Scans {
                 closing.newest = None;
             }
             Err(why) => {
-                closing.failure = Some(format!("the trial's last image does not read back: {why}"));
+                closing.failure = Some(why);
             }
         }
         closing
+    }
+
+    /// The trial's last scan with its image as its file holds it, and that file. The file is taken only where
+    /// it is a regular file of `region_bytes` bytes whose SHA-256 is its scan's.
+    ///
+    /// # Errors
+    ///
+    /// In words, why the trial's last image does not read back: the window left none, the image was not saved,
+    /// the file does not read or is no regular file of the region's length, or its SHA-256 is not its scan's.
+    fn read_back(&self, region_bytes: u64) -> Result<(Scan, Vec<u8>, PathBuf), String> {
+        let last = self.last.clone().ok_or("the window left none".to_owned());
+        let read = last.and_then(|(scan, image)| {
+            let file = image?;
+            let whole = |file: &std::fs::Metadata| file.len() == region_bytes;
+            let read = crate::bind::Mappings::read_bytes(&file, region_bytes, whole);
+            let image = read.map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => {
+                    "it is no regular file of the region's length".to_owned()
+                }
+                kind => format!("{kind:?}"),
+            })?;
+            let same = Sha256::digest(&image)[..] == scan.digest;
+            let read = same.then_some((scan, image, file));
+            read.ok_or("its SHA-256 is not its scan's".to_owned())
+        });
+        read.map_err(|why| format!("the trial's last image does not read back: {why}"))
+    }
+
+    /// The nonces of the stamps of the other keys' form and of the view's trial that the trial's last image
+    /// holds, in ascending order: the runs whose writes of this trial the fencing side read from the region. The
+    /// image is read from its file, taken as the closing scan takes it.
+    ///
+    /// # Errors
+    ///
+    /// In words: the errors of the image's reading back, an image that holds no such stamp, or one that holds
+    /// the stamps of more runs than a word lists.
+    pub(super) fn stamped(&self, view: &View<'_>) -> Result<Vec<u64>, String> {
+        let (_, image, _) = self.read_back(view.region_bytes)?;
+        let stamps = image.chunks(BLOCK).filter_map(|block| Stamp::at(block, 0));
+        let of_trial = |stamp: &Stamp| stamp.form == Form::OtherKeys && stamp.trial == view.trial;
+        let nonces: BTreeSet<u64> = stamps.filter(of_trial).map(|stamp| stamp.nonce).collect();
+        match nonces.len() {
+            0 => Err("the trial's last image holds no stamp of this form and trial".to_owned()),
+            1..=HOLDERS_MOST => Ok(nonces.into_iter().collect()),
+            more => Err(format!(
+                "the trial's last image holds the stamps of {more} runs, more than a word lists"
+            )),
+        }
     }
 
     /// The counts of the trial's `TRIAL` line: the scans taken and the slots missed.

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use super::handoff;
 use super::pace::Pace;
 use super::reading::Trial;
 use super::record::Record;
@@ -38,6 +39,9 @@ pub(super) struct Inputs {
     pub(super) window: u64,
     /// The time between two planned scans of the fencing side; a writer's steps read it nowhere.
     pub(super) interval: u64,
+    /// The margin behind the window's end through which a holder looks for the issuer's word on the trial just
+    /// ended, counted from the fence's meeting; the fencing side's steps read it nowhere.
+    pub(super) word: u64,
 }
 
 /// The most bytes a trial's region holds: 268,435,456. The fencing side keeps the scan it reads and the scan
@@ -151,6 +155,7 @@ impl Inputs {
                 .map_err(|_| "KESTRIKE_FENCE_TRIALS is a count of trials that fits 32 bits")?,
             window: nanos("WINDOW_MS", 120_000)?,
             interval: nanos("INTERVAL_MS", 100)?,
+            word: nanos("WORD_MS", 60_000)?,
         };
         let whole = |bytes: u64| bytes.is_multiple_of(u64::from(UNIT));
         if !whole(inputs.region) || !whole(inputs.region_bytes) || inputs.region_bytes == 0 {
@@ -258,14 +263,14 @@ const RESTART_LIMITS: [&str; 2] = [
 ];
 
 /// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.
-fn realtime() -> Option<u64> {
+pub(super) fn realtime() -> Option<u64> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     since.ok().map(|since| since.as_nanos() as u64)
 }
 
 /// `realtime` beside the side's monotonic clock, in nanoseconds. The realtime is decimal text, since it passes
 /// the 53 bits a reader that holds numbers as doubles keeps, and null where the clock gave none.
-fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
+pub(super) fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
     json!({"realtime_ns": realtime.map(|at| at.to_string()), "monotonic_ns": pace.now()})
 }
 
@@ -294,7 +299,7 @@ impl<'p> Side<'p> {
             Form::OtherKeys => LIMITS.to_vec(),
             Form::Restart => [&LIMITS[..], &RESTART_LIMITS[..]].concat(),
         };
-        let header = json!({
+        let mut header = json!({
             "record": "fence-premise",
             "form": form.name(),
             "side": name,
@@ -312,6 +317,10 @@ impl<'p> Side<'p> {
             "stamp": LAYOUT,
             "limits": limits,
         });
+        // The margin of the issuer's word is the other keys' form's alone: the restart's form hands no word.
+        if form == Form::OtherKeys {
+            header["word_ns"] = json!(inputs.word);
+        }
         let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
         Self {
             form,
@@ -476,8 +485,9 @@ pub(super) fn hold<'a, D: Disk>(
 }
 
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
-/// window and five seconds behind the fence's meeting, and none follows a landing, a failure or a line the
-/// record refused. The loop returns no sooner than that behind the last meeting either, so the case's stop,
+/// window and five seconds behind the fence's meeting and only behind the issuer's word on the trial just ended,
+/// as [`admitted`] reads it, and none follows a landing, a failure or a line the record refused. The loop
+/// returns no sooner than the window and five seconds behind the last meeting either, so the case's stop,
 /// which writes a controller disable, stays out of the issuer's window: a reset of the deposed host inside the
 /// window would be a second act on the write attempts the fence is to end. A trial that stopped the run is
 /// followed by the stop at once.
@@ -510,8 +520,52 @@ pub(super) fn holding<'a, D: Disk>(
         };
         let pace = side.steps.pace;
         pace.until(met.at + side.inputs.window + 5_000_000_000);
+        if number + 1 < side.inputs.trials && !admitted(side, number, met.at) {
+            break;
+        }
     }
     None
+}
+
+/// The nanoseconds between two looks of a holder that waits for the issuer's word.
+const LOOK_GAP: u64 = 10_000_000;
+
+/// Whether the holder may start the trial behind `number`, whose fence met its writer at `met`: it may only
+/// behind the issuer's word on trial `number`, for this run. A landing or a failure stops the issuer and not
+/// its peer, and a holder that went on alone would take the reservation back and write the next trial's region
+/// behind a landing the issuer read. So the holder looks into its own record directory for a word of the
+/// issuer that names trial `number`, the run's seed and its own nonce, every 10 ms from this call until the
+/// window and the inputs' margin behind the meeting, and at least once. It sends no command and reads nothing
+/// of the device while it looks. A file that is empty, cut short, of another run, seed or trial holds no word
+/// and is looked at again at each look.
+///
+/// With a word the record takes an `admitted` line, with the word whole, ahead of the next trial's first
+/// Report. Without one it takes an `unadmitted` line with the trial the holder does not start and why: the
+/// side starts no further trial and ends at a status other than 0. A word that comes late or is lost so costs
+/// the rest of the run, and never starts a trial.
+pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
+    let pace = side.steps.pace;
+    let margin = side.inputs.window.saturating_add(side.inputs.word);
+    let (deadline, own) = (met.saturating_add(margin), (side.inputs.seed, side.nonce));
+    loop {
+        let looked = handoff::look(&side.inputs.record, own, number);
+        let at = clocks(pace, realtime());
+        if let Some((file, word)) = looked.word {
+            side.record.admitted(number + 1, (&file, &word.line()), &at);
+            return true;
+        }
+        if pace.now() > deadline {
+            let margin = side.inputs.word / 1_000_000;
+            let why = format!(
+                "no word of the issuer on trial {number} for this run stood in the record directory {margin} \
+                 ms behind the window's end; {} files under that trial's name held none",
+                looked.others
+            );
+            side.record.unadmitted(number + 1, &why, &at);
+            return false;
+        }
+        pace.until(pace.now() + LOOK_GAP);
+    }
 }
 
 /// The first part of the holder's stop, ahead of the record's end: quiesces `table` until every command of it

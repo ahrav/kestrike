@@ -1,12 +1,13 @@
 //! The fencer's steps of a trial, over any driver that runs reservation commands: the issuer's fence, the scans
-//! behind a completed fence, and the closing scans. The cases on hardware and the cases without it run these same
-//! steps.
+//! behind a completed fence, the issuer's word to the holder on a trial it recorded, and the closing scans. The
+//! cases on hardware and the cases without it run these same steps.
 
 use serde_json::{Value, json};
 
-use super::reading::Trial;
+use super::handoff::Handoff;
+use super::reading::{Trial, Word};
 use super::scan::{Scans, View};
-use super::session::{Inputs, Side};
+use super::session::{Inputs, Side, clocks, realtime};
 use crate::failover::evidence::{Holding, Pair};
 use crate::host::fencer::Release;
 use crate::storage::owner_fixture::TestPlatform;
@@ -219,6 +220,38 @@ pub(super) unsafe fn watch<D: Disk>(
         trial.fault.get_or_insert(fault);
     }
     trial.scans = Some(scans);
+}
+
+/// Records the issuer's `trial` and, where it read neither a landing nor a failure and both of the record's
+/// sinks took its lines, hands the holder the issuer's word on it: the holder starts its next trial only behind
+/// that word. The word lists the nonces of the stamps of this trial that the trial's last image holds, read
+/// from the image's file as the closing scan reads it, so it names the holder's run by what the issuer read
+/// from the region. A trial that read a landing or a failure, and a record that refused a line, hand no word
+/// and write no line of a hand-off. A trial whose last image holds no stamp of the trial, or does not read
+/// back, is recorded with the word withheld and why. Returns the trial's word.
+pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
+    let word = side.record.trial(trial);
+    if word.stops() || side.record.refused().is_some() {
+        return word;
+    }
+    let scanned = trial.scans.as_ref().ok_or("the trial took no scans");
+    let stamped = scanned
+        .map_err(str::to_owned)
+        .and_then(|scans| scans.stamped(&view(side, trial.number)));
+    let said = stamped.map(|holders| {
+        let said = Handoff {
+            trial: trial.number,
+            seed: side.inputs.seed,
+            holders,
+            issuer: side.nonce,
+            read: word,
+        };
+        said.line()
+    });
+    let pace = side.steps.pace;
+    side.record
+        .handoff(trial.number, said, || clocks(pace, realtime()));
+    word
 }
 
 /// A case's last act: one more scan of every trial's region against the trial's last image, each written into

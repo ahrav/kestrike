@@ -9,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::hex;
+use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::session::{
@@ -50,6 +51,8 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
         defaults.interval,
     );
     assert_eq!(read, (1 << 20, 1, 120_000 * MS, 100 * MS));
+    let margin = inputs(&[("WORD_MS", "300000".into())]).map(|inputs| inputs.word);
+    assert_eq!((defaults.word, margin), (60_000 * MS, Ok(300_000 * MS)));
     let (no_text, half_text) = (vec![0xff], vec![b'1', 0xfe]);
     let refused = [
         (
@@ -66,6 +69,11 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
             "TRIALS",
             "two".into(),
             "KESTRIKE_FENCE_TRIALS is a whole number",
+        ),
+        (
+            "WORD_MS",
+            "a minute".into(),
+            "KESTRIKE_FENCE_WORD_MS is a whole number",
         ),
         (
             "INTERVAL_MS",
@@ -643,10 +651,11 @@ fn the_results_digest_names_the_bytes_the_side_wrote_whatever_stands_at_the_reco
 }
 
 /// The holder's trials one behind the other, each fence scripted: the writes at the device end with the
-/// preempt's abort status and the table reads as the issuer's fence leaves it. The second trial starts no sooner
-/// than the window and five seconds behind the first fence's meeting, and by the hand-back: its first Report
-/// shows the issuer holding, so the holder registers again and preempts the issuer's key. It writes its own
-/// region, two region lengths further, under its own number.
+/// preempt's abort status and the table reads as the issuer's fence leaves it, and the first fence puts the
+/// issuer's word on trial 0 into the record directory. The second trial starts no sooner than the window and
+/// five seconds behind the first fence's meeting, behind that word and its `admitted` line, and by the
+/// hand-back: its first Report shows the issuer holding, so the holder registers again and preempts the
+/// issuer's key. It writes its own region, two region lengths further, under its own number.
 #[test]
 fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     let (rig, [holder, _]) = Rig::new();
@@ -654,6 +663,15 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     side.inputs.trials = 2;
     let mut table = rig.table(holder, 2);
     let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
+    let word = Handoff {
+        trial: 0,
+        seed: 9,
+        holders: vec![side.nonce],
+        issuer: 0x15,
+        read: Word::Counted,
+    };
+    let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
+    let mut said = Some((file, format!("{}\n", word.line())));
     let mut fences = [20 * MS, 5_100 * MS].into_iter().peekable();
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
         let ready = device.ready(Stage::Execute);
@@ -669,6 +687,9 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
             };
             let mut fenced = registry.borrow_mut();
             (fenced.entries, fenced.rtype) = (vec![issuer], 2);
+            if let Some((file, line)) = said.take() {
+                std::fs::write(file, line).unwrap();
+            }
         }
     });
     let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
@@ -678,9 +699,10 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     );
     assert!(side.end(), "two counted trials end the side at status 0");
     let (_, lines) = rig.record("holder");
-    let [_, first, second, _] = lines.as_slice() else {
-        panic!("a header, two trials and an end: {lines:?}");
+    let [_, first, admitted, second, _] = lines.as_slice() else {
+        panic!("a header, a trial, an admitted line, a trial and an end: {lines:?}");
     };
+    assert_eq!(admitted["admitted"]["word"], json!(word.line()));
     let words = [&first["word"], &second["word"]];
     assert_eq!(words, [&json!("counted"), &json!("counted")]);
     let met = first["writes"]["fence_met"]["at"]

@@ -209,7 +209,12 @@ fn the_restart_forms_record_states_that_it_shows_no_abrupt_death() {
         limits.map(str::to_owned).collect()
     };
     let (every, restart) = (stated("holder"), stated("restart"));
-    assert_eq!(rig.record("restart").1[0]["form"], json!("restart"));
+    let header = &rig.record("restart").1[0];
+    assert_eq!(
+        (&header["form"], &header["word_ns"]),
+        (&json!("restart"), &json!(null)),
+        "the restart's form hands no word and states no margin for one"
+    );
     assert_eq!((every.len(), restart.len()), (4, 6));
     assert_eq!(restart[..4], every[..]);
     let shown = "the restart's form shows what the device does with writes outstanding at a controller \

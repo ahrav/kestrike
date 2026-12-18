@@ -1692,22 +1692,26 @@ fn an_image_is_cited_by_its_files_name_whatever_the_record_directorys_path_holds
     );
 }
 
-/// The issuer's trial 0 over a table in which the holder holds, with `block` written to the third block of the
-/// region's second unit, the volume's block 10, twelve milliseconds behind the first turn that finds the issuer
-/// holding: between two of the window's scans.
+/// Sets the rig's script to write `block` to the third block of the region's second unit of trial 0, the
+/// volume's block 10, twelve milliseconds behind the first turn that finds the issuer holding: between two of
+/// the window's scans.
+pub(super) fn change_between_two_scans(rig: &Rig, block: Vec<u8>) {
+    let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+    let mut fenced_at = None;
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        if registry.borrow().entries.iter().any(holds)
+            && now == *fenced_at.get_or_insert(now) + 12 * MS
+        {
+            device.write_device(10 * BLOCK, &block);
+        }
+    });
+}
+
+/// The issuer's trial 0 over a table in which the holder holds, with `block` written between two of the
+/// window's scans as [`change_between_two_scans`] writes it.
 fn changed_between_two_scans(block: Vec<u8>) -> Issued {
-    issued_after(PLAN, |rig| {
-        let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
-        let mut fenced_at = None;
-        *rig.pace.script.borrow_mut() = Box::new(move |now| {
-            let holds = |row: &Registrant| row.holder && row.pair == pair(2);
-            if registry.borrow().entries.iter().any(holds)
-                && now == *fenced_at.get_or_insert(now) + 12 * MS
-            {
-                device.write_device(10 * BLOCK, &block);
-            }
-        });
-    })
+    issued_after(PLAN, |rig| change_between_two_scans(rig, block))
 }
 
 /// A landing names the block that differs and not its unit's first: one stamped block, planted in the third

@@ -8,7 +8,8 @@
 //! to 3.0 seconds from the first Report that shows the holder holding, registers, sends the Preempt-and-Abort of
 //! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
-//! the next trial, no sooner than the window and five seconds later. Its stop follows its last meeting by no
+//! the next trial, no sooner than the window and five seconds later and only behind the issuer's word on the
+//! trial just ended. Its stop follows its last meeting by no
 //! less than the window and five seconds as well. The stop writes a controller disable, and a reset of the
 //! deposed host inside the issuer's window would be a second act on the write attempts the fence is to end, so
 //! a run with no landing would speak for the fence and the reset together. The holder's record alone shows the
@@ -37,8 +38,9 @@
 //! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
 //! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
-//! seconds behind the fence's meeting; and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
-//! scans. A trial's window holds at most 65,536 slots, the window over the interval and one. A window that is
+//! seconds behind the fence's meeting; `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
+//! scans; and `KESTRIKE_FENCE_WORD_MS` (60,000), the margin behind the window's end through which the holder
+//! looks for the issuer's word. A trial's window holds at most 65,536 slots, the window over the interval and one. A window that is
 //! no multiple of the interval is taken: its last planned slot stands the window over the interval, rounded
 //! down, intervals behind the fence's end, ahead of the window's end. A run's trials hold at most 4,194,304
 //! slots together, each trial counted as its own slots and 256 more, so a run has at most 16,320 trials.
@@ -74,9 +76,32 @@
 //! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
 //! what the stop returned: a write set up behind the first refused completion that the device served only there
 //! reads as a landing, and a stop the controller's reset proves gives a write no end. No
-//! case sends a clear, removes a file, joins two hosts' lines or compares their clocks, and a run leaves the
+//! case sends a clear, removes a file or compares two hosts' clocks, and a run leaves the
 //! volume reserved by its last holder: behind a run the cell releases both bindings, clears the reservation
 //! through the kernel's driver and reads both hosts' Reports with no registrant.
+//!
+//! One thing passes between the two sides of the other keys' form: the issuer's word. A landing or a failure
+//! stops the side that read it and not its peer, and a holder that went on alone would take the reservation
+//! back and write the next trial's region behind a landing the issuer read. So the holder starts a trial behind
+//! its first only behind the issuer's word on the trial before it, for this run. Behind each trial that read
+//! `counted` or `apart` the issuer saves the word as the file `fence-premise.issuer.<nonce>.word-<trial>`
+//! beside its record, the issuer's nonce as sixteen hex digits and the trial as a decimal number, and says the
+//! same line on its output. The file holds one line and its newline:
+//! `WORD other-keys <trial> seed=<hex> holder=<hex>[,<hex>] issuer=<hex> read=<counted|apart>`, each hex number
+//! sixteen digits behind `0x`. `holder=` lists the nonces of the stamps of that trial in the issuer's last
+//! image of the trial's region, at most sixteen: the issuer names the holder's run by what it read from the
+//! volume. The file appears under its name whole. Neither side sends it: the cell carries it into the holder's
+//! record directory under the same name, and puts it there whole. The holder looks for it there once its wait
+//! of the window and five seconds has passed, every 10 ms until the window and `KESTRIKE_FENCE_WORD_MS` behind
+//! its meeting, and at least once. It admits the next trial only on a word that names the trial just ended,
+//! its own seed and its own nonce, in a file under the name of the issuer the word names; a file that is
+//! empty, cut short, or of another run, seed or trial holds no word and is read again at the next look. With a
+//! word the holder's record takes an `admitted` line ahead of the next trial's first Report. Without one it
+//! takes an `unadmitted` line, the holder starts no further trial and sends no command, and its side ends at a
+//! status other than 0: a word that is lost or late costs the rest of the run and never starts a trial. A
+//! trial whose last image holds no stamp of the trial, as one whose fence met the holder ahead of its first
+//! served write, has no word, and the issuer's record says why in its `handoff` line. Both sides' lines hold
+//! both clocks, so the time from the word's save to the holder's admission reads from the two records.
 //!
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold. The holder writes,
 //! and keeps every write in memory, until the fence meets it, the window and a minute pass, or its budget of
@@ -98,6 +123,7 @@
 //! limits in words.
 
 mod cases;
+mod handoff;
 mod issue;
 mod pace;
 mod reading;

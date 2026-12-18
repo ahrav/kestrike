@@ -195,6 +195,7 @@ fn the_seeded_wait_lies_between_one_and_three_seconds_and_differs_by_seed_and_by
         trials: 64,
         window: PLAN.0,
         interval: PLAN.1,
+        word: 60_000 * MS,
     };
     let waits = |seed: u64| -> Vec<u64> { (0..64).map(|trial| of(seed).wait(trial)).collect() };
     // Seeds that differ above a trial's bits, so no two of the 4,096 waits share their seed's mix.
