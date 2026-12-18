@@ -516,7 +516,7 @@ pub enum Reason {
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
     /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
-    /// omitted entries.
+    /// omitted entries, or the tenure reports a read defect.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
     StoreRegression,

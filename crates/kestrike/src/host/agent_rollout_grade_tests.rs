@@ -345,6 +345,9 @@ struct Left {
 
 /// One wave of a release over A's shard and the fixture's sixth shard.
 struct Waved {
+    /// The state and reason of a tick behind the admission and ahead of the restart or the transfer's write, over
+    /// the entry of the tenure that the action ends.
+    ahead: (State, Option<Reason>),
     second: Ran,
     reads: Vec<Read>,
     /// The restarts the gate admitted behind A's, as `(host, shard)`.
@@ -472,6 +475,9 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     let admitted_at = (sealed.record.generation, sealed.record.attempts);
     assert_eq!((restart.host, restart.shard.0), (a_host(), shard()));
     assert_eq!((restart.shard.1, restart.shard.2), admitted_at);
+    let (mut reads, mut pending, mut next) = (Vec::new(), Vec::new(), Vec::new());
+    let waited = ticked(&mut gate, &mut world, &mut pending, &mut next);
+    let ahead = (waited.state, waited.reason);
 
     if let Some(n) = spec.damaged {
         damage(&media, n);
@@ -502,7 +508,6 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     }
     let base_us = end_us + H;
     let pair = role_pair(Role::Restart, &store);
-    let (mut reads, mut pending, mut next) = (Vec::new(), Vec::new(), Vec::new());
     let mut last_sealed = None;
     let recovered = store.clone();
     let incarnation = incarnations + 1 + u32::from(spec.falls_back);
@@ -568,6 +573,7 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     let fills = usize::from(spec.plan.fills);
     assert_eq!(second.filled, vec![true; fills], "each FILL published");
     let waved = Waved {
+        ahead,
         second,
         reads,
         next,
@@ -605,6 +611,9 @@ fn handed(left: Left, spec: Spec) -> Waved {
     };
     let target = ActionKind::Transfer { target: c_host() };
     assert_eq!((transfer.host, transfer.kind), (a_host(), target));
+    let (mut reads, mut pending, mut next) = (Vec::new(), Vec::new(), Vec::new());
+    let waited = ticked(&mut gate, &mut world, &mut pending, &mut next);
+    let ahead = (waited.state, waited.reason);
     rewrite(&store, |stored| {
         let outgoing = (shard(), Target::of(&stored));
         transferred(&stored, outgoing, c_host()).expect("the transfer's record")
@@ -617,7 +626,6 @@ fn handed(left: Left, spec: Spec) -> Waved {
     };
     let base_us = end_us + H;
     let carried = Cell::new(RecoveryStatus::NO_ATTEMPT);
-    let (mut reads, mut pending, mut next) = (Vec::new(), Vec::new(), Vec::new());
     let recovered = store.clone();
     let second = staged_by(
         (registry, c_pair(), false),
@@ -665,6 +673,7 @@ fn handed(left: Left, spec: Spec) -> Waved {
     let fills = usize::from(spec.plan.fills);
     assert_eq!(second.filled, vec![true; fills], "each FILL published");
     Waved {
+        ahead,
         second,
         reads,
         next,
@@ -696,8 +705,6 @@ const BACK: Release = (2, gate_tests::NEW, gate_tests::OLD);
 const BOTH: [u8; 11] = [1, 2, 3, 4, 20, 21, 22, 23, 24, 25, SECOND];
 /// The first object a tenure behind a rollback fills.
 const THIRD: u8 = 60;
-/// Ticks of 20 µs that pass the rollout fixture's progress bound of 10,000 µs.
-const PAST_PROGRESS: usize = 700;
 /// The restart of the sixth shard's owner.
 const NEXT: (u64, u32) = (OTHER.0, 6);
 
@@ -768,91 +775,51 @@ fn a_restart_under_the_first_tenure_s_storage_reads_the_saved_set_and_the_wave_g
     assert_eq!(waved.last, (State::Done, None));
 }
 
+/// Each report of the tenure holds a read defect, the gate halts at the first as load damage, and the action
+/// stays unreleased.
+fn halted_on_defects(waved: &Waved) {
+    for read in &waved.reads {
+        assert!(read.read_defects > Some(0) && read.unreleased, "{read:?}");
+        assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
+        assert_eq!(
+            (read.state, read.reason),
+            (State::Halted, Some(Reason::LoadDamage))
+        );
+    }
+    assert_eq!(waved.next, []);
+    assert_eq!(waved.last, (State::Halted, Some(Reason::LoadDamage)));
+}
+
 #[test]
-fn a_restart_under_another_chunk_length_is_released_on_one_read_of_a_new_object_while_no_saved_object_reads()
- {
-    for make in [chunk_4096, chunk_16384] {
-        let (waved, _) = wave(first(), restarted(make, 1, 1), FORTH);
+fn a_restart_under_another_chunk_length_halts_the_wave_at_its_first_report_of_a_read_defect() {
+    let unpublished = {
+        let mut spec = restarted(chunk_4096, 1, 1);
+        spec.plan.captures = false;
+        spec
+    };
+    let specs = [
+        restarted(chunk_4096, 1, 1),
+        restarted(chunk_16384, 1, 1),
+        restarted(chunk_4096, 6, 4),
+        restarted(chunk_4096, 0, 0),
+        unpublished,
+    ];
+    for spec in specs {
+        let (waved, _) = wave(first(), spec, FORTH);
         assert_eq!(
             waved.second.installed, 10,
             "the load installs the saved set"
         );
         assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
-        assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
-        for read in &waved.reads {
-            match read.served {
-                Some(0) => assert_eq!((read.grade, read.unreleased), (Grade::Inconclusive, true)),
-                _ => assert!(matches!(read.grade, Grade::Healthy { .. }) && !read.unreleased),
-            }
-        }
+        let sent = usize::from(spec.plan.fills) * spec.plan.reads;
+        assert_eq!(fresh_reads(&waved, &SAVED), (sent, sent));
+        halted_on_defects(&waved);
         let last = last_read(&waved);
         assert_eq!(
-            (last.served, last.read_defects, last.load_refused),
-            (Some(1), Some(10), false)
-        );
-        assert_eq!(last.grade, Grade::Healthy { full: true });
-        assert_eq!(
-            waved.next,
-            [NEXT],
-            "the gate admits the next owner's restart"
-        );
-        assert_eq!(waved.last, (State::Done, None));
-    }
-}
-
-#[test]
-fn a_restart_under_another_chunk_length_whose_tenure_serves_many_new_reads_is_released_the_same() {
-    let (waved, _) = wave(first(), restarted(chunk_4096, 6, 4), FORTH);
-    assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
-    assert_eq!(fresh_reads(&waved, &SAVED), (24, 24));
-    let last = last_read(&waved);
-    assert_eq!((last.served, last.read_defects), (Some(24), Some(10)));
-    assert_eq!(
-        (last.grade, last.unreleased),
-        (Grade::Healthy { full: true }, false)
-    );
-    assert_eq!(waved.next, [NEXT]);
-    assert_eq!(waved.last, (State::Done, None));
-}
-
-#[test]
-fn a_restart_under_another_chunk_length_with_no_read_of_a_new_object_halts_at_the_progress_bound() {
-    let spec = Spec {
-        linger: PAST_PROGRESS,
-        ..restarted(chunk_4096, 0, 0)
-    };
-    let (waved, _) = wave(first(), spec, FORTH);
-    assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
-    for read in &waved.reads {
-        assert_eq!((read.served, read.grade), (Some(0), Grade::Inconclusive));
-        assert_eq!(
-            (read.unreleased, read.state, read.reason),
-            (true, State::Verifying, Some(Reason::Canary))
+            (last.served, last.read_defects),
+            (Some(sent as u64), Some(10))
         );
     }
-    assert_eq!(last_read(&waved).read_defects, Some(10));
-    assert_eq!(waved.next, []);
-    assert_eq!(
-        waved.last,
-        (State::Halted, Some(Reason::ProgressUnverified))
-    );
-}
-
-#[test]
-fn a_restart_under_another_chunk_length_that_publishes_no_checkpoint_holds_the_wave_at_its_canary()
-{
-    let mut spec = restarted(chunk_4096, 1, 1);
-    spec.plan.captures = false;
-    let (waved, _) = wave(first(), spec, FORTH);
-    assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
-    let last = last_read(&waved);
-    assert_eq!((last.served, last.read_defects), (Some(1), Some(10)));
-    assert_eq!(
-        (last.grade, last.unreleased),
-        (Grade::Healthy { full: false }, false)
-    );
-    assert_eq!(waved.next, []);
-    assert_eq!(waved.last, (State::Verifying, Some(Reason::Canary)));
 }
 
 #[test]
@@ -875,30 +842,7 @@ fn a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_da
 }
 
 #[test]
-fn a_rollback_to_the_first_chunk_length_is_graded_healthy_while_the_other_length_s_object_does_not_read()
- {
-    let (_, left) = wave(first(), restarted(chunk_4096, 1, 1), FORTH);
-    let mut back = restarted(same, 1, 1);
-    back.plan.saved = &BOTH;
-    back.plan.fresh = THIRD;
-    let (waved, _) = wave(left, back, BACK);
-    assert_eq!(waved.second.installed, 11);
-    assert_eq!(saved_reads(&waved, &SAVED), (10, 0, 0));
-    let (n, outcome, bytes) = &waved.second.gets[SAVED.len()];
-    assert_eq!(
-        (*n, *outcome, bytes.len()),
-        (SECOND, Fetched::Failed(Wire::IntegrityError), 0)
-    );
-    let last = last_read(&waved);
-    assert_eq!((last.served, last.read_defects), (Some(11), Some(1)));
-    assert_eq!(
-        (last.grade, last.unreleased),
-        (Grade::Healthy { full: true }, false)
-    );
-}
-
-#[test]
-fn a_restart_that_reads_one_damaged_saved_object_is_released_and_the_wave_goes_on() {
+fn a_restart_that_reads_one_damaged_saved_object_halts_the_wave_as_load_damage() {
     let spec = Spec {
         damaged: Some(WARM[0]),
         ..restarted(same, 1, 1)
@@ -907,13 +851,38 @@ fn a_restart_that_reads_one_damaged_saved_object_is_released_and_the_wave_goes_o
     assert_eq!(waved.second.installed, 10);
     assert_eq!(saved_reads(&waved, &SAVED), (9, 1, 0));
     assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
-    for read in &waved.reads {
-        assert!(read.read_defects == Some(1) && !read.unreleased, "{read:?}");
-        assert_eq!(read.grade, Grade::Healthy { full: true });
-    }
-    assert_eq!(last_read(&waved).served, Some(10));
-    assert_eq!(waved.next, [NEXT]);
-    assert_eq!(waved.last, (State::Done, None));
+    halted_on_defects(&waved);
+    let last = last_read(&waved);
+    assert_eq!((last.served, last.read_defects), (Some(10), Some(1)));
+}
+
+#[test]
+fn a_rollback_behind_a_tenure_of_the_other_chunk_length_is_released_ahead_of_its_first_read_defect()
+{
+    let (_, left) = wave(first(), restarted(chunk_4096, 1, 1), FORTH);
+    let mut back = restarted(same, 1, 1);
+    back.plan.saved = &BOTH;
+    back.plan.fresh = THIRD;
+    assert_eq!(left.sealed.entry.read_defects, Some(10));
+    let (waved, _) = wave(left, back, BACK);
+    assert_eq!(
+        waved.ahead,
+        (State::Verifying, Some(Reason::Canary)),
+        "the read defects of the tenure the rollback ends halt nothing"
+    );
+    assert_eq!(waved.second.installed, 11);
+    assert_eq!(saved_reads(&waved, &SAVED), (10, 0, 0));
+    let (n, outcome, bytes) = &waved.second.gets[SAVED.len()];
+    assert_eq!(
+        (*n, *outcome, bytes.len()),
+        (SECOND, Fetched::Failed(Wire::IntegrityError), 0)
+    );
+    let released = (waved.reads.iter()).position(|read| !read.unreleased);
+    let defective = (waved.reads.iter()).position(|read| read.read_defects > Some(0));
+    assert_eq!((released, defective), (Some(0), Some(1)));
+    assert_eq!(waved.reads[0].grade, Grade::Healthy { full: true });
+    let last = last_read(&waved);
+    assert_eq!((last.served, last.read_defects), (Some(11), Some(1)));
 }
 
 #[test]
@@ -929,7 +898,7 @@ fn a_transfer_onto_a_target_under_the_first_tenure_s_storage_reads_the_saved_set
 }
 
 #[test]
-fn a_transfer_onto_a_target_under_another_chunk_length_is_released_on_one_read_of_a_new_object() {
+fn a_transfer_onto_a_target_under_another_chunk_length_halts_the_gate_and_stays_unreleased() {
     for make in [chunk_4096, chunk_16384] {
         let waved = handed(first(), restarted(make, 1, 1));
         assert_eq!(
@@ -938,17 +907,8 @@ fn a_transfer_onto_a_target_under_another_chunk_length_is_released_on_one_read_o
         );
         assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
         assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
-        for read in &waved.reads {
-            match read.served {
-                Some(0) => assert_eq!((read.grade, read.unreleased), (Grade::Inconclusive, true)),
-                _ => assert!(matches!(read.grade, Grade::Healthy { .. }) && !read.unreleased),
-            }
-        }
+        halted_on_defects(&waved);
         let last = last_read(&waved);
         assert_eq!((last.served, last.read_defects), (Some(1), Some(10)));
-        assert_eq!(
-            (last.grade, last.unreleased),
-            (Grade::Healthy { full: true }, false)
-        );
     }
 }

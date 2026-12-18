@@ -15,9 +15,9 @@ use crate::net::ownership::{ShardGeneration, session_of};
 pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
-    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
-    /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
-    /// basic evidence.
+    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, a warm
+    /// load that ended refused or reports slot damage, a damaged suffix or omitted entries, or a renewed tenure that
+    /// reports a read defect; `grade` tests these before basic evidence.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
@@ -288,7 +288,7 @@ fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) ->
 
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
-/// damaged suffix or omitted entries, or a warm load that ended refused.
+/// damaged suffix or omitted entries, a warm load that ended refused, or a read defect of the tenure.
 fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     let refused =
         entry.recovery.outcome == Some(RecoveryOutcome::Refused) || entry.hold == Some(Hold::Held);
@@ -304,7 +304,8 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
             kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
-        }) || entry.load_refusal.is_some());
+        }) || entry.load_refusal.is_some()
+            || entry.read_defects.is_some_and(|defects| defects > 0));
     match damaged {
         true => Some(Reason::LoadDamage),
         false => None,
