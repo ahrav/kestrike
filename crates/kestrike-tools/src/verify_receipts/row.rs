@@ -52,6 +52,7 @@ use crate::chaos_judges::core::receipt::stamp_now;
 use crate::environ::{self, Environ};
 use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::paths::realpath;
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
@@ -695,7 +696,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 
 /// `ran` runs the steps of one row's judgment in this order: the receipt's place, the command's
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
-/// catalog's admission, the project file, the arm's plan, which reads the target of exact
+/// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
@@ -726,7 +727,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
 /// and the lane's script) or the lock file that
-/// the commit lacks as a regular file; a catalog the admission refuses or that lacks an assumed record; exact
+/// the commit lacks as a regular file; a temporary directory of the process that stands inside
+/// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
+/// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
@@ -797,6 +800,23 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // and the Cargo of a copy follows it.
     for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK] {
         filed(declared)?;
+    }
+    // The admission's census makes a directory of its own under the process's temporary
+    // directory and writes two files there, on every run, a stored one among them. The
+    // directory is read here as the census reads it, so that the check and the write name one
+    // place: where it stands inside the tree, one of its Git directories or the stored
+    // evidence, the run ends ahead of the census, with nothing made there.
+    let temporary = std::env::temp_dir();
+    let resolved = realpath(&temporary).map_err(|error| Fault::system(&temporary, &error))?;
+    for inside in &closed {
+        let inside = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
+        if resolved.starts_with(&inside) {
+            return Err(refusal(format!(
+                "the temporary directory {} stands inside {}: the command makes its own files outside the tree, its Git directories and the lane's evidence; set TMPDIR to a directory outside them",
+                temporary.display(),
+                inside.display()
+            )));
+        }
     }
     let checkout = Checkout::read(top)?;
     if let Some(refused) = admission_refusals(&checkout)?.first() {

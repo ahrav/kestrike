@@ -62,8 +62,9 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// under which Cargo colors its lines, prints no header and no test name, and prints each
 /// header as a command line; under `git-dir` the Git directory of another repository, a valid
 /// one with a commit of its own, and under `git-stores` that repository's directory as the
-/// common directory and its object store.
-const CALLER: [(&str, &str, &str); 15] = [
+/// common directory and its object store; under `tmp-in-evidence` a temporary directory that
+/// stands inside the stored evidence directory, which the fixture makes there.
+const CALLER: [(&str, &str, &str); 16] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -87,6 +88,7 @@ const CALLER: [(&str, &str, &str); 15] = [
         "GIT_OBJECT_DIRECTORY",
         "{work}/other/.git/objects",
     ),
+    ("tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -1003,6 +1005,15 @@ fn ran(case: &Case) -> Ran {
             fs::remove_file(odd(LINKED)).expect("the link is taken away");
             std::os::unix::fs::symlink("other.md", odd(LINKED)).expect("the link is made anew");
         }
+        // A temporary directory of the caller's alone inside the stored evidence directory,
+        // made behind the lane's receipt step: the comparison of the evidence behind the run
+        // shows what a run left in it.
+        "tmp-in-evidence" => {
+            let inside = work.join("e/tmp");
+            fs::create_dir(&inside).expect("the temporary directory is made");
+            let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            fs::set_permissions(&inside, private).expect("it is made private");
+        }
         _ => {}
     }
     for (name, text) in [
@@ -1403,6 +1414,9 @@ const CASES: &[Case] = &[
     Case { name: "a replaced object of the judged commit",
         shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
         standin: "replace", said: CREDITED, ..GOOD },
+    Case { name: "a temporary directory inside the stored evidence directory",
+        shows: "RW4: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
+        standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
     Case { name: "a tracked change behind an index mark",
         shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
         change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },
