@@ -150,6 +150,8 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
             thread::spawn(move || {
                 let (ticket, deadline_us) = get_due(&lock, marker, 20_000);
                 let expired = done(lock.wait(ticket));
+                // The caller's own clock, read right behind the wait's return: it bounds when the wait came back, where the stamps are the lock's own.
+                let returned_us = lock.now_us();
                 let terminal = expired.terminal();
                 assert_eq!(
                     (terminal.outcome, terminal.intended_us, terminal.admitted_us),
@@ -158,13 +160,13 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
                 assert!(
                     deadline_us <= terminal.decided_us
                         && terminal.decided_us == expired.end_us()
-                        && expired.end_us() <= lock.now_us(),
+                        && expired.end_us() <= returned_us,
                     "the stamp is the wait's own clock read at or after the deadline"
                 );
                 assert!(
-                    terminal.decided_us - deadline_us < OVERDUE_US,
+                    returned_us - deadline_us < OVERDUE_US,
                     "the timed wait returned {} microseconds past its deadline",
-                    terminal.decided_us - deadline_us
+                    returned_us - deadline_us
                 );
                 lock.release(expired);
             })
@@ -273,6 +275,175 @@ fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
         "the request ends with the polling thread's own terminal"
     );
     lock.release(read);
+}
+
+/// A REFUSED REPORT COMES BACK WHOLE: a terminal reported under a key that names no request its entry holds, and a retirement no entry owes, stay in the reports with the refused count, the terminal with the buffer it carries, while the admission beside them is consumed. Reported again under its right key the same terminal is the request's own, its retirement frees the entry, and the entry's one buffer is lent again: nothing was lost in the refused call.
+#[test]
+fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_key() {
+    let lock = lock(1);
+    let ticket = get(&lock, 9, FAR_US).unwrap();
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the turn starts the request");
+    };
+    let home = submit.buffer.as_ptr();
+    let stale = crate::net::driver::table::Started {
+        generation: started.generation + 1,
+        ..started
+    };
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    let admitted = Report::Admitted {
+        started,
+        admitted_us: now_us,
+    };
+    let mut reports = Vec::with_capacity(3);
+    reports.extend([
+        admitted,
+        Report::Ended {
+            started: stale,
+            terminal,
+        },
+        Report::Retired { started: stale },
+    ]);
+    let (before, room) = (crate::instrument::allocations(), reports.capacity());
+    assert_eq!(lock.publish(&mut reports), 2, "the table refused two");
+    assert_eq!(
+        (crate::instrument::allocations(), reports.capacity()),
+        (before, room),
+        "the section allocated nothing"
+    );
+    assert!(
+        matches!(lock.take(ticket), Taken::Pending { .. }),
+        "the request has no terminal yet"
+    );
+    let mut back = reports.drain(..);
+    let (
+        Some(Report::Ended {
+            started: key,
+            terminal,
+        }),
+        Some(Report::Retired { started: retired }),
+    ) = (back.next(), back.next())
+    else {
+        panic!("the refused terminal and the refused retirement come back, in order");
+    };
+    assert!(back.next().is_none(), "the admission was consumed");
+    drop(back);
+    assert_eq!((key, retired), (stale, stale));
+    assert_eq!(
+        (terminal.outcome, terminal.intended_us),
+        (Outcome::Complete, 9)
+    );
+    reports.extend([
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ]);
+    assert_eq!(lock.publish(&mut reports), 0, "under its right key");
+    assert!(reports.is_empty());
+    let read = done(lock.wait(ticket));
+    assert_eq!(read.terminal().outcome, Outcome::Complete);
+    lock.release(read);
+    assert_eq!(lock.counters().entries_in_use, 0);
+    let mut lent = lock.lend().expect("the entry serves again");
+    assert_eq!(
+        lent.buffer().as_ptr(),
+        home,
+        "with the one buffer it was started with"
+    );
+    lock.unlend(lent);
+}
+
+/// A REFUSED REPORT COMES BACK WHOLE, over two entries whose live keys the polling side transposed: each terminal reported under the other request's key is refused for the buffer it carries and comes back with that buffer, and reported under its own key each ends its own request, both entries retire, and both are lent again with the buffers they were started with.
+#[test]
+fn two_terminals_under_each_other_s_live_keys_come_back_and_each_entry_serves_again() {
+    let lock = lock(2);
+    let tickets = [5, 6].map(|marker| get(&lock, marker, FAR_US).unwrap());
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let mut starts = work.into_iter().map(|work| {
+        let Work::Start { started, submit } = work else {
+            panic!("the turn starts both requests");
+        };
+        (started, submit)
+    });
+    let (Some((first, one)), Some((second, other)), None) =
+        (starts.next(), starts.next(), starts.next())
+    else {
+        panic!("the turn starts both requests");
+    };
+    let homes = [one.buffer.as_ptr(), other.buffer.as_ptr()];
+    assert!(!one.buffer.is_empty(), "the entries' buffers hold bytes");
+    let mut reports = Vec::with_capacity(4);
+    reports.extend([
+        Report::Ended {
+            started: second,
+            terminal: Terminal::of(one, Outcome::Complete, now_us),
+        },
+        Report::Ended {
+            started: first,
+            terminal: Terminal::of(other, Outcome::Complete, now_us),
+        },
+    ]);
+    assert_eq!(lock.publish(&mut reports), 2, "the table refused both");
+    for ticket in tickets {
+        assert!(
+            matches!(lock.take(ticket), Taken::Pending { .. }),
+            "neither request has a terminal yet"
+        );
+    }
+    let mut back = reports.drain(..);
+    let (
+        Some(Report::Ended {
+            started: under_second,
+            terminal: one,
+        }),
+        Some(Report::Ended {
+            started: under_first,
+            terminal: other,
+        }),
+        None,
+    ) = (back.next(), back.next(), back.next())
+    else {
+        panic!("both refused terminals come back, in order");
+    };
+    drop(back);
+    assert_eq!((under_second, under_first), (second, first));
+    assert_eq!((one.intended_us, other.intended_us), (5, 6));
+    reports.extend([
+        Report::Ended {
+            started: first,
+            terminal: one,
+        },
+        Report::Ended {
+            started: second,
+            terminal: other,
+        },
+        Report::Retired { started: first },
+        Report::Retired { started: second },
+    ]);
+    assert_eq!(lock.publish(&mut reports), 0, "each under its own key");
+    assert!(reports.is_empty());
+    for (ticket, marker) in tickets.into_iter().zip([5, 6]) {
+        let read = done(lock.wait(ticket));
+        let terminal = read.terminal();
+        assert_eq!(
+            (terminal.outcome, terminal.intended_us),
+            (Outcome::Complete, marker),
+            "each request reads its own terminal"
+        );
+        lock.release(read);
+    }
+    assert_eq!(lock.counters().entries_in_use, 0);
+    let mut lent = [(); 2].map(|()| lock.lend().expect("both entries serve again"));
+    let mut again = lent.each_mut().map(|lent| lent.buffer().as_ptr());
+    again.sort_unstable();
+    let mut homes = homes;
+    homes.sort_unstable();
+    assert_eq!(again, homes, "with the buffers they were started with");
+    for lent in lent {
+        lock.unlend(lent);
+    }
 }
 
 /// A stop wakes every waiter: each pending request is read `Stopped` by exactly one of its waiters, with the stop's clock read, and every later call is refused `Stopped`.
