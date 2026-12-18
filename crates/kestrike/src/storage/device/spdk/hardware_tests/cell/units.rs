@@ -972,10 +972,13 @@ pub(crate) fn ended_by(
                 continue;
             }
             match units.stop(&live.unit, limit_us) {
-                Ok(stopped) => ended_now |= stopped == Stopped::Ended,
+                Ok(Stopped::Ended) => {
+                    ended_now = true;
+                    asked.push(live.unit);
+                }
+                Ok(Stopped::Absent) => {}
                 Err(error) => refused.push(error),
             }
-            asked.push(live.unit);
         }
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
