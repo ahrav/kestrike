@@ -2859,22 +2859,35 @@ fn open_call(ran: &mut Ran) -> &mut Offer {
     open
 }
 
-/// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
-/// line's tag, which carried the open's whole line, and no call for the rest of it, whatever whole lines of
-/// another tag the stream holds beside it. Of that call the writer took nothing, or for a part taken the line
-/// but its last two bytes, which begin with the open line's tag and are no whole line; and an error that
-/// unwinds as it drops was dropped once.
-fn refused_once(ran: &Ran, refusing: Refusing) {
-    let tagged: Vec<&Offer> = ran.offered.iter().filter(|offer| offer.opens()).collect();
-    let [open] = tagged[..] else {
-        panic!("{refusing:?}: {} calls of the open's line", tagged.len());
+/// The one call of the open line's tag among what an open writer was offered, where the writer was offered
+/// the open's line once: no second call of the tag, and no call for the rest of the line. A call for the rest
+/// stands behind the open's call and carries a tail of the bytes the writer left of that call. A call ahead of
+/// the open's call is none, whatever bytes it shares with the line; neither is a call that carries more than
+/// the writer left, nor any call behind a line the writer took whole.
+fn offered_once(offered: &[Offer]) -> Result<&Offer, &'static str> {
+    let mut tagged = offered
+        .iter()
+        .enumerate()
+        .filter(|(_, offer)| offer.opens());
+    let (Some((place, open)), None) = (tagged.next(), tagged.next()) else {
+        return Err("a writer was offered another count of calls of the open's line than one");
     };
-    // A call for the rest of a part carries a tail of the open's line and no tag.
-    let rest = |offer: &Offer| !offer.opens() && open.bytes.ends_with(&offer.bytes);
-    assert!(
-        !ran.offered.iter().any(rest),
-        "{refusing:?}: no call for the rest of the open's line"
-    );
+    let left = &open.bytes[open.taken..];
+    let rest = |offer: &Offer| !left.is_empty() && left.ends_with(&offer.bytes);
+    match offered[place + 1..].iter().any(rest) {
+        true => Err("a writer was offered a call for the rest of the open's line"),
+        false => Ok(open),
+    }
+}
+
+/// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
+/// line's tag, which carried the open's whole line, and no call for the rest of it ([`offered_once`]), whatever
+/// whole lines of another tag the stream holds beside it. Of that call the writer took nothing, or for a part
+/// taken the line but its last two bytes, which begin with the open line's tag and are no whole line; and an
+/// error that unwinds as it drops was dropped once.
+fn refused_once(ran: &Ran, refusing: Refusing) {
+    let once = offered_once(&ran.offered);
+    let open = once.unwrap_or_else(|refused| panic!("{refusing:?}: {refused}"));
     let part = match refusing {
         Refusing::Part => open.bytes.len() - 2,
         Refusing::Errs
@@ -3003,6 +3016,58 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
             "{refusing:?}: the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
         );
     }
+}
+
+/// Control of [`offered_once`], over the record of a run whose writer took the open's line but its last two
+/// bytes. A whole line of another tag that equals those two bytes, ahead of the open's call, is no call for the
+/// rest, and the check of a writer that refuses passes the record; neither is a call behind the open's call
+/// that carries more than the writer left. A call behind the open's call for the bytes the writer left, for a
+/// tail of them or for no byte fails the rule, at the caller's report and behind it, and a second call of the
+/// tag fails the count. Behind a line the writer took whole, no call is one for the rest.
+#[test]
+fn control_a_call_for_the_rest_of_the_open_line_fails_the_rule_of_one_offer() {
+    let rest = Some("a writer was offered a call for the rest of the open's line");
+    let count = Some("a writer was offered another count of calls of the open's line than one");
+    let drive = Drive {
+        opens_refuse: Some(Refusing::Part),
+        ..Drive::plain()
+    };
+    let mut ran = incarnation(&World::warm(false), &Link::default(), drive);
+    let open = open_call(&mut ran).clone();
+    let left = &open.bytes[open.taken..];
+    assert_eq!(left, b"0\n", "what the writer left of a warm open's line");
+    ran.offered.insert(0, Offer::whole(0, left));
+    ran.opens = [left, &ran.opens[..]].concat();
+    let ahead = "a whole line ahead of the open's call that equals a tail of the open's line";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{ahead}");
+    refused_once(&ran, Refusing::Part);
+    let far = ran.order.len();
+    ran.offered.push(Offer::whole(far, b"10\n"));
+    let more = "a call behind the open's call that carries more than the writer left";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{more}");
+    ran.offered.pop();
+    for (at, bytes) in [
+        (open.at, left),
+        (far, left),
+        (far, &left[1..]),
+        (far, &left[2..]),
+    ] {
+        ran.offered.push(Offer::whole(at, bytes));
+        let once = offered_once(&ran.offered).err();
+        assert_eq!(
+            once, rest,
+            "a call for {bytes:?} at entry {at} of the trace"
+        );
+        ran.offered.pop();
+    }
+    ran.offered.push(open.clone());
+    let once = offered_once(&ran.offered).err();
+    assert_eq!(once, count, "a second call of the open line's tag");
+    ran.offered.pop();
+    open_call(&mut ran).taken = open.bytes.len();
+    ran.offered.push(Offer::whole(far, left));
+    let whole = "a call behind a line the writer took whole";
+    assert_eq!(offered_once(&ran.offered).err(), None, "{whole}");
 }
 
 /// A fault whose text holds a line feed or a carriage return is still one line of the open writer: each is
