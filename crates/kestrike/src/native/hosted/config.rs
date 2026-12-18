@@ -3,8 +3,8 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
-//! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. Nothing is allocated either way. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`] and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //!
@@ -18,11 +18,12 @@ use super::super::bringup::DataplaneConfig;
 use super::super::dma::DmaPolicy;
 use super::super::ena::holds_frame;
 use super::super::mempool::mbuf_room;
-use crate::net::driver::table::Table;
+use super::lock::WAITER_BYTES;
+use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::driver::{INVALIDATED_INBOX, Limits};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    FRAGMENT_LEN, PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, FetchLadderError, PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -52,7 +53,7 @@ pub struct Dataplane {
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
-    /// The bytes the start may charge, the limit of its one budget: the completion table's buffers first, then the bring-up's stages, the client's memory and the driver.
+    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process.
     pub engine_bytes: usize,
 }
 
@@ -86,7 +87,7 @@ impl Dataplane {
 
 /// What one hosted client starts from.
 ///
-/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. The start charges that product, `entries × (metadata_cap + body_cap)` bytes, to its budget of `dataplane.engine_bytes` first, ahead of the allocation and of any native step, and refuses a product that overflows as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it.
+/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. The budget limits what the runtime charges, not the memory of the process.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub dataplane: Dataplane,
@@ -135,14 +136,18 @@ pub enum ConfigError {
     Teardown,
     /// The mappings path is relative or names no `mappings` file; or, at the start, the lock of its directory could not be taken, the file could not be read, or it records another host's or another boot's devices, as the text says.
     Mappings(String),
-    /// The clients are not one client for the dataplane's one peer.
+    /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,
+    /// The dataplane's peer list does not hold exactly one peer, the one owner endpoint the runtime's one client serves.
+    Peers,
     /// The client authenticates as another principal than the runtime's.
     Principal,
     /// The client's batch is zero, or above the INVALIDATED frames the engine keeps between two turns, the most the request driver's build takes for a batch. The driver's own build refuses the upper bound too, behind the bring-up's stages; this refusal comes ahead of any native step, from the driver's own constant.
     Batch,
     /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
     Endpoint(EndpointConfigError),
+    /// The engine's check of the client's fetch ladder refused the retry time or the resend count as under its low end. The engine's client takes any ladder, so the refusal is made here, ahead of any native step.
+    FetchLadder(FetchLadderError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
     BootstrapAttempts,
     /// The arena holds no `ReadResponse` buffer a put can send from: no buffer of that kind, or buffers shorter than one fragment. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
@@ -151,9 +156,9 @@ pub enum ConfigError {
     PacketRoom(PoolKind),
     /// Fewer entries than the client's request slots.
     Entries,
-    /// The entries' buffers cannot be counted: `entries × (metadata_cap + body_cap)` bytes overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
+    /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
-    /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's buffers are it.
+    /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's entries, their buffers, records and waiters, are it.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
         part: &'static str,
@@ -170,6 +175,7 @@ impl ConfigError {
             Self::Teardown => "dataplane.teardown",
             Self::Mappings(_) => "mappings",
             Self::Clients => "clients",
+            Self::Peers => "dataplane.peers",
             Self::Principal => "principal",
             Self::Batch | Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
             Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
@@ -181,6 +187,8 @@ impl ConfigError {
                 | EndpointConfigError::Receive(_),
             ) => "dataplane.pools",
             Self::Endpoint(_) => "clients.caps",
+            Self::FetchLadder(FetchLadderError::RetryUs { .. }) => "clients.fetch.retry_us",
+            Self::FetchLadder(FetchLadderError::Attempts { .. }) => "clients.fetch.attempts",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
             Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
             Self::Entries | Self::EntryBytes(_) => "entries",
@@ -189,7 +197,7 @@ impl ConfigError {
     }
 }
 
-/// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the charge of the completion table's buffers and nothing else.
+/// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else.
 #[derive(Debug, Clone)]
 pub(crate) struct Valid {
     pub(crate) config: Config,
@@ -203,6 +211,9 @@ thread_local! {
     pub(super) static RESERVE_UNJUDGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The fixed bytes of one entry beside its buffer: its record in the table and its waiter in the lock, each at the size its own module states.
+const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
+
 impl Valid {
     /// The caps of the completion table and of the driver.
     pub(crate) fn limits(&self) -> Limits {
@@ -212,7 +223,7 @@ impl Valid {
         }
     }
 
-    /// The completion table, built from the entries and the caps whose product the budget was charged.
+    /// The completion table, built from the entries and the caps whose bytes the budget was debited. A start builds its table here alone, behind the debit, and its lock over this table.
     pub(crate) fn table(&self) -> Table {
         Table::new(self.config.entries, self.limits())
     }
@@ -244,7 +255,7 @@ impl Config {
             return Err(ConfigError::Clients);
         };
         if self.dataplane.peers.len() != 1 {
-            return Err(ConfigError::Clients);
+            return Err(ConfigError::Peers);
         }
         if client.principal != self.principal {
             return Err(ConfigError::Principal);
@@ -270,6 +281,8 @@ impl Config {
             batch: client.batch,
         };
         let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        // CALLED, NOT COPIED: the engine's own check holds the fetch ladder to its low ends, the retry time first.
+        (client.fetch.check_ladder()).map_err(ConfigError::FetchLadder)?;
         if client.bootstrap_attempts <= CONFIRM_REPEATS {
             return Err(ConfigError::BootstrapAttempts);
         }
@@ -289,7 +302,7 @@ impl Config {
         if self.entries < client.caps.slots {
             return Err(ConfigError::Entries);
         }
-        // THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: the budget is new here, so the charge is held against the stated limit whole.
+        // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
         let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
         self.charge_entries(&mut budget)?;
         Ok(Valid {
@@ -299,16 +312,22 @@ impl Config {
         })
     }
 
-    /// Charges `budget` the bytes of the completion table's buffers, `entries × (metadata_cap + body_cap)`, by checked arithmetic.
+    /// Debits `budget` once with the bytes of the completion table's entries, formed by checked arithmetic: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes, a record and a waiter for each, then their sum.
     ///
     /// # Errors
     ///
-    /// `EntryBytes` for a product that overflows `usize`, and `EngineBytes` with the part `entries` for one that passes what `budget` has left; `budget` is unchanged.
+    /// `EntryBytes` for a debit that cannot be formed, where the product, the fixed bytes, their sum or its conversion overflows, and `EngineBytes` with the part `entries` for one that passes what `budget` has left; `budget` is unchanged.
     pub(crate) fn charge_entries(&self, budget: &mut EngineBudget) -> Result<(), ConfigError> {
+        let entries = u64::from(self.entries);
         let room = u64::from(self.metadata_cap) + u64::from(self.body_cap);
-        let bytes = (room.checked_mul(u64::from(self.entries)))
+        // ONE DEBIT: the buffers' product first and exact, then the entries' fixed bytes, then their sum, each step checked. The budget refunds nothing, so it is debited once, with the sum.
+        let buffers = room.checked_mul(entries);
+        let fixed =
+            (u64::try_from(ENTRY_FIXED_BYTES).ok()).and_then(|fixed| fixed.checked_mul(entries));
+        let bytes = (buffers.zip(fixed))
+            .and_then(|(buffers, fixed)| buffers.checked_add(fixed))
             .and_then(|bytes| usize::try_from(bytes).ok());
-        // A product that overflows is refused uncharged, as a request for the largest count.
+        // A debit that cannot be formed is refused uncharged, as a request for the largest count.
         let Some(bytes) = bytes else {
             return Err(ConfigError::EntryBytes(EngineBudgetExceeded {
                 limit: budget.limit(),
@@ -316,7 +335,7 @@ impl Config {
                 requested: usize::MAX,
             }));
         };
-        // A SHORTAGE NAMES THE BUDGET: the debit that passes what the budget has left is the budget's refusal, with the entries' buffers as the part past its limit.
+        // A SHORTAGE NAMES THE BUDGET: the debit that passes what the budget has left is the budget's refusal, with the table's entries as the part past its limit.
         let short = |exceeded| ConfigError::EngineBytes {
             exceeded,
             part: "entries",

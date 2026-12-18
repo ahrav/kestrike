@@ -108,7 +108,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect.
+    /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect. The sum of the two counts saturates at the largest value.
     pub late_results: u64,
 }
 
@@ -198,12 +198,13 @@ impl Handle {
         let engine = (self.shell.turns.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .engine;
+        let late = engine.map_or(0, |engine| engine.late_results);
         Counters {
             fetch: engine.map(|engine| engine.fetch),
             refusals: engine.map(|engine| engine.refusals),
             entries_in_use: table.entries_in_use,
             busy: table.busy,
-            late_results: table.late_results + engine.map_or(0, |engine| engine.late_results),
+            late_results: table.late_results.saturating_add(late),
         }
     }
 
