@@ -1347,7 +1347,7 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                Client::open(gated, SharedLog::default()).unwrap(),
+                &mut Some(Client::open(gated, SharedLog::default()).unwrap()),
                 storage,
                 CpuSet::current().unwrap(),
             )
@@ -1377,7 +1377,7 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 CpuSet::current().unwrap(),
             )
@@ -1456,6 +1456,35 @@ pub(super) fn planted() -> bool {
 
 pub(super) fn unbounded() -> bool {
     UNBOUNDED_BINDING.with(Cell::get)
+}
+
+/// A builder of the duties, as a case that plants an unwind inside one names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builder {
+    New,
+    Capturing,
+    Rolling,
+    Requesting,
+    Linked,
+}
+
+thread_local! {
+    /// The builder whose next run on this thread unwinds.
+    static UNWINDING: Cell<Option<Builder>> = const { Cell::new(None) };
+}
+
+/// Plants an unwind inside the next run of `builder` on this thread.
+pub(crate) fn unwind_in(builder: Builder) {
+    UNWINDING.set(Some(builder));
+}
+
+/// Runs inside each builder of the duties, ahead of the step that changes them: unwinds once where a case planted
+/// an unwind inside `builder`.
+pub(in crate::host) fn building(builder: Builder) {
+    if UNWINDING.get() == Some(builder) {
+        UNWINDING.set(None);
+        panic!("the builder {builder:?} unwinds");
+    }
 }
 
 /// Whether a planted control that a turn of the serving duties reaches with no capture policy and no planned exit

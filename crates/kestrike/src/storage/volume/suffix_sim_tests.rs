@@ -47,7 +47,7 @@ use super::sim_tests::{
     PREFIX, SUFFIX_LIMITS, cold, layout, load, predecessor_session, shard_store_with, storage,
     takeover, tenure,
 };
-use super::tests::{live, tick, units};
+use super::tests::{live, read_or_miss, tick, units};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -97,15 +97,7 @@ fn served<'s, D: Disk>(
     key: &[u8; 32],
 ) -> Option<Vec<u8>> {
     let mut reader = storage.register().unwrap();
-    match lookup(&mut reader, key, 4) {
-        Ok(lease) => {
-            let delivered = read_back(volume, control, &lease);
-            assert_eq!(delivered.status, ReadStatus::Complete);
-            Some(delivered.bytes)
-        }
-        Err(LookupError::Missing) => None,
-        Err(other) => panic!("{other:?}"),
-    }
+    read_or_miss(&mut reader, volume, control, key)
 }
 
 /// Publishes a fill of `key` with `body`, then services both shards' fill tables so departed fills free their rows
