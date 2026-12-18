@@ -55,6 +55,7 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
+use crate::text::is_line_break;
 
 #[cfg(test)]
 #[path = "row_tests.rs"]
@@ -559,7 +560,8 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// The ledger holds no such row; the row's judge is none of [`JUDGE_FORM`] or differs from
 /// `asked`; the row lacks a statement path below the top or a mutant of such a path, an old,
 /// a new and an expected text that holds a character other than white space, no control
-/// character, no white space at its ends and no replacement character, so that a line of a
+/// character, neither of the two line separators, at which the reader of a quoted output
+/// parts a line and the arm's own parting of a stream does not, no white space at its ends and no replacement character, so that a line of a
 /// test's output holds it as the detail publishes that line; the mutant's old or new text holds a
 /// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
 /// record by an id that is none of the form of [`valued`], which a detail would hold as other
@@ -601,9 +603,10 @@ fn stated<'a>(
             "the row {id} holds a mutant with no expected text, so no line of its own check rejects it"
         )));
     }
-    if expect.contains(char::is_control) {
+    let parts = |c: char| c.is_control() || is_line_break(u32::from(c));
+    if expect.contains(parts) {
         return Err(refusal(format!(
-            "the row {id} holds a mutant whose expected text holds a control character, which no line of a detail holds"
+            "the row {id} holds a mutant whose expected text holds a control character or a line separator, which no line of a detail holds"
         )));
     }
     if expect != expect.trim() {

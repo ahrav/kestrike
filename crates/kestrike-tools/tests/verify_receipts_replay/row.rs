@@ -127,6 +127,8 @@ const OTHER_ARM: &str = "e-names-a-lane-with-no-arm";
 const FORMLESS: &str = "e-holds-a-judge-of-no-form";
 const SLASHED: &str = "e-names-a-directory-of-its-target-s-name";
 const EXPECT_CONTROL: &str = "e-expects-a-control-character";
+const EXPECT_LINE_SEPARATOR: &str = "e-expects-a-line-separator";
+const EXPECT_PARAGRAPH_SEPARATOR: &str = "e-expects-a-paragraph-separator";
 const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
 const EXPECT_ID: &str = "e-expects-its-test-s-id";
 const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
@@ -184,8 +186,9 @@ const PROJECTS: [(&str, &str); 4] = [
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
-/// names a directory of the target's name, and five whose mutant expects a text that no
-/// rejection may rest on: one with a control character, one that the copy's own path completes,
+/// names a directory of the target's name, and seven whose mutant expects a text that no
+/// rejection may rest on: one with a control character, one with the line separator and one
+/// with the paragraph separator, one that the copy's own path completes,
 /// one that is part of its test's id, one that opens with a space and one with the
 /// replacement character; one whose mutant expects the id of a test that the stand-in harness
 /// runs beside the selected one; one that selects a test of the package's binary; one that
@@ -224,6 +227,8 @@ fn ledger(mutant: [&str; 2]) -> String {
             .replace(r#""expect": "the counter moved by 2""#, r#""expect": """#),
         plain(SLASHED, project(SLASHED, PROJECTS[3].0)),
         expects(EXPECT_CONTROL, r"moved\u0000by"),
+        expects(EXPECT_LINE_SEPARATOR, r"moved\u2028by 2"),
+        expects(EXPECT_PARAGRAPH_SEPARATOR, r"moved\u2029by 2"),
         expects(EXPECT_PLACE, "moved by 2 in /"),
         expects(EXPECT_ID, "unit::one"),
         expects(EXPECT_SPACED, " moved by 2"),
@@ -1474,6 +1479,12 @@ const CASES: &[Case] = &[
     Case { name: "a row whose expected text holds a control character",
         shows: "RW3: a mutant receipt with no line that holds the text: a NUL stands for each line the reader of an expected failure text leaves out, so such a text would match every failure",
         row: EXPECT_CONTROL, said: "holds a mutant whose expected text holds a control character", ..REFUSED },
+    Case { name: "a row whose expected text holds the line separator",
+        shows: "RW3: a rejection that rests on bytes which never stood together: the reader of a quoted output takes the quote mark out behind each line break, the two separators among them, and the arm parts a stream at the line feed alone, so a text with a separator could match across them; exit 2 where the row is read",
+        row: EXPECT_LINE_SEPARATOR, said: "holds a mutant whose expected text holds a control character or a line separator", ..REFUSED },
+    Case { name: "a row whose expected text holds the paragraph separator",
+        shows: "RW3: the same for the second of the two separators",
+        row: EXPECT_PARAGRAPH_SEPARATOR, said: "holds a mutant whose expected text holds a control character or a line separator", ..REFUSED },
     Case { name: "a row whose expected text opens with a space",
         shows: "RW3: a rejection's line is published without the white space at its ends, so a text with white space at an end is one no detail holds as the test printed it; exit 2 where the row is read",
         row: EXPECT_SPACED, said: "its mutant.expect, opens or ends with white space", ..REFUSED },
