@@ -260,9 +260,8 @@ statements, and what does not:
   open of the FIFO; for a manifest in a directory its group can write, that directory's `namei` line with a
   `w` in the group's place and its `manifest: a name on the way is not root's alone` line, with no read;
   and for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line. In a user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
-  line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342` for `/` and each name of a checkout on XFS, and, for paths through a
-  relative link, a chain of two links and an absolute link, each name up to the link and each name of its
-  target; `links: more than 40` behind the error lines of a loop of two links; `path: not absolute` for a
+  line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342` for `/` and each name of a checkout on XFS, and, for paths through a relative link, a chain of two links, an absolute link and a link whose target ends in a
+  newline, each name up to the link and each name of its target, that newline kept; `links: more than 40` behind the error lines of a loop of two links; `path: not absolute` for a
   relative path; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
   under `/proc`; and for a path that holds no checkout, an error line for each missing name. The `git` read printed two equal blob IDs for a checkout at its `HEAD`
   and for a script as `HEAD` holds it; two different IDs for a script edited in the working tree, also where
@@ -274,9 +273,8 @@ statements, and what does not:
   `awk` for an absent record, and nothing, at status 124 behind 10 seconds, for a FIFO at the record's
   path. With step 1's `id` and `bdf` and the command's ENI given to the shell, the timeout's reads printed the
   record and the controller's two lines for a record of step 1's volume, in either form of its ID, and
-  address, and the ENI's two lines for a record of the command's ENI; the
-  `not the ENI of the command as run` line and no read of the ENI for a record of another ENI and for a
-  shell given no ENI; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
+  address, and the ENI's two lines for a record of the command's ENI; the `not the ENI of the command as run` line and no read of the ENI for a record of another ENI, for one of
+  two `eni.id=` lines and for a shell given no ENI; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
   volumes, of none and for a shell without step 1's values; the `not step 1's address` line and no read of the controller or the ENI for a record of another address;
   the `nvme.bdf: none` and the `not one PCI address` lines and no read of the ENI for a record that names an
   ENI beside no controller address, beside two and beside one outside the address form; and the `record: refused:` line and no `ls`
@@ -485,7 +483,7 @@ done
 - **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script and of each directory on the way to it,
   `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the file system of `/` and of each name the kernel passes on the way to
   the script, one name at a time as the kernel resolves the path, the names of each link's target among them:
-  `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; t=$(readlink -- "$q"); case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
+  `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; t=$(readlink -- "$q"; echo .); t=${t%.}; t=${t%?}; case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the
   script's bytes equal the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as
   they stand, which no filter, attribute or index entry of the checkout changes, and that second ID only
@@ -652,7 +650,7 @@ What the read does not see:
   types neither.
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0,
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`, and the record the bind wrote names step 1's address and volume:
-  `v=${id#vol}; v=vol-${v#-}; LC_ALL=C timeout 10 awk -v a="nvme.bdf=$bdf" -v b="nvme.volume=$v" '$0 == a { x++ } $0 == b { y++ } END { print x + 0, y + 0 }' {bind_state_dir}/mappings`
+  `v=${id#vol}; v=vol-${v#-}; LC_ALL=C timeout 10 awk -v a="nvme.bdf=$bdf" -v b="nvme.volume=$v" '$0 == a { x++ } $0 == b { y++ } END { print x + 0, y + 0 }' "{bind_state_dir}/mappings"`
   reads the record once and prints `1 1`.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a
   new run of this step starts it again. At its end with no return, leave the process running: press no key
@@ -692,7 +690,7 @@ What the read does not see:
   `not one PCI address` line and no read, and a record whose `nvme.bdf=` is absent, stands twice or holds another value
   reads neither device, and a record of another boot prints its `record:`
   line and no read:
-  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ -n "$b" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^boot=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; v=${id#vol}; v=vol-${v#-}; [ -z "$r" ] || { [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^nvme\.volume=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "nvme.volume=$v")" = 1 ]; } || { echo "record: names no one nvme.volume=$v, step 1's volume: no read"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) [ "$key" = eni ] || [ -z "$r" ] || { echo "nvme.bdf: none: no read"; r=; }; continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; [ "$key" = eni ] || [ "$dev" = "$bdf" ] || { echo "nvme.bdf=$dev: not step 1's address $bdf: no read"; r=; continue; }; [ "$key" = nvme ] || { [ -n "$eni" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "eni.id=$eni")" = 1 ]; } || { echo "eni.bdf=$dev: not the ENI of the command as run: no read"; continue; }; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
+  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ -n "$b" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^boot=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; v=${id#vol}; v=vol-${v#-}; [ -z "$r" ] || { [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^nvme\.volume=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "nvme.volume=$v")" = 1 ]; } || { echo "record: names no one nvme.volume=$v, step 1's volume: no read"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) [ "$key" = eni ] || [ -z "$r" ] || { echo "nvme.bdf: none: no read"; r=; }; continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; [ "$key" = eni ] || [ "$dev" = "$bdf" ] || { echo "nvme.bdf=$dev: not step 1's address $bdf: no read"; r=; continue; }; [ "$key" = nvme ] || { [ -n "$eni" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^eni\.id=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "eni.id=$eni")" = 1 ]; } || { echo "eni.bdf=$dev: not the ENI of the command as run: no read"; continue; }; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
   Each override is read in a job of its own, since the kernel takes the device's lock to print it: an override
   line that has not printed a few seconds behind the prompt's return shows the lock held, as a driver write in
   progress holds it, and no key ends its read. Each line is a read of its own moment, and the tool can write
@@ -701,7 +699,8 @@ What the read does not see:
   driver shows the device there at its read, and an override of `(null)` shows none written at its read. Where the record holds no one `nvme.volume=` line of step 1's `id` in its `vol-` form, or its `nvme.bdf=`
   names another address than step 1's `bdf`, the read prints its `record: names no one nvme.volume=` line or
   its `not step 1's address` line and reads no device: the record is another bind's, or the second shell
-  lacks step 1's values; say so in the escalation. Where it names `eni.bdf=` beside no one `eni.id=` line of the command's ENI, for a bind that takes no ENI
+  lacks step 1's values; say so in the escalation. Where it names `eni.bdf=` beside no `eni.id=` line or more than one, or beside one of another ENI than the
+  command's, for a bind that takes no ENI
   as well, the read prints its `not the ENI of the command as run` line and reads no ENI: say so in the
   escalation as well.
   Escalate to `{escalation_owner}` with those reads and the tool's output. Where the tool returns behind the
