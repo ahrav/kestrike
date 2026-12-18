@@ -1016,7 +1016,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };
-        if let Some(overdue) = self.fence_owes(tick, shard) {
+        if let Some(overdue) = self.fence_bar_due(tick, shard) {
             witness = match self.bar(gate, &witness, overdue) {
                 Ok(barred) => barred,
                 Err(verdict) => return (verdict, None),

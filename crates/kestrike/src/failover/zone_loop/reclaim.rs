@@ -99,7 +99,7 @@ pub(crate) struct Fencing {
     last: Option<Sent>,
     kept: Option<(u64, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
-    owed: bool,
+    bar_due: bool,
 }
 
 impl Fencing {
@@ -110,7 +110,7 @@ impl Fencing {
             last: None,
             kept: None,
             sent: BTreeMap::new(),
-            owed: false,
+            bar_due: false,
         }
     }
 
@@ -785,23 +785,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.last = Some(sent);
             fencing.kept = None;
             fencing.sent.insert(instance, now_us);
-            fencing.owed = true;
+            fencing.bar_due = true;
         }
     }
 
-    pub(super) fn fence_owes(&self, tick: &Tick<'_>, shard: Shard) -> Option<bool> {
+    pub(super) fn fence_bar_due(&self, tick: &Tick<'_>, shard: Shard) -> Option<bool> {
         let config = self.bounds.config();
         let floor = tick.started_us.saturating_add(config.tick_us);
         let fencing = self.fences.get(&shard)?;
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
         let overdue = fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us);
-        (fencing.owed && returned).then_some(overdue)
+        (fencing.bar_due && returned).then_some(overdue)
     }
 
     pub(super) fn fence_barred(&mut self, witness: &Displacement) {
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
-            fencing.witness = witness.clone();
-            fencing.owed = false;
+            *fencing = fencing.renewed(witness);
+            fencing.bar_due = false;
         }
     }
 

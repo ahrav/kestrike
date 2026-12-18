@@ -433,7 +433,8 @@ pub struct Displacement {
     spare: (VolumeId, Host),
     entries: Vec<BoundEntry>,
     looked_up: Vec<(Host, u32, InstanceId)>,
-    versions: (Version, Version),
+    shard_version: Version,
+    receipt_version: Version,
 }
 
 impl Displacement {
@@ -463,10 +464,6 @@ impl Displacement {
 
     pub fn entries(&self) -> &[BoundEntry] {
         &self.entries
-    }
-
-    pub fn versions(&self) -> (Version, Version) {
-        self.versions
     }
 
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
@@ -503,7 +500,8 @@ impl Displacement {
             spare,
             entries,
             looked_up: Vec::new(),
-            versions: (Version::FIRST, Version::FIRST),
+            shard_version: Version::FIRST,
+            receipt_version: Version::FIRST,
         }
     }
 
@@ -1581,7 +1579,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             spare,
             entries: bound_entries(held),
             looked_up,
-            versions: (shard_version, receipt_version),
+            shard_version,
+            receipt_version,
         })
     }
 
@@ -1597,21 +1596,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<Displacement, ReconcileError> {
-        let (shard_version, receipt_version) = witness.versions;
         let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
         shared(read.value())?;
-        if read.version() != shard_version {
+        if read.version() != witness.shard_version {
             return Err(ReconcileError::Conflict);
         }
         let written = self.client.replace(&read, *read.value())?;
         let receipt = self.unheld(witness.shard, witness.spare.0)?;
         let receipt = receipt.ok_or(ReconcileError::Conflict)?;
-        if receipt.version() != receipt_version {
+        if receipt.version() != witness.receipt_version {
             return Err(ReconcileError::Conflict);
         }
         let held = self.client.replace(&receipt, receipt.value().clone())?;
         Ok(Displacement {
-            versions: (written.version(), held.version()),
+            shard_version: written.version(),
+            receipt_version: held.version(),
             ..witness.clone()
         })
     }
@@ -2537,11 +2536,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         shared(record)?;
-        if read.version() != witness.versions.0 {
+        if read.version() != witness.shard_version {
             return Err(ReconcileError::Conflict);
         }
         let receipt = self.receipt(witness.shard)?;
-        if receipt.as_ref().map(Read::version) != Some(witness.versions.1) {
+        if receipt.as_ref().map(Read::version) != Some(witness.receipt_version) {
             return Err(ReconcileError::Conflict);
         }
         let attempt = receipt.map(|held| {
@@ -2734,12 +2733,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
+        let mark = witness.map(|witness| marked(active.value(), witness));
+        if mark.as_ref().is_some_and(Option::is_none) {
+            return Err(ReconcileError::Conflict);
+        }
         let shard = Some(after.shard);
         let mut activated = spare.value().clone();
         activated.shard = shard;
         self.client.replace(&spare, activated)?;
-        if let Some(witness) = witness {
-            let mut displaced = marked(active.value(), witness).ok_or(ReconcileError::Conflict)?;
+        if let Some((witness, Some(mut displaced))) = witness.zip(mark) {
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
             // The exact-version replace rejects the flip if a binding changes `active` between the read and the
