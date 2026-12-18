@@ -598,3 +598,324 @@ fn a_returned_zone_s_restarts_acquire_the_unheld_reservations_and_serve_76_round
         }
     }
 }
+
+const HANDED_AT: usize = hosts::HANDED;
+const H0: u64 = 1001;
+const S3: u32 = HANDED_AT as u32 + 1;
+const HELD_BY_TARGET: &str = "5[5]t2";
+const HELD_BY_OUTGOING: &str = "0[0]t2";
+const EMPTIED: &str = "-[]t0";
+const LINEAGE: [&str; 3] = ["report", "register", "lineage"];
+const ACQUIRED: [&str; 3] = ["report", "register", "acquire"];
+const NO_TENURE: [&str; 3] = ["producer-missing", "shard-silent", "wave-halted"];
+
+/// Runs `config`, a planned handoff, and reads its steps from the transfer's commit on. `Some(lead)` removes the
+/// outgoing host's registration from the handed volume's table `lead` rounds after the commit.
+fn handed(config: &Config, boot: Option<u64>, acquires: bool) -> Row {
+    let case = Case {
+        handed: Some(boot),
+        acquires,
+        observe: OBSERVE,
+        ..Case::default()
+    };
+    armed(config, case)
+}
+
+/// The planned handoff with a crash of H0 once `lead` rounds passed since the commit. H0 returns `down` rounds
+/// after the crash, and `boot` says when its registrations leave every table.
+fn rolled(root: u64, lead: u64, boot: Boot, down: u64, acquires: bool) -> Row {
+    let case = Case {
+        handed: Some(Some(lead)),
+        whole: Some(down),
+        boot: Some(boot),
+        acquires,
+        observe: OBSERVE,
+        ..Case::default()
+    };
+    armed(&Config::planned_handoff(root), case)
+}
+
+/// The rounds from the transfer's commit to `round`.
+fn from_commit(row: &Row, round: Option<u64>) -> Option<u64> {
+    let commit = row.case.signals.commit.expect("the transfer's commit");
+    round.map(|round| round - commit)
+}
+
+fn gate_end(report: &Report) -> (crate::failover::rollout::State, Option<&str>) {
+    let (_, _, state, reason) = report.waves.states.last().expect("a gate state");
+    (*state, reason.as_deref())
+}
+
+/// Holds `row` to a handed shard with no tenure for the [`OBSERVE`] rounds read: the target's one Report, the
+/// emptied table, the blocker `Unheld`, no flip request and no release of the transfer.
+fn no_tenure(row: &Row, name: &str) {
+    let (case, report) = (&row.case, &row.report);
+    let signals = case.signals;
+    let later = [
+        signals.preempt,
+        signals.acquire,
+        signals.live,
+        signals.released,
+    ];
+    assert_eq!(later, [None; 4], "{name}: {signals:?}");
+    assert_eq!(case.not_live[HANDED_AT], OBSERVE as u32, "{name}");
+    assert_eq!(case.tables[HANDED_AT], EMPTIED, "{name}");
+    assert_eq!(report.shards[HANDED_AT].blockers, UNHELD, "{name}");
+    assert!(case.flips.iter().all(|&flips| flips == 0), "{name}");
+    assert_eq!(report.credit().rule(), Some(UNSETTLED), "{name}");
+    for verdict in [&report.verdicts.one_owner, &report.verdicts.keeps_volume] {
+        assert!(!matches!(verdict, Verdict::Fail(..)), "{name}: {verdict:?}");
+    }
+}
+
+/// On each root the fleet ends the outgoing tenure in the round the transfer commits or the next, and the target's
+/// lineage preempt lands 2 or 3 rounds after the commit, with its Report #1 in the same round. Until that preempt
+/// the handed volume's reservation is the outgoing host's, with no owner process of that host on the volume. The
+/// loop reads the outgoing owner's exit `withdrawn` no later than one round after the commit. The target is the
+/// live endpoint 16 rounds after its preempt, the loop reads its recovery 2 rounds later, and the gate releases the
+/// transfer 28 rounds after the preempt.
+#[test]
+fn a_planned_handoff_s_outgoing_owner_stops_ahead_of_its_target_s_preempt() {
+    use crate::failover::report::ExitStatus;
+    for root in ROOTS {
+        let row = handed(&Config::planned_handoff(root), None, false);
+        let signals = row.case.signals;
+        let commit = signals.commit.expect("the transfer's commit");
+        let stopped = from_commit(&row, signals.stopped).expect("the outgoing tenure's end");
+        let preempt = from_commit(&row, signals.preempt).expect("the target's preempt");
+        assert!(
+            stopped <= 1 && (2..=3).contains(&preempt),
+            "root {root}: {signals:?}"
+        );
+        assert_eq!(from_commit(&row, signals.command), Some(preempt));
+        assert_eq!(signals.acquire, None);
+        assert_eq!(from_commit(&row, signals.live), Some(preempt + 16));
+        assert_eq!(from_commit(&row, signals.recovered), Some(preempt + 18));
+        assert_eq!(from_commit(&row, signals.released), Some(preempt + 28));
+        let mut exits = row.report.waves.exits.iter();
+        let withdrawn = exits.find(|(.., status)| *status == ExitStatus::Withdrawn);
+        let (read, ..) = withdrawn.expect("a report with the exit withdrawn");
+        assert!(*read <= commit + 1, "root {root}: {read} against {commit}");
+        assert_eq!(u64::from(row.case.not_live[HANDED_AT]), preempt + 16);
+        assert_eq!(row.case.behind[0], LINEAGE);
+        assert_eq!(row.case.tables[HANDED_AT], HELD_BY_TARGET);
+        assert!(row.report.shards[HANDED_AT].blockers.is_empty());
+        assert_eq!(row.report.credit().rule(), None);
+        assert_eq!(fired(&row.report), rows_of(&["shard-silent"]));
+    }
+}
+
+/// A boot of the outgoing host's instance ends its registration with no command. Laid ahead of the target's
+/// preempt, it leaves the target's Report #1 with nobody holding: the target's restart refuses `Unheld` behind its
+/// one Report, no flip is requested, the handed shard has no live endpoint for the [`OBSERVE`] rounds read and
+/// every other shard keeps its endpoint. The gate releases nothing and halts at its progress bound. Laid at the
+/// round of the preempt or later, the boot changes no reading of the handoff.
+#[test]
+fn a_boot_of_the_outgoing_host_ahead_of_the_target_s_preempt_leaves_the_handed_shard_with_no_tenure()
+ {
+    use crate::failover::rollout::State;
+    for root in ROOTS {
+        let config = Config::planned_handoff(root);
+        let plain = handed(&config, None, false);
+        let preempt = from_commit(&plain, plain.case.signals.preempt).expect("the preempt");
+        for boot in 0..=4 {
+            let name = format!("root {root} boot {boot}");
+            let row = handed(&config, Some(boot), false);
+            let signals = row.case.signals;
+            assert_eq!(from_commit(&row, signals.boot), Some(boot), "{name}");
+            assert_eq!(signals.command, plain.case.signals.command, "{name}");
+            if boot >= preempt {
+                let same = super::ended::Signals {
+                    boot: None,
+                    ..signals
+                };
+                assert_eq!(same, plain.case.signals, "{name}");
+                assert_eq!(row.case.not_live, plain.case.not_live, "{name}");
+                assert_eq!(row.case.tables, plain.case.tables, "{name}");
+                assert_eq!(row.case.removed, [], "{name}");
+                continue;
+            }
+            no_tenure(&row, &name);
+            assert_eq!(row.case.removed, [(HANDED_AT, true)], "{name}");
+            assert_eq!(row.case.behind[0], ONE_REPORT, "{name}");
+            assert_eq!(signals.recovered, None, "{name}");
+            for (cell, dark) in row.case.not_live.iter().enumerate() {
+                assert_eq!(*dark == 0, cell != HANDED_AT, "{name}: cell {cell}");
+            }
+            assert_eq!(fired(&row.report), rows_of(&NO_TENURE), "{name}");
+            let end = gate_end(&row.report);
+            assert_eq!(end, (State::Halted, Some("ProgressUnverified")), "{name}");
+        }
+    }
+}
+
+/// With the restart's fencer offering the Acquire, the target behind a boot that preceded its preempt issues
+/// Report #1, a Register and an Acquire in the round its preempt lands in the plain run, and every later reading
+/// equals the plain run's: the live endpoint, the gate's release, the rounds with no live endpoint and the alarms.
+#[test]
+fn the_unheld_arm_takes_the_handed_shard_behind_a_boot_ahead_of_the_target_s_preempt() {
+    for root in ROOTS {
+        let config = Config::planned_handoff(root);
+        let plain = handed(&config, None, false);
+        let preempt = plain.case.signals.preempt.expect("the preempt");
+        let lead = from_commit(&plain, Some(preempt)).expect("the preempt");
+        for boot in 0..=2 {
+            let name = format!("root {root} boot {boot}");
+            let row = handed(&config, Some(boot), true);
+            let signals = row.case.signals;
+            let (acquire, lineage, commands) = match boot < lead {
+                true => (Some(preempt), None, ACQUIRED),
+                false => (None, Some(preempt), LINEAGE),
+            };
+            assert_eq!(
+                (signals.acquire, signals.preempt),
+                (acquire, lineage),
+                "{name}"
+            );
+            assert_eq!(row.case.behind[0], commands, "{name}");
+            assert_eq!(signals.live, plain.case.signals.live, "{name}");
+            assert_eq!(signals.released, plain.case.signals.released, "{name}");
+            assert_eq!(row.case.not_live, plain.case.not_live, "{name}");
+            assert_eq!(row.case.tables, plain.case.tables, "{name}");
+            assert_eq!(fired(&row.report), fired(&plain.report), "{name}");
+            assert_eq!(row.report.credit().rule(), None, "{name}");
+        }
+    }
+}
+
+/// In the cell whose target dies behind the committed transfer, no preempt comes for 31 rounds: the outgoing
+/// host's registration holds the volume until that host, designated standby again, takes the shard back, and the
+/// shard has no live endpoint for 47 rounds. A boot of the outgoing host's instance anywhere in those 31 rounds
+/// leaves its takeover's Report with nobody holding: the takeover refuses `Holder` behind its committed write, the
+/// restart behind it refuses `Unheld`, and the shard has no live endpoint for the [`OBSERVE`] rounds read. With
+/// the restart's fencer offering the Acquire the same rows read as the cell with no boot.
+#[test]
+fn a_dying_target_leaves_the_outgoing_host_s_registration_holding_until_that_host_takes_the_shard_back()
+ {
+    use super::handoff_faults::HandoffFault;
+    for root in ROOTS {
+        let config = Config::handoff_fault(root, HandoffFault::TargetDies);
+        let plain = handed(&config, None, false);
+        let signals = plain.case.signals;
+        assert_eq!(
+            from_commit(&plain, signals.preempt),
+            Some(31),
+            "root {root}"
+        );
+        assert_eq!(plain.case.behind[0], ["report", "report", "preempt"]);
+        assert_eq!(plain.case.not_live[HANDED_AT], 47);
+        assert_eq!(plain.case.tables[HANDED_AT], HELD_BY_OUTGOING);
+        assert_eq!(takeovers(&plain.report), [(S3, H0, None, ONE_REPORT)]);
+        for boot in [0, 12, 25] {
+            let name = format!("root {root} boot {boot}");
+            let row = handed(&config, Some(boot), false);
+            no_tenure(&row, &name);
+            assert_eq!(row.case.behind[0], ["report", "report"], "{name}");
+            let refused = [(S3, H0, Some("Holder"), ONE_REPORT)];
+            assert_eq!(takeovers(&row.report), refused, "{name}");
+            let row = handed(&config, Some(boot), true);
+            let acquired = ["report", "report", "register", "acquire"];
+            assert_eq!(row.case.behind[0], acquired, "{name}");
+            assert_eq!(
+                from_commit(&row, row.case.signals.acquire),
+                Some(31),
+                "{name}"
+            );
+            assert_eq!(row.case.not_live, plain.case.not_live, "{name}");
+            assert_eq!(row.case.tables, plain.case.tables, "{name}");
+            assert_eq!(row.report.credit().rule(), None, "{name}");
+        }
+    }
+}
+
+/// H0 crashes whole once the gate released the transfer of shard 3, and returns. The handed shard reads as in the
+/// run with no crash in every form: its reservation is the target's, and no registration of H0 stands on its
+/// volume. H0's two other shards, which no handoff moved, have no live endpoint from the crash to the end of the
+/// rounds read where H0's registrations end at the crash, or at a return that comes ahead of their standby's
+/// preempt. They serve again where the registrations stand through the boot, or stand until that preempt.
+#[test]
+fn a_boot_behind_the_gate_s_release_ends_the_outgoing_host_s_unhanded_shards_and_not_the_handed_one()
+ {
+    for root in ROOTS {
+        let plain = handed(&Config::planned_handoff(root), None, false);
+        let forms = [
+            (Boot::Crash, 2, false),
+            (Boot::Crash, 20, false),
+            (Boot::Return, 2, false),
+            (Boot::Kept, 2, true),
+            (Boot::Return, 20, true),
+        ];
+        for (boot, down, serves) in forms {
+            let name = format!("root {root} {boot:?} down {down}");
+            let row = rolled(root, 40, boot, down, false);
+            let signals = row.case.signals;
+            let crash = signals.crash.expect("H0's crash");
+            assert!(
+                signals.released.is_some_and(|released| released < crash),
+                "{name}"
+            );
+            assert_eq!(signals.released, plain.case.signals.released, "{name}");
+            assert_eq!(
+                row.case.not_live[HANDED_AT], plain.case.not_live[HANDED_AT],
+                "{name}"
+            );
+            assert_eq!(row.case.tables[HANDED_AT], HELD_BY_TARGET, "{name}");
+            assert!(row.report.shards[HANDED_AT].blockers.is_empty(), "{name}");
+            let since = from_commit(&row, Some(crash)).expect("the crash");
+            for cell in [0, 1] {
+                let dark = u64::from(row.case.not_live[cell]);
+                let blockers = &row.report.shards[cell].blockers;
+                match serves {
+                    true => {
+                        assert!(dark < 30, "{name}: cell {cell} {dark}");
+                        assert_ne!(row.case.tables[cell], EMPTIED, "{name}: cell {cell}");
+                        assert!(blockers.is_empty(), "{name}: cell {cell}");
+                    }
+                    false => {
+                        assert_eq!(dark, OBSERVE - since, "{name}: cell {cell}");
+                        assert_eq!(row.case.tables[cell], EMPTIED, "{name}: cell {cell}");
+                        assert_eq!(*blockers, UNHELD, "{name}: cell {cell}");
+                    }
+                }
+            }
+            assert!(row.case.flips.iter().all(|&flips| flips == 0), "{name}");
+        }
+    }
+}
+
+/// H0 crashes whole one round after the transfer's commit, ahead of the target's preempt, with its registrations
+/// ended at the crash, and returns 2 rounds later. All three of its shards then have no live endpoint to the end
+/// of the rounds read: the handed one by the target's refused restart, the two others by H0's own. With each
+/// restart's fencer offering the Acquire all three serve again inside 30 rounds.
+#[test]
+fn a_boot_inside_the_handoff_s_interval_ends_the_handed_shard_with_the_host_s_other_shards() {
+    for root in ROOTS {
+        let name = format!("root {root}");
+        let row = rolled(root, 1, Boot::Crash, 2, false);
+        let signals = row.case.signals;
+        let crash = signals.crash.expect("H0's crash");
+        assert_eq!(from_commit(&row, Some(crash)), Some(1), "{name}");
+        assert_eq!((signals.preempt, signals.released), (None, None), "{name}");
+        assert_eq!(row.case.not_live[HANDED_AT], OBSERVE as u32, "{name}");
+        for cell in [0, 1, HANDED_AT] {
+            assert_eq!(row.case.tables[cell], EMPTIED, "{name}: cell {cell}");
+            assert_eq!(
+                row.report.shards[cell].blockers, UNHELD,
+                "{name}: cell {cell}"
+            );
+            assert!(
+                u64::from(row.case.not_live[cell]) >= OBSERVE - 1,
+                "{name}: cell {cell}"
+            );
+        }
+        let row = rolled(root, 1, Boot::Crash, 2, true);
+        for cell in [0, 1, HANDED_AT] {
+            assert_ne!(row.case.tables[cell], EMPTIED, "{name}: cell {cell}");
+            assert!(
+                row.report.shards[cell].blockers.is_empty(),
+                "{name}: cell {cell}"
+            );
+            assert!(row.case.not_live[cell] < 30, "{name}: cell {cell}");
+        }
+    }
+}
