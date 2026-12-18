@@ -20,7 +20,12 @@ The start tree keeps its own cell (`hardware_tests/cell/`), its own tools, its m
 one is the same bytes in the baseline's executor and in a candidate's. The one file is `io2/cell_form.rs`,
 which holds each call of a cell item whose form differs between the two cells: `head` compiles it in the
 form its own cell takes, and the start tree takes `io2/cell_form.start.rs` in its place, which holds the same
-functions with the same signatures in the form the start commit's cell takes. No `mod` line names
+functions with the same signatures in the form the start commit's cell takes. One of those functions calls
+the pool and no item of the cell, and the module's case files alone call it: `membership`, the pool's one
+try of the capture mutex for a membership change. `head`'s form calls `capture_membership_guard`, which
+settles a poisoned mutex and returns the guard; the start form calls the start commit's
+`capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone,
+where `head`'s method of that name returns the guard beside the poisoned flag. No `mod` line names
 `cell_form.start.rs`, so in the start tree it stays as text beside its copy. No `cfg`, feature, environment
 variable or compiler flag selects a form, so both executors are built with one set of flags.
 
