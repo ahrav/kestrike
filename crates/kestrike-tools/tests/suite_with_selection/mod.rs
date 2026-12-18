@@ -1614,7 +1614,9 @@ fn the_walk_of_a_run_s_top_level_names_each_entry_and_follows_no_link() {
 /// a link in such a directory, over a copy of the judge's files under such a top, with such a `TMPDIR`.
 /// `held_to` reads each as a TOML basic string and gets the path back. `TMPDIR` is relative to the
 /// caller's directory, and the word names the file from the root: Cargo starts a test program, and so
-/// the runner, in the program's package directory.
+/// the runner, in the program's package directory. A test program of the first stream writes a line
+/// to standard error under these paths: the file the tool hands the judge, which the first listing
+/// call copies for the case, holds the three streams' text and no byte of that line.
 ///
 /// A run in streams leaves no file behind it, and a receipt or a record of its judgment would be one.
 /// The top level here is the copy, which holds the judge's three files: behind the credited run it
@@ -1648,6 +1650,8 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         .step("tools")
         .chunks
         .push(chunk(Writer::Program, written.to_owned()));
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
     let relative = Path::new("..").join(case.tmp.file_name().expect("TMPDIR has a name"));
     let mut command = case.command(
         &top,
@@ -1737,6 +1741,16 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         &calls
             .each_ref()
             .map(|(step, words)| (*step, words.as_str())),
+    );
+    let streams: String = STREAMS
+        .iter()
+        .map(|(_, calls)| planned.text(calls))
+        .collect();
+    let judged_text = fs::read_to_string(&kept).expect("the listing call copied the judged text");
+    assert_eq!(judged_text, streams, "the judged text under odd paths");
+    assert!(
+        !judged_text.contains(written),
+        "the program's line stands in the judged text"
     );
     assert_eq!(
         entries_under(&top),
