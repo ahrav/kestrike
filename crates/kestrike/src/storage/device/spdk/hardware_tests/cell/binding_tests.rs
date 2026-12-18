@@ -11705,6 +11705,7 @@ fn beside_a_kernel_bind_told<T>(
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+    const CAPTURED: usize = 4096;
     struct Returned<'r>(&'r AtomicBool);
     impl Drop for Returned<'_> {
         fn drop(&mut self) {
@@ -11730,6 +11731,7 @@ fn beside_a_kernel_bind_told<T>(
             };
             let mut fifo = opened_or_ended(&bind);
             let (mut kept, mut taken, mut failed) = (kept, Vec::new(), None);
+            let mut overflowed = false;
             loop {
                 let last = returned.load(Ordering::SeqCst);
                 let mut chunk = [0u8; 64];
@@ -11738,6 +11740,12 @@ fn beside_a_kernel_bind_told<T>(
                     Ok(0) if !taken.is_empty() => {
                         if let Some(kept) = kept.take() {
                             kept.send(()).ok();
+                        }
+                    }
+                    Ok(read) if taken.len().saturating_add(read) > CAPTURED => {
+                        overflowed = true;
+                        if last {
+                            break;
                         }
                     }
                     Ok(read) => taken.extend_from_slice(&chunk[..read]),
@@ -11761,9 +11769,12 @@ fn beside_a_kernel_bind_told<T>(
             if let Some(error) = failed {
                 return Err(format!("the bind file's read: {error}"));
             }
+            if overflowed {
+                return Err(format!("the bind file took more than {CAPTURED} bytes"));
+            }
             match String::from_utf8(taken) {
                 Ok(taken) => Ok(Some(taken).filter(|taken| !taken.is_empty())),
-                Err(error) => Err(format!("the bind file's bytes: {error}")),
+                Err(error) => Err(format!("the bind file's bytes are invalid UTF-8: {error}")),
             }
         });
         let acted = {
@@ -11799,8 +11810,12 @@ fn opened_or_ended(bind: &std::path::Path) -> std::fs::File {
 }
 
 fn writer_of(path: &std::path::Path) -> std::fs::File {
+    writer_within(path, std::time::Duration::from_secs(10))
+}
+
+fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs::File {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let began = Instant::now();
     loop {
         let mut open = std::fs::OpenOptions::new();
@@ -11811,29 +11826,18 @@ fn writer_of(path: &std::path::Path) -> std::fs::File {
                 assert!(kind.is_ok_and(|fifo| fifo), "{} is no FIFO", path.display());
                 return writer;
             }
-            Err(error)
-                if error.raw_os_error() == Some(libc::ENXIO)
-                    && began.elapsed() < Duration::from_secs(10) =>
-            {
-                std::thread::sleep(Duration::from_millis(1));
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && began.elapsed() < bound => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                let mut open = std::fs::OpenOptions::new();
-                let open = open.read(true).write(true).custom_flags(libc::O_NONBLOCK);
-                let freed = open.open(path);
-                let staged = path.with_file_name("unread.staged");
-                let parked = super::owner_tests::put(&staged, b"");
-                let parked = parked.and_then(|()| std::fs::rename(&staged, path));
-                if freed.is_err() || parked.is_err() {
-                    use std::io::Write;
-                    let path = path.display();
-                    let _ = writeln!(io::stderr(), "no reader opened {path}: {error}");
-                    std::process::abort();
-                }
-                drop(freed);
-                panic!("no reader opened {}: {error}", path.display());
+            Err(error) => {
+                use std::io::Write;
+                let path = path.display();
+                let _ = writeln!(
+                    io::stderr(),
+                    "the writer of {path} could not open it: {error}"
+                );
+                std::process::abort();
             }
-            Err(error) => panic!("the writer of {}: {error}", path.display()),
         }
     }
 }
@@ -11859,24 +11863,19 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
     let (bound, bind) = unbound();
     let bdf = bound.recorded.bdf();
     let (kept, told) = std::sync::mpsc::channel();
-    let ((told, second), taken) = beside_a_kernel_bind_told(&bound, Some(kept), || {
+    let (second, taken) = beside_a_kernel_bind_told(&bound, Some(kept), || {
         std::fs::write(&bound.restored, "nvme").unwrap();
         std::fs::write(&bind, bdf).unwrap();
         let told = told.recv_timeout(Duration::from_secs(10));
-        if told.is_err() {
-            return (told, Ok(()));
-        }
+        let told = told.map_err(|error| io::Error::other(format!("the reader's message: {error}")));
         let mut again = std::fs::OpenOptions::new();
-        let again = again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind);
-        (
-            told,
-            again.and_then(|mut file| file.write_all(bdf.as_bytes())),
-        )
+        let again =
+            told.and_then(|()| again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind));
+        again.and_then(|mut file| file.write_all(OTHER_BDF.as_bytes()))
     });
     let row = "a bind write behind the reader's read of the first writer's close finds the reader";
-    assert_eq!(told, Ok(()), "{row}: the reader kept its descriptor");
     assert!(second.is_ok(), "{row}: {second:?}");
-    assert_eq!(taken, Some(format!("{bdf}{bdf}")), "{row}");
+    assert_eq!(taken, Some(format!("{bdf}{OTHER_BDF}")), "{row}");
     let shown = std::fs::read_link(bound.restored.with_file_name("driver")).unwrap();
     assert_eq!(shown.file_name(), Some("nvme".as_ref()));
 
@@ -11885,26 +11884,41 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
     let ((), taken) = beside_a_kernel_bind(&bound, named);
     assert_eq!(taken, None, "an act that writes no bind");
 
-    let (bound, bind) = unbound();
-    let unreadable = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        beside_a_kernel_bind(&bound, || {
+    let failed = |act: &dyn Fn(&Bound, &std::path::Path), row: &str| {
+        let (bound, bind) = unbound();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            beside_a_kernel_bind(&bound, || act(&bound, &bind))
+        }));
+        let failed = failed.expect_err(row);
+        let failed = failed.downcast_ref::<String>().cloned();
+        failed.unwrap_or_else(|| panic!("{row}: the helper's own words"))
+    };
+    let unreadable = failed(
+        &|bound, bind| {
             std::fs::write(&bound.restored, "nvme").unwrap();
-            std::fs::write(&bind, [0xff, 0xfe]).unwrap();
-        })
-    }));
-    let unreadable = unreadable.expect_err("a bind write that is no UTF-8");
-    let unreadable = unreadable.downcast_ref::<String>().map(String::as_str);
-    let words = "the bind file's bytes: invalid utf-8 sequence of 1 bytes from index 0";
-    assert_eq!(unreadable, Some(words), "a bind write that is no UTF-8");
-
-    let (bound, _) = unbound();
-    let regular = bound.host.sys().join("regular");
-    super::owner_tests::put(&regular, b"").unwrap();
-    let opened = std::panic::catch_unwind(|| writer_of(&regular));
-    let opened = opened.expect_err("a writer of a regular file");
-    let opened = opened.downcast_ref::<String>().map(String::as_str);
-    let words = format!("{} is no FIFO", regular.display());
-    assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
+            std::fs::write(bind, [0xff, 0xfe]).unwrap();
+        },
+        "a bind write of invalid UTF-8",
+    );
+    let words = "the bind file's bytes are invalid UTF-8: ";
+    assert!(unreadable.starts_with(words), "{unreadable}");
+    let overflowed = failed(
+        &|bound, bind| {
+            std::fs::write(&bound.restored, "nvme").unwrap();
+            std::fs::write(bind, [b'0'; 8192]).unwrap();
+        },
+        "a bind write past the capture's bound",
+    );
+    assert_eq!(overflowed, "the bind file took more than 4096 bytes");
+    let unread = failed(
+        &|_, bind| {
+            std::fs::remove_file(bind).unwrap();
+            std::fs::create_dir(bind).unwrap();
+        },
+        "a bind file that the act makes a directory",
+    );
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(unread, format!("the bind file's read: {directory}"));
 
     struct Unwound;
     let ended_within = |linked: bool| {
@@ -11948,6 +11962,53 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
         Some("the driver link to the kernel driver: AlreadyExists"),
         "a driver link left in place fails the helper behind its act"
     );
+}
+
+#[test]
+fn a_writer_of_a_path_that_holds_no_fifo_panics_with_the_path() {
+    let scratch = Scratch::new();
+    let regular = scratch.path().join("regular");
+    super::owner_tests::put(&regular, b"").unwrap();
+    let opened = std::panic::catch_unwind(|| writer_of(&regular));
+    let opened = opened.expect_err("a writer of a regular file");
+    let opened = opened.downcast_ref::<String>().map(String::as_str);
+    let words = format!("{} is no FIFO", regular.display());
+    assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
+}
+
+#[test]
+fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo() {
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::process::ExitStatusExt;
+    const UNREAD: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO";
+    if let Some(unread) = std::env::var_os(UNREAD) {
+        writer_within(std::path::Path::new(&unread), std::time::Duration::ZERO);
+        return;
+    }
+    let scratch = Scratch::new();
+    let unread = scratch.path().join("unread");
+    fifo(&unread);
+    let said = scratch.path().join("stderr");
+    let module = module_path!().split_once("::").expect("a module").1;
+    let case = format!(
+        "{module}::a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo"
+    );
+    let status = super::commands_tests::child_of(&case, |child| {
+        let stream = std::fs::File::create_new(&said).unwrap();
+        child.env(UNREAD, &unread).stderr(stream);
+    });
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
+    let words = format!("the writer of {} could not open it: ", unread.display());
+    assert!(said.contains(&words), "{said}");
+    let kind = std::fs::symlink_metadata(&unread).unwrap().file_type();
+    assert!(kind.is_fifo(), "the FIFO stands: {kind:?}");
+    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["stderr", "unread"], "the writer makes no file");
 }
 
 #[test]
@@ -12192,10 +12253,11 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
         let why = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut writer = writer_of(&file);
-                std::fs::remove_file(&link).unwrap();
+                let unlinked = std::fs::remove_file(&link);
                 let read = format!("{serial:<20}\n");
                 replaced(&file, &read);
                 writer.write_all(read.as_bytes()).unwrap();
+                unlinked.unwrap();
             });
             refused(&moved, &guard)
         });
