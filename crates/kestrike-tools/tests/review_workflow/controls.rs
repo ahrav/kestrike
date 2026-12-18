@@ -1004,7 +1004,7 @@ fn a_required_command_in_a_comment_outside_the_body_is_refused() {
     );
 }
 
-/// A comment indented no deeper than the job's `if: >-` ends the condition's scalar, and
+/// A comment shallower than the lines of the job's condition ends the scalar under `if: >-`, and
 /// [`Workflow::condition`] stops at it. A six-space line behind that comment, ahead of `runs-on:`,
 /// is therefore no line of the condition, and the frame holds it.
 #[test]
@@ -1014,14 +1014,39 @@ fn a_line_behind_the_comment_that_ends_the_condition_is_refused() {
     refuses(isolated_runner, &[(&[(runner, &behind)], FRAMED)]);
 }
 
-/// A comment indented no deeper than the key of a block scalar ends the scalar. A ten-space line
-/// behind the comment block above the next step therefore stands in no body, where no search of a
-/// body reads it. The frame holds that line, whatever its text.
+/// A comment shallower than the content of a block scalar ends the scalar. A ten-space line behind
+/// the comment block above the next step therefore stands in no body, where no search of a body
+/// reads it. The frame holds that line as it holds each line indented ten spaces or more that
+/// stands in no scalar and is neither blank nor a comment.
 #[test]
 fn a_line_behind_the_comment_that_ends_a_body_is_refused() {
     let next = "      - name: Existing review comments\n";
     let behind = format!("          echo behind the comment\n{next}");
     refuses(generated_diff, &[(&[(next, &behind)], FRAMED)]);
+}
+
+/// The last line of the body of the step `Rust format check` and the key behind it.
+const FORMAT_END: &str = "          fi\n        env:\n";
+
+/// The body of `run: |` stands ten spaces deep, and a comment of nine spaces behind its last line is
+/// shallower than that content, so it ends the scalar and is no line of the body: the workflow is
+/// taken with the digest of each body unchanged.
+#[test]
+fn a_comment_one_column_shallower_than_a_body_ends_the_body() {
+    let noted = "          fi\n         # a note\n        env:\n";
+    let committed = Workflow::read();
+    held_bodies(&Workflow::of(changed(
+        &committed.text,
+        &[(FORMAT_END, noted)],
+    )));
+}
+
+/// A ten-space line behind that comment stands in no scalar, though it is indented as deep as the
+/// body: the shell would not read it, and the frame holds it.
+#[test]
+fn a_line_behind_a_comment_one_column_shallower_than_a_body_is_refused() {
+    let behind = "          fi\n         # a note\n          echo behind the note\n        env:\n";
+    refuses(held_bodies, &[(&[(FORMAT_END, behind)], FRAMED)]);
 }
 
 /// The shell skips a body line whose first character after its indentation is `#`.

@@ -585,9 +585,8 @@ fn fenced_reads(workflow: &Workflow) {
     );
 }
 
-/// `after_run` returns the body of `step`: the lines under the one line `run: |` among the step's keys,
-/// which stand two spaces deeper than the step's first line, up to the first nonblank line indented no
-/// deeper than the keys.
+/// `after_run` returns the body of `step`: the lines of the [`workflow::scalar`] under the one line
+/// `run: |` among the step's keys, which stand two spaces deeper than the step's first line.
 ///
 /// # Panics
 ///
@@ -596,10 +595,7 @@ fn after_run(step: &str) -> String {
     let lines = workflow::lines(step);
     let keys = workflow::indent(&lines[0]) + 2;
     let header = workflow::only(&lines, &format!("{}run: |", " ".repeat(keys)));
-    let body = lines[header + 1..]
-        .iter()
-        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > keys);
-    body.cloned().collect::<Vec<String>>().join("\n")
+    lines[workflow::scalar(&lines, header)].join("\n")
 }
 
 /// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
