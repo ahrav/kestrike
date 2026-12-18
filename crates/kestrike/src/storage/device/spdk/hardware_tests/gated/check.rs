@@ -8,6 +8,11 @@
 //!   the cell's `ok` is true, [`reading::Report::fact`] passes the reading of the start the cell judged, and
 //!   the unit the cycle's hold left reads as that hold requires ([`reading::Report::unit`]). A cycle that
 //!   held no unit reads `check:held-unit`.
+//! - STATED-END: At the state `activation-write` alone the cycle ends at its second start's refusal, and the
+//!   case judges by it ([`ended`]). `ok` is true only where the cell's result reads the failed rule `open`
+//!   over a refused open, the owner of the judged start recorded the cache's retained refusal of the fresh
+//!   sequence ([`super::held::refusal`]), and the reading and the held unit pass as above; `reason_code`
+//!   then names that refusal. Every other result there reads `ok` false, a passing open among them.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
@@ -38,6 +43,7 @@ use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
+use super::held::{RETAINED, Refusal};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNHELD, UNREAD, UNSTORED};
@@ -203,6 +209,12 @@ impl Held {
             report,
         })
     }
+
+    /// The refusal that the owner of the held start recorded in the held directory, or none.
+    fn refused(&self) -> Option<Refusal> {
+        let scope = (self.by.run.as_str(), self.by.cycle);
+        super::held::refusal(&pinned(&self.dir), scope, self.by.ordinal)
+    }
 }
 
 /// `filed` is the device and the inode of the regular file at the name of the check report of the start
@@ -264,7 +276,13 @@ pub(crate) fn judged(
         (Some(held), Some(result)) => read(held, instant, &result),
         _ => Read::Missing,
     });
-    match printed(cell, read.as_ref(), out) {
+    let at_end = |(instant, held): (Instant, Option<&Held>)| {
+        let refused = || held.and_then(Held::refused);
+        (instant == Instant::ActivationWrite).then(refused)
+    };
+    let refused = under.and_then(at_end);
+    let stated_end = refused.as_ref().map(Option::as_ref);
+    match printed_under(cell, read.as_ref(), stated_end, out) {
         Ok(()) => 0,
         Err(why) => {
             told(format_args!("{why}"));
@@ -391,11 +409,50 @@ fn stated(cell: &[u8]) -> Option<Value> {
 /// `reason_code` is that fact. `None` for an object whose `format_version` is no whole number or whose `ok` is
 /// no boolean.
 pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
+    ended(cell, fact, None)
+}
+
+/// The reason code of a result that passes a cycle at `activation-write`: the retained refusal the cycle
+/// ends at, by its code and its reason.
+pub(crate) const RETAINED_CODE: &str = "local:Retained";
+/// The cell's reason code for a refused open, its failed rule `open`.
+const OPEN_RULE: &str = "check:open";
+
+/// `ended` is [`resulted`] under the stated end of the cycle. `refused` is `None` at every state but
+/// `activation-write`, where the result is [`resulted`]'s. At that state it is the refusal the owner of the
+/// judged start recorded, or none, and the cycle passes only by it: where the cell's result reads `ok`
+/// false with `open` refused and the failed rule `open`, the refusal is [`RETAINED`] and no `fact` of the
+/// reading fails, `ok` is true and `reason_code` is [`RETAINED_CODE`]; with a failing `fact` there, `ok`
+/// stays false and `reason_code` is that fact. A passing result of the cell's there is an open, which fails
+/// the cycle: `ok` is false and `reason_code` is the failing `fact` or the rule `open`. Every other failed
+/// result of the cell's stands as it is. The members are the cell's six: none is added.
+pub(crate) fn ended(
+    cell: &Value,
+    fact: Option<&str>,
+    refused: Option<Option<&Refusal>>,
+) -> Option<Value> {
     let mut result = cell.clone();
     result["format_version"] = json!(cell["format_version"].as_u64()?.to_string());
-    if let (true, Some(fact)) = (cell["ok"].as_bool()?, fact) {
-        result["ok"] = json!(false);
-        result["reason_code"] = json!(fact);
+    let ok = cell["ok"].as_bool()?;
+    let (ok, code) = match refused {
+        None => (false, fact.filter(|_| ok)),
+        Some(refusal) => {
+            let retained = refusal.is_some_and(|(code, reason)| {
+                (code.as_str(), reason.as_deref()) == (RETAINED.0, Some(RETAINED.1))
+            });
+            let open =
+                (&cell["open"], &cell["reason_code"]) == (&json!("refused"), &json!(OPEN_RULE));
+            match (!ok && open && retained, ok, fact) {
+                (true, _, None) => (true, Some(RETAINED_CODE)),
+                (true, _, fact) => (false, fact),
+                (false, true, fact) => (false, fact.or(Some(OPEN_RULE))),
+                (false, false, _) => (false, None),
+            }
+        }
+    };
+    if let Some(code) = code {
+        result["ok"] = json!(ok);
+        result["reason_code"] = json!(code);
     }
     Some(result)
 }
@@ -416,10 +473,20 @@ pub(crate) fn printed(
     read: Option<&Read>,
     out: &mut impl Write,
 ) -> Result<(), String> {
+    printed_under(cell, read, None, out)
+}
+
+/// `printed_under` is [`printed`] with the result of [`ended`] under `refused`, the stated end of the cycle.
+fn printed_under(
+    cell: &[u8],
+    read: Option<&Read>,
+    refused: Option<Option<&Refusal>>,
+    out: &mut impl Write,
+) -> Result<(), String> {
     let text = std::str::from_utf8(cell).map_err(|_| "the cell's check printed no text")?;
     let (result, clock) = (lined(text, "RESULT")?, lined(text, "CLOCK")?);
     let result = (serde_json::from_str::<Value>(result).ok())
-        .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
+        .and_then(|cell| ended(&cell, read.and_then(Read::fact), refused))
         .ok_or("the cell's result states no format version and verdict")?;
     let written = tagged(out, "RESULT", &result.to_string())
         .and_then(|()| tagged(out, "CLOCK", clock))

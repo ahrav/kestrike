@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use super::super::cell::binding::Binder;
 use super::super::cell::commands::{self, opened_by, submitted};
 use super::super::cell::exercise::{Exercise, record_name};
@@ -14,13 +16,17 @@ use super::super::cell::measure::clock_us;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
+use super::check::{RETAINED_CODE, ended, resulted};
 use super::commands::{Cased, reached};
 use super::commands_tests::custody::{Cycle, WORKLOAD};
-use super::held::{HOLD_STANDS, PATTERN, Tripping, fill_under, hold_of};
+use super::held::{
+    HOLD_STANDS, PATTERN, REFUSAL, RETAINED, Refusal, Tripping, fill_under, hold_of, refusal,
+    refusal_noted, refused_end,
+};
 use super::hold::{Header, PIECE, TRIP, Trip, WRITES};
 use super::instant::{Instant, WORDS};
 use super::instants::Given;
-use super::reading::launched;
+use super::reading::{UNHELD, UNREAD, launched};
 
 /// The units of one start. Its unit is listed as active while `live`. `listed` runs at each listing, with
 /// the count of the listings so far and whether the unit is live, which it may change, and at a stop, with
@@ -522,8 +528,211 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
         "Tripping::over(units, &exercise.base)",
         "commands::launched(",
         "&mut units,",
-        "units.ended(exit, &mut PrintedWithin { clock, limit_s })\n        }",
+        "let exit = units.ended(exit, &mut out);",
+        "super::held::refused_end(exit, &exercise.base, instant, &mut out)\n        }",
     ];
     let places = steps.map(|step| command.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(places.is_sorted(), "{command}");
+}
+
+/// STATED-END, the start: a later start at `activation-write` whose launch ended other than 0 prints its
+/// owner's recorded refusal as one line, and ends 0 only where that refusal is the retained one, `local`
+/// with `Retained`, behind the cycle's hold of that state. Another reason and another code print their
+/// line and keep the launch's status. No line is printed, and the status stands, at another state, behind
+/// a launch that returned 0, beside no hold of the cycle, for the start whose own tenure holds, beside no
+/// refusal record, beside one of another start record and beside one that is not the owner's line.
+#[test]
+fn a_later_start_at_activation_write_states_its_owner_s_refusal_and_ends_0_by_the_retained_one_alone()
+ {
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    let (dir, base) = (cycle.state.clone(), cycle.base());
+    let state = Instant::ActivationWrite;
+    let held = trip_of(&cycle, 1, launched(&dir, 1).unwrap(), state);
+    tripped_as(&dir, &held);
+    cycle.started(2);
+    let ended = |exit: i32, instant: Instant| {
+        let mut out = Vec::new();
+        let exit = refused_end(exit, &base, Some(instant), &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let lined = |code: &str, reason: &str| {
+        format!("\nREFUSED {{\"code\":\"{code}\",\"reason\":{reason}}}\n")
+    };
+    assert_eq!(ended(1, state), (1, String::new()), "no refusal record");
+    let rows = [
+        (("local", Some("Retained")), 0),
+        (("local", Some("Absent")), 1),
+        (("pair", None), 1),
+    ];
+    for (refused, exit) in rows {
+        refusal_noted(&base, 2, refused);
+        let reason = refused
+            .1
+            .map_or("null".to_owned(), |reason| format!("\"{reason}\""));
+        assert_eq!(
+            ended(1, state),
+            (exit, lined(refused.0, &reason)),
+            "{refused:?}"
+        );
+        let recorded = (refused.0.to_owned(), refused.1.map(str::to_owned));
+        assert_eq!(refusal(&dir, ("made-run-1", 4), 2), Some(recorded));
+    }
+    refusal_noted(&base, 2, (RETAINED.0, Some(RETAINED.1)));
+    assert_eq!(ended(7, state), (0, lined("local", "\"Retained\"")));
+    assert_eq!(
+        ended(1, Instant::RootSlotWrite),
+        (1, String::new()),
+        "another state"
+    );
+    assert_eq!(
+        ended(0, state),
+        (0, String::new()),
+        "a launch that returned 0"
+    );
+    // The record is the owner's line for the start record that stands, byte for byte.
+    let name = format!("{REFUSAL}.2");
+    let own = std::fs::read_to_string(dir.join(&name)).unwrap();
+    let spaced = own.replace("\"form\":1", "\"form\": 1");
+    for (what, altered) in [
+        ("no owner's line", spaced),
+        ("another run's", own.replace("made-run-1", "made-run-2")),
+    ] {
+        state::publish(&dir, &name, altered.as_bytes()).unwrap();
+        assert_eq!(ended(1, state), (1, String::new()), "{what}");
+    }
+    state::publish(&dir, &name, own.as_bytes()).unwrap();
+    let start = record_name("start", 2);
+    let record = std::fs::read(dir.join(&start)).unwrap();
+    state::publish(&dir, &start, b"another start 2\n").unwrap();
+    assert_eq!(ended(1, state), (1, String::new()), "another start record");
+    state::publish(&dir, &start, &record).unwrap();
+    assert_eq!(ended(1, state).0, 0, "the start's own record again");
+    // The hold is the cycle's by an earlier start: the start whose own tenure holds ends by no refusal.
+    let own_hold = trip_of(&cycle, 2, launched(&dir, 2).unwrap(), state);
+    tripped_as(&dir, &own_hold);
+    assert_eq!(ended(1, state), (1, String::new()), "the start's own hold");
+    std::fs::remove_file(dir.join(TRIP)).unwrap();
+    assert_eq!(ended(1, state), (1, String::new()), "no hold of the cycle");
+    // The owner's command records the refusal of a later tenure at this state, and the start's command
+    // ends by it behind the held start's own end.
+    let source = include_str!("commands.rs");
+    let noted = "if let hold::Armed::Later(Instant::ActivationWrite, _) = armed\n        && tenured.open == Opened::Refused\n    {\n        let refused = (tenured.code.as_str(), tenured.reason.as_deref());\n        super::held::refusal_noted(base, ordinal, refused);";
+    assert_eq!(source.matches(noted).count(), 1, "the owner's record");
+}
+
+/// STATED-END, the check: at `activation-write` the result passes only where the cell's result reads the
+/// failed rule `open` over a refused open, the judged start's owner recorded the retained refusal, and no
+/// fact of the reading fails; `reason_code` then names that refusal and the members stay the cell's six.
+/// A failing fact, another refusal, no refusal record, a failed rule other than `open` and a passing open
+/// each read `ok` false. At every other state the result is the one the reading's fact gives.
+#[test]
+fn a_check_at_activation_write_passes_by_the_retained_refusal_alone_and_fails_an_open() {
+    let cell = |ok: bool, open: &str, reason: &str| {
+        json!({
+            "ok": ok, "open": open, "reason_code": reason, "format_version": 32772,
+            "first_hit_ms": null, "refill_s": null,
+        })
+    };
+    let (refused, opened) = (
+        cell(false, "refused", "check:open"),
+        cell(true, "cold", "opened cold"),
+    );
+    let (unruled, superseded) = (
+        cell(false, "cold", "check:3"),
+        cell(false, "refused", "check:5"),
+    );
+    let retained: Refusal = (RETAINED.0.to_owned(), Some(RETAINED.1.to_owned()));
+    let absent: Refusal = ("local".to_owned(), Some("Absent".to_owned()));
+    let verdict = |result: Option<Value>| {
+        let result = result.expect("a result");
+        let code = result["reason_code"].as_str().unwrap().to_owned();
+        (
+            result["ok"].as_bool().unwrap(),
+            code,
+            result.as_object().unwrap().len(),
+        )
+    };
+    let read = |ok: bool, code: &str| (ok, code.to_owned(), 6);
+    let passed = ended(&refused, None, Some(Some(&retained)));
+    assert_eq!(
+        passed.as_ref().map(|result| &result["open"]),
+        Some(&json!("refused"))
+    );
+    assert_eq!(verdict(passed), read(true, RETAINED_CODE));
+    let rows = [
+        (
+            "a failing fact",
+            &refused,
+            Some(UNHELD),
+            Some(&retained),
+            "check:held-unit",
+        ),
+        ("no refusal record", &refused, None, None, "check:open"),
+        (
+            "another refusal",
+            &refused,
+            None,
+            Some(&absent),
+            "check:open",
+        ),
+        (
+            "another failed rule",
+            &unruled,
+            None,
+            Some(&retained),
+            "check:3",
+        ),
+        (
+            "a refused open by another rule",
+            &superseded,
+            None,
+            Some(&retained),
+            "check:5",
+        ),
+        ("an open", &opened, None, Some(&retained), "check:open"),
+        (
+            "an open beside no record",
+            &opened,
+            None,
+            None,
+            "check:open",
+        ),
+        (
+            "an open with a failing fact",
+            &opened,
+            Some(UNREAD),
+            None,
+            "check:reading",
+        ),
+    ];
+    for (what, cell, fact, refusal, code) in rows {
+        assert_eq!(
+            verdict(ended(cell, fact, Some(refusal))),
+            read(false, code),
+            "{what}"
+        );
+    }
+    // At every other state the stated end is none, and the result is the reading's.
+    for cell in [&refused, &opened, &unruled] {
+        for fact in [None, Some(UNHELD)] {
+            assert_eq!(
+                ended(cell, fact, None),
+                resulted(cell, fact),
+                "{cell} {fact:?}"
+            );
+        }
+    }
+    assert_eq!(verdict(resulted(&refused, None)), read(false, "check:open"));
+    // The check's judgment reads the held start's refusal at this state alone and prints by it.
+    let source = include_str!("check.rs");
+    let (_, judged) = source.split_once("\npub(crate) fn judged(").unwrap();
+    let (judged, _) = judged.split_once("\n}\n").unwrap();
+    let steps = [
+        "let refused = || held.and_then(Held::refused);",
+        "(instant == Instant::ActivationWrite).then(refused)",
+        "printed_under(cell, read.as_ref(), stated_end, out)",
+    ];
+    let places = steps.map(|step| judged.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(places.is_sorted(), "{judged}");
 }

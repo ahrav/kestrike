@@ -8429,7 +8429,20 @@ fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requi
             ("the unit's other image", &imaged, &restated, other),
             ("a torn unit", &split, &trip, torn),
         ];
-        let (scratch, cell) = (Scratch::new(), passing_cell());
+        // A cycle at `activation-write` ends at its second start's refusal, and its check judges by it:
+        // the cell's result there is the failed rule `open`, beside the owner's record of the retained
+        // refusal.
+        let (scratch, mut cell, mut passes) = (Scratch::new(), passing_cell(), "Warm");
+        if instant == Instant::ActivationWrite {
+            let refused = [("ok", json!(false)), ("open", json!("refused"))];
+            let coded = ("reason_code", json!("check:open"));
+            refused
+                .into_iter()
+                .chain([coded])
+                .for_each(|(member, value)| cell[member] = value);
+            super::held::refusal_noted(&base(dir), 2, ("local", Some("Retained")));
+            passes = "local:Retained";
+        }
         let host = hosted(&scratch);
         for (what, medium, stated, class) in rows {
             state::publish(dir, TRIP, stated.line().as_bytes()).unwrap();
@@ -8444,7 +8457,7 @@ fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requi
             assert!(matches!(owed, Ok(Arming::Plain)), "{name}: {what}");
             if instant != Instant::RootSlotLanded {
                 let (result, _) = checked_at(dir, instant, &cell);
-                let printed = (fact.is_none(), fact.unwrap_or("Warm"));
+                let printed = (fact.is_none(), fact.unwrap_or(passes));
                 assert_eq!(verdict(&result), printed, "{name}: {what}");
             }
         }
@@ -8548,6 +8561,19 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             let (result, tags) = checked_at(&dir, instant, &cell);
             assert_eq!(verdict(&result), (false, "check:open"), "{result}");
             assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+            // The owner's command records a later tenure's refusal at this state. By that record the
+            // start that launched the tenure prints the refusal and ends 0, and the check passes the
+            // cycle with the refusal named.
+            let base = base(&dir);
+            super::held::refusal_noted(&base, 2, ("local", Some("Retained")));
+            let mut line = Vec::new();
+            let ended = super::held::refused_end(1, &base, Some(instant), &mut line);
+            let line = String::from_utf8(line).unwrap();
+            let stated = line.contains(r#"{"code":"local","reason":"Retained"}"#);
+            assert_eq!((ended, stated), (0, true), "{line}");
+            let (result, _) = checked_at(&dir, instant, &cell);
+            assert_eq!(verdict(&result), (true, "local:Retained"), "{result}");
+            assert_eq!(result["open"], "refused", "{result}");
             // The retention is an entry of the state directory, and the exercise's wipe, which removes
             // every entry there ahead of a cycle's `prepare`, clears it: in a directory that holds none
             // of this cycle's entries, over the device as this cycle left it, the first start of a

@@ -16,10 +16,19 @@
 //! - NO-TRIP-FAILS: A fill whose operations ended beside no trip record ends with the cell fill's status, or
 //!   1 for a 0, and a fill of a cycle held in its start that finds no trip record ends 1: each ahead of any
 //!   line. Behind its line the fill does not end by itself.
+//! - STATED-END: At the state `activation-write` alone, the cycle ends at its second start's refusal. A later
+//!   tenure of such a cycle whose open was refused leaves the record `cell-refusal.<ordinal>` with the code
+//!   and the reason of its refusal, the owner's own word ([`refusal_noted`]). The start that launched it
+//!   prints that refusal as one line, `REFUSED`, and ends 0 where it is the cache's retained refusal of
+//!   the fresh sequence, the code `local` with the reason `Retained`, behind the cycle's hold of that state
+//!   ([`refused_end`]); every other refusal there keeps the launch's status. At every other state a
+//!   refused start prints and ends as the cell's does.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+
+use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
 use super::super::cell::commands::{self, Var, own_euid, remote, roomed, stated_as, told};
@@ -45,6 +54,90 @@ pub(crate) const PATTERN: &str = "cell-pattern";
 /// record of the launched tenure stands.
 pub(crate) const HOLD_STANDS: &str = "the tenure's hold stands: its trip record is written, and its unit \
                                       stays at the hold with no open record";
+/// The tag of the line a later start at `activation-write` prints of its owner's refusal.
+pub(crate) const REFUSED_TAG: &str = "REFUSED";
+/// The name, ahead of the start's ordinal, of the record a later tenure at `activation-write` leaves of its
+/// refused open.
+pub(crate) const REFUSAL: &str = "cell-refusal";
+/// The refusal a cycle at `activation-write` ends at, by its code and its reason: the cache's retained
+/// refusal of the fresh sequence, which the next start meets at its local-record step.
+pub(crate) const RETAINED: (&str, &str) = ("local", "Retained");
+
+/// A refused open as the owner that met it states it: the code and the reason.
+pub(crate) type Refusal = (String, Option<String>);
+
+fn refusal_line(of: (&str, u64, u64, &str), (code, reason): (&str, Option<&str>)) -> String {
+    let (run, cycle, ordinal, started) = of;
+    let value = json!({
+        "record": REFUSAL, "form": 1, "run": run, "cycle": cycle, "ordinal": ordinal,
+        "started": started, "code": code, "reason": reason,
+    });
+    format!("{value}\n")
+}
+
+/// `refusal_noted` publishes the record of the refused open of the start `ordinal` of `base`: the run, the
+/// cycle, the ordinal, the digest of the start's record, and the code and the reason of `refused`. A
+/// record that does not publish is told: the start then prints no line for it and ends as the cell's.
+pub(crate) fn refusal_noted(base: &Base, ordinal: u64, refused: (&str, Option<&str>)) {
+    let dir = base.state.as_path();
+    let name = format!("{REFUSAL}.{ordinal}");
+    let published = match reading::launched(dir, ordinal) {
+        Some(started) => {
+            let line = refusal_line((&base.run, base.cycle, ordinal, &started), refused);
+            state::publish(dir, &name, line.as_bytes())
+                .map_err(|error| format!("{:?}", error.kind()))
+        }
+        None => Err("the start's record does not read".to_owned()),
+    };
+    if let Err(why) = published {
+        told(format_args!("{name}: {why}"));
+    }
+}
+
+/// `refusal` is the refusal that the owner of the start `ordinal` of `(run, cycle)` recorded in `dir`: `None`
+/// where no record stands, where it does not read, and where it is not, byte for byte, the line that
+/// owner writes for what it states beside the start record that stands for the start.
+pub(crate) fn refusal(dir: &Path, (run, cycle): (&str, u64), ordinal: u64) -> Option<Refusal> {
+    let text = state::read(dir, &format!("{REFUSAL}.{ordinal}")).ok()??;
+    let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+    let (code, reason) = (value["code"].as_str()?, value["reason"].as_str());
+    let started = reading::launched(dir, ordinal)?;
+    let own = refusal_line((run, cycle, ordinal, &started), (code, reason));
+    (own == text).then(|| (code.to_owned(), reason.map(str::to_owned)))
+}
+
+/// `refused_end` is the stated end of a start under `instant` behind a launch that returned `exit`. At
+/// every state but `activation-write`, and behind a launch that returned 0, it is `exit` and prints
+/// nothing. At that state, where the cycle's hold stands by an earlier start and the owner of the state
+/// directory's last start recorded its refusal, it prints `REFUSED` with that refusal's code and reason as
+/// one object to `out`, and returns 0 where they are [`RETAINED`]: the cycle ends at that refusal, and its
+/// check judges it. Every other refusal, and a line that does not print, return `exit`.
+pub(crate) fn refused_end(
+    exit: i32,
+    base: &Base,
+    instant: Option<Instant>,
+    out: &mut impl Write,
+) -> i32 {
+    if exit == 0 || instant != Some(Instant::ActivationWrite) {
+        return exit;
+    }
+    let (dir, scope) = (base.state.as_path(), (base.run.as_str(), base.cycle));
+    let last = last_start(dir).unwrap_or(0);
+    let held = hold_of(dir, scope, Instant::ActivationWrite);
+    let later = held.is_some_and(|trip| trip.of.ordinal < last);
+    let Some((code, reason)) = refusal(dir, scope, last).filter(|_| later) else {
+        return exit;
+    };
+    let line = json!({ "code": code, "reason": reason }).to_string();
+    if let Err(error) = tagged(out, REFUSED_TAG, &line) {
+        told(format_args!("standard output: {:?}", error.kind()));
+        return exit;
+    }
+    match (code.as_str(), reason.as_deref()) == (RETAINED.0, Some(RETAINED.1)) {
+        true => 0,
+        false => exit,
+    }
+}
 
 /// The trip record of `dir` where it is the hold of the tenure the writes record there states: the two
 /// records' headers are one. `None` where either is missing or unread, and where they differ.

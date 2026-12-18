@@ -80,7 +80,13 @@ start exits 2 for segment-write and segment-landed where a class of the workload
 than the shape's buffer or longer than one extent's payload. The gated fill prints INSTANT and the state's
 name once, behind the cycle's cell-trip, and does not end behind that line; beside no cell-trip it ends
 with the cell fill's status, or 1 for a 0, and for a state held in the start it runs no fill and publishes
-the pattern record.";
+the pattern record.
+At activation-write alone the cycle ends at its second start's refusal. The owner of a later start whose
+open was refused leaves cell-refusal.<ordinal> with the code and the reason; the start that launched it
+prints REFUSED with both behind the OPEN line and exits 0 where they are local and Retained, and 1 for
+every other refusal. The gated check there prints ok true with reason_code local:Retained only for that
+recorded refusal beside the cell's failed rule open and a reading that passes; a passing open there reads
+ok false.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

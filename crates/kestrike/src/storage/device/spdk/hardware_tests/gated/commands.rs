@@ -1052,6 +1052,13 @@ fn tenure(
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     let readied = (readying.into_inner()).map(Readying::reported);
     let served = tenure_served(&tenured, clean, readied.as_ref());
+    // The cycle at `activation-write` ends at its second start's refusal: that start's owner states it.
+    if let hold::Armed::Later(Instant::ActivationWrite, _) = armed
+        && tenured.open == Opened::Refused
+    {
+        let refused = (tenured.code.as_str(), tenured.reason.as_deref());
+        super::held::refusal_noted(base, ordinal, refused);
+    }
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
@@ -1246,7 +1253,8 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted. The
 /// launch is the cell's own, over the units with the hold of the tenure it launches ([`Tripping`]): where
-/// that tenure's hold comes to stand, the start prints its line and ends 0, with the unit at its hold.
+/// that tenure's hold comes to stand, the start prints its line and ends 0, with the unit at its hold. A
+/// later start at `activation-write` ends by its owner's refusal ([`super::held::refused_end`]).
 fn start_command(var: Var<'_>) -> i32 {
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
@@ -1273,7 +1281,10 @@ fn start_command(var: Var<'_>) -> i32 {
                 (0, &host),
             );
             let (clock, limit_s) = (&mut clock_us, exercise.base.limit_s);
-            units.ended(exit, &mut PrintedWithin { clock, limit_s })
+            let mut out = PrintedWithin { clock, limit_s };
+            let exit = units.ended(exit, &mut out);
+            let instant = named(var).ok().flatten();
+            super::held::refused_end(exit, &exercise.base, instant, &mut out)
         },
     )
 }

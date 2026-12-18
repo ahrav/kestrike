@@ -344,10 +344,12 @@ the cache's fresh sequence lays its retained refusal, the entry `authority-refus
 ahead of the activation write and releases it on activation, so an interruption at that state leaves it, and
 the next start refuses at its local-record step (the rule RetainedRefusal at the head of
 `crates/kestrike/src/failover/fresh.rs`). The open record of that start states the code; the reason stands in
-the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, so on a cell
-a cycle of `activation-write` is cut at its second `start`. By the exercise's definition such a cycle ends at
+the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, and the cell's
+`start` ends 1 at a refused open. By the exercise's definition a cycle of `activation-write` ends at
 that refusal and counts by it: the second `start` is refused with `local` and `Retained`, the held unit's
 reading ahead of the bind is judged as in every other cycle, and no other rule of the verdict fails. The
+gated `start` and `check` end such a cycle by that definition, as "The stated end at `activation-write`"
+below has it. The
 retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
 
 ## The held start and the case fill
@@ -367,7 +369,26 @@ start's status is 0 and its line is `HELD` in the place of `OPEN`. With no trip 
 cell's does: with the `OPEN` line of an accepted open, or with 1 at a refused open, at a unit that ended
 with no open record, or at the limit, behind the unit's stop and the device's release. Only the hold of
 the start's own tenure counts: the cycle's second `start`, which finds the first tenure's trip record,
-prints no `HELD` line.
+prints no `HELD` line, and a hold that comes to stand behind a stop the start itself asked for, at its
+limit or at a unit that ended, is none it leaves its unit at: that start ends as the cell's.
+
+**The stated end at `activation-write`.** At this state alone the cycle ends at its second start's
+refusal, and three things follow it; at every other state a refused start prints and ends as the cell's.
+
+- The owner of a later start of the cycle whose open was refused leaves `cell-refusal.<ordinal>`, one
+  line, a JSON object: `record` (`cell-refusal`), `form` (1), `run`, `cycle`, `ordinal`, `started` (the
+  SHA-256 of the start's record), and `code` and `reason` of the refusal as the owner's tenure gave them.
+  It is the owner's own word of its refusal; the open record states the code alone.
+- The `start` that launched that owner prints, behind the cell's `OPEN` line of the refused open, the line
+  `REFUSED` with the object `{"code":<code>,"reason":<reason>}` of that record, where the cycle's trip record of
+  `activation-write` stands by an earlier start. It exits 0 where the code is `local` and the reason
+  `Retained`, the cache's retained refusal, so that the exercise goes on to `check`; with another code or
+  reason it prints the line and keeps the cell's status, 1, and beside no such record it prints no line
+  and keeps that status. The cell's launch has by then stopped for the unit and released the device.
+- `check` passes the cycle by that refusal alone: see "The case check".
+
+The cell's `stop` is no gated case and is not changed: behind a refused open with no clean end record it
+ends 1, as the cell's rule for a start that opened nothing has it.
 
 **The case `fill`.** With a state of a fill (the segment's, the header's and the suffix's two each) the case
 runs the cell's fill beside a watcher of the state directory. Once the cycle's trip record stands, the
@@ -832,3 +853,15 @@ report's unit is not of the trip record that stands or states other classes than
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
 Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+**The stated end at `activation-write`.** At this state alone the case judges the cycle by its second
+start's refusal. `ok` is true, with `open` reading `refused` and `reason_code` reading `local:Retained`,
+only where the cell's result reads `ok` false with `open` `refused` and the failed rule `check:open`, the
+owner of the judged start left `cell-refusal.<ordinal>` with the code `local` and the reason `Retained`,
+and no fact of the table above fails, the held unit's among them. With a failing fact there, `ok` stays
+false and `reason_code` is that fact. Beside no refusal record, beside one of another code or reason, and
+at a failed rule of the cell's other than `open`, the cell's result stands, `ok` false. A result of the
+cell's that passes at this state is an open, which fails the cycle: `ok` is false and `reason_code` is
+the failing fact, or `check:open`. The result's members are the cell's six; none is added. Behind a
+refused open the cell judges its rule `open` first and no other, and with no owner there is no answer for
+a later rule to fail by.
