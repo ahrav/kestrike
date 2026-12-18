@@ -772,15 +772,12 @@ What the read does not see:
     `{escalation_owner}` with both outputs.
   - `kestrike-bind: Request`, with the cause that the command gives more than 65535 `--peer` addresses: give
     at most 65535.
-  - `kestrike-bind: AlreadyBound`: an entry other than a symbolic link stands at `{bind_state_dir}/mappings`,
-    and the bind reads neither its contents nor its boot. Read
-    `grep -E '^(boot|nvme\.volume|eni\.id)=' {bind_state_dir}/mappings; cat /proc/sys/kernel/random/boot_id`.
-    Where the record's `boot` is that boot ID, its `nvme.volume` is `{volume_id}` in its `vol-` form, and it
-    names an `eni.id` only where this bind takes that ENI, the record is an earlier bind of this step that did
-    not end: release it by this step's Rollback, with the same `--other-state-dir` arguments and with no
-    client stopped for it, and where the release prints `released`, run step 2 and this step again. For any
-    other record, and for any other outcome of that release, leave the file in place and escalate to
-    `{escalation_owner}` with the output.
+  - `kestrike-bind: AlreadyBound`: an entry other than a symbolic link stands at the record's path of the
+    `--state-dir` given, and the bind reads neither its contents nor its boot. Where `--state-dir` named
+    another directory than `{bind_state_dir}`, give `{bind_state_dir}`. Where it named `{bind_state_dir}`,
+    the record names no outcome of an earlier bind and no authority to restore its devices: leave the entry
+    in place, release nothing, and escalate to `{escalation_owner}` with the output and that of
+    `ls -ln {bind_state_dir}/mappings`, which opens no entry.
   - `kestrike-bind: Mappings(Io(...))` whose words hold `kind: NotFound`, with the cause that an
     `--other-state-dir` names no directory, and `kestrike-bind: Mappings(Format("state directory"))`, with the
     cause that one names an entry that is no directory or was replaced during the check: give each
