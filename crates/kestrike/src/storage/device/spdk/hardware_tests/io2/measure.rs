@@ -59,6 +59,10 @@ is not read as the run's own removes no file of an earlier run, binds nothing, r
 publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
 stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
 takes its RESULT for a measure only where that measure exited 0 and its MEASURE and RECORD lines were captured.
+A clearing of the state directory or of its identity record from outside the cell's commands during a run is
+not guarded: the run's tenure then retires and zeroes in that directory while the run's own output is withheld.
+Over the start form of the cell, whose own measure takes no lifecycle lock, the one guard is that an operator
+runs one command at a time on a state directory.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
