@@ -259,18 +259,18 @@ statements, and what does not:
   `manifest: malformed:` line; for an absent manifest and a FIFO at its path, its `manifest:` line, with no
   open of the FIFO; for a manifest in a directory its group can write, that directory's `namei` line with a
   `w` in the group's place and its `manifest: a name on the way is not root's alone` line, with no read;
-  and for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line. In a
-  user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
-  line for every manifest. The type read printed `58465342`
+  and for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line. In a user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
+  line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342`
   for each name of a checkout on XFS, by both paths, and for a path through a link, the names of the path as
   written and those of the link's target; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
   under `/proc`; and for a path that holds no checkout, an error line for each missing name. The `git` read printed two equal blob IDs for a checkout at its `HEAD`
   and for a script as `HEAD` holds it; two different IDs for a script edited in the working tree, also where
   its index entry was marked unchanged, for which `git diff --quiet` exits 0, and where a clean filter was
-  configured; and an error line for each command at a path that holds no checkout. Step 3's read of the
-  record printed `2` for a record of step 1's address and volume, `1` for a record of another volume or of
-  another address, `0` for a record of neither, the error of `grep` for an absent record, and nothing, at
-  status 124 behind 10 seconds, for a FIFO at the record's path. With step 1's `id` and `bdf` given to the shell, the timeout's reads printed the
+  configured; one ID for a script replaced by a link to a file of the same bytes and for a FIFO at the script's path,
+  which it did not open; and an error line for each command at a path that holds no checkout. Step 3's read of the record printed `1` twice for a record of step 1's
+  address and volume, a `0` beside a `1` for a record of another volume, of another address and of two
+  lines of step 1's volume, `0` twice for a record of neither, the errors of `grep` for an absent record,
+  and nothing, at status 124 behind 10 seconds each, for a FIFO at the record's path. With step 1's `id` and `bdf` given to the shell, the timeout's reads printed the
   record and the controller's two lines for a record of step 1's volume, in either form of its ID, and
   address; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
   volumes, of none and for a shell without step 1's values; the `not step 1's address` line and no read of the controller or the ENI for a record of another address;
@@ -452,7 +452,7 @@ fi
 printf '/sys/class/iommu: %s\n' "$(LC_ALL=C ls -A /sys/class/iommu 2>&1 | sed 's/^ls: .*: //' | paste -s -d ' ')"
 say /sys/module/vfio/parameters/enable_unsafe_noiommu_mode
 [ -d /sys/bus/pci/drivers/vfio-pci ] && echo "vfio-pci driver: listed" || echo "vfio-pci driver: not listed"
-if ! LC_ALL=C namei -l "$manifest" | awk '{ print } NR > 1 && $1 ~ /^[-dbcps][-r]/ && ($2 != "root" || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { bad = 1 } END { exit bad }'; then
+if ! LC_ALL=C namei -l "$manifest" | awk '{ print } NR > 1 && $1 ~ /^[-dbcps][-r]/ && ($2 != "root" || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { bad = 1 } END { exit bad || NR < 2 }'; then
   echo "manifest: a name on the way is not root's alone"
 elif [ -z "$(find "$manifest" -maxdepth 0 -type f -user 0 ! -perm /022 2>/dev/null)" ]; then
   echo "manifest: no regular file root owns and alone can write"
@@ -484,8 +484,9 @@ done
   `p={bind_checkout}/scripts/bind-holders.sh; for q in "$p" "$(readlink -f -- "$p")"; do while [ -n "$q" ]; do LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; case $q in /) q= ;; */*) q=${q%/*}; q=${q:-/} ;; *) q= ;; esac; done; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the
   script's bytes equal the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as
-  they stand, which no filter, attribute or index entry of the checkout changes:
-  `git -C {bind_checkout} rev-parse --verify HEAD:scripts/bind-holders.sh; git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh`;
+  they stand, which no filter, attribute or index entry of the checkout changes, and that second ID only
+  where the script is a regular file:
+  `git -C {bind_checkout} rev-parse --verify HEAD:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
   and run the command under these fields where the three reads hold what the Expected invariant states of
   them. Two equal lines show that the script's bytes in the working tree equal the blob that `HEAD` holds,
   and that alone: no build of `kestrike-bind` records the revision it was built from, so no read here compares `HEAD`
@@ -561,7 +562,8 @@ done
   file systems (NFS `6969`, SMB `517b`) do, or that holds an error, but for the missing script's below: the
   owner and mode that `namei` printed for that name can be what a daemon or a server reports, and its output
   shows nothing. Run no script, and escalate to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from the blob
-  of `HEAD`; an error line: `HEAD` holds no such blob, or the read could not compare them. Run no script, and escalate to `{escalation_owner}` with the line and the
+  of `HEAD`; one line: the script is no regular file, a link or a FIFO among them; an error line: `HEAD`
+  holds no such blob, or the read could not compare them. Run no script, and escalate to `{escalation_owner}` with the line and the
   output of `git -C {bind_checkout} status --short -- scripts/bind-holders.sh`. A line that says the script
   `{bind_checkout}/scripts/bind-holders.sh` does not exist, as `namei` prints it with
   `No such file or directory` and bash prints it for `sh` with exit 127
@@ -644,8 +646,8 @@ What the read does not see:
   types neither.
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0,
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`, and the record the bind wrote names step 1's address and volume:
-  `v=${id#vol}; v=vol-${v#-}; LC_ALL=C timeout 10 grep -c -x -F -e "nvme.bdf=$bdf" -e "nvme.volume=$v" {bind_state_dir}/mappings`
-  prints `2`.
+  `v=${id#vol}; v=vol-${v#-}; f={bind_state_dir}/mappings; LC_ALL=C timeout 10 grep -c -x -F "nvme.bdf=$bdf" "$f"; LC_ALL=C timeout 10 grep -c -x -F "nvme.volume=$v" "$f"`
+  prints `1` twice.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a
   new run of this step starts it again. At its end with no return, leave the process running: press no key
   in its terminal, stop and kill no process, run no release and no second bind, and open no node of the
@@ -923,7 +925,7 @@ What the read does not see:
 
   Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
-  A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line, `bound` with a driver link that does not end in `/vfio-pci` or with a read of the record that does not print `2`, or an exit with no line of the tool, at any status): the Expected invariant does not hold, and a missing line or a missing record shows no device
+  A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line, `bound` with a driver link that does not end in `/vfio-pci` or with a read of the record that does not print `1` twice, or an exit with no line of the tool, at any status): the Expected invariant does not hold, and a missing line or a missing record shows no device
   unmoved; where standard output lost the `bound` line of an exit 0, the record holds the mappings
   (`kestrike-bind --help`). Take the Timeout's reads, retry nothing, release nothing, keep the services stopped, and escalate to
   `{escalation_owner}` with those reads and the output.
