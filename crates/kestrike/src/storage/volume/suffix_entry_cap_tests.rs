@@ -607,16 +607,15 @@ struct Warm {
     arena: bool,
 }
 
-/// How a warm tenure ended: the outcome of its load and the loss record of its report, the keys it does not serve,
-/// those of them its lookup did not find, the entries its load installed, and whether its invalidation removed an
-/// entry and its fill was acknowledged.
+/// How a warm tenure ended: the outcome of its load and the loss record of its report, which counts the entries the
+/// load installed, the keys it does not serve, those of them its lookup did not find, and whether its invalidation
+/// removed an entry and its fill was acknowledged.
 #[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
     report: crate::storage::volume::report::WarmReport,
     lost: Vec<u8>,
     missing: Vec<u8>,
-    installed: u64,
     removed: bool,
     published: bool,
 }
@@ -740,7 +739,6 @@ fn warm_tenure_on(
         report,
         lost: keys.to_vec(),
         missing: keys.to_vec(),
-        installed: report.installed,
         removed: false,
         published: false,
     };
@@ -853,7 +851,7 @@ fn covered_successor(before: u8, plan: Warm) -> (u8, Vec<u8>, Tenure) {
     let mut kept: Vec<u8> = kept.into_iter().filter(|&n| n != 1).collect();
     let second = warm_tenure(&records, &medium, (4, &[1]), &kept, plan);
     assert_eq!(
-        (second.outcome, second.lost, second.installed),
+        (second.outcome, second.lost, second.report.installed),
         (MetadataOutcome::Open, Vec::new(), u64::from(before) - 1),
         "premise: the second tenure's load omits the covered entry and the tenure serves every checkpoint key its \
          coverage does not hold"
@@ -890,7 +888,7 @@ fn misread_successor(before: u8, removed: Option<u8>, plan: Warm) -> (Vec<u8>, T
     };
     let second = warm_tenure(&records, &medium, (4, &[]), &judged, plan);
     assert_eq!(
-        (second.outcome, second.lost, second.installed),
+        (second.outcome, second.lost, second.report.installed),
         (MetadataOutcome::Open, Vec::new(), u64::from(before)),
         "premise: the second tenure's load misses the block, restores the checkpoint's entries and serves the \
          judged keys"
@@ -1534,7 +1532,7 @@ fn narrowed_successor(narrow: usize) -> Narrowed {
     };
     let second = warm_tenure(&records, &medium, (4, &[]), &judged, plan);
     assert_eq!(
-        (second.outcome, second.lost, second.installed),
+        (second.outcome, second.lost, second.report.installed),
         (MetadataOutcome::Open, Vec::new(), narrow as u64 - 1),
         "premise: the second tenure's load misses the block, restores the checkpoint's entries and serves them"
     );
@@ -2066,7 +2064,7 @@ fn judge_placement(seen: &Placement) {
         "the device accepts no write command from the close to the crash: {seen:?}"
     );
     assert_eq!(
-        (seen.successor.outcome, seen.successor.installed),
+        (seen.successor.outcome, seen.successor.report.installed),
         (MetadataOutcome::Open, 2),
         "the successor's load ends open with the entry and the bystander installed: {seen:?}"
     );
@@ -2143,7 +2141,7 @@ fn a_successor_of_fewer_slots_refuses_a_wider_writers_history() {
     ] {
         let (slot, tenure) = narrower_reader(tail);
         assert_eq!(
-            (tenure.outcome, tenure.installed),
+            (tenure.outcome, tenure.report.installed),
             (MetadataOutcome::Unloadable(refusal), 0),
             "the tail key in slot {slot}"
         );
@@ -2226,7 +2224,7 @@ fn capacity_history(
     };
     let second = warm_tenure_on(&storage, world, (4, covered), &judged, plan);
     assert_eq!(
-        (second.outcome, &second.lost, second.installed),
+        (second.outcome, &second.lost, second.report.installed),
         (MetadataOutcome::Open, &Vec::new(), judged.len() as u64),
         "premise: the second tenure's load ends Open without the absent entry, and the tenure serves every other \
          key the first tenure acknowledged"
@@ -2336,7 +2334,7 @@ fn judge_served(seen: &Capacity, (installed, omitted): (u64, u64)) {
     assert_eq!(
         (
             third.outcome,
-            third.installed,
+            third.report.installed,
             third.report.omitted,
             &third.lost
         ),
