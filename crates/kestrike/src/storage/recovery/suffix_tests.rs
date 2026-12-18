@@ -113,7 +113,7 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
 /// later, and past it where their sum overflows, also at the largest capacity, where a sum that saturated would
 /// equal the capacity; a log that is not open is past no capacity. A log that charges
 /// no omitted unit does not ask for the units the publication leaves. The omitted units
-/// return to zero where the record names a checkpoint and suffixes of this tenure alone, and nowhere else.
+/// return to zero when `inherited` is false and `replaced` is true, and stay charged for the other three pairs.
 #[test]
 fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
     const CAPACITY: u64 = 64;
@@ -156,7 +156,7 @@ fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
     closed.omits(1);
     assert!(!closed.past_unit_capacity(unasked, CAPACITY));
     assert!(!open(0, 8, 16).past_unit_capacity(unasked, CAPACITY));
-    // What the store's record names, as `(inherited, named)`, and whether the omitted units stay charged.
+    // The inputs to `inherits`, as `(inherited, replaced)`, and whether the omitted units stay charged.
     let steps = [
         ((true, true), true),
         ((true, false), true),
@@ -170,7 +170,7 @@ fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
         assert_eq!(
             log.past_unit_capacity(|| CAPACITY, CAPACITY),
             charged,
-            "a record that names another tenure's checkpoint or suffix {inherited}, a checkpoint {named}"
+            "inherited: {inherited}, replaced: {named}"
         );
     }
 }

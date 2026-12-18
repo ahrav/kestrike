@@ -39,9 +39,10 @@
 //!   the unit capacity, a pool's payload units less its reserve, or overflow. Conversion leaves the omitted
 //!   entries' units free. The log charges them because a later replay may keep them. Before conversion the reader's
 //!   final unit rule, when reached, refuses `Units` on a surviving unit total above capacity. A sum equal to the capacity is
-//!   admitted, as that load admits it. The omitted units return to zero only where a store step reads a record that
-//!   names a checkpoint and suffixes of this tenure alone, whose replay rebuilds none of the omitted entries; a tenure
-//!   that reads no such record keeps them until it ends. The unit bound reaches a recorded fill publication alone: no
+//!   admitted, as that load admits it. The omitted units return to zero only where, with no checkpoint slot still
+//!   held from the tenure's start, a store step or suffix opening updates the log from a record naming this tenure's
+//!   checkpoint and no foreign suffix: its replay rebuilds none of the omitted entries; a tenure whose log gets no
+//!   such update keeps them until it ends. The unit bound reaches a recorded fill publication alone: no
 //!   removal and no invalidation is refused under it, a tenure whose load omitted nothing is refused nothing, and a
 //!   tenure that inherits can refuse a fill that its allocator could place. The comparison stands ahead of the
 //!   publication's suffix record, its index publication and its acknowledgment; the payload's writes and the bind of

@@ -24,7 +24,7 @@
 //!   second tenure attaches under a fenced coverage that holds version 0 of one checkpoint key, so it serves 40 keys
 //!   while a replay of its record rebuilds 41 entries. It opens its suffix and attempts the fill of one new key in a
 //!   slot and a unit the omitted entry never held.
-//! - The successor runs one suffix store step using the first tenure's starting read. The step returns
+//! - The successor runs one suffix store step using a fresh store double's read. The step returns
 //!   `WriteRefused::Tenure`, and the successor then attempts the fill.
 //! - In a successor, behind a block its load misread: the first tenure publishes a checkpoint of 40 fills, opens its
 //!   suffix and acknowledges the fill of key 41, whose record lands in the first block of the suffix. The second
@@ -814,7 +814,8 @@ fn probed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u
         attempted(storage, dev, n),
         Err(FillPublishError::History),
         "a fill {at} is refused ahead of its acknowledgement: the unit bound charges the units the tenure's load \
-         omitted until its log is told of a record of the tenure's checkpoint and suffixes alone"
+         omitted until its log is told of a record naming the tenure's checkpoint and no foreign suffix while \
+         the tenure's set has no slot still fenced from the tenure's start"
     );
     landed(storage, dev);
     crate::storage::publication_tests::drain(storage);
@@ -843,7 +844,8 @@ struct Warm {
     /// in place of the store step of its suffix (`suffix_step`): the opening finds the tenure's log open and tells
     /// it what that record names.
     reopen: bool,
-    /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
+    /// One suffix store step uses a fresh store double's read naming neither a checkpoint nor a suffix and refuses
+    /// `Tenure`.
     foreign_step: bool,
     /// The tenure's store client replaces the stored record with the one a Publish of the tenure would write, with
     /// the slot the tenure started from in the place of a slot the tenure reserved: the checkpoint the tenure
@@ -2846,7 +2848,7 @@ impl Plant {
 }
 
 /// A history of the unit capacity, three tenures over [`capacity_storage`] under an entry cap of 82, which covers
-/// the pool's 64 slots, so no bound on entries refuses a fill. The first tenure publishes a checkpoint of `before`
+/// the pool's 64 slots. The first tenure publishes a checkpoint of `before`
 /// fills of one unit each and runs `first`. The second loads under a coverage that holds `covered` and runs the
 /// first of the two plans; the third loads the same record under the same coverage and runs the second.
 /// `absent` is the key whose entry the second tenure's load leaves out, which the first tenure's stored record
@@ -3782,7 +3784,7 @@ fn a_successor_charges_no_omitted_unit_behind_the_store_step_of_its_own_checkpoi
 }
 
 /// The omitted units stay behind a store step over a foreign read. The second tenure runs one store step of its
-/// suffix with the first tenure's starting read, which the step refuses `Tenure`: the stored record still names the
+/// suffix with a fresh store double's read, which the step refuses `Tenure`: the stored record still names the
 /// first tenure's checkpoint, so the tenure refuses the wide fill as it does with no step.
 #[test]
 fn a_successor_charges_its_omitted_units_behind_a_store_step_over_a_foreign_read() {

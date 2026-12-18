@@ -336,7 +336,8 @@ never acknowledged, nothing of it is recorded or published, and its claims retur
 until, with no checkpoint slot still held from the tenure's start, a store step or suffix opening updates the
 log from a record naming that tenure's checkpoint and no foreign suffix, so a tenure that publishes no
 checkpoint of its own keeps the bound until it ends. The bound rests on
-ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure of a volume runs one unit capacity. It charges
+ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure that can write or read a volume's retained
+history runs one unit capacity. It charges
 the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
 a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.

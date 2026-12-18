@@ -1864,7 +1864,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The restored membership is recoverable from the named checkpoint and the suffixes over it, so every change
         // to it is recorded in the tenure's suffix or refused. The stored record also names the entries the
         // conversion omitted, so the log charges their units to each recorded fill publication until a store step
-        // reads a record of this tenure's checkpoint and suffixes alone
+        // or suffix opening updates the log from a record naming this tenure's checkpoint and no foreign suffix
+        // while the tenure's set has no slot still fenced from the tenure's start
         // (REFUSE-BEFORE-ACK of `storage::recovery::suffix`).
         capture.suffix.require();
         capture.suffix.omits(warm.omitted_units);
