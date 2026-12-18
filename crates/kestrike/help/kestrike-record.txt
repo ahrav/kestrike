@@ -23,8 +23,10 @@ the key enters as data, and the command's key check reads it as written.
   (
     LC_ALL=C
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
+    expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
-      1) ;; 0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+      1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
+      0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
     esac
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
         get-item --profile <profile> --region <region> --table-name <table> \
@@ -49,26 +51,27 @@ the key enters as data, and the command's key check reads it as written.
 `key refused` leaves the record unread: the command takes no such key, and
 no read is made. `no decoder` leaves it unread too: the command did not run,
 or its key check ended with another status, and no read is made. The key
-check runs the command on one byte and keeps its message in a variable, with
-no redirection to open, so its status of 1 is the command's refusal of that
-byte. `read failed` leaves the record unread. `no item` is a reading of the
-key as written: the strongly consistent read shows that no item stands under
-that key. `item unreadable` leaves the record unread as well: the reply is
-not the one line of a version, a value and a 16-byte write ID that the store
-writes. Each ends with exit 2 before the value is decoded. The read ignores
-the endpoint URLs that the shell's environment and the profile's
-configuration set, so it goes to the Region's own endpoint; that selects the
-endpoint and authenticates no table. The example checks the item's ver, val
-and wid as the store client reads them, and a wid that does not decode to 16
-bytes reads `item unreadable`. The example's exit status is the command's:
-the printed fields show the record only where it is 0, and where the command
-ends with another status, or a signal ends it, the example prints the item's
-val in a `val:` line for the record of the value it refused. The value
-converts twice: once into /dev/null, which shows that the whole of it
-converts, and once into the command under pipefail, so a conversion that
-fails there ends the example with a status other than 0. The example calls
-`command aws`, so an alias or a function named aws runs no part of the read,
-and sets LC_ALL=C, so its checks of the reply match ASCII characters alone.
+check runs the command on one byte and reads on only where it exits 1 with
+the refusal of that byte for the key, so a check that the shell could not
+run prints `no decoder` whatever status it gives. `read failed` leaves the
+record unread. `no item` is a reading of the key as written: the strongly
+consistent read shows that no item stands under that key. `item unreadable`
+leaves the record unread as well: the reply is not the one line of a
+version, a value and a 16-byte write ID that the store writes. Each ends
+with exit 2 before the value is decoded. The read ignores the endpoint URLs
+that the shell's environment and the profile's configuration set, so it goes
+to the Region's own endpoint; that selects the endpoint and authenticates no
+table. The example checks the item's ver, val and wid as the store client
+reads them, and a wid that does not decode to 16 bytes reads
+`item unreadable`. The example's exit status is the command's: the printed
+fields show the record only where it is 0, and where the command ends with
+another status, or a signal ends it, the example prints the item's val in a
+`val:` line for the record of the value it refused. The value converts
+twice: once into /dev/null, which shows that the whole of it converts, and
+once into the command under pipefail, so a conversion that fails there ends
+the example with a status other than 0. The example calls `command aws`, so
+an alias or a function named aws runs no part of the read, and sets
+LC_ALL=C, so its checks of the reply match ASCII characters alone.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:

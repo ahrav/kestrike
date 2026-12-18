@@ -796,7 +796,7 @@ const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
 
 fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
     let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
-    let decoder = "kestrike-record() { echo decode >&2; \"$DECODER\" \"$@\"; }";
+    let decoder = "kestrike-record() { echo decode >> \"$TRACE\"; \"$DECODER\" \"$@\"; }";
     let script = format!(
         "set -C\nshopt -s expand_aliases\n{prefix}\n{shadows}\n{decoder}\n{}",
         example()
@@ -813,6 +813,7 @@ fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
         .env("DECODER", env!("CARGO_BIN_EXE_kestrike-record"))
         .env("RECORD", dir.join("record"))
         .env("REPLY_TEXT", reply)
+        .env("TRACE", dir.join("trace"))
         .env("TMPDIR", dir.join("tmp"))
         .env("AWS_ENDPOINT_URL_DYNAMODB", "http://127.0.0.1:9")
         .current_dir(dir)
@@ -919,6 +920,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "key refused\n".to_owned(),
         ),
         (
+            "set -r",
+            "shard#7",
+            VALID.to_owned(),
+            2,
+            "no decoder\n".to_owned(),
+        ),
+        (
             "DECODER=/nonexistent",
             "shard#7",
             VALID.to_owned(),
@@ -946,7 +954,6 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             0,
             decoded("5"),
         ),
-        ("ulimit -f 0", "shard#7", VALID.to_owned(), 0, decoded("5")),
     ];
     for reply in [
         format!("{VALID}; echo"),
@@ -994,8 +1001,11 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             _ => request(pk),
         };
         assert_eq!(asked, read, "{case}");
-        let decodes = stderr.lines().filter(|line| *line == "decode").count();
-        assert_eq!(decodes, usize::from(status < 2), "{case}");
+        let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
+        let decodes = traced.lines().filter(|line| *line == "decode").count();
+        let _ = fs::remove_file(dir.join("trace"));
+        let probes = usize::from(prefix != "set -r");
+        assert_eq!(decodes, probes + usize::from(status < 2), "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
