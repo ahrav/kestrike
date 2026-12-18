@@ -1866,6 +1866,51 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refus
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// When a capture span ends in a cut, `capture.cut_span` records its phase and sampled row counts.
+fn cut_span() -> Value {
+    json!({"completed": 2, "failed": 0, "hits": 1, "phase": "steady", "refused": 1})
+}
+
+/// For an exit-0 record with `arms.capture.printed` set to `true`, the checker requires an explicit `null` in `capture.cut_span` to report `ok`.
+#[test]
+fn a_printed_capture_arm_beside_a_cut_span_that_is_not_null_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let whole = whole();
+    let capture = &whole["capture"];
+    assert_eq!(whole["arms"]["capture"]["printed"], true, "{whole}");
+    assert_eq!(capture.get("cut_span"), Some(&Value::Null), "{capture}");
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    let span = changed(state, &|record| record["capture"]["cut_span"] = cut_span());
+    assert_eq!(span, (1, None), "a span that ended in a cut");
+    let unstated = changed(state, &|record| {
+        let capture = record["capture"].as_object_mut().unwrap();
+        capture.remove("cut_span");
+    });
+    assert_eq!(unstated, (1, None), "no cut_span");
+    let null = changed(state, &|record| record["capture"]["cut_span"] = Value::Null);
+    assert_eq!(null, ok, "a cut_span of null");
+}
+
+/// For an exit-0 record with a top-level `cut` of `null` and a capture arm withheld as `share`, the checker requires an explicit `null` in `capture.cut_span` to report `judged:capture-withheld`.
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_cut_span_that_is_not_null_is_refused() {
+    let span = shared(&|record| record["capture"]["cut_span"] = cut_span());
+    assert_eq!(span, (1, None), "a span that ended in a cut");
+    let unstated = shared(&|record| {
+        let capture = record["capture"].as_object_mut().unwrap();
+        capture.remove("cut_span");
+    });
+    assert_eq!(unstated, (1, None), "no cut_span");
+    let null = shared(&|record| {
+        let capture = &mut record["capture"];
+        assert_eq!(capture.get("cut_span"), Some(&Value::Null), "{capture}");
+        capture["cut_span"] = Value::Null;
+    });
+    assert_eq!(null, share_withheld(), "a cut_span of null");
+}
+
 /// A `capture.pass.ended` that is a text beside a `capture.cut` of null is refused at exit 0 and at exit 1, where the same record without that text reads `judged:lines` and `judged:cut`.
 #[test]
 fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_exit() {
