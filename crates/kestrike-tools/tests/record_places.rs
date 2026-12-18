@@ -300,6 +300,7 @@ fn pinned_reads_the_repository_at_the_top_under_a_caller_s_git_variables() {
     for set in [
         vec![("GIT_DIR", elsewhere.as_path())],
         vec![("GIT_OBJECT_DIRECTORY", objects.as_path())],
+        vec![("GIT_COMMON_DIR", elsewhere.as_path())],
         vec![
             ("GIT_DIR", elsewhere.as_path()),
             ("GIT_WORK_TREE", other.repo.as_path()),

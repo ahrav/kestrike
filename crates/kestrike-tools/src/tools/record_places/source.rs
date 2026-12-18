@@ -5,12 +5,12 @@
 //! [`committed`] compares the object's size with `most` before it reads the object's bytes.
 
 use std::ffi::CString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::tools::no_python::{Start, output};
@@ -151,10 +151,15 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
         }
         _ => Err(error),
     };
-    let mut held = OpenOptions::new()
-        .read(true)
-        .custom_flags(WALKED)
-        .open(top)?;
+    let root = CString::new(top.as_os_str().as_bytes())?;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | WALKED;
+    // SAFETY: `root` is a NUL-terminated string that outlives the call.
+    let fd = unsafe { libc::openat(libc::AT_FDCWD, root.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned `fd` as a new descriptor that no other value owns.
+    let mut held = unsafe { File::from_raw_fd(fd) };
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {
         let name = CString::new(part)?;

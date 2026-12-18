@@ -157,9 +157,21 @@ fn a_faulted_mark_ends_the_words_a_commit_declaration_follows() {
         assert_eq!(record.faults, [(1, fault)], "{opening}");
         assert_eq!(record.places, kept, "{opening}");
     }
-    let record = read(&format!("read at commit ” `{ID}`\n"));
-    assert_eq!(record.commits, []);
-    assert_eq!(record.faults, [(1, stray)]);
+    for marked in [
+        format!("read at commit ” `{ID}`\n"),
+        format!("read” at commit `{ID}`\n"),
+        format!("read at com”mit `{ID}`\n"),
+    ] {
+        let record = read(&marked);
+        assert_eq!(record.commits, [], "{marked}");
+        assert_eq!(record.faults, [(1, stray.clone())], "{marked}");
+    }
+    for opening in ["read at commit \"unfinished", "read at commit `unfinished"] {
+        let record = read(&format!("{opening}\n`{ID}`\n"));
+        assert_eq!(record.commits, [], "{opening}");
+    }
+    let declared = read(&format!("stray ” read at commit `{ID}`\n"));
+    assert_eq!(declared.commits, [(1, ID.to_owned())]);
 }
 
 #[test]

@@ -52,6 +52,10 @@ fn a_tree_file_is_read_through_directories_alone() {
     symlink("a.rs", top.join("src/inner/link.rs")).expect("the link is made");
     assert_eq!(read(top, "src/inner/a.rs"), Some(b"text\n".to_vec()));
     let _socket = bound(&top.join("src"));
+    let pipe = top.join("src/pipe");
+    let pipe = CString::new(pipe.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `pipe` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
     for name in [".git", ".GIT", ".git.", ".git ", ".GIT. ."] {
         fs::create_dir_all(top.join(name)).expect("the directory is made");
         fs::write(top.join(name).join("config"), "text\n").expect("the file is written");
@@ -65,6 +69,7 @@ fn a_tree_file_is_read_through_directories_alone() {
         "src/inner/a.rs/below",
         "src/binary",
         "src/socket",
+        "src/pipe",
         long.as_str(),
         ".git/config",
         ".GIT/config",
@@ -113,12 +118,17 @@ fn a_directory_of_the_walk_needs_search_permission_alone() {
     let listed = fs::read_dir(&sealed).map(drop);
     let read = in_tree(top, "src/sealed/a.rs", WHOLE);
     mode(0o700);
-    let listed = listed.expect_err("the directory's mode refuses a read of it");
-    assert_eq!(listed.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(
         read.map(|body| body.map(|body| body.to_vec())),
         Ok(Some(b"text\n".to_vec()))
     );
+    match listed {
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+        Ok(()) => eprintln!("this user lists a directory of mode 100, so the case shows no walk"),
+    }
+    let file = sealed.join("a.rs");
+    let refused = in_tree(&file, "src/a.rs", WHOLE).expect_err("the top is no directory");
+    assert_eq!(refused, "src/a.rs: Not a directory (os error 20)");
 }
 
 const ID: &str = "0123456789abcdef0123456789abcdef01234567";
