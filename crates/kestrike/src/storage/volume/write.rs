@@ -407,6 +407,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ) else {
             return Err((buffer, Refusal::OutOfCapacity));
         };
+        assert!(
+            !buffer.device_held(),
+            "a buffer a device reads takes no device write"
+        );
         let refusal = if buffer.kind() == PoolKind::Reservation {
             Some(Refusal::ReservationBuffer)
         } else if !buffer.belongs_to(self.table.pools()) {

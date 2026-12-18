@@ -523,6 +523,88 @@ fn members_of_several_units_join_by_their_bytes_below_the_member_bound() {
     held_matches_census(&volume, "the terminals");
 }
 
+/// Joining requires the destination buffer to hold the combined run. If the source buffer is shorter than its segment or belongs to another arena, `write_at` returns the buffer and preserves the set's `outstanding_commands`, `submitted_units`, and slot reference count.
+#[test]
+fn a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_back_unchanged() {
+    for prepend in [false, true] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1]);
+        control.clear_capture();
+        let (short, long) = (0, 1);
+        let order = if prepend {
+            [long, short]
+        } else {
+            [short, long]
+        };
+        for index in order {
+            let kind = if index == short {
+                PoolKind::Maintenance
+            } else {
+                PoolKind::ReceiveWrite
+            };
+            let mut buffer = arena.acquire(kind).expect("a free buffer");
+            if index == short {
+                assert!(
+                    buffer.capacity() < 2 * IO_UNIT,
+                    "premise: a one-unit buffer"
+                );
+            }
+            buffer.bytes_mut()[..IO_UNIT].fill(paint(index));
+            let set = sets[index].1;
+            assert!(volume.write_at(set, buffer, 0).is_ok(), "prepend {prepend}");
+        }
+        assert_eq!(
+            volume.open_runs.len(),
+            2,
+            "prepend {prepend}: no run holds both"
+        );
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        assert_eq!(accepted_writes(&control).len(), 2, "prepend {prepend}");
+        super::super::volume_fixture::settle(&mut volume, &control);
+        for (index, (reservation, set)) in sets.iter().enumerate() {
+            let progress = volume.write_progress(*set).expect("live");
+            assert!(progress.is_ready(), "prepend {prepend}: set {index}");
+            assert_eq!(slot_refs(&storage, reservation), 0);
+        }
+    }
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let other = arena_with(4, 8);
+    let (mut volume, _control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 2]);
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    let small = arena.acquire(PoolKind::Maintenance).expect("a free buffer");
+    let (back, refusal) = volume
+        .write_at(sets[1].1, small, 0)
+        .expect_err("a two-unit segment overruns a one-unit buffer");
+    assert_eq!(
+        (refusal, back.kind()),
+        (Refusal::SpanTooLong, PoolKind::Maintenance)
+    );
+    drop(back);
+    let foreign = other
+        .acquire(PoolKind::ReceiveWrite)
+        .expect("a free buffer");
+    let (back, refusal) = volume
+        .write_at(sets[1].1, foreign, 0)
+        .expect_err("an appended segment of another arena");
+    assert_eq!(refusal, Refusal::ForeignArena);
+    assert!(
+        !back.belongs_to(arena.pools()),
+        "the foreign buffer comes back"
+    );
+    let progress = volume.write_progress(sets[1].1).expect("live");
+    assert_eq!(
+        (progress.outstanding_commands, progress.submitted_units),
+        (0, 0)
+    );
+    assert_eq!(slot_refs(&storage, &sets[1].0), 0);
+    assert_eq!(volume.runs[volume.open_runs[0] as usize].members.len(), 1);
+}
+
 fn joined_pair<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
