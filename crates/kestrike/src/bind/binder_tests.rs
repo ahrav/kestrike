@@ -190,8 +190,43 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
     // A second bind refuses while the first is recorded.
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
-        Err(BindError::AlreadyBound)
+        Err(BindError::AlreadyBound { .. })
     ));
+}
+
+/// A bind of a state directory that holds a mappings record refuses with
+/// `AlreadyBound`, and the refusal says what it shows: the state directory,
+/// the volume the refused request named, and that the bind was not
+/// performed. The refusal reads no record and writes none: the record's
+/// bytes stand as the first bind wrote them, and no driver file is written.
+#[test]
+fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves_the_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let recorded = fs::read(&record).unwrap();
+    let writes = binder.kernel.writes.borrow().len();
+    let refusal = bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "AlreadyBound: a mappings record exists in {:?}; the requested bind of volume \
+             {VOLUME:?} was not performed",
+            fixture.state_dir()
+        )
+    );
+    assert!(matches!(
+        refusal,
+        BindError::AlreadyBound { state_dir, volume }
+            if state_dir == fixture.state_dir() && volume.as_deref() == Some(VOLUME)
+    ));
+    assert_eq!(fs::read(&record).unwrap(), recorded, "the record's bytes");
+    assert_eq!(
+        binder.kernel.writes.borrow().len(),
+        writes,
+        "the refusal writes no driver file"
+    );
 }
 
 #[test]
@@ -976,9 +1011,18 @@ fn release_restores_the_eni_and_its_network_state() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    // A second bind of the ENI alone refuses, and its text names no volume.
+    let refusal = bind_eni(&binder, None, &FakeMetadata::new()).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "AlreadyBound: a mappings record exists in {:?}; the requested bind was not performed",
+            fixture.state_dir()
+        )
+    );
     assert!(matches!(
-        bind_eni(&binder, None, &FakeMetadata::new()),
-        Err(BindError::AlreadyBound)
+        refusal,
+        BindError::AlreadyBound { volume: None, .. }
     ));
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
@@ -1712,15 +1756,23 @@ fn record_changed(state_dir: &Path) -> String {
     format!("RecordChanged {{ state_dir: {state_dir:?} }}")
 }
 
+/// The bind runbook, from the crate's directory.
+const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
+
+/// The bind runbook's text with each run of whitespace as one space, so a
+/// quoted diagnostic matches across the runbook's line breaks.
+fn runbook_words() -> String {
+    let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
+    let text = fs::read_to_string(&runbook)
+        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The bind runbook's Deviation and rollback routes each quote the `kestrike-bind` diagnostic for
 /// `RecordChanged` once, using `<directory>` for `state_dir`.
 #[test]
 fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
-    let runbook = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/runbooks/failover/RB-bind-volume.md");
-    let text = fs::read_to_string(&runbook)
-        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = runbook_words();
     let refusal = BindError::RecordChanged {
         state_dir: "<directory>".into(),
     };
@@ -1734,8 +1786,35 @@ fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
             .each_ref()
             .map(|route| words.matches(route.as_str()).count()),
         [1, 1],
-        "(the Deviation's route, the rollback's route) each quote {printed} once in {}",
-        runbook.display()
+        "(the Deviation's route, the rollback's route) each quote {printed} once in {RUNBOOK}"
+    );
+}
+
+/// The bind runbook's Deviation quotes the `kestrike-bind` diagnostic for `AlreadyBound` whole once,
+/// using `<directory>` for `state_dir` and `<volume>` for `volume`, and quotes its start, up to the
+/// directory, once more where it speaks of a client that holds the lock.
+#[test]
+fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
+    let words = runbook_words();
+    let refusal = BindError::AlreadyBound {
+        state_dir: "<directory>".into(),
+        volume: Some("<volume>".to_owned()),
+    };
+    let printed = format!("`kestrike-bind: {refusal}`");
+    let start = printed
+        .split_once(" \"<directory>\"")
+        .map(|(start, _)| start)
+        .expect("the diagnostic names the directory");
+    let routes = [
+        format!("{printed}: the state directory holds a mappings record"),
+        format!("refuses with a line that starts {start}`, whoever holds the lock"),
+    ];
+    assert_eq!(
+        routes
+            .each_ref()
+            .map(|route| words.matches(route.as_str()).count()),
+        [1, 1],
+        "(the compare's route, the client's route) each quote {printed} or its start once in {RUNBOOK}"
     );
 }
 

@@ -2,10 +2,12 @@
 //!
 //! No line of that read stands for no holder, so a holder's line the read fails to print is a miss, and
 //! so is the error of a scan that could not read a process. A caller refuses a bind on the read's exit
-//! status, so the status follows the lines. Each case takes the read's commands from the committed
-//! script and runs them with `/bin/sh`, through the crate's bounded start of a child. The script takes no
-//! root as an input, so that no option or variable turns a read for a bind away from the host; a case
-//! that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
+//! status, so the status follows the lines. A holder's line starts with the mark of the scan that printed
+//! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a caller that stops what a line
+//! names stops a holder that a device number confirmed. Each case takes the read's commands from the
+//! committed script and runs them with `/bin/sh`, through the crate's bounded start of a child. The script
+//! takes no root as an input, so that no option or variable turns a read for a bind away from the host; a
+//! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -21,6 +23,14 @@ use super::read;
 use crate::scratch_support::scratch_root;
 
 const SCRIPT: &str = "scripts/bind-holders.sh";
+
+/// The mark that starts a holder's line of the scan by device number: a descriptor or a mapping that is
+/// open on one of the device numbers the read looks for.
+const CONFIRMED: &str = "device confirmed: ";
+
+/// The mark that starts a holder's line of the two scans by name, of a task's `maps` and of a ring's
+/// registered files: the file's last name is a looked-for name, and the scan compared no device number.
+const NAME_ONLY: &str = "name match only: ";
 
 /// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
 /// under a second; the bound ends a shell that would not end, on a host however loaded.
@@ -173,8 +183,8 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
 /// and maps a wanted name, and its descriptor 5 is on a file that is gone, as an ended process leaves
 /// it. Task 300 holds a ring with an unlinked file registered. Each `net` directory refuses its listing,
 /// as the kernel does for a process that ended and is not reaped, and no scan may open one. The read
-/// prints the three holders and then the error of task 100, nothing for the descriptor that is gone, and
-/// exits 1.
+/// prints the three holders, each behind the mark of its scan, and then the error of task 100 with no
+/// mark, nothing for the descriptor that is gone, and exits 1.
 /// The mode of a `net` directory refuses a user that directory modes bind: under root, which passes
 /// them, a scan that opened a `net` directory would list it without an error, so there the case passes
 /// with the script's prune of `net` taken out.
@@ -233,9 +243,9 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
     assert_eq!(
         ran.lines(),
         [
-            format!("regular file 0:0 {}/fd/4", task("200")),
-            format!("{}/maps:{mapping}", task("200")),
-            format!("{}/fdinfo/3:{slot}", task("300")),
+            format!("{CONFIRMED}regular file 0:0 {}/fd/4", task("200")),
+            format!("{NAME_ONLY}{}/maps:{mapping}", task("200")),
+            format!("{NAME_ONLY}{}/fdinfo/3:{slot}", task("300")),
             format!("grep: {}/maps: Is a directory", task("100")),
         ]
     );
@@ -475,13 +485,15 @@ impl Holder {
         let shown = task.display();
         let maps = |line: &str| {
             fs::write(task.join("maps"), format!("{NEAR}\n{line}\n")).expect("the maps is written");
-            vec![format!("{shown}/maps:{line}")]
+            vec![format!("{NAME_ONLY}{shown}/maps:{line}")]
         };
         match self {
             Self::Nothing => Vec::new(),
             Self::Descriptor => {
                 symlink("/dev/zero", task.join("fd/4")).expect("the descriptor is linked");
-                vec![format!("character special file {zero} {shown}/fd/4")]
+                vec![format!(
+                    "{CONFIRMED}character special file {zero} {shown}/fd/4"
+                )]
             }
             Self::MappedDevice => {
                 let process = task.parent().and_then(Path::parent).expect("the process");
@@ -489,7 +501,7 @@ impl Holder {
                 symlink("/dev/zero", process.join("map_files/ffff8000-ffff9000"))
                     .expect("the mapping is linked");
                 vec![format!(
-                    "character special file {zero} {}/map_files/ffff8000-ffff9000",
+                    "{CONFIRMED}character special file {zero} {}/map_files/ffff8000-ffff9000",
                     process.display()
                 )]
             }
@@ -511,7 +523,7 @@ impl Holder {
                     format!("UserFiles:\t1\n{slot}\nUserBufs:\t0\n"),
                 )
                 .expect("the ring's listing is written");
-                vec![format!("{shown}/fdinfo/3:{slot}")]
+                vec![format!("{NAME_ONLY}{shown}/fdinfo/3:{slot}")]
             }
             Self::Unreadable => {
                 fs::remove_file(task.join("maps")).expect("the maps is removed");
@@ -569,6 +581,42 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         assert_eq!(ran.lines(), printed, "{holder:?}");
         let code = if expected.is_empty() { 0 } else { 1 };
         assert_eq!(ran.code, Some(code), "{holder:?}");
+    }
+}
+
+/// A holder's line carries the mark of the scan that printed it, and a line of either mark ends the read
+/// with exit 1. Process 200 holds the namespace's character device by a descriptor, which the scan by
+/// device number prints behind [`CONFIRMED`]. Process 300 maps a file whose last name is the namespace's
+/// and whose device is another, which the scan of `maps` prints behind [`NAME_ONLY`]: that scan compared
+/// the name alone. The rows are both processes, the first alone and the second alone. A caller that
+/// stopped what every line names would stop process 300, which holds no device of the namespace; the mark
+/// tells the two apart, and the status refuses a bind beside either.
+#[test]
+fn the_bind_read_marks_a_holder_s_line_by_its_scan_and_exits_1_for_either_mark() {
+    let mapping = "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/other/nvme7n1";
+    for (confirmed, named) in [(true, true), (true, false), (false, true)] {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        let mut printed = sys(Path::new(&sys_root), &["nvme7n1"]);
+        if confirmed {
+            let held = task(&proc, "200");
+            symlink("/dev/full", held.join("fd/4")).expect("the descriptor is linked");
+            printed.push(format!(
+                "{CONFIRMED}character special file {} {}/fd/4",
+                device("/dev/full").0,
+                held.display()
+            ));
+        }
+        if named {
+            let mapped = task(&proc, "300");
+            fs::write(mapped.join("maps"), format!("{mapping}\n")).expect("the maps is written");
+            printed.push(format!("{NAME_ONLY}{}/maps:{mapping}", mapped.display()));
+        }
+        let row = format!("confirmed: {confirmed}, named: {named}");
+        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);
+        assert_eq!(ran.err, "", "{row}");
+        assert_eq!(ran.lines(), printed, "{row}");
+        assert_eq!(ran.code, Some(1), "{row}");
     }
 }
 
@@ -809,9 +857,12 @@ fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_names
             None => {
                 let zero = device("/dev/zero").0;
                 let lines = [
-                    format!("character special file {zero} {}/fd/4", held.display()),
                     format!(
-                        "character special file {zero} {}/ffff8000-ffff9000",
+                        "{CONFIRMED}character special file {zero} {}/fd/4",
+                        held.display()
+                    ),
+                    format!(
+                        "{CONFIRMED}character special file {zero} {}/ffff8000-ffff9000",
                         mappings.display()
                     ),
                 ];
@@ -893,7 +944,7 @@ fn the_bind_read_reads_nothing_where_the_mount_table_does_not_show_the_host_s_tw
         let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], access);
         let Some(refusal) = refusal else {
             let line = format!(
-                "character special file {} {}/fd/4",
+                "{CONFIRMED}character special file {} {}/fd/4",
                 device("/dev/zero").0,
                 held.display()
             );
@@ -1093,8 +1144,9 @@ static LIVE: LazyLock<Live> = LazyLock::new(|| {
 
 /// The read of the host's own `/proc` prints its two headings and exits 1 with nothing on standard
 /// error. It prints the test process's descriptor on `/dev/zero` once for the process's first thread,
-/// by that descriptor's own number, which holds beside the descriptors of other cases of the same
-/// process. It prints the mapping of the file named as the namespace once for that thread.
+/// behind [`CONFIRMED`] and by that descriptor's own number, which holds beside the descriptors of other
+/// cases of the same process. It prints the mapping of the file named as the namespace once for that
+/// thread, behind [`NAME_ONLY`].
 #[test]
 fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_alone() {
     let live = &*LIVE;
@@ -1102,7 +1154,7 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_a
     assert_eq!(lines[..2], live.headings[..]);
     assert_eq!((live.ran.code, live.ran.err.as_str()), (Some(1), ""));
     let descriptor = format!(
-        "character special file {} {}/fd/{}",
+        "{CONFIRMED}character special file {} {}/fd/{}",
         device("/dev/zero").0,
         live.first,
         live.descriptor
@@ -1113,7 +1165,7 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_a
         "{descriptor}"
     );
     let mapping = regex::Regex::new(&format!(
-        "^{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
+        "^{NAME_ONLY}{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
         live.first,
         regex::escape(&live.named)
     ))
@@ -1127,8 +1179,8 @@ const SKIPPED_WITHOUT_A_RING: &str = "skipped: the line of a ring's registered f
      allows none";
 
 /// The read of the host's own `/proc` prints the file that the test process's ring holds registered,
-/// once for the process's first thread. Where the host allows no ring the case prints
-/// [`SKIPPED_WITHOUT_A_RING`] and reads no line.
+/// once for the process's first thread and behind [`NAME_ONLY`]. Where the host allows no ring the case
+/// prints [`SKIPPED_WITHOUT_A_RING`] and reads no line.
 #[test]
 fn the_bind_read_prints_a_live_process_whose_ring_holds_a_file_registered() {
     let live = &*LIVE;
@@ -1141,7 +1193,7 @@ fn the_bind_read_prints_a_live_process_whose_ring_holds_a_file_registered() {
     };
     let lines = live.ran.lines();
     let registered = regex::Regex::new(&format!(
-        "^{}/fdinfo/{ring}: +0: (.*/)?nvme7n1$",
+        "^{NAME_ONLY}{}/fdinfo/{ring}: +0: (.*/)?nvme7n1$",
         live.first
     ))
     .expect("the pattern compiles");
