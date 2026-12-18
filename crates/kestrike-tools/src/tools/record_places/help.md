@@ -44,7 +44,9 @@ there.
 
 A working-tree file is opened one part of its path at a time, each without following a link,
 so a path that leads through a symbolic link names no file. The tool reads the kind of the last
-part ahead of its open and opens a regular file alone. A path with a part that reads `.git`, in
+part ahead of its open and opens a regular file alone. Each directory on the way, the top level
+included, needs search permission on Linux and Android, and read permission as well on another
+system, where the tool opens it for reading. A path with a part that reads `.git`, in
 either case, once its trailing dots and spaces are taken off, a socket, a FIFO, another special
 file and a name longer than the file system takes name no file of the working tree. A link, a
 submodule and a file with a NUL byte in its first 8,000 bytes are no text file in either tree,

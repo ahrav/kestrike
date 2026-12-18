@@ -105,6 +105,7 @@ fn a_socket_and_a_fifo_that_no_one_may_read_name_no_file() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_directory_of_the_walk_needs_search_permission_alone() {
     let scratch = Scratch::new("record-places");
