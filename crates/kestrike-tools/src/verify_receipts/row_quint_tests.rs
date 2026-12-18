@@ -184,9 +184,10 @@ fn the_arm_serves_the_quint_job_and_judges_records_alone() {
     assert!(!Quint.exact());
 }
 
-/// A case's entry is its name with the outcome the lane pins for it: the expected word, and
-/// for a case that TLC checks that word with the case's property, so a type check and a
-/// sampled run read `ok` and no more. A name the runner does not list has no entry, and
+/// A case's entry is its name with the outcome of the one case that the listing holds under
+/// the name: the expected word, and for a case that TLC checks that word with the case's
+/// property, so a type check and a sampled run read `ok` and no more. A name the runner does
+/// not list has no entry, and
 /// neither has a name it lists twice, so no detail holds a case that the command's image
 /// does not list once over the checkout's models.
 #[test]

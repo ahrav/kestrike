@@ -2,22 +2,26 @@
 //! `quint` from the evidence of a stored lane run, and gives the row's mutant its verdict by the
 //! one control of the record that declares the mutant's replacement.
 //!
-//! The entry of a case in a credited detail line is `<case>: <declared outcome>`, the outcome
-//! that the lane pins for the case and holds its run to: `ok` or `violation`, and for a case
-//! that TLC checks that word, a space and the case's property, which is the text the catalog
-//! holds a control's violation to. The arm runs no recipe of its lane, so a row of the lane
-//! names its lane run's evidence with `EVIDENCE`. The read-only path of `credit` starts the
-//! lane's judge in the caller's environment, so a lane run that is a join of shards is judged
-//! as the run that environment names, which is the join's own run where the caller states it
-//! as the join did.
+//! The entry of a case in a credited detail line is `<case>: <declared outcome>`: `ok` or
+//! `violation`, and for a case that TLC checks that word, a space and the case's property,
+//! which is the text the catalog holds a control's violation to. The entry is formatted from
+//! the one case that the listing of the command's own image holds under the name, and the arm
+//! reads no file of expected outcomes. That outcome is the one the lane pins for the case
+//! where the live judgment credited the record: a credited judgment is what holds the
+//! checkout's pin to the image's outcome. The arm runs no recipe of its lane, so a row of the
+//! lane names its lane run's evidence with `EVIDENCE`. The read-only path of `credit` starts
+//! the lane's judge in the caller's environment, so a lane run that is a join of shards is
+//! judged as the run that environment names, which is the join's own run where the caller
+//! states it as the join did.
 //!
 //! The image that runs the command lists the Quint cases from the declarations compiled into
 //! it, over the checkout's models, as the admission and `credit` read them. From that one
 //! listing, each case through the pointer rule's reading of a record's case, the arm gives
 //! each entry of a detail line and chooses the mutant's control, and the read-only path of
 //! `credit` derives the stored run's lane receipt by the judge compiled into the same image.
-//! The checkout supplies the models, the catalog and the evidence, and not the declarations.
-//! So a row is judged at a commit whose Quint lane sources are the
+//! The checkout supplies the models, which the compiled declarations read to make their
+//! cases, the catalog and the evidence; it supplies no declaration. So a row is judged at a
+//! commit whose Quint lane sources are the
 //! image's: the judge's hashed files under `crates/kestrike-tools/src/judge_quint/` and the
 //! runner's declarations under `crates/kestrike-tools/src/quint_check/`. The commit the image
 //! was built from is one such commit. At a commit where they conflict in what the lane's
