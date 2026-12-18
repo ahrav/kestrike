@@ -1,11 +1,12 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
 use std::path::Path;
 
-use super::super::cell::binding::Recorded;
+use super::super::cell::binding::{Files, Recorded};
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::owner::Shape;
 use super::super::cell::record::Unjudged;
+use super::super::cell::state;
 
 /// The cell's guard of a judge run: `judge` runs only where `kept` says the samples file was published, and its lines stand where the reading of `clock` behind it lies inside `limit_us`. The start commit's cell takes what was kept as a `bool` and states the refusal's words itself.
 pub(super) fn guarded(
@@ -43,6 +44,62 @@ pub(super) fn tenures<'t>(
 pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     let _ = (of, admitted);
     true
+}
+
+/// `removed_as_read` returns `Ok(false)` for a missing target and `InvalidData` for an opened nonregular file. It proceeds only if the first read fits within `limit`, `own` accepts the bytes, and the entry matches the open file's device and inode. `TAKING` runs between that identity check and the move. Because `dir/name` can change in that interval, the function rechecks the moved entry's identity. The cell's `remove_read` reads once; `removed_as_read` rereads through the same descriptor and calls `Files::discard` only if the second read also qualifies. If the post-move identity check or reread fails, or the second read does not qualify, the function attempts to restore `dir/name`. A failed restore reports the rename error with the aside path. After restoring the entry and syncing `dir`, the function returns `Ok(false)` for a replacement or rejection and propagates other check or read errors. Sync and discard errors propagate directly.
+pub(super) fn removed_as_read(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    own: impl Fn(&[u8]) -> bool,
+) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind, Read, Seek};
+    use std::os::unix::fs::OpenOptionsExt;
+    let (target, flags) = (dir.join(name), libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut options = std::fs::OpenOptions::new();
+    let file = match options.read(true).custom_flags(flags).open(&target) {
+        Ok(file) if file.metadata()?.is_file() => file,
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let accepted = || -> std::io::Result<bool> {
+        let (mut bytes, mut whole) = (Vec::new(), &file);
+        whole.rewind()?;
+        let bound = (limit as u64).saturating_add(1);
+        whole.take(bound).read_to_end(&mut bytes)?;
+        Ok(bytes.len() <= limit && own(&bytes))
+    };
+    if !accepted()? {
+        return Ok(false);
+    }
+    let gone = |error: &Error| error.kind() == ErrorKind::NotFound || state::replaced(error);
+    match state::installed(&target, &file) {
+        Err(error) if gone(&error) => return Ok(false),
+        checked => checked?,
+    }
+    if let Some(between) = state::TAKING.take() {
+        between();
+    }
+    let taken = dir.join(format!("{name}.{}.aside", std::process::id()));
+    match state::aside(&target, &taken) {
+        Err(error) if gone(&error) => return Ok(false),
+        moved => moved?,
+    }
+    let again = state::installed(&taken, &file).and_then(|()| accepted());
+    if matches!(again, Ok(true)) {
+        return Files::discard(&taken).map(|()| true);
+    }
+    state::aside(&taken, &target).map_err(|error| {
+        let (taken, target) = (taken.display(), target.display());
+        let kept = format!("{taken} keeps the entry taken from {target}: {error}");
+        Error::new(error.kind(), kept)
+    })?;
+    state::sync_directory(dir)?;
+    match again {
+        Err(unread) if !state::replaced(&unread) => Err(unread),
+        _ => Ok(false),
+    }
 }
 
 /// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the temporary directory in its canonical form where [`scratch_checked`] takes it. The start commit's crate selects no base with a second place to fall back to, so a temporary directory that the rule refuses ends the case here, with the path the rule refuses it with.

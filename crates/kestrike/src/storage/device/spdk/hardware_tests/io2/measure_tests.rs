@@ -4222,6 +4222,50 @@ fn an_entry_of_other_bytes_and_a_link_at_the_record_s_name_stay() {
     assert_eq!((exit, kept.as_deref()), (1, link), "a link stays");
 }
 
+/// An in-place rewrite after the first read preserves the record's inode. After moving the entry aside, `cell_form::removed_as_read` rereads it through the open descriptor. The changed bytes trigger restoration of the rewritten record, and the command exits with status 1.
+#[test]
+fn a_record_rewritten_in_place_ahead_of_its_move_aside_stays_with_its_new_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::TAKING;
+    fn numbers(path: &Path) -> Option<(u64, u64)> {
+        let entry = std::fs::symlink_metadata(path).ok()?;
+        Some((entry.dev(), entry.ino()))
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let rewritten = Rc::new(Cell::new(None));
+    let rewrite: Box<dyn FnOnce()> = {
+        let (name, rewritten) = (name.clone(), rewritten.clone());
+        Box::new(move || {
+            let published = numbers(&name);
+            let mut bytes = std::fs::read(&name).expect("premise: the published record");
+            bytes.push(0xff);
+            std::fs::write(&name, &bytes).unwrap();
+            rewritten.set(Some((published, bytes)));
+        })
+    };
+    let armed = Cell::new(Some(rewrite));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || TAKING.set(armed.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(TAKING.take().is_none(), "premise: the removal ran");
+    let (published, bytes) = rewritten.take().expect("premise: the rewrite ran");
+    assert!(published.is_some(), "premise: the record stood");
+    let left = (numbers(&name), std::fs::read(&name).ok());
+    assert_eq!((exit, left), (1, (published, Some(bytes))));
+    let aside = (run.state.path()).join(format!("{RECORD}.{}.aside", std::process::id()));
+    assert_eq!(numbers(&aside), None, "no entry stays at the aside name");
+}
+
 /// When standard output refuses the first line, `unrepaired` creates a directory at the record's aside name, which fails the removal's rename. It returns the command's status.
 pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
     use super::super::cell::record::RECORD;
