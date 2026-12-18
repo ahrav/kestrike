@@ -1,6 +1,6 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan; a completion reads the driver's terminal as given, absence never as zero; the counters join the table's with the engine's last report; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan; a completion reads the driver's terminal as given, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
@@ -382,6 +382,129 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         u64::MAX,
         "the table's one and the driver's largest count"
     );
+}
+
+/// The other entry's buffer of a table of two that `shell` keeps alive, shown by a loan of it at both caps of the table, which is returned.
+fn the_other_entry_s_buffer_stands(shell: &Shell) {
+    let mut lent = shell.lock.lend().expect("the other entry is free");
+    assert_eq!(
+        lent.buffer().len(),
+        (LIMITS.metadata_cap + LIMITS.body_cap) as usize
+    );
+    shell.lock.unlend(lent);
+}
+
+/// The table's end today, with a taken completion kept: behind the runtime's reference and every handle, the completion alone keeps the table with its other entry's buffer, and the table goes with the completion's drop.
+#[test]
+fn a_taken_completion_kept_behind_the_last_handle_keeps_the_table() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    let completion = done(handle.take(ticket));
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("the completion keeps the table");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    assert_eq!(completion.outcome(), Outcome::Missing);
+    drop(completion);
+    assert!(
+        table.upgrade().is_none(),
+        "the table goes with the last value that held it"
+    );
+}
+
+/// The table's end today, with a loan kept: behind the runtime's reference and every handle, the loan alone keeps the table with its other entry's buffer, and the table goes with the loan's drop.
+#[test]
+fn a_loan_kept_behind_the_last_handle_keeps_the_table() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let lent = written(&handle, b"kept");
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("the loan keeps the table");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    assert_eq!(lent.written(), 4);
+    drop(lent);
+    assert!(
+        table.upgrade().is_none(),
+        "the table goes with the last value that held it"
+    );
+}
+
+/// The control of the two cases above: with no loan and no completion kept, the table stands while one handle is left, behind the runtime's reference and a request that ran its whole course, and the last handle's drop frees it.
+#[test]
+fn with_no_value_kept_the_last_handle_s_drop_frees_the_table() {
+    let shell = shell(2);
+    let (handle, last) = (shell.handle(), shell.handle());
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    drop(done(handle.take(ticket)));
+    drop(written(&handle, b"gone"));
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("one handle is left");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    drop(last);
+    assert!(
+        table.upgrade().is_none(),
+        "the last handle's drop frees the table"
+    );
+}
+
+/// A result that no one read stays takeable by the one handle that is left, behind the runtime's reference and the handle that submitted it.
+#[test]
+fn the_last_handle_still_takes_an_unread_result() {
+    let shell = shell(1);
+    let (handle, last) = (shell.handle(), shell.handle());
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let completion = done(last.take(ticket));
+    assert_eq!(completion.outcome(), Outcome::Missing);
+    assert!(matches!(last.take(ticket), Taken::Gone), "it is read once");
+    drop((completion, last));
+    assert!(table.upgrade().is_none());
+}
+
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it.
+#[test]
+fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let finished = |pressure: u64| driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals {
+            request_pressure: pressure,
+            ..AdmissionRefusals::default()
+        },
+        entries_in_use: 0,
+        late_results: 5,
+        failed_polls: 0,
+        last_failure: None,
+    };
+    shell.report(finished(4));
+    let first = handle.counters();
+    assert_eq!((first.entries_in_use, first.busy), (0, 0));
+    assert_eq!(first.refusals, Some(finished(4).refusals));
+    let lent = handle.lend().expect("the one entry is free");
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
+    let second = handle.counters();
+    assert_eq!((second.entries_in_use, second.busy), (1, 1));
+    assert_eq!(
+        (second.fetch, second.refusals, second.late_results),
+        (first.fetch, first.refusals, first.late_results),
+        "no turn finished between the two reads"
+    );
+    shell.report(finished(9));
+    let third = handle.counters();
+    assert_eq!(third.refusals, Some(finished(9).refusals));
+    assert_eq!((third.entries_in_use, third.busy), (1, 1));
+    drop(lent);
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
