@@ -4210,7 +4210,10 @@ fn the_standby_gate_refuses_store_failures_and_unserved_volumes() {
     for reread in [STANDBY_WRITE + 1, STANDBY_WRITE + 2] {
         let written_back = reread == STANDBY_WRITE + 1;
         let (recorded, enrolled) = match written_back {
-            true => (StoreError::Unknown, StandbyRefusal::Write(StoreError::Unknown)),
+            true => (
+                StoreError::Unknown,
+                StandbyRefusal::Write(StoreError::Unknown),
+            ),
             false => (
                 StoreError::Unavailable,
                 StandbyRefusal::Records(StoreError::Unavailable),

@@ -90,6 +90,12 @@ source as test builds compose it, since the owner composition runs behind gates 
   Both flips stand behind gates that only test builds open (STANDBY-GATE, in the section on the deployment
   assumption of `docs/storage-assumptions.md`). This record states no guarantee across either change of the
   active volume: no cell of the grid and no row of the losses speaks of what a displaced volume held.
+  The loss route's fence holds the flip behind the displaced volume's detach and commits it only at the shard
+  record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
+  parked across that relisting commits where it lands before any reconciler lists the relisting and no shard
+  write moved the version it expects. No bound of one tick holds for that window; the next clean listing and
+  the reconciliation behind the flip retire the relisted instance, and a commit that lands behind any
+  reconciler's listing of the relisting meets that reconciler's write-back and reads not committed.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"

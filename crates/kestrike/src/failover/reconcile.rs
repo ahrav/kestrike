@@ -818,7 +818,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         .read::<VolumeRecord>(Key::Volume(holder.volume))
         .map_err(StandbyRefusal::Records)?;
     let held = read.value();
-    let tenure = (client.read::<ShardRecord>(Key::Shard(shard))).map_err(StandbyRefusal::Records)?;
+    let tenure =
+        (client.read::<ShardRecord>(Key::Shard(shard))).map_err(StandbyRefusal::Records)?;
     standing(client, tenure.value(), held, holder.host)
         .map_err(StandbyRefusal::Records)?
         .standby()?;
@@ -1699,7 +1700,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             let absent = |gone: InstanceId| {
                 (listings.iter()).all(|listing| omits(listing.instances, Some(gone)))
             };
-            let shed = held.removable_gone(owner).find(|&at| held.events[at].instance.is_some_and(absent));
+            let shed = held
+                .removable_gone(owner)
+                .find(|&at| held.events[at].instance.is_some_and(absent));
             next.events.remove(shed.ok_or(ReconcileError::Conflict)?);
         }
         (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;

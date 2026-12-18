@@ -1030,7 +1030,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue } => {
-                if due.iter().any(|instance| witness.bound(instance.as_str()).is_some()) {
+                if due
+                    .iter()
+                    .any(|instance| witness.bound(instance.as_str()).is_some())
+                {
                     witness = match self.bar(gate, &witness, overdue) {
                         Ok(barred) => barred,
                         Err(verdict) => {

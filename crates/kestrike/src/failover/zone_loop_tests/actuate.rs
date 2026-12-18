@@ -715,13 +715,18 @@ impl Cell {
 pub(super) fn changed_commits(store: &Shared, key: Key) -> usize {
     let held = store.0.borrow();
     let versions = held.versions(&key);
-    let changed = versions.windows(2).filter(|pair| pair[0].value != pair[1].value);
+    let changed = versions
+        .windows(2)
+        .filter(|pair| pair[0].value != pair[1].value);
     usize::from(!versions.is_empty()) + changed.count()
 }
 
 pub(super) fn charged(seen: &[Event]) -> usize {
     let written_back = |pair: &[Event]| {
-        matches!(pair, [Event::Write(Key::Volume(_)), Event::Write(Key::Shard(_))])
+        matches!(
+            pair,
+            [Event::Write(Key::Volume(_)), Event::Write(Key::Shard(_))]
+        )
     };
     let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
     writes - seen.windows(2).filter(|pair| written_back(pair)).count()
