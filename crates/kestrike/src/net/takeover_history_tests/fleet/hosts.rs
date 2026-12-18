@@ -2139,7 +2139,8 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.committed
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
-                let scripted = regression || foreign || planned || handed || rolled;
+                let scripted =
+                    regression || foreign || planned || handed || rolled || records.fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
                 let own = (tenure.g, tenure.a);
@@ -6033,6 +6034,10 @@ impl<'c> Fleet<'c> {
             let mut unanswered = false;
             let from = self.round - self.host_start;
             for n in objects {
+                let cell = &self.cells[at];
+                if cell.fenced_tenure(tenure, &cell.record_read()) {
+                    break;
+                }
                 let cell = &self.cells[at];
                 let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
