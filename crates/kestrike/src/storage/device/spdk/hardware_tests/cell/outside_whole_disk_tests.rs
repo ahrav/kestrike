@@ -430,3 +430,312 @@ fn outside_probe_holds_the_cells_budget_below_a_whole_disks_population() {
     assert!(total > 10 * super::owner::ENGINE_BUDGET, "{total}");
     assert!(total < 20 * super::owner::ENGINE_BUDGET, "{total}");
 }
+
+/// The probe's settings of the share cases, cleared when the value drops.
+struct Settings;
+
+impl Settings {
+    fn set(share: Option<(u64, u64, u32)>, unbounded: bool) -> Self {
+        BUDGET.with(|budget| budget.set(Some(RAISED)));
+        GUARD.with(|guard| guard.set(Some(RAISED)));
+        super::owner::UNBOUNDED.with(|cell| cell.set(unbounded));
+        super::owner::SHARE.with(|cell| cell.set(share));
+        Self
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        BUDGET.with(|budget| budget.set(None));
+        GUARD.with(|guard| guard.set(None));
+        super::owner::UNBOUNDED.with(|cell| cell.set(false));
+        super::owner::SHARE.with(|cell| cell.set(None));
+        super::sim::CLOCK.with(|clock| clock.set(None));
+    }
+}
+
+/// How a run's stop and open are polled: the ticks a step of the rig moves the clock during the open and during the stop, and which of the two takes the fixture's step in its place (1 the open, 2 the stop).
+#[derive(Clone, Copy)]
+struct Polls {
+    by: u64,
+    stop_by: u64,
+    still: u64,
+}
+
+/// What a share run read of its stop.
+struct Stopped {
+    ticks: u64,
+    spent: String,
+    reads: usize,
+    writes: usize,
+    limit: u64,
+    end: String,
+}
+
+/// What a share run read of its open and of the first get behind it.
+struct Reopened {
+    ticks: u64,
+    spent: String,
+    commands: Option<(usize, usize)>,
+    open: Opened,
+    reason_code: String,
+    fallback: bool,
+    peak: Option<u64>,
+    saturated: Option<u64>,
+    outcomes: Vec<Outcome>,
+    first_ticks: u64,
+}
+
+fn clock(step: Option<u64>) {
+    super::sim::CLOCK.with(|clock| clock.set(step.map(|step| (1, step))));
+}
+
+fn ticks() -> u64 {
+    super::sim::CLOCK
+        .with(std::cell::Cell::get)
+        .map_or(0, |(now, _)| now - 1)
+}
+
+/// One population through a cold open, a load, a clean stop and a warm open under the recovery I/O share `share` names as its bytes, its interval and its owners (`None` keeps the fixture's), on a clock that each step of the rig moves by `polls.by` ticks, and by `polls.stop_by` during the stop. The open is `None` where the stop ended in a cut.
+fn shared(
+    keys: u64,
+    classes: &[Class],
+    wide: bool,
+    share: Option<(u64, u64, u32)>,
+    polls: Polls,
+) -> (Stopped, Option<Reopened>) {
+    let _settings = Settings::set(share, polls.still == 0);
+    let shape = shaped(
+        span(keys, classes),
+        keys,
+        classes.to_vec(),
+        wide.then_some(WIDE),
+    );
+    let load: Vec<Row> = (0..keys)
+        .map(|key| Row {
+            offset_us: None,
+            request: request(Op::Fill, key, classes.len()),
+        })
+        .collect();
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.budget = RAISED;
+    clock(Some(polls.by));
+    super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    assert_eq!(record.open, Opened::Cold, "{record:?}");
+    let loaded = rig.control().cloned().expect("an attached disk");
+    {
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, classes).expect("a reader");
+        looped(&mut ops, &load, classes, "load", Outcome::Acked);
+    }
+    let limit = tenure.volume().recovery_io_limit();
+    let before = (
+        loaded.accepted(Operation::Read),
+        loaded.accepted(Operation::Write),
+    );
+    clock((polls.still != 2).then_some(polls.stop_by));
+    let mut lap = Lap::start();
+    let ended = super::owner::clean_stop(&mut rig, tenure, &mut || Ok(()));
+    let stopped = Stopped {
+        ticks: ticks(),
+        spent: lap.turn(),
+        reads: loaded.accepted(Operation::Read) - before.0,
+        writes: loaded.accepted(Operation::Write) - before.1,
+        limit,
+        end: (ended.as_ref()).map_or_else(|cut| cut.what.clone(), |_| "stopped".to_owned()),
+    };
+    if ended.is_err() {
+        return (stopped, None);
+    }
+    drop(storages);
+    let storages = Storages::default();
+    clock((polls.still != 1).then_some(polls.by));
+    lap.turn();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let (moved, spent) = (ticks(), lap.turn());
+    let commands = rig.control().map(|control| {
+        (
+            control.accepted(Operation::Read),
+            control.accepted(Operation::Write),
+        )
+    });
+    let report = (tenure.as_ref()).map(|tenure| tenure.volume().recovery_report());
+    let mut reopened = Reopened {
+        ticks: moved,
+        spent,
+        commands,
+        open: record.open,
+        reason_code: record.reason_code.clone(),
+        fallback: record.fallback,
+        peak: report.as_ref().map(|report| report.io_peak_bytes),
+        saturated: report.as_ref().map(|report| report.io_saturated_windows),
+        outcomes: Vec::new(),
+        first_ticks: 0,
+    };
+    let Some(mut tenure) = tenure else {
+        return (stopped, Some(reopened));
+    };
+    clock(Some(polls.by));
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, classes).expect("a reader");
+    let first = [Row {
+        offset_us: None,
+        request: request(Op::Get, keys / 2, classes.len()),
+    }];
+    let origin = Instant::now();
+    let mut wall = move || Some(origin.elapsed().as_micros() as u64);
+    run(
+        &mut ops,
+        &mut wall,
+        (&first, classes),
+        Mode::Closed,
+        bounds("first", false),
+        &mut |sample: Sample| {
+            reopened.outcomes.push(sample.outcome);
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|cut| panic!("{}", cut.what));
+    reopened.first_ticks = ticks();
+    (stopped, Some(reopened))
+}
+
+/// The settings `OUTSIDE_SH_KEYS`, `OUTSIDE_SH_CLASSES`, `OUTSIDE_SH_SHAPE`, `OUTSIDE_SH_BYTES`, `OUTSIDE_SH_INTERVAL`, `OUTSIDE_SH_OWNERS`, `OUTSIDE_SH_STEP`, `OUTSIDE_SH_STOP_STEP` and `OUTSIDE_SH_STILL` name one run of [`shared`]. The case prints, for the stop and for the open, the device's commands, the ticks the clock moved and the wall and processor microseconds, and behind the open the share's largest window and its saturated windows from the recovery report and the outcomes of one get of a loaded key.
+#[test]
+fn outside_probe_times_a_stop_and_a_warm_open_under_a_recovery_share() {
+    let keys = number("OUTSIDE_SH_KEYS", 0);
+    if !asked() || keys == 0 {
+        return;
+    }
+    let name = std::env::var("OUTSIDE_SH_CLASSES").unwrap_or_else(|_| "one".to_owned());
+    let classes = named(&name);
+    let wide = std::env::var("OUTSIDE_SH_SHAPE").is_ok_and(|shape| shape == "buf256k");
+    let share = (
+        number("OUTSIDE_SH_BYTES", 0),
+        number("OUTSIDE_SH_INTERVAL", 1_000_000),
+        number("OUTSIDE_SH_OWNERS", 1) as u32,
+    );
+    let by = number("OUTSIDE_SH_STEP", 1);
+    let polls = Polls {
+        by,
+        stop_by: number("OUTSIDE_SH_STOP_STEP", by),
+        still: number("OUTSIDE_SH_STILL", 0),
+    };
+    let head = format!(
+        "SH keys={keys} classes={name} shape={} share_bytes={} interval={} owners={} step={by} stop_step={} still={}",
+        if wide { "buf256k" } else { "cell" },
+        share.0,
+        share.1,
+        share.2,
+        polls.stop_by,
+        polls.still,
+    );
+    let (stopped, reopened) = shared(keys, &classes, wide, (share.0 > 0).then_some(share), polls);
+    println!(
+        "{head} step=stop ticks={} us={} reads={} writes={} window_limit={} end={}",
+        stopped.ticks, stopped.spent, stopped.reads, stopped.writes, stopped.limit, stopped.end,
+    );
+    let Some(reopened) = reopened else {
+        return;
+    };
+    println!(
+        "{head} step=open ticks={} us={} commands={:?} open={:?} reason_code={} fallback={} io_peak_bytes={:?} io_saturated_windows={:?}",
+        reopened.ticks,
+        reopened.spent,
+        reopened.commands,
+        reopened.open,
+        reopened.reason_code,
+        reopened.fallback,
+        reopened.peak,
+        reopened.saturated,
+    );
+    println!(
+        "{head} step=first outcomes={:?} ticks={}",
+        reopened.outcomes, reopened.first_ticks
+    );
+}
+
+/// At 6,000 objects on a clock of 30 ticks a step, under a share of 1 MiB an interval of 1,000,000 ticks with one owner, the stop and the warm open each take more than twenty times the ticks they take under the fixture's share. The open's ticks stand between its charged bytes less 64 KiB at the share's rate and its charged bytes at that rate plus the fixture run's ticks, and under two owners the open takes 1.9 to 2.2 times the one owner's ticks. Each of the three opens is warm, reads the same count of commands and hits a loaded key. Through the fixture's step the same share ends the stop in a cut with fewer unit writes than the whole stop's, and ends the open in a cold fallback behind which a get of a loaded key misses.
+#[test]
+fn outside_probe_a_recovery_share_sets_the_ticks_of_a_stop_and_a_warm_open() {
+    const KEYS: u64 = 6_000;
+    const BYTES: u64 = 1 << 20;
+    const INTERVAL: u64 = 1_000_000;
+    let classes = one_unit();
+    let clocked = Polls {
+        by: 30,
+        stop_by: 30,
+        still: 0,
+    };
+    let arm = |owners: Option<u32>, polls: Polls| {
+        let share = owners.map(|owners| (BYTES, INTERVAL, owners));
+        shared(KEYS, &classes, false, share, polls)
+    };
+    let warm = |(stopped, reopened): (Stopped, Option<Reopened>)| {
+        assert_eq!(stopped.end, "stopped");
+        let reopened = reopened.expect("an open behind the stop");
+        assert_eq!(reopened.open, Opened::Warm, "{}", reopened.reason_code);
+        assert_eq!(reopened.outcomes, [Outcome::Hit]);
+        (stopped, reopened)
+    };
+    let (plain_stop, plain) = warm(arm(None, clocked));
+    let (one_stop, one) = warm(arm(Some(1), clocked));
+    let (_, two) = warm(arm(Some(2), clocked));
+    assert_eq!(plain.saturated, Some(0));
+    assert_eq!(one.commands, plain.commands);
+    assert_eq!(two.commands, plain.commands);
+    assert_eq!(one_stop.writes, plain_stop.writes);
+    assert!(
+        one_stop.ticks > 20 * plain_stop.ticks,
+        "{} {}",
+        one_stop.ticks,
+        plain_stop.ticks
+    );
+    assert!(
+        one.ticks > 20 * plain.ticks,
+        "{} {}",
+        one.ticks,
+        plain.ticks
+    );
+    // The one owner's open ends inside its first window, so the window's peak is every byte the open charged.
+    let charged = one.peak.expect("a report behind the open");
+    assert!(one.ticks < INTERVAL, "{}", one.ticks);
+    let floor = charged.saturating_sub(1 << 16) * INTERVAL / BYTES;
+    let ceiling = charged * INTERVAL / BYTES + plain.ticks;
+    assert!(
+        (floor..=ceiling).contains(&one.ticks),
+        "{floor} {} {ceiling}",
+        one.ticks
+    );
+    assert!(
+        (19 * one.ticks..=22 * one.ticks).contains(&(10 * two.ticks)),
+        "{} {}",
+        one.ticks,
+        two.ticks
+    );
+    let (cut, behind) = arm(
+        Some(1),
+        Polls {
+            still: 2,
+            ..clocked
+        },
+    );
+    assert_ne!(cut.end, "stopped");
+    assert!(cut.writes < plain_stop.writes, "{}", cut.writes);
+    assert!(behind.is_none());
+    let (stopped, fallen) = arm(
+        Some(1),
+        Polls {
+            still: 1,
+            ..clocked
+        },
+    );
+    assert_eq!(stopped.end, "stopped");
+    let fallen = fallen.expect("an open behind the stop");
+    assert_eq!(fallen.open, Opened::Cold, "{}", fallen.reason_code);
+    assert!(fallen.fallback);
+    assert_eq!(fallen.outcomes.first(), Some(&Outcome::Miss));
+}

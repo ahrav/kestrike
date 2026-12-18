@@ -45,6 +45,8 @@ thread_local! {
     pub(super) static HELPERS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// `ENTRIES` sets the entry cap of a layout; `None` selects one entry for each key and each extent of the largest class.
     pub(super) static ENTRIES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// `SHARE` sets a plan's recovery I/O share as its bytes, its interval in ticks and its owners; `None` keeps the fixture's share.
+    pub(super) static SHARE: std::cell::Cell<Option<(u64, u64, u32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -396,6 +398,13 @@ impl Shape {
         if let Some(helpers) = HELPERS.with(std::cell::Cell::get) {
             volume.recovery.helpers = helpers;
             volume.recovery.jobs = jobs.max(helpers);
+        }
+        if let Some((bytes, interval, owners)) = SHARE.with(std::cell::Cell::get) {
+            volume.recovery.io = crate::storage::HostShare {
+                bytes,
+                interval,
+                owners,
+            };
         }
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.

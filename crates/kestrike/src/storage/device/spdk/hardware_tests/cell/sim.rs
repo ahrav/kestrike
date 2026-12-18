@@ -25,6 +25,11 @@ pub(crate) const CYCLE: u64 = 1;
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 pub(crate) type Admission = Box<dyn Fn(&std::path::Path) -> Result<(), Refused>>;
 
+thread_local! {
+    /// When `self.reach` is `None`, `CLOCK` supplies the poll timestamp and per-step increment. A rig with `Some(reach)` or `CLOCK` set to `None` uses the fixture's `step`.
+    pub(super) static CLOCK: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 pub(crate) struct Sim<'a> {
     /// A `Sim` built over a copied medium checks the owner file against the authorization in a device directory of its own.
     pub(crate) media: Media,
@@ -185,6 +190,14 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if self.reach.is_none()
+            && let Some((now, by)) = CLOCK.with(std::cell::Cell::get)
+        {
+            self.control.as_ref().expect("an attached disk").tick(64);
+            let _ = volume.poll_storage(now, out);
+            CLOCK.with(|clock| clock.set(Some((now.saturating_add(by), by))));
+            return;
+        }
         if let Some(reach) = &mut self.reach
             && reach.failed.is_none()
             && let Some(records) = &mut reach.records
