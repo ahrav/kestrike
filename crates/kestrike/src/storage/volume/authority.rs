@@ -1253,6 +1253,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 self.authority.refusal = telemetry;
             }
         }
+        // If `observe_driver_loss` unwinds, the turn treats the device as lost before resuming the panic.
+        let loss_read =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observe_driver_loss()));
+        let device_lost = !matches!(loss_read, Ok(false));
         match (trigger, refusal, own) {
             (Some(_), ..) if let Some(cause) = hold => {
                 self.authority_apply(Event::Withdraw(cause));
@@ -1260,7 +1264,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             (Some(trigger), ..) => {
                 self.authority_apply(Event::Withdraw(Cause::Report(trigger)));
             }
-            (None, None, Some(pair)) if current && judged => {
+            (None, None, Some(pair)) if current && judged && !device_lost => {
                 self.authority_apply(Event::OwnHolder(serving::OwnReport {
                     pair,
                     lineage,
@@ -1274,6 +1278,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 });
             }
             _ => {}
+        }
+        if let Err(payload) = loss_read {
+            std::panic::resume_unwind(payload);
         }
         true
     }
@@ -1334,7 +1341,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let renews = a.machine.renews_on_reads();
         let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
-        if ahead || shared || !naming.names(self.tenure()) {
+        let device_lost = self.observe_loss_between_ticks();
+        if device_lost || ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }
