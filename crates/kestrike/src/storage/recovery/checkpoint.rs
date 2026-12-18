@@ -1946,7 +1946,7 @@ impl Window {
         let (context, first) = (&self.context, self.first);
         let (mut damage, mut tally) = (Vec::new(), Tally::default());
         // Every decoded unit's rows lie in one vector, each unit's in the range it decoded to.
-        let mut rows: Vec<Row> = Vec::with_capacity(self.count as usize * MOST);
+        let mut rows: Vec<Row> = Vec::with_capacity(self.count as usize * ROWS);
         let units: Vec<Option<std::ops::Range<usize>>> = (first..first + self.count)
             .map(|unit| {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
