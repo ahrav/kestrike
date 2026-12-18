@@ -1832,6 +1832,13 @@ struct Serving<'w> {
     /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
     /// stops a tenure whose history gained one since.
     damaged: usize,
+    /// The highest count of medium commands the tenure has read its device to have accepted over its life
+    /// ([`accepted_by`]): the count where the tenure started and the count of each `Commands` step a turn of the
+    /// tenure emitted since.
+    accepted: u64,
+    /// Whether a turn's `Commands` step read a lower count than `accepted` held then, as it does behind a rebase
+    /// of the device ([`Serving::rebased`]).
+    fell: bool,
 }
 
 impl<'w> Serving<'w> {
@@ -1935,11 +1942,25 @@ impl<'w> Serving<'w> {
         now
     }
 
-    /// Emits the turn's `Commands` step ([`commands_step`]), then `Withdrawn` in the first turn whose authority report
+    /// Emits the turn's `Commands` step ([`commands_step`]) and holds its accepted count against the highest the
+    /// tenure has read ([`Serving::rebased`]), then `Withdrawn` in the first turn whose authority report
     /// reads `Withdrawn`, unless a history emitted it already.
     fn record_turn(&mut self, deposed: bool) {
-        commands_step(&self.steps, &self.control, self.tenure, deposed);
+        let accepted = commands_step(&self.steps, &self.control, self.tenure, deposed);
+        self.fell |= accepted < self.accepted;
+        self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+    }
+
+    /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
+    /// `Commands` step, or as the device reads now against the highest count the tenure has read. The count
+    /// falls where the device was rebased (`SimControl::rebase`), which sets it to zero and empties the capture
+    /// with it: the emptied capture then agrees with the device's own counts, and the tenure's count is the one
+    /// the rebase does not reset. [`report_match::Load::noted`] takes the capture of such a device as not whole.
+    /// A rebase behind which the device accepts, ahead of the tenure's next read of the count, as many commands
+    /// as the tenure had read of it leaves no lower count to read.
+    fn rebased(&self) -> bool {
+        self.fell || accepted_by(&self.control) < self.accepted
     }
 
     /// Emits the tenure's `Withdrawn` step, once, when its authority report reads `Withdrawn`. Each owner turn calls
@@ -2322,8 +2343,14 @@ fn accepted_by(device: &SimControl) -> u64 {
 }
 
 /// Emits `tenure`'s `Commands` step from `device`: the medium commands it accepted over its life and, only while
-/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`.
-fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, deposed: bool) {
+/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`. Returns the
+/// accepted count it emitted.
+fn commands_step(
+    steps: &RefCell<Steps>,
+    device: &SimControl,
+    tenure: Tenure,
+    deposed: bool,
+) -> u64 {
     let accepted = accepted_by(device);
     let mut steps = steps.borrow_mut();
     let mut succeeded = Vec::new();
@@ -2337,6 +2364,7 @@ fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, de
         accepted,
         succeeded,
     });
+    accepted
 }
 
 /// Marks `steps` overflowed when `device`'s capture passed its bound.
@@ -2640,8 +2668,8 @@ impl<'w> Serving<'w> {
     /// The tenure of `owner`, started over `grounds` with its coverage installed, with one client on the link whose
     /// other end the owner serves. Its round counter and true-time cell start at round `turn`. The client takes its
     /// boot nonce from the world's count of successors served, which the caller has counted. The tenure's bootstrap
-    /// starts here: the tenure takes its copy of the world's repairs and its count of the history's unit damage
-    /// rows as they stand.
+    /// starts here: the tenure takes its copy of the world's repairs, its count of the history's unit damage
+    /// rows and its first count of the commands its device accepted, as they stand.
     ///
     /// # Panics
     ///
@@ -2677,6 +2705,7 @@ impl<'w> Serving<'w> {
             boot_nonce(world.served, 2),
             Arc::clone(&world.routes),
         );
+        let accepted = accepted_by(&control);
         Serving {
             owner,
             duties: None,
@@ -2708,6 +2737,8 @@ impl<'w> Serving<'w> {
             landed: Rc::clone(&world.landed),
             repairs: world.repairs.clone(),
             damaged: world.damaged().count(),
+            accepted,
+            fell: false,
         }
     }
 }

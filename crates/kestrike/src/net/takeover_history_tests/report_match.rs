@@ -17,9 +17,11 @@
 //! the units the load read: the units its checkpoint names under the layout of the warm read, and none where the
 //! attach began no warm read, so such a load reports no failed unit. Of those units, one of which the tenure's
 //! device delivered no read with success was read by no check of the load, by the device's own capture, and a
-//! damage row on it names no failed unit. The capture is that evidence while it is whole: it passed no bound, and
+//! damage row on it names no failed unit. The capture is that evidence while it is whole: it passed no bound,
 //! it holds a command for each one the device accepted, as a capture that was emptied behind the bootstrap's reads
-//! does not. `activate` samples its
+//! does not, and the device's count of accepted commands has not fallen below a count the tenure read of it, as
+//! it falls where the device was rebased, which empties the capture and sets the device's counts to zero with it
+//! (`Serving::rebased`). `activate` samples its
 //! overflow as it notes the load: the world's ownership verdict then reads `Truncated` ahead of the legs, and a
 //! direct judgment of the note stops.
 //!
@@ -94,7 +96,8 @@
 //! under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's units, a
 //! checkpoint the exclusive end of whose range of units no `u32` holds, a capture of its device that passed its
 //! bound before `activate` noted the load, which shows no delivery behind the bound and so proves no unit unread,
-//! or that holds fewer commands than the device accepted, as an emptied one does,
+//! or that holds fewer commands than the device accepted, as an emptied one does, or whose device accepted fewer
+//! commands than the tenure had read of it, as a rebased one has,
 //! or other damage rows behind its `Activate` row than those of its lies, which `activate` wrote there first: the
 //! first damage rows, a whole-volume row among them, ahead of the next `Activate`, `Restore` or `Read` row of any
 //! tenure and of the first row the tenure wrote behind its load, its own `Dropped` row or a `Publish` or
@@ -143,8 +146,9 @@ const PAST_UNITS: &str =
 const NO_LIE_ROWS: &str =
     "the report match lacks the damage rows of a noted load's lies behind its Activate row";
 /// What a note lacks when the judgment stops on it: the whole capture of its device. The capture passed its bound
-/// before `activate` noted the load, so it shows no delivery behind the bound, or it was emptied and holds fewer
-/// commands than the device accepted; either way it proves no unit unread.
+/// before `activate` noted the load, so it shows no delivery behind the bound, or it was emptied: it holds fewer
+/// commands than the device accepted, or the device's count of accepted commands fell below one the tenure read,
+/// as a rebase leaves it. Each way it proves no unit unread.
 const NO_CAPTURE: &str = "the report match lacks the whole capture of a noted load's device, which passed its bound or was emptied";
 
 /// One load as [`activate`] noted it.
@@ -165,10 +169,12 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    /// Whether the device's capture held every event when `activate` noted the load: it passed no bound, and it
-    /// holds as many submitted commands as the device accepted. A capture that passed its bound shows no delivery
-    /// behind the bound, and one that was emptied shows none ahead of the emptying, so `unread` then proves no
-    /// unit unread, and the judgment stops on the note.
+    /// Whether the device's capture held every event when `activate` noted the load: it passed no bound, it
+    /// holds as many submitted commands as the device accepted, and the device's count of accepted commands had
+    /// not fallen below a count the tenure read of it (`Serving::rebased`). A capture that passed its bound shows
+    /// no delivery behind the bound, and one that was emptied, by a rebase of the device or with the device's
+    /// counts left standing, shows none ahead of the emptying, so `unread` then proves no unit unread, and the
+    /// judgment stops on the note.
     complete: bool,
     /// Whether the load's count of failed units stands: its attach began no warm read, or the owner holds the
     /// warm load's loss account as decided (`Volume::warm_decided`), by its commit or by an ending refused as
@@ -285,7 +291,10 @@ impl Load {
         let device = serving.control.capture();
         let submitted = |event: &&Captured| matches!(event, Captured::Submitted { .. });
         let submitted = device.events.iter().filter(submitted).count() as u64;
-        let complete = !device.overflow && submitted == device.accepted;
+        // A rebase empties the capture and sets the device's counts to zero with it, so a rebased capture agrees
+        // with its device's count. The tenure's own count of the accepted commands shows the rebase.
+        let emptied = submitted != device.accepted || serving.rebased();
+        let complete = !device.overflow && !emptied;
         let capture = crate::net::adapters::boundary(&device);
         let unread = slot
             .as_ref()
@@ -366,7 +375,8 @@ impl Load {
     ///
     /// The sentence of what the leg lacks: the note's own, [`NO_UNITS`], [`OTHER_LAYOUT`] or [`PAST_UNITS`], when
     /// the note names no range of units, [`NO_CAPTURE`] when the capture of the load's device passed its bound
-    /// before the load was noted or held fewer commands than the device accepted, [`NO_RECORD`] when
+    /// before the load was noted, held fewer commands than the device accepted or stood on a rebased device,
+    /// [`NO_RECORD`] when
     /// `events` holds no cut record of `cut` ahead of the activation, or more than one, and a row the count reads
     /// stands where the window's readings differ, and [`NO_LIE_ROWS`] when the first damage
     /// rows behind the `Activate` row are not the damage rows of the noted lies.
@@ -1878,6 +1888,11 @@ fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
 /// A capture that was emptied between the bootstrap and the activation passed no bound and shows no read of the
 /// bootstrap. It holds fewer commands than the device accepted, so the note takes it as not whole, and a direct
 /// judgment stops with the capture's sentence for the load's own report and for a report of no failed unit.
+///
+/// A rebase of the device between the bootstrap and the activation empties the capture and sets the device's
+/// counts to zero with it, so the capture holds as many commands as the device reads accepted: none. The tenure
+/// read a higher count in the bootstrap's turns, so the note takes the capture as not whole, and a direct
+/// judgment stops with the capture's sentence for the load's own report and for a report of no failed unit.
 #[test]
 fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
     let mut world = World::new(50, false);
@@ -1965,6 +1980,37 @@ fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
     let emptied = serving.control.capture();
     let held = (emptied.overflow, emptied.events.len(), emptied.accepted > 0);
     assert_eq!(held, (false, 0, true), "{name}: the capture");
+    let outcome = activate(&mut world, &mut serving, Source::Named);
+    assert_eq!(outcome, MetadataOutcome::Open, "{name}");
+    let load = &world.loads[0];
+    let warm = load.report.warm;
+    let counted = (warm.installed, warm.failed_units);
+    assert_eq!(counted, (41, 1), "{name}: the load's own report");
+    let noted = (load.complete, load.slot.clone());
+    assert_eq!(noted, (false, Ok(9..12)), "{name}: the note");
+    let named = format!("{NO_CAPTURE}: {:?} of {CUT:?}", load.tenure);
+    for failed_units in [1, 0] {
+        world.loads[0].report.warm.failed_units = failed_units;
+        let stop = refusal(|| {
+            let _ = judge(&world.events, &world.loads);
+        });
+        assert!(stop.starts_with(&named), "{name}: {failed_units}: {stop}");
+    }
+    drop(serving);
+
+    // A rebase between the bootstrap and the activation empties the capture and sets the device's counts to zero
+    // with it: the capture holds as many commands as the device reads accepted, and the tenure read more.
+    let name = "a rebased capture";
+    let mut world = World::new(50, false);
+    world.corrupt(row);
+    let grounds = Grounds::over(storage(1));
+    let pools = Pools::new(&grounds);
+    let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+    assert!(serving.accepted > 0, "{name}: the bootstrap's commands");
+    serving.control.rebase();
+    let emptied = serving.control.capture();
+    let held = (emptied.overflow, emptied.events.len(), emptied.accepted);
+    assert_eq!(held, (false, 0, 0), "{name}: the capture");
     let outcome = activate(&mut world, &mut serving, Source::Named);
     assert_eq!(outcome, MetadataOutcome::Open, "{name}");
     let load = &world.loads[0];
