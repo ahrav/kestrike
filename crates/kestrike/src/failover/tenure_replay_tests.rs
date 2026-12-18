@@ -1203,9 +1203,7 @@ impl Replay {
         Ok(())
     }
 
-    /// Where the model's phase puts an attempt: the stands it admits. The stand `read` is a restart's volume
-    /// reread, and [`Replay::compare`] holds the read waiting there to the volume the stored shard record holds as
-    /// active.
+    /// Where the model's phase puts an attempt: the stands it admits.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let running = attempt.op.is_some();
         Ok(match (attempt.kind, q.phase.as_str()) {
@@ -1261,8 +1259,6 @@ impl Replay {
                     "attempt {id} stands at {stands}, the model's {phase} at {admitted:?}"
                 ));
             }
-            // A restart that stands at `read` waits at its volume reread: the pending read names the volume the
-            // stored shard record holds as active.
             if let (Some(op), "read") = (&attempt.op, stands.as_str()) {
                 let (volume, phase) = (Key::Volume(stored.active), &q.phase);
                 op.read_of(&volume).map_err(|other| {
@@ -1743,9 +1739,9 @@ fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_re
 
 /// A lineage arm that rereads its shard record before its volume record, by the shard reread planted inside
 /// `Restart::run` ahead of the volume reread, fails where its sequence first waits at a read, the stand the model's
-/// phase admits: the read names the shard record where the volume the stored record holds as active is due. On the
-/// trace whose Report #1 listed the own key that is the bump's reply, in the model's `bumped`; on the trace that
-/// issues a Register it is the Register's step, in the model's `registered`.
+/// phase admits: the read names the shard record where the volume the stored record holds as active is due. Where
+/// the arm's Report #1 listed the own key and the arm issues no Register, that is the bump's reply, in the model's
+/// `bumped`; where the arm issues a Register it is the Register's step, in the model's `registered`.
 #[test]
 fn negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay() {
     let shard_first = |name| replay(fixture(name), Driver::RereadsShardBeforeVolume).unwrap_err();

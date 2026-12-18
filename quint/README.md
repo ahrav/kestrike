@@ -2116,7 +2116,11 @@ leaves out:
   the code's commands leave is compared with the model's at no step;
 - the keys of an arm's reads behind the one it waits at: `restartReread`
   answers them by the key each names and requires none, so an arm that issues
-  no shard reread replays as conforming; and the hosts of the replay share one
+  no shard reread replays as conforming; the model's `restartReread` is one
+  step with no store key, so the order of the arm's two rereads is
+  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
+  the traces and the control show which record the arm reads first and
+  nothing of a reread that refuses; and the hosts of the replay share one
   volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields.
@@ -2127,11 +2131,12 @@ part of a trace altered alone, the action and each kind of argument a recipe
 names for a step and the recipe's length among them, an arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
-trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
+trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
-before its volume record (`Plant::ShardRereadBeforeVolume`, on the trace that
-issues no Register and on one that issues it), a lineage arm that registers before its bump
+before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
+the read the arm first waits at, on the trace whose restart issues no
+Register and on one whose restart issues it), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which
