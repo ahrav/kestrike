@@ -4,7 +4,9 @@
 //! as the predecessor left them until the commit.
 //!
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
-//! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
+//! decoded on the helpers; a window job or a destination job runs on the owner's thread instead when the pool's
+//! limits allow at most one of that job and a window job to be live at a time; conversion on the helpers, in pieces
+//! of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
 //! allocator's hold, the slot installs, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
@@ -136,7 +138,9 @@ use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
-use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
+use super::super::recovery::checkpoint::{
+    Chunk, Damage, Loaded, SlotLoad, Work, mark as mark_units,
+};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
@@ -1418,10 +1422,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.phase = Phase::Warm;
     }
 
-    /// The read's step: dispatches the destination jobs the pool reserves under the decode's guard bytes, stages the
+    /// The read's step: gives the pool the destination jobs it reserves under the decode's guard bytes, stages the
     /// reader's next reads into free metadata cells, each under a window's reserved charge and a maintenance buffer,
     /// and once the reader is done finishes the load: a load stages the install, and a helper or allocator failure
     /// ends the attempt `MetadataFailed` with the record kept.
+    /// [`Helpers::run`](super::helpers::Helpers::run) runs a destination job on the calling thread when the pool's
+    /// limits allow at most one of that job and a window job to be live at a time; a helper thread runs every other
+    /// destination job and the suffix replay.
     fn read_step(&mut self) {
         let Some(reading) = self.metadata.reading.as_mut() else {
             return;
@@ -1433,6 +1440,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             input: reading.reader.decode().guard_bytes(),
             output: 0,
         };
+        let here = helpers.excludes(guard, reading.window);
         while helpers.reserve(guard) {
             let Some(work) = reading.reader.decode().work() else {
                 helpers.unreserve(guard);
@@ -1443,7 +1451,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 helpers.dispatch(guard, Job::Panic);
                 continue;
             }
-            helpers.dispatch(guard, Job::Slot(work));
+            match here && matches!(work, Work::Dest(_)) {
+                true => helpers.run(guard, Job::Slot(work)),
+                false => helpers.dispatch(guard, Job::Slot(work)),
+            };
         }
         let window = reading.window;
         for cell in self
@@ -1483,8 +1494,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.stage_warm(load, source.coverage, certified);
     }
 
-    /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
-    /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
+    /// Takes the bytes from a successful slot read of `range`, or counts `range` as unread if the read fails, and gives
+    /// the window job to the pool under the read's charge: [`Helpers::run`](super::helpers::Helpers::run) decodes it on
+    /// the calling thread when the pool's limits allow at most one window job to be live at a time, and a helper thread
+    /// decodes it otherwise; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
     pub(super) fn slot_read(
         &mut self,
@@ -1500,7 +1513,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(bytes) => reading.reader.completed_copy(range, bytes),
             None => reading.reader.failed(range),
         };
+        let here = helpers.excludes(reading.window, reading.window);
         match work {
+            Some(work) if here => _ = helpers.run(reading.window, Job::Slot(work)),
             Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
             None => helpers.unreserve(reading.window),
         }

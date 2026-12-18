@@ -1,13 +1,14 @@
-//! The recovery helpers: the jobs one warm attempt or a serving tenure's capture runs off the owner thread, and the bounded pool of threads that runs them.
+//! A bounded pool serves recovery jobs for one warm attempt or one serving tenure's capture. Helper threads execute dispatched jobs; [`Helpers::run`] executes jobs on the owner's thread.
 //!
 //! A job owns everything it reads: the read buffer and the immutable context and patch a slot decode's jobs share, a conversion piece's chunks, the chunks, places and pairs a free job drops, an encode's slot reservation and cut, or the side list and units a discard drops.
 //! A destination job moves its guard into its terminal output. A job holds no storage, volume or gate reference, so its execution is the pure callable [`ran`], which the helper threads and a test pool's inline dispatch both call.
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: the live jobs, the bytes they hold and the decoded bytes they may return stay within the [`RecoveryLimits`] the attach charged to the engine budget; a job's charge is reserved before its dispatch, for a slot window before its read is submitted, and released once: when its terminal reaches the owner, when the owner releases a reservation it will not dispatch, or when a cancel releases every reservation still undispatched. A helper frees the bitmaps and key words a sealed destination job is done with after it sends that job's terminal; the reader's estimate counts those buffers. A named slot's window job holds the read buffer it took under a decode's charge, a destination job holds its guard under an input charge of the decode's `guard_bytes`, which counts the guard's bitmaps, and the replay job holds the suffix blocks, so an owner may give it a destination job's charge. The whole entries a destination job carries and the suffix blocks the replay job carries count in the reader's `SlotDecode::bytes` and replay estimate, which the reader only checks against the engine budget's headroom; the owner holds a charge of that size from the reader's construction until the reader, its jobs and their terminals are freed, a cancelled attempt's included, the pool's threads ended, and the load `finish` returns is installed or dropped. The replay job allocates its report, patch and routed chunks within that replay estimate without a fallible reservation; a slot load needs limits that hold one window's charge and `input_bytes` of at least one guard, and smaller limits admit no slot job; a caller that starts slot loads refuses limits whose `input_bytes` is below the decode's `guard_bytes`. The guard's bitmaps count in both this charge and the reader's `SlotDecode::bytes` estimate. The pool queues every job at its dispatch, and the next idle helper thread takes it. A warm conversion job holds one piece of a destination's chunks of a finished slot load, whose bytes the reader charged, and a warm free job holds a committed or refused piece's consumed chunks and places and a committed load's destination pairs, each under an empty charge; a warm-staged load's chunks stay under the reader's charge until the volume and its helper pool drop. A capture's encode job holds its slot reservation, the walk's copy of the cut, the tenure's kept unit buffers and the encoded units under an empty charge of these bounds; the encode checks the copy's bytes outside the side list's charge, the units and the kept buffers together against the capture's engine budget, and a pool a capture started runs that tenure's encodes, one at a time, and the frees of what its ended passes hold, each under an empty charge.
+//! - BOUNDED: the live jobs, the bytes they hold and the decoded bytes they may return stay within the [`RecoveryLimits`] the attach charged to the engine budget; a job's charge is reserved before its dispatch, for a slot window before its read is submitted, and released once: when its terminal reaches the owner, when the owner releases a reservation it will not dispatch, or when a cancel releases every reservation still undispatched. A helper frees the bitmaps and key words a sealed destination job is done with after it sends that job's terminal; the reader's estimate counts those buffers. A named slot's window job holds the read buffer it took under a decode's charge, a destination job holds its guard under an input charge of the decode's `guard_bytes`, which counts the guard's bitmaps, and the replay job holds the suffix blocks, so an owner may give it a destination job's charge. The whole entries a destination job carries and the suffix blocks the replay job carries count in the reader's `SlotDecode::bytes` and replay estimate, which the reader only checks against the engine budget's headroom; the owner holds a charge of that size from the reader's construction until the reader, its jobs and their terminals are freed, a cancelled attempt's included, the pool's threads ended, and the load `finish` returns is installed or dropped. The replay job allocates its report, patch and routed chunks within that replay estimate without a fallible reservation; a slot load needs limits that hold one window's charge and `input_bytes` of at least one guard, and smaller limits admit no slot job; a caller that starts slot loads refuses limits whose `input_bytes` is below the decode's `guard_bytes`. The guard's bitmaps count in both this charge and the reader's `SlotDecode::bytes` estimate. The pool queues every job at its dispatch, and the next idle helper thread takes it; a job given to [`Helpers::run`] runs to its end inside that call. A warm conversion job holds one piece of a destination's chunks of a finished slot load, whose bytes the reader charged, and a warm free job holds a committed or refused piece's consumed chunks and places and a committed load's destination pairs, each under an empty charge; a warm-staged load's chunks stay under the reader's charge until the volume and its helper pool drop. A capture's encode job holds its slot reservation, the walk's copy of the cut, the tenure's kept unit buffers and the encoded units under an empty charge of these bounds; the encode checks the copy's bytes outside the side list's charge, the units and the kept buffers together against the capture's engine budget, and a pool a capture started runs that tenure's encodes, one at a time, and the frees of what its ended passes hold, each under an empty charge.
 //! - Dropping a cancelled pool waits while its threads finish the jobs queued before the cancel: a slot job, a suffix replay or a destination seal included, runs to its end, and so do a warm conversion, which walks its piece, and a warm free job that a commit or a refused conversion queued.
 //! - ADOPT-ONCE: the owner adopts a terminal only under the tag of the attempt that dispatched it; a terminal of an earlier attempt releases its charge and publishes nothing.
+//! - OWNER-RUN: A job passed to [`Helpers::run`] carries the pool's tag and retains its reservation charge until [`Helpers::poll`] delivers its terminal to the owner. A panic produces a typed [`Panicked`] terminal, as for dispatched jobs. When [`Helpers::excludes`] holds for the charge of a slot window job or a destination job and the charge of a window job, the warm reader runs that job on the owner's thread: the reader submits its next read only after the job's terminal releases the charge.
 //! - CONTAINED: a panicking job ends as a typed [`Panicked`] terminal, and dropping the pool waits for every thread it started. A slot job runs by value, so a panic drops the destination guard or suffix blocks it moved; an encode's panic drops the reservation and the cut it moved.
 //! - PLACED: [`Helpers::start`] applies [`RecoveryLimits::cpus`] to every thread it starts and fails when the kernel refuses the set. The warm bootstrap's scoped workers apply the same set at their start and keep the owner's affinity when the kernel refuses it, which changes speed only.
 
@@ -234,9 +235,11 @@ pub(super) struct Helpers {
     running: u32,
     /// The most live jobs and the largest held charges any reservation reached since the pool started.
     peak: (u32, Charge),
-    /// Terminals an inline test pool ran at dispatch, in dispatch order.
-    #[cfg(test)]
+    /// `landed` holds terminals from [`run`](Self::run) and from an inline test pool's dispatch, in execution order.
     landed: std::collections::VecDeque<Terminal>,
+    /// Jobs [`run`](Self::run) took.
+    #[cfg(test)]
+    here: u32,
     #[cfg(test)]
     inline: bool,
     #[cfg(test)]
@@ -265,8 +268,9 @@ impl Helpers {
             reserved: (0, Charge::default()),
             running: 0,
             peak: (0, Charge::default()),
-            #[cfg(test)]
             landed: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            here: 0,
             #[cfg(test)]
             inline: crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
             #[cfg(test)]
@@ -365,26 +369,46 @@ impl Helpers {
         fits
     }
 
-    /// `dispatch` queues `job` under a charge [`reserve`](Self::reserve) took and reports whether the pool took it; a cancelled pool drops the job, its charge already released by the cancel.
-    pub(super) fn dispatch(&mut self, charge: Charge, job: Job) -> bool {
+    /// A true result means the limits allow at most one of the two jobs charged `job` and `beside` to be live at a time.
+    pub(super) fn excludes(&self, job: Charge, beside: Charge) -> bool {
+        self.limits.jobs < 2
+            || job.input.saturating_add(beside.input) > self.limits.input_bytes
+            || job.output.saturating_add(beside.output) > self.limits.output_bytes
+    }
+
+    /// `begin` moves one reservation of `charge` to the running jobs and returns true; on a cancelled pool it changes nothing and returns false.
+    fn begin(&mut self, charge: Charge) -> bool {
         if self.jobs.is_none() {
             return false;
         }
         self.reserved.0 -= 1;
         self.reserved.1.input -= charge.input;
         self.reserved.1.output -= charge.output;
+        self.running += 1;
+        true
+    }
+
+    /// `keep` runs `job` on the calling thread and stores its terminal under the pool's tag: a parked test pool stores it for the test to release, any other pool for the next poll.
+    fn keep(&mut self, charge: Charge, job: Job) {
+        let terminal = (self.tag, charge, self::ran(job).0);
+        #[cfg(test)]
+        if let Some((ran, _)) = self.parked.as_mut() {
+            ran.push(terminal);
+            return;
+        }
+        self.landed.push_back(terminal);
+    }
+
+    /// `dispatch` queues `job` under a charge [`reserve`](Self::reserve) took and reports whether the pool took it; a cancelled pool drops the job, its charge already released by the cancel.
+    pub(super) fn dispatch(&mut self, charge: Charge, job: Job) -> bool {
+        if !self.begin(charge) {
+            return false;
+        }
         #[cfg(test)]
         if self.inline || self.parked.is_some() {
-            let terminal = (self.tag, charge, self::ran(job).0);
-            if let Some((ran, _)) = self.parked.as_mut() {
-                ran.push(terminal);
-            } else {
-                self.landed.push_back(terminal);
-            }
-            self.running += 1;
+            self.keep(charge, job);
             return true;
         }
-        self.running += 1;
         // The threads hold the queue's receiver until the pool is cancelled, so the send lands; a send that finds every
         // thread ended releases the job's charge, since its terminal never comes.
         let sent = (self.jobs.as_ref()).map(|jobs| jobs.send(Some((self.tag, charge, job))));
@@ -392,6 +416,19 @@ impl Helpers {
             self.running -= 1;
             self.release(charge);
         }
+        true
+    }
+
+    /// `run` executes `job` on the calling thread using a charge from [`reserve`](Self::reserve). A parked test pool holds the terminal until the test releases it; other pools queue it for [`poll`](Self::poll). If cancellation already released the reservation, `run` drops `job` and returns false.
+    pub(super) fn run(&mut self, charge: Charge, job: Job) -> bool {
+        if !self.begin(charge) {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.here += 1;
+        }
+        self.keep(charge, job);
         true
     }
 
@@ -447,7 +484,6 @@ impl Helpers {
         if let Some((_, released)) = self.parked.as_mut() {
             return released.pop_front();
         }
-        #[cfg(test)]
         if let Some(terminal) = self.landed.pop_front() {
             return Some(terminal);
         }
@@ -469,6 +505,18 @@ impl Helpers {
     #[cfg(test)]
     pub(super) fn parked(&mut self) -> Option<&mut Parked> {
         self.parked.as_mut()
+    }
+
+    /// Counts the stored terminals that await collection by a poll.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> usize {
+        self.landed.len()
+    }
+
+    /// Jobs [`run`](Self::run) took since the pool started.
+    #[cfg(test)]
+    pub(super) fn here(&self) -> u32 {
+        self.here
     }
 
     /// The live jobs and the charges they hold.

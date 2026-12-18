@@ -1000,3 +1000,109 @@ fn a_full_helper_queue_case() {
         "the stalled load lost no entry"
     );
 }
+
+/// OWNER-RUN: a job given to `run` ends inside the call. Its terminal stands in the pool before any poll, the job
+/// holds its charge until the poll that takes the terminal, and that poll releases the charge. The terminal of a
+/// dispatched job comes from a helper thread and is never stored by `run`.
+#[test]
+fn a_job_run_on_the_owner_ends_inside_the_call_and_holds_its_charge_until_its_poll() {
+    let mut helpers = Helpers::start(test_recovery(), 1).unwrap();
+    let block = Charge::decode(4096);
+    assert!(helpers.reserve(block));
+    assert!(helpers.run(block, job()));
+    assert_eq!(helpers.kept(), 1, "the job ended inside the call");
+    assert_eq!(helpers.held(), (1, block), "the charge waits for the poll");
+    let mut adopted = 0;
+    assert!(matches!(
+        helpers.poll(&mut adopted),
+        Some(Ok(Output::Freed))
+    ));
+    assert_eq!(adopted, 1);
+    assert_eq!(
+        (helpers.kept(), helpers.held()),
+        (0, (0, Charge::default()))
+    );
+    assert!(helpers.reserve(block));
+    assert!(helpers.dispatch(block, job()));
+    assert_eq!(helpers.kept(), 0, "a helper thread returns this terminal");
+    assert_eq!(drain(&mut helpers).len(), 1);
+    assert_eq!(helpers.held(), (0, Charge::default()));
+}
+
+/// OWNER-RUN: a terminal `run` stored before a cancel releases its charge and is adopted by no one, and a cancelled
+/// pool drops a job given to `run`.
+#[test]
+fn a_job_run_on_the_owner_before_a_cancel_publishes_nothing_and_a_cancelled_pool_runs_none() {
+    let mut helpers = Helpers::start(test_recovery(), 2).unwrap();
+    let block = Charge::decode(4096);
+    assert!(helpers.reserve(block));
+    assert!(helpers.run(block, job()));
+    helpers.cancel();
+    assert!(
+        drain(&mut helpers).is_empty(),
+        "attempt 2's output reaches attempt 3"
+    );
+    assert_eq!(
+        (helpers.kept(), helpers.held()),
+        (0, (0, Charge::default()))
+    );
+    assert!(!helpers.run(block, job()), "a cancelled pool takes no job");
+    assert_eq!(
+        (helpers.kept(), helpers.held()),
+        (0, (0, Charge::default()))
+    );
+}
+
+/// OWNER-RUN: a job that panics on the calling thread ends as a `Panicked` terminal.
+#[test]
+fn a_panicking_job_run_on_the_owner_becomes_a_typed_terminal() {
+    let mut helpers = Helpers::start(test_recovery(), 1).unwrap();
+    assert!(helpers.reserve(Charge::default()));
+    assert!(helpers.run(Charge::default(), Job::Panic));
+    let adopted = drain(&mut helpers);
+    assert!(matches!(adopted[..], [Err(Panicked)]));
+}
+
+/// `excludes` holds for two charges exactly when a pool that reserved the second refuses a reservation of the first,
+/// under the fixture's bounds and under a bound of one job.
+#[test]
+fn the_limits_exclude_a_charge_exactly_when_a_pool_holding_the_other_refuses_it() {
+    let base = test_recovery();
+    let one_job = super::RecoveryLimits { jobs: 1, ..base };
+    let half = base.input_bytes / 2;
+    let charges = [
+        Charge::decode(base.input_bytes),
+        Charge::decode(half + 1),
+        Charge::decode(half),
+        Charge::decode(1),
+        Charge {
+            input: 1,
+            output: base.output_bytes / 2 + 1,
+        },
+        Charge {
+            input: half + 1,
+            output: 0,
+        },
+        Charge::default(),
+    ];
+    let mut refusals = Vec::new();
+    for limits in [base, one_job] {
+        for beside in charges {
+            for job in charges {
+                let mut helpers = Helpers::start(limits, 1).unwrap();
+                assert!(helpers.reserve(beside), "{beside:?} fits an idle pool");
+                let refused = !helpers.reserve(job);
+                assert_eq!(
+                    helpers.excludes(job, beside),
+                    refused,
+                    "{limits:?}: {job:?} beside {beside:?}"
+                );
+                refusals.push(refused);
+            }
+        }
+    }
+    assert!(
+        refusals.contains(&true) && refusals.contains(&false),
+        "the charges reach both verdicts"
+    );
+}

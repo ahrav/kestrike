@@ -7244,3 +7244,58 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
         );
     }
 }
+
+/// The owner's thread runs exactly the slot jobs whose charge the recovery limits hold only while no window job is
+/// live. Under the fixture's bounds a helper thread runs every job. Under an output bound of one window the owner
+/// runs each window job, one for each unit of the slot, and no destination job. Under an input bound of one window
+/// it runs the destination jobs too. Each pool has helper threads, and each read loads the checkpoint's entries.
+#[test]
+fn the_owner_runs_exactly_the_slot_jobs_the_limits_hold_no_window_job_beside() {
+    let (store, entries, named, layout, _, writer) = checkpointed(3);
+    let output = IO_UNIT * super::super::helpers::OUTPUT_PER_BYTE;
+    let cases = [
+        (4 * IO_UNIT, 4 * output, 0, 0),
+        (4 * IO_UNIT, output, named.units, named.units),
+        (IO_UNIT, 4 * output, named.units + 1, u32::MAX),
+    ];
+    for (input_bytes, output_bytes, least, most) in cases {
+        let storage = storage_with(|volume| {
+            volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
+            volume.recovery.adopt = volume.recovery.jobs;
+            volume.recovery.input_bytes = input_bytes;
+            volume.recovery.output_bytes = output_bytes;
+        });
+        relaunch_sourced_on(
+            storage,
+            &store,
+            1,
+            |session| {
+                WarmSource::new(
+                    &manifest(named, 0, &[], session.generation().get()),
+                    layout,
+                    session,
+                    &fenced(&[]),
+                )
+            },
+            |storage, volume, control| {
+                PARK.with(|park| park.set(false));
+                let mut here = None;
+                for _ in 0..128 {
+                    if !volume.readiness().initializing() {
+                        break;
+                    }
+                    super::tests::tick(volume, control);
+                    let pool = volume.metadata.helpers.as_ref();
+                    here = pool.map(super::super::helpers::Helpers::here).or(here);
+                }
+                assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                assert_eq!(units(storage), writer);
+                assert_eq!(resident(storage), entries.len());
+                assert!(
+                    here.is_some_and(|here| (least..=most).contains(&here)),
+                    "limits of {input_bytes} and {output_bytes} bytes: the owner ran {here:?} jobs"
+                );
+            },
+        );
+    }
+}
