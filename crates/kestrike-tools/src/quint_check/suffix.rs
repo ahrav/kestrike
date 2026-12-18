@@ -320,6 +320,15 @@ fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
     settings
 }
 
+fn recipe_settings(name: &str, len: usize, more: Pairs) -> Result<Settings, Refusal> {
+    if more.iter().any(|&(key, _)| key == "BOUND") {
+        return Err(Refusal(format!(
+            "{name}: BOUND comes from the recipe's length"
+        )));
+    }
+    Ok(settings(len, more))
+}
+
 fn run_settings(run: &str) -> Pairs {
     RUN_SETTINGS
         .iter()
@@ -448,7 +457,7 @@ fn mutant(
     let mut f = forms::declaration(FAMILY, format!("{FAMILY}-mutant-{name}"));
     f.invariant = Some(property.into());
     f.expected = Expected::Violation;
-    f.settings = settings(recipe.len(), more);
+    f.settings = recipe_settings(&f.name, recipe.len(), more)?;
     f.trace = Some(Integer::from(recipe.len() + 1));
     f.recipe = recipe.into_iter().map(String::from).collect();
     f.mutations = mutations
@@ -469,7 +478,7 @@ fn run_cases(
     let len = recipe.len();
     let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
-    run.settings = settings(len, more);
+    run.settings = recipe_settings(&run.name, len, more)?;
     let mut reached = run.clone();
     run.invariant = Some("runSafety".into());
     run.extra = format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n");
