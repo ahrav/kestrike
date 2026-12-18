@@ -1887,6 +1887,77 @@ fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
     pin
 }
 
+fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C")
+        .arg(root)
+        .args(words)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    output_quiet(&mut git).expect("git starts")
+}
+
+fn shallow(root: &std::path::Path) -> bool {
+    let told = git_in(root, &["rev-parse", "--is-shallow-repository"]);
+    assert!(
+        told.status.success(),
+        "{}",
+        String::from_utf8_lossy(&told.stderr)
+    );
+    match told.stdout.as_slice() {
+        b"true\n" => true,
+        b"false\n" => false,
+        other => panic!(
+            "git reads the clone as {:?}",
+            String::from_utf8_lossy(other)
+        ),
+    }
+}
+
+#[test]
+fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    std::fs::create_dir(&source).expect("the source directory");
+    let made = |words: &[&str]| {
+        let told = git_in(&source, words);
+        assert!(
+            told.status.success(),
+            "{words:?}: {}",
+            String::from_utf8_lossy(&told.stderr)
+        );
+    };
+    made(&["init", "--quiet"]);
+    for message in ["one", "two"] {
+        made(&[
+            "-c",
+            "user.name=cell",
+            "-c",
+            "user.email=cell@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            message,
+        ]);
+    }
+    let url = format!("file://{}", source.display());
+    let cloned = git_in(
+        scratch.path(),
+        &["clone", "--quiet", "--depth", "1", &url, "clone"],
+    );
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    assert!(shallow(&clone));
+    assert!(!shallow(&source));
+}
+
+/// The test skips shallow clones because their history may omit the recipe's `start` commit.
 #[test]
 fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
     let recipe = include_str!("start-commit-recipe.md");
@@ -1894,14 +1965,15 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         .find_map(|line| line.strip_prefix("start="))
         .expect("the recipe names its start");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if shallow(&root) {
+        eprintln!("the clone is shallow and holds no start commit {start}");
+        return;
+    }
     let blob = |path: &str| {
-        let mut git = std::process::Command::new("git");
-        git.arg("-C")
-            .arg(&root)
-            .args(["show", &format!("{start}:crates/kestrike/src/{path}")])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null");
-        let shown = output_quiet(&mut git).expect("git starts");
+        let shown = git_in(
+            &root,
+            &["show", &format!("{start}:crates/kestrike/src/{path}")],
+        );
         assert!(
             shown.status.success(),
             "{path} at {start}: {}",
