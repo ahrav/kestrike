@@ -995,6 +995,20 @@ fn control_a_perturbed_trace_fails_the_replay_at_the_perturbed_state() {
             true.into(),
             "history [false, false, false] at 6",
         ),
+        (
+            "hand_over_then_start",
+            6,
+            "handed",
+            big(0),
+            "history incarnations [1, 0] at 6",
+        ),
+        (
+            "abandoned_hand_over",
+            8,
+            "covered",
+            big(0),
+            "history incarnations [0, 1] at 8",
+        ),
     ] {
         assert_eq!(
             perturbed(name, &|trace| trace["states"][at][STATE][field] =
