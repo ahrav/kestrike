@@ -1836,8 +1836,7 @@ fn a_create_whose_installed_file_fails_the_store_s_admission_is_not_credited_as_
 
 #[test]
 fn a_create_under_a_umask_that_clears_an_owner_bit_installs_a_record_of_mode_0600() {
-    let id = "soak::store::tests::a_create_under_a_umask_that_clears_an_owner_bit_installs_a_record_of_mode_0600";
-    crate::exact_child::run(id, Duration::from_secs(60), || {
+    crate::bind::fixture::in_own_working_directory(|| {
         let key = Key::Shard(Shard::new(SHARD).unwrap());
         let one = Item {
             version: Version::FIRST,
@@ -1847,10 +1846,12 @@ fn a_create_under_a_umask_that_clears_an_owner_bit_installs_a_record_of_mode_060
         for mask in [0o177, 0o277] {
             let state = state(&format!("umask-{mask:o}"));
             let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
-            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the mask.
+            // SAFETY: `umask` takes the mask by value and always returns the previous mask.
+            // `in_own_working_directory` gives this thread private file system attributes, so the mask changes
+            // for this thread alone.
             let before = unsafe { libc::umask(mask) };
             let created = store.write(&key, &Write::Create(one.value.clone()));
-            // SAFETY: `umask` takes the saved mask by value and restores the child's original mask.
+            // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(mask)`.
             unsafe { libc::umask(before) };
             let mode = fs::metadata(state.join("shard-1")).map(|meta| meta.mode() & 0o777);
             seen.push((mask, created, mode.ok(), store.read(&key)));
