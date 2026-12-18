@@ -3706,7 +3706,7 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
 
 /// Each build form pins a separate SHA-256 digest for its ungated run's samples.
 #[test]
-fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
+fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     let sealed = Cell::new("e3274969fa952bb2b8dac54830da2e7b08e8844582359c77d17ae2ae27e96e05");

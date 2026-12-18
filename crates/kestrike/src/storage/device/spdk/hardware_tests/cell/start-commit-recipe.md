@@ -75,7 +75,7 @@ It also holds the gated `ebs` binder's model case in `cell/binding_tests.rs`, an
 cases whose figure the head's write room changes: the commands in flight at the cut of
 `exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop` (four in
 the start form, seven in the head form, whose fill writes also hold the idle read share's slots but one) and the
-samples digest of `phases_tests::an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head`. Each of
+samples digest of `phases_tests::an_ungated_run_writes_the_bytes_its_build_form_seals`. Each of
 those cases states the start form's value and sets the head form's inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 each of those five files and none in any other file of this directory. The capped driver's forward of the
