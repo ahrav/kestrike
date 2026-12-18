@@ -14,6 +14,8 @@
 //!
 //! A set outlives its fill: a fill that ends with a command outstanding leaves its set to the volume, which frees it at the last terminal, once the fill's attempt record shows the fill ended.
 //! A fill dropped with nothing outstanding ends without the volume, so its set stays in the array until the array is full, when every set with nothing outstanding whose fill ended is reclaimed; live fills hold at most `sum(F[s])` sets and a set whose fill ended with a command outstanding holds a table slot, so the array of `sum(F[s]) + depth` records always has one to give.
+//!
+//! With `write_join > 0`, payload segments join a [`Run`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -278,7 +280,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Submits the start of `buffer` as the set's command at `offset_units` of its current extent: `min(remaining from there, segment_len)` bytes.
+    /// With `write_join == 0`, the set's command writes the first `min(bytes remaining in the current extent from offset_units, segment_len)` bytes of `buffer` at `offset_units`. With `write_join > 0`, the segment joins a run through [`join_at`](Self::join_at).
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -378,6 +380,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// The segment spans `min(remaining extent bytes, write_max)` bytes of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within `write_join` bytes and `write_join / IO_UNIT` members.
+    /// A segment no open run accepts opens a run in an idle record.
+    /// Opening a run requires write room and an idle record; joining an eligible open run succeeds when either is exhausted.
+    /// Attach enforces `write_join <= write_max <= buffer_len`, so the receive buffer can hold the whole run after a front join.
+    ///
+    /// # Errors
+    ///
+    /// `DeviceLost`, `Closed`, `OutOfCapacity` and `TableFull` return the buffer before the set's counts or right change.
     fn join_at(
         &mut self,
         set: WriteSet,
@@ -471,6 +481,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
+    /// When `scratch` is empty, `flush_runs` processes open runs in list order, issuing one write command per admitted run.
+    /// `flush_runs` checks volume eligibility once per pass. Volume loss takes precedence and fails each run; otherwise, a closed volume or unopened metadata causes refusal. On an eligible volume, `flush_runs` refuses each run whose token fails the `Fill` authority check.
+    /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
     pub(super) fn flush_runs(&mut self) {
         if self.open_runs.is_empty() || !self.scratch.is_empty() {
             return;
@@ -546,6 +559,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     pub(super) fn apply_run(&mut self, index: u32, written: bool) {
         let ending = if written {
             Ending::Written
@@ -559,6 +573,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// `end_run` releases the write share and returns `index` to `idle_runs` even for a stale member. It returns `true` exactly when every `end_member` call returns `Some(true)`.
     fn end_run(&mut self, index: u32, ending: Ending) -> bool {
         let mut all = true;
         for at in 0..self.runs[index as usize].members.len() {
@@ -582,6 +597,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         all
     }
 
+    /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure.
     fn end_member(
         &mut self,
         slot: u32,

@@ -812,6 +812,11 @@ impl<'m> PutCore<'m> {
         self.lending
     }
 
+    #[cfg(test)]
+    pub(super) fn peer_commands(&self, peer: PeerId) -> u32 {
+        self.commands[usize::from(peer.0)]
+    }
+
     /// The table slots that hold PUT records, oldest admission first.
     #[cfg(test)]
     pub(super) fn admission_order(&self) -> Vec<u32> {

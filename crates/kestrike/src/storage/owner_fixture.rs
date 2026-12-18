@@ -417,6 +417,12 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
     )
 }
 
+pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    config.volume.write_join = write_join;
+    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+}
+
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
     sharded(config, batch_max, &[slots], &[PUTS as usize])
 }

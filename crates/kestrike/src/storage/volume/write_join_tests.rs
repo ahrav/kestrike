@@ -610,6 +610,58 @@ fn a_member_whose_token_is_refused_at_the_terminal_fails_its_own_set_alone() {
     assert_eq!((report.writes_done, report.writes_failed), (1, 1));
 }
 
+/// On a generation mismatch, the volume increments `stale` once. The regenerated record retains its progress and slot reference. Only the matching member contributes to `write_ends`; the bystander retains its progress.
+#[test]
+fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control, sets) = joined_pair(&storage, &arena);
+    let (_bystander_reservation, bystander) = write_set(&storage, &mut volume, 1);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(
+        accepted_writes(&control).len(),
+        1,
+        "premise: one joined command"
+    );
+    let planted = sets[0].1;
+    let record = (volume.writes)
+        .take(planted.slot, planted.generation)
+        .expect("live");
+    let Ok((slot, generation)) = volume.writes.insert(record) else {
+        panic!("the freed slot takes the record back")
+    };
+    assert_eq!(
+        slot, planted.slot,
+        "premise: the record returns to its slot"
+    );
+    assert_ne!(
+        generation, planted.generation,
+        "premise: under a new generation"
+    );
+    let regenerated = WriteSet { slot, generation };
+    let held = volume.write_progress(regenerated).expect("live");
+    let untouched = volume.write_progress(bystander).expect("live");
+    let (stale, ends) = (volume.report().stale, volume.write_ends());
+    super::super::volume_fixture::settle(&mut volume, &control);
+    assert_eq!(volume.report().stale, stale + 1, "the regenerated member");
+    assert_eq!(volume.write_ends(), ends + 1, "the other member alone ends");
+    assert_eq!(
+        volume.write_progress(regenerated),
+        Some(held),
+        "the regenerated record keeps its counts"
+    );
+    assert_eq!(slot_refs(&storage, &sets[0].0), 1, "and its right");
+    let other = volume.write_progress(sets[1].1).expect("live");
+    assert!(other.is_ready(), "{other:?}");
+    assert_eq!(slot_refs(&storage, &sets[1].0), 0);
+    assert_eq!(volume.write_progress(bystander), Some(untouched));
+    let report = volume.report();
+    assert_eq!((report.writes_done, report.writes_failed), (0, 1));
+    assert_eq!(volume.write_held, 0, "the run's slot is released");
+    assert_eq!(volume.idle_runs.len(), volume.runs.len());
+}
+
 #[test]
 fn a_run_of_one_member_is_the_command_a_join_size_of_zero_issues() {
     let observe = |join: u32| {

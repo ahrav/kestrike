@@ -1848,6 +1848,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(crate) fn put_peer_commands(&self, peer: PeerId) -> u32 {
+        self.put.peer_commands(peer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_ends(&self) -> u64 {
+        self.volume.write_ends()
+    }
+
+    #[cfg(test)]
     pub(crate) fn put_admission_order(&self) -> Vec<u32> {
         self.put.admission_order()
     }

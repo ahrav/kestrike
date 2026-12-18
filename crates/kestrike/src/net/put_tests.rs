@@ -4195,6 +4195,64 @@ fn cancel_after_both_fragments(writes_ended: bool) {
     });
 }
 
+/// When two peers share a write command, `put_peer_commands` counts each peer's in-flight member, and `write_ends` counts completions per member.
+#[test]
+fn a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member() {
+    let storage =
+        crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let objects = [41, 42].map(|seed| payload(1000, seed));
+        let uploads = [(7, 0), (8, 1)].map(|(name, peer)| {
+            (
+                name,
+                ready_upload_from(&mut scene, peer, at, name, &objects[peer]),
+            )
+        });
+        let (before, ends) = (scene.owner.volume_report(), scene.owner.write_ends());
+        for (peer, (name, serial)) in uploads.into_iter().enumerate() {
+            let (header, body) = scene.fragment_from(peer, at, serial, name, &objects[peer], 0);
+            scene.inject_edited(peer, &header, &body, |_| {});
+        }
+        scene.polls(3);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.write_members - before.write_members
+            ),
+            (1, 2),
+            "the two segments ride one command"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [1, 1],
+            "each peer counts its own member in flight"
+        );
+        assert_eq!(
+            scene.owner.write_ends(),
+            ends,
+            "premise: the command is in flight"
+        );
+        scene.turns(20);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            scene.owner.write_ends() - ends,
+            report.write_members - before.write_members,
+            "one end a member"
+        );
+        assert!(
+            report.writes_submitted - before.writes_submitted
+                < report.write_members - before.write_members,
+            "{report:?}"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [0, 0]
+        );
+    });
+}
+
 /// A peer's upload spends its PUT share while it is active and, once
 /// cancelled, while it drains its writes. With the owner-wide cap free, the
 /// peer's fresh BEGIN is each time refused `RequestPressure`, counted once
