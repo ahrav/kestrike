@@ -7,8 +7,8 @@ use super::config::{Charged, Config, ConfigError, Dataplane, RESERVE_UNJUDGED, V
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
-    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FetchConfig, FetchLadderError,
-    PacketPool, PacketPoolError, UploadConfig,
+    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
+    FetchLadderError, PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -117,6 +117,11 @@ const ROWS: &[Row] = &[
         },
     },
     Row {
+        bound: "read-response buffers shorter than one fragment",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2),
+    },
+    Row {
         bound: "a relative mappings path",
         field: "mappings",
         change: |config| config.mappings = PathBuf::from("bind/mappings"),
@@ -208,6 +213,16 @@ const ROWS: &[Row] = &[
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
 fn entry_bytes(config: &Config) -> usize {
     config.entries as usize * (config.metadata_cap as usize + config.body_cap as usize)
+}
+
+/// Gives every buffer of `config`'s pool of `kind` `buffer_len` bytes.
+pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
+    let pool = config
+        .dataplane
+        .pools
+        .iter_mut()
+        .find(|pool| pool.kind == kind);
+    pool.expect("a pool of the kind").buffer_len = buffer_len;
 }
 
 /// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
@@ -455,6 +470,15 @@ fn each_refusal_carries_the_validator_s_own_error() {
         }),
         ConfigError::Sources
     );
+    assert_eq!(
+        refusal(|config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2)),
+        ConfigError::Sources,
+        "a put sends from no buffer shorter than one fragment"
+    );
+    let mut least = config();
+    resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
+    let refused = least.validate().err();
+    assert_eq!(refused, None, "buffers of one fragment pass");
 }
 
 #[test]
