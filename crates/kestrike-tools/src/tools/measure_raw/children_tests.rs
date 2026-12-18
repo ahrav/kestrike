@@ -222,7 +222,7 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
     let seen = Arc::clone(&made);
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        // A launch that never leaves this start gets its result at the limit and is refused.
+        // At the limit a launch that still waits on this start returns Ok, and the case fails.
         let _ = gate.recv_timeout(Duration::from_secs(60));
         let child = Command::new("sleep")
             .arg("600")
@@ -298,7 +298,7 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
         let (seen, ready_at, term_at) = (Arc::clone(&made), set.clone(), mark.clone());
         let (release, gate) = mpsc::channel::<()>();
         let start = move || {
-            // A launch that never leaves this start gets its result at the limit and is refused.
+            // At the limit a launch that still waits on this start returns Ok, and the case fails.
             let _ = gate.recv_timeout(Duration::from_secs(60));
             let script = format!("trap 'echo term > \"$2\"; exit 0' TERM; : > \"$1\"; {LOOP}");
             let child = shell(&script, &[&ready_at, &term_at], Stdio::null());
@@ -352,7 +352,7 @@ fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_threa
     let (seen, ready_at) = (Arc::clone(&made), set.clone());
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        // A launch that never leaves this start gets its result at the limit and is refused.
+        // At the limit a launch that still waits on this start returns Ok, and the case fails.
         let _ = gate.recv_timeout(Duration::from_secs(60));
         let child = shell(&format!(": > \"$1\"; {LOOP}"), &[&ready_at], Stdio::null());
         ready(&ready_at);
@@ -594,7 +594,7 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
         seen.store(child.id(), Ordering::Release);
         let ended = || Ok(matches!(process::held(child.id())?, Held::Ended(_)).then_some(()));
         process::polled(Duration::from_secs(30), POLL, &|| false, ended)?;
-        // A launch that never leaves this start gets its result at the limit and is refused.
+        // At the limit a launch that still waits on this start returns Ok, and the case fails.
         let _ = gate.recv_timeout(Duration::from_secs(60));
         Ok(child)
     };
