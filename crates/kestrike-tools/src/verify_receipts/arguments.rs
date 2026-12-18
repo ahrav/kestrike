@@ -41,7 +41,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
-    selection's tests through reproduce-test. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
+    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
     failure. A run that row refuses behind its reading of the receipt's place leaves no file\n\
     there, and a place that row refuses is left as it stood. Words that the tool's reader\n\

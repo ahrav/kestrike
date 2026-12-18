@@ -3,7 +3,9 @@
 //! the selection's tests in a scratch copy through the tool `reproduce-test`.
 //!
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
-//! and its build directory beside it. A mutant run ends as a mismatch only at a selected test
+//! and its build directory beside it. A rerun builds a mutated copy as the lane builds the
+//! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
+//! and the lane's values of the dev profile. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
@@ -92,6 +94,13 @@ const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR
 /// home directory that holds it where the name is unset or empty. They name places of the
 /// caller's host.
 const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
+/// The values of the dev profile that the lane's script exports for the builds of the
+/// `workspace` job.
+const PROFILE: [(&str, &str); 3] = [
+    ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+    ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG", "line-tables-only"),
+];
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
@@ -500,17 +509,19 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
 /// arm inherits, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
-/// beside the copy's worktree and
+/// beside the copy's worktree, the lane's compiler and profile, by [`built`] over the judged
+/// commit's workflow, and
 /// without the caller's run names and evidence.
 ///
 /// # Errors
 ///
-/// The refusal of [`inherited`].
+/// The refusals of [`inherited`], of [`workflow`] and of [`built`].
 fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Environ, Fault> {
     let mut environ = inherited(run.environ)?;
     for name in BUILD_DIRECTORIES {
         environ::set(&mut environ, name, copy.beside("target").into());
     }
+    built(&mut environ, &workflow(run)?)?;
     for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
@@ -705,7 +716,8 @@ fn step(
 }
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, with a build directory beside the copy's worktree and without the caller's
+/// the reproducer, with a build directory beside the copy's worktree, under the lane's
+/// compiler and profile, and without the caller's
 /// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
@@ -768,28 +780,64 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     }
 }
 
-/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
-/// text of the hosted workflow at the judged commit, over what the caller's environment holds
-/// under the name. The workflow's `env` block is read by the reader the tool `weaken-orderings`
-/// takes its pins by.
+/// `workflow` is the text of the hosted workflow as the judged commit of `run` holds it.
 ///
 /// # Errors
 ///
-/// The workflow states a pin in no form that reader takes, bare or in matched quotes, or
+/// The judged commit holds no workflow of UTF-8 text.
+fn workflow(run: &Run<'_>) -> Result<String, Fault> {
+    let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
+    let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
+    String::from_utf8(workflow).map_err(|_| unstated())
+}
+
+/// `pin` is the value that `stated` holds for the pin `name`: the scalars of the `env` block
+/// of the hosted workflow at the judged commit, as the reader the tool `weaken-orderings`
+/// takes its pins by reads that block.
+///
+/// # Errors
+///
+/// The workflow states the pin in no form that reader takes, bare or in matched quotes, or
 /// states it empty: a lane under a caller's value would judge another toolchain or another
 /// install than the judged commit names.
+fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault> {
+    match stated.iter().find(|(held, _)| held == name) {
+        Some((_, value)) if !value.is_empty() => Ok(value),
+        _ => Err(refusal(format!(
+            "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
+        ))),
+    }
+}
+
+/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
+/// text of the hosted workflow at the judged commit, over what the caller's environment holds
+/// under the name, each by [`pin`].
+///
+/// # Errors
+///
+/// The refusal of [`pin`] for the first pin that the workflow does not state.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
     let stated = scalars(workflow);
     for name in PINS {
-        let value = stated.iter().find(|(held, _)| held == name);
-        match value {
-            Some((_, value)) if !value.is_empty() => environ::set(environ, name, value.into()),
-            _ => {
-                return Err(refusal(format!(
-                    "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
-                )));
-            }
-        }
+        environ::set(environ, name, pin(&stated, name)?.into());
+    }
+    Ok(())
+}
+
+/// `built` sets in `environ` the compiler and the profile of the lane's builds, over what the
+/// caller's environment holds under their names: `RUSTUP_TOOLCHAIN` as the `STABLE` that
+/// `workflow` states, the text of the hosted workflow at the judged commit, the toolchain
+/// under which the lane's script starts Cargo, and each value of [`PROFILE`]. The toolchain
+/// binds a Cargo that rustup starts, as the lane's is.
+///
+/// # Errors
+///
+/// The refusal of [`pin`] for `STABLE`.
+fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
+    let stable = pin(&scalars(workflow), "STABLE")?.to_owned();
+    environ::set(environ, "RUSTUP_TOOLCHAIN", stable.into());
+    for (name, value) in PROFILE {
+        environ::set(environ, name, value.into());
     }
     Ok(())
 }
@@ -846,12 +894,7 @@ impl Arm for Workspace {
         environ::set(&mut environ, "EVIDENCE", evidence.into());
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::set(&mut environ, THREADS.0, THREADS.1.into());
-        let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
-        let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
-        pinned(
-            &mut environ,
-            &String::from_utf8(workflow).map_err(|_| unstated())?,
-        )?;
+        pinned(&mut environ, &workflow(run)?)?;
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {

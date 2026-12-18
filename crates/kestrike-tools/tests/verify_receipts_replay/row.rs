@@ -55,8 +55,10 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// workflow does not state, and a place of the caller's host; under `startup-file` the
 /// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
 /// under `lock-path` the path of a lock file outside every scratch copy; under
-/// `build-directory` a build directory of Cargo's outside every scratch copy.
-const CALLER: [(&str, &str, &str); 7] = [
+/// `build-directory` a build directory of Cargo's outside every scratch copy; under
+/// `caller-build` a toolchain that the workflow does not state and a level of the dev profile
+/// that the lane does not build at.
+const CALLER: [(&str, &str, &str); 9] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -68,6 +70,8 @@ const CALLER: [(&str, &str, &str); 7] = [
         "{work}/Cargo.lock",
     ),
     ("build-directory", "CARGO_BUILD_BUILD_DIR", "{work}/build"),
+    ("caller-build", "RUSTUP_TOOLCHAIN", "0.0.0"),
+    ("caller-build", "CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -289,7 +293,9 @@ exec "$git" "$@"
 /// The stand-in Cargo: its version, the one package of the working directory's tree with its
 /// three targets (a library, a binary and an integration test), and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
-/// units beside that tree, under both of Cargo's names, fails where the target's line
+/// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
+/// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
+/// fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
 /// that directory to its one receipt shows that no rerun was built. Started in a scratch copy
@@ -311,6 +317,7 @@ case "$1" in
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${CARGO_BUILD_BUILD_DIR-}" = "${PWD%/tree}/target" ] || exit 9
+    [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] && [ "${CARGO_PROFILE_DEV_OPT_LEVEL-}" = 1 ] || exit 9
     if grep -q 'fetch_add(7, Ordering::Relaxed)' crates/replay/src/lib.rs; then
       echo 'error: could not compile `replay` (lib test)' >&2
       exit 101
@@ -1390,6 +1397,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names a build directory outside the copy",
         shows: "RW4: a file written outside the copy: Cargo keeps a build's intermediate units, the test executable among them, in its build directory, which the caller's variable would place outside the copy; the lane's child holds no such variable and a rerun's Cargo holds the copy's own",
         stored: false, standin: "build-directory", said: REJECTION, ..REJECTED },
+    Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
+        shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
+        standin: "caller-build", said: REJECTION, ..REJECTED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "RW3: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],

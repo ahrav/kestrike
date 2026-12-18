@@ -9,9 +9,10 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
+use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, failed, halt, held,
-    inherited, pinned, settled, stored, unrerunnable,
+    Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, built, child,
+    failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -201,6 +202,47 @@ fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s
             "{text:?}: {reason}"
         );
     }
+}
+
+/// A rerun builds a mutated copy as the lane builds the judged commit. What its children hold
+/// names the toolchain that the workflow states as `STABLE`, under which the lane's script
+/// starts its Cargo, and the lane's three values of the dev profile, each over a caller's
+/// value of the name; the lane's script exports those three for the `workspace` job in the
+/// words the case reads. A workflow that states no `STABLE` is refused by the pin's name, so
+/// no rerun builds under a caller's toolchain in its place.
+#[test]
+fn a_rerun_builds_under_the_judged_workflow_s_stable_and_the_lane_s_profile() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| fs::read_to_string(top.join(path)).expect("a file of the checkout");
+    let (workflow, lane) = (read(WORKFLOW), read(LANE_SCRIPT));
+    let names = ["RUSTUP_TOOLCHAIN"].into_iter();
+    let names = names.chain(PROFILE.map(|(name, _)| name));
+    let caller = |name: &str| (name.into(), "a caller's value".into());
+    let mut environ: environ::Environ = names.map(caller).collect();
+    built(&mut environ, &workflow).expect("the checkout's workflow states STABLE");
+    let held = |name: &str| {
+        let value = environ::get(&environ, name).expect("the name stays set");
+        value.to_str().expect("a value of UTF-8").to_owned()
+    };
+    let stable = format!("\n  STABLE: \"{}\"\n", held("RUSTUP_TOOLCHAIN"));
+    assert!(workflow.contains(&stable), "the toolchain is {stable:?}");
+    assert!(lane.contains("STABLE_CARGO=(cargo \"+$STABLE\")\n"));
+    assert_eq!(
+        PROFILE.map(|(name, _)| held(name)),
+        PROFILE.map(|pair| pair.1)
+    );
+    let [level, debug, units] = PROFILE;
+    let exported = format!(
+        "\n  export {}={} {}={}\n  export {}=${}\n",
+        level.0, level.1, debug.0, debug.1, units.0, debug.0
+    );
+    assert!(lane.contains(&exported), "the lane exports {exported:?}");
+    assert_eq!(units.1, debug.1, "the build override takes the debug level");
+    let mut environ = vec![caller("RUSTUP_TOOLCHAIN")];
+    let unpinned = "env:\n  NIGHTLY: nightly-2026-07-27\n\njobs:\n  workspace:\n";
+    let refused = built(&mut environ, unpinned).expect_err("a workflow with no STABLE");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("states no STABLE, "), "{reason}");
 }
 
 /// No child of the arm inherits the name of a file that a step of the caller's workflow writes
