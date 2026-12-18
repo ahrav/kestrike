@@ -67,10 +67,13 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir` or a mode step
-    /// that fails for another reason than a taken name, which it passes over for the next: an
-    /// error of the system's kind that reads as the path, a colon and the system's text, and holds
-    /// no system error code.
+    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir`, a mode step
+    /// or the owner's read that fails for another reason than a taken name, which it passes over
+    /// for the next: an error of the system's kind that reads as the path, a colon and the
+    /// system's text, and holds no system error code. For a made directory that does not belong
+    /// to the real user id it returns the refusal of the helper's `foreign` the same way: an error
+    /// of the kind `PermissionDenied` that reads as the path, a colon and the helper's sentence
+    /// with both ids.
     ///
     /// # Panics
     ///
