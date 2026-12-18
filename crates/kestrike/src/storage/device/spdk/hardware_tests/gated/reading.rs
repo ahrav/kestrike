@@ -350,12 +350,8 @@ fn attributed(line: &Value, attaches: &[Attach]) -> Result<(), Untaken> {
     let attach = named.and_then(|number| attaches.get(number));
     let attach = attach.ok_or(Untaken::Unattached)?;
     let profile = attach.derived.as_ref().ok_or(Untaken::Unevidenced)?;
-    let ranged = || {
-        let (start, len) = (line.get("start")?.as_u64()?, line.get("len")?.as_u64()?);
-        DeviceRange::new(start, u32::try_from(len).ok()?).ok()
-    };
     let stated = line.get("qualified").and_then(Value::as_bool);
-    let (Some(range), Some(stated)) = (ranged(), stated) else {
+    let (Some(range), Some(stated)) = (line.as_object().and_then(ranged), stated) else {
         return Ok(());
     };
     let derived = (profile.as_ref()).is_some_and(|profile| profile.qualifies(range));
@@ -363,6 +359,16 @@ fn attributed(line: &Value, attaches: &[Attach]) -> Result<(), Untaken> {
         true => Ok(()),
         false => Err(Untaken::Misqualified),
     }
+}
+
+/// `ranged` is the range that `stated`, a line's object or the object a line holds, states by its `start`
+/// and its `len`: `None` where either is no whole number, the length does not fit the device's field, or
+/// the two are no range the driver takes ([`DeviceRange::new`]): a start on a unit, a length of whole
+/// sectors that is not nothing, an end that fits. The wrapper states each range from one it was handed, so
+/// the driver's own rule holds every line that states one.
+fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
+    let (start, len) = (stated.get("start")?.as_u64()?, stated.get("len")?.as_u64()?);
+    DeviceRange::new(start, u32::try_from(len).ok()?).ok()
 }
 
 /// `lined` takes one whole line of the record behind its header into `writes`, and an attach's line into
@@ -406,15 +412,12 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
     }
     if keyed(&["write", "attach", "start", "len", "sha256", "qualified"]) {
         line["attach"].as_u64()?;
-        let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
+        let range = ranged(object)?;
+        let (start, len) = (range.start(), u64::from(range.byte_len()));
         let qualified = line["qualified"].as_bool()?;
         let digests: Option<Vec<String>> = line["sha256"].as_array()?.iter().map(digest).collect();
         let digests = digests?;
-        // The wrapper states a write from the range it was handed, so the driver's own rule on a range holds
-        // every line of one: a start on a unit, a length of whole sectors that is not nothing, an end that fits.
-        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
         let formed = line["write"].as_u64() == Some(writes.len() as u64)
-            && ranged
             && digests.len() as u64 == len.div_ceil(PIECE as u64);
         if !formed {
             return None;
@@ -448,10 +451,8 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
     if keyed(&["read"]) {
         // The wrapper states a read of the cache's that starts in the root area, from the range it was handed.
         let read = line["read"].as_object()?;
-        let (start, len) = (read.get("start")?.as_u64()?, read.get("len")?.as_u64()?);
-        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
-        let rooted = start < ROOT_UNITS * PIECE as u64;
-        return (read.len() == 2 && ranged && rooted).then_some(());
+        let rooted = ranged(read)?.start() < ROOT_UNITS * PIECE as u64;
+        return (read.len() == 2 && rooted).then_some(());
     }
     if keyed(&["held"]) {
         return parked(line).map(drop);
@@ -460,9 +461,8 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
         // The wrapper states an arming that ended with no hold by its instant, the write's range and why.
         let ended = line["unheld"].as_object()?;
         Instant::parse(ended.get("instant")?.as_str()?)?;
-        let (start, len) = (ended.get("start")?.as_u64()?, ended.get("len")?.as_u64()?);
-        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
-        return (ended.len() == 4 && ranged && ended.get("why")?.is_string()).then_some(());
+        ranged(ended)?;
+        return (ended.len() == 4 && ended.get("why")?.is_string()).then_some(());
     }
     None
 }
@@ -506,9 +506,8 @@ impl Parked {
 /// landed write's, which states a whole transfer of the write's length.
 fn parked(line: &Value) -> Option<Parked> {
     let held = line.get("held")?.as_object()?;
-    let (start, len) = (held.get("start")?.as_u64()?, held.get("len")?.as_u64()?);
-    let len = u32::try_from(len).ok()?;
-    DeviceRange::new(start, len).ok()?;
+    let range = ranged(held)?;
+    let (start, len) = (range.start(), range.byte_len());
     let kept = held.get("kept")?.as_bool()?;
     let withheld = match held.get("status")? {
         Value::Null => None,
