@@ -1673,6 +1673,8 @@ impl Churn {
 
     /// Releases `token` and delivers its terminal by single rounds, since
     /// `settle` waits for an idle device and `held` other writes stay held.
+    /// The helper compares counts and reads no token: the volume counts one
+    /// more write end and the device lists `held` commands.
     fn end_held_write(&mut self, token: CommandToken, held: usize) {
         let ended = self.dev.volume.write_ends();
         self.dev.control.release(token);
@@ -1695,9 +1697,11 @@ impl Churn {
     /// device. Each then reached its terminal in the scripted status, which
     /// both of the volume's counters show and [`ended_in_scripted_status`]
     /// judges across the release and the settle. The caller hands in every
-    /// write the device holds, which the helper asserts at its entry under
-    /// a text of its own: the counters take each write terminal of the
-    /// settle as one of `held`.
+    /// write the device holds. The helper compares counts at its entry,
+    /// under a text of its own, and reads no token: the device lists as
+    /// many writes as the helper is handed, so a write beside them fails
+    /// the entry, and the counters take each write terminal of the settle
+    /// as one of `held`.
     fn end_last_writes(&mut self, held: Vec<CommandToken>, fails: bool) {
         let at_device = self.dev.control.held();
         let writes = at_device
@@ -3334,9 +3338,10 @@ fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
 }
 
 /// One more round, a device tick and a volume poll, while `held` writes
-/// stay held: the device holds those commands alone ahead of the round,
-/// so it has no terminal to deliver, and the round ends no write and
-/// leaves the same commands outstanding.
+/// stay held. The helper compares counts and reads no token: the device
+/// lists `held` commands ahead of the round, so a command beside the held
+/// writes fails the entry, and behind the round the volume counts no
+/// further write end and the device lists `held` commands still.
 fn idle_round(churn: &mut Churn, held: usize) {
     assert_eq!(
         churn.dev.control.outstanding(),
@@ -3398,7 +3403,8 @@ fn custody_passes_unplanted(churn: &Churn, slot: usize) {
 
 /// The text by which `judge` panics, or `None` where it returns: what a
 /// control compares with a reading's own text, so that a plant the reading
-/// passes, or refuses by another text, fails the control.
+/// passes, or refuses by another text, fails the control. The payload of a
+/// caught panic is a `String` or a `&str`; the helper panics on any other.
 fn refusal_of(judge: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
     catch_unwind(judge).err().map(|payload| {
         let text = payload.downcast_ref::<String>().cloned();
@@ -4487,11 +4493,13 @@ fn a_successor_lookup_maps_only_informative_answers() {
     }
 }
 
-/// Every seed churns on each larger geometry at the ordinary action count
-/// with every census, budget and allocation check active after every
-/// action, recovers within the geometry's funded limit, turns its usable
-/// capacity over at least three times and, across seeds, holds the fixture
-/// occupancy for two thirds of its checks after warmup.
+/// Every seed churns on each larger geometry at twice the ordinary action
+/// count with every census, budget and allocation check active after
+/// every action, recovers within the geometry's funded limit and turns its
+/// usable capacity over at least three times. Across its seeds each
+/// geometry holds the fixture occupancy for two thirds of its checks after
+/// warmup, fires each situation of `LARGER_SITUATIONS` and has each fault
+/// of `LARGER_FAULTS` affect an operation.
 #[test]
 fn larger_geometries_reconcile_every_seed() {
     for geometry in Geometry::LARGER {
