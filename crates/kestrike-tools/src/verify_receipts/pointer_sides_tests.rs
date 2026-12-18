@@ -14,7 +14,8 @@ use crate::paths::tests::Scratch;
 /// What the comparison of the directory at `top` with `commit` names.
 fn departs(top: &Path, environ: &Environ, commit: &str) -> Option<String> {
     let side = Tree::new(top, environ).at(commit);
-    side.departs().expect("the comparison is made")
+    let named = side.departs().expect("the comparison is made");
+    named.map(|(file, _)| file)
 }
 
 /// A tracked link is read where the commit lists it: in its directory, opened through no link.

@@ -646,21 +646,25 @@ impl Side<'_> {
     /// top does not hold as the commit lists it, by [`Side::held_entries`] over the commit's
     /// whole tree: each file's bytes, kind and execute bit, each link's target, whatever Git's
     /// status makes of them through a filter, a mode setting or the index's record of a
-    /// file's size and times. A file the commit does not name is passed over, so a build's
-    /// output in the directory is none it names, and so is a submodule's entry. The working
-    /// tree's own side names none.
+    /// file's size and times. Beside the name stands, for an entry that the comparison does
+    /// not read, why, and nothing for an entry that the directory holds otherwise. A
+    /// submodule's entry is one it does not read, wherever the commit lists it and whatever
+    /// the directory holds there: its files stand in a repository of their own, so the
+    /// comparison holds none of them to the commit. A file the commit does not name is passed
+    /// over, so a build's output in the directory is none it names. The working tree's own
+    /// side names none.
     ///
     /// # Errors
     ///
     /// `departs` returns the errors of [`Side::held_entries`].
-    pub(super) fn departs(&self) -> Result<Option<String>, Fault> {
+    pub(super) fn departs(&self) -> Result<Option<(String, Option<&'static str>)>, Fault> {
         let Some(commit) = self.commit else {
             return Ok(None);
         };
         let mut own = self.own()?;
         crate::environ::remove(&mut own, "GIT_INDEX_FILE");
-        let whole = self.held_entries(&own, commit, &[], &|_| true, &|_| false)?;
-        Ok(whole.map(|(file, _)| file))
+        let whole = self.held_entries(&own, commit, &[], &|_| true, &|_| true)?;
+        Ok(whole.map(|(file, how)| (file, (how == MODULE).then_some(how))))
     }
 }
 
