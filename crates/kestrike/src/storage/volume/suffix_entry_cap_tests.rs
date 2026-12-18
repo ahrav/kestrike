@@ -2240,12 +2240,14 @@ struct Capacity {
     medium: Media,
 }
 
-/// A planted defect of a history of the unit capacity, for a negative control. Behind the second tenure, whose
-/// device is gone, the plant writes one unit of the media with no device command, so that the tenure's suffix
-/// holds a well-formed record the tenure never appended, at the sequence number behind the tenure's one record:
-/// the removal of an identity of [`STRAY`], which no entry holds. A replay of that removal excludes no entry, so
-/// the third tenure's load ends as it does in the history without the plant, and the tenure's own count of the
-/// records it appended stays one.
+/// A planted defect of a history of the unit capacity, for a negative control: one write to the media behind the
+/// second tenure, whose device is gone, with no device command.
+///
+/// `Beside` and `Past` give the tenure's suffix a well-formed record the tenure never appended, at the sequence
+/// number behind the tenure's one record: the removal of an identity of [`STRAY`], which no entry holds. A replay
+/// of that removal excludes no entry, so the third tenure's load ends as it does in the history without the plant,
+/// and the tenure's own count of the records it appended stays one. `Rows` changes the checkpoint the record
+/// names, which the second tenure never wrote.
 #[derive(Clone, Copy)]
 enum Plant {
     /// The one landed block of the tenure's suffix, the block below its durable prefix, is written again with the
@@ -2254,6 +2256,8 @@ enum Plant {
     /// The unit of the next block of the tenure's reservation, the block at its durable prefix, is written as that
     /// block of the tenure's session, which holds the removal alone.
     Past,
+    /// The units of the checkpoint the record names are written again as that checkpoint without its last row.
+    Rows,
 }
 
 /// The key of the identity a [`Plant`] removes. No tenure of a history of the unit capacity fills it.
@@ -2261,10 +2265,11 @@ const STRAY: u8 = 63;
 
 impl Plant {
     /// Writes the plant over `medium` behind the tenure that ran over `storage`, which appended one record to its
-    /// suffix, in a block that landed.
-    fn write(self, storage: &Storage<TestPlatform>, medium: &Media) {
-        use super::super::sim_tests::{block_records_at, block_unit};
+    /// suffix, in a block that landed, under a record that names the checkpoint `named`.
+    fn write(self, storage: &Storage<TestPlatform>, medium: &Media, named: NamedCheckpoint) {
+        use super::super::sim_tests::{block_records_at, block_unit, checkpoint_entries};
         use crate::storage::IO_UNIT;
+        use crate::storage::recovery::checkpoint::encode;
         use crate::storage::recovery::delta::{Block, Cause, Identity};
         use crate::storage::recovery::delta_tests::packed_at;
         let (log, durable, next) = storage
@@ -2298,6 +2303,29 @@ impl Plant {
                 (log.start, held)
             }
             Self::Past => (durable, Vec::new()),
+            Self::Rows => {
+                let mut rows = checkpoint_entries(storage, medium, (shard(), named));
+                rows.pop()
+                    .expect("premise: the named checkpoint holds a row");
+                let checkpoint = Checkpoint {
+                    shard: shard(),
+                    session: named.session,
+                    capture: named.capture,
+                };
+                let units = encode(Crc32c::detect(), checkpoint, &rows, layout().slot_units)
+                    .expect("premise: the rows encode");
+                assert_eq!(
+                    units.len(),
+                    named.units as usize,
+                    "premise: the plant fills the named units"
+                );
+                let slot = crate::failover::records::FIRST_SLOT_UNIT as usize
+                    + (named.slot * layout().slot_units) as usize;
+                for (unit, bytes) in (slot..).zip(&units) {
+                    medium.borrow_mut()[unit * IO_UNIT..][..IO_UNIT].copy_from_slice(&bytes[..]);
+                }
+                return;
+            }
         };
         let first = Block {
             shard: shard(),
@@ -2322,12 +2350,15 @@ impl Plant {
 /// checkpoint, or, where the second tenure's load misreads, the one insert of the first block of its suffix, the
 /// block at the suffix's certified end, in the device unit the fault takes. The second tenure's load ends `Open`,
 /// installs an entry for every other key the first tenure acknowledged, and the tenure serves each of them. The
-/// store's coverage pages hold version 0 of each key of `covered` under the first tenure's fence, so a host that
-/// restarts over the store fences the coverage the two loads ran under. `covered` holds no key or `absent` alone:
-/// one key saturates neither a stored page nor the coverage of a load, so the pages and that coverage hold the
-/// same versions, and the history refuses any other list. With a `plant`, the media gain a record the second tenure
-/// never appended ([`Plant`]), behind that tenure and ahead of the reading of its landed suffix and of the third
-/// tenure's load.
+/// store's coverage pages hold version 0 of each key of `covered` under the first tenure's fence, which the history
+/// reads from the seeded page ahead of the second tenure, so a host that restarts over the store fences the
+/// coverage the two loads ran under. `covered` holds no key or `absent` alone: one key saturates neither a stored
+/// page nor the coverage of a load, so the pages and that coverage hold the same versions, and the history refuses
+/// any other list. The second tenure publishes no checkpoint: behind it the record names the checkpoint it named
+/// ahead of it, whose rows decode as they did and hold no row of the wide fill's key, so the wide fill stands in
+/// the tenure's suffix alone and the third tenure's load reads the first tenure's checkpoint. With a `plant`, the
+/// media gain a write the second tenure never made ([`Plant`]), behind that tenure and ahead of the readings of
+/// its landed suffix and of the named checkpoint and of the third tenure's load.
 fn capacity_history(
     (before, first): (u8, First),
     (covered, misread): (&[u8], u32),
@@ -2349,9 +2380,23 @@ fn capacity_history(
         "premise: the first tenure acknowledged the fill of key {absent}"
     );
     let mut judged: Vec<u8> = kept.into_iter().filter(|&n| n != absent).collect();
-    // One read of the first tenure's record serves the premise on the misread block and the place of the absent
-    // entry.
+    // One read of the first tenure's record serves the fence of the seeded page, the premise on the misread block
+    // and the place of the absent entry.
     let record = restart_tests::shard_now(&records);
+    let named =
+        (record.checkpoint).expect("premise: the first tenure's record names its checkpoint");
+    for &n in covered {
+        let page = crate::storage::page_coverage::page_of(&key(n), record.pages);
+        let seeded = client(&records)
+            .read::<crate::failover::records::CoveragePage>(StoreKey::Page(shard(), page))
+            .expect("premise: the coverage page reads");
+        assert_eq!(
+            seeded.value().fence,
+            named.session,
+            "premise: the coverage page that holds key {n} stands under the first tenure's fence, the session \
+             its record names its checkpoint under"
+        );
+    }
     if misread > 0 {
         let suffix =
             *(record.ancestry.as_slice().last()).expect("premise: the record names a suffix");
@@ -2376,6 +2421,8 @@ fn capacity_history(
         1,
         "premise: the absent entry holds one unit"
     );
+    // `stored` held the premise on the layout ahead of this decode of the named checkpoint's rows.
+    let rows = super::super::sim_tests::checkpoint_entries(&storage, &medium, (shard(), named));
     let (storage, world) = (capacity_storage(), (&records, &medium));
     let plan = Warm {
         misread,
@@ -2391,13 +2438,29 @@ fn capacity_history(
     );
     let (recorded, placed) = (membership(&storage).2, located(&storage, WIDE_KEY));
     if let Some(plant) = plant {
-        plant.write(&storage, &medium);
+        plant.write(&storage, &medium, named);
     }
-    let landed = landed_suffix(&storage, (&restart_tests::shard_now(&records), &medium));
+    // One read of the record behind the second tenure serves its landed suffix and the named checkpoint.
+    let behind = restart_tests::shard_now(&records);
+    let landed = landed_suffix(&storage, (&behind, &medium));
     let written = match landed.as_slice() {
         [Record::Insert(entry)] if entry.key == key(WIDE_KEY) => Ok(place_of(&storage, entry)),
         _ => Err(landed),
     };
+    assert_eq!(
+        behind.checkpoint,
+        Some(named),
+        "premise: behind the second tenure the record names the checkpoint it named ahead of that tenure"
+    );
+    assert_eq!(
+        super::super::sim_tests::checkpoint_entries(&storage, &medium, (shard(), named)),
+        rows,
+        "premise: behind the second tenure the named checkpoint decodes to the rows it held ahead of that tenure"
+    );
+    assert!(
+        rows.iter().all(|row| row.key != key(WIDE_KEY)),
+        "premise: no row of the named checkpoint holds the wide fill's key"
+    );
     if second.published {
         judged.push(WIDE_KEY);
     }
@@ -2603,6 +2666,19 @@ fn negative_control_a_second_record_in_the_landed_block_fails_the_judgment_of_th
 )]
 fn negative_control_a_block_past_the_durable_prefix_fails_the_reading_of_the_landed_suffix() {
     let seen = capacity_history((48, First::default()), (&[1], 0), 1, Some(Plant::Past));
+    judge_served(&seen, (48, 1));
+}
+
+/// Planted defect: behind the second tenure of the history that ends at the unit capacity, the checkpoint the
+/// record names holds one row fewer than it held ahead of that tenure. The landed blocks of the tenure's suffix
+/// hold the one record, and the premise on the named checkpoint's rows fails ahead of the third tenure's load.
+#[test]
+#[should_panic(
+    expected = "behind the second tenure the named checkpoint decodes to the rows it held ahead of that tenure"
+)]
+fn negative_control_a_changed_row_of_the_named_checkpoint_fails_its_premise_ahead_of_the_third_load()
+ {
+    let seen = capacity_history((48, First::default()), (&[1], 0), 1, Some(Plant::Rows));
     judge_served(&seen, (48, 1));
 }
 
