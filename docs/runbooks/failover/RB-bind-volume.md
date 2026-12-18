@@ -700,6 +700,11 @@ What the read does not see:
   now: keep the record as printed, the four counts and the link's output in `{evidence_store}`, run the release of this
   step's Rollback, with the same `--other-state-dir`
   arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
+  The compare stands for the record as it was printed and counted, and for no later one: run that release
+  right behind the compare, and ahead of each retry of it, the retries the Rollback states among them,
+  print the record, make the four counts and read the driver link again. A record that then reads
+  otherwise licenses no release: release nothing, start no bind in that directory, and escalate to
+  `{escalation_owner}` with both prints of the record and the output.
   A release that prints anything else follows the Rollback, and where the Rollback states no path for
   what it printed, escalate to `{escalation_owner}` with the output. Where one of the four counts is not
   `1`, as for a record that names another volume or another address, that names one twice, or that holds
