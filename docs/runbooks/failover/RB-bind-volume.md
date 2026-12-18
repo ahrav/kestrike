@@ -444,7 +444,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   does not match an entry of the second heading. Where it prints an error, the line stays unconfirmed: the read shows neither the file
   the task holds nor that the task still maps one, and no read of a path stands in for it. A ring's line
   has no read of this kind and stays unconfirmed as well. For a line that stays unconfirmed, any read of
-  its path is evidence for the escalation and asks no stop. Make no read of the path where one of these holds: the path does not start
+  its path is evidence for the escalation and asks no stop. Make no read of the path where one of these holds: the read of the mapping printed a type and a
+  number; the path does not start
   with `/`; the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an
   unlinked file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does; or
   `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`. A path with
