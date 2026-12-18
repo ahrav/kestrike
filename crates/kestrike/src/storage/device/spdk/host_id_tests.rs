@@ -1,14 +1,17 @@
 //! The driver's Host Identifier commands on a running controller, over the scripted native layer: a Set Features
 //! of the 128-bit identifier with the I/O qpair allocated, and the Get Features that reads it.
 //!
-//! Each case builds a fresh scripted driver (`SpdkDisk::<Scripted>`), which holds no authority and connected with
-//! no identifier, runs `SpdkDisk::host_id_command` and reads the calls the scripted layer logged and the
+//! Each case builds a fresh scripted driver (`SpdkDisk::<Scripted>`), which holds no authority and no pair and
+//! connected with no identifier, as a withheld attachment before its install, runs `SpdkDisk::host_id_command`
+//! and reads the calls the scripted layer logged and the
 //! identifiers it was sent. The scripted controller holds the all-zero identifier until a set completes with a
 //! success status.
 
+use std::ptr::NonNull;
 use std::time::Duration;
 
-use super::disk::{FREED, HostIdFailure, SpdkDisk};
+use super::admin::AdminRequest;
+use super::disk::{FREED, HostIdFailure, SpdkDisk, host_id_request};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
 use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::disk::{CommandToken, DmaRange};
@@ -17,10 +20,10 @@ use crate::storage::{DeviceRange, Disk, PoolKind, QuiesceStatus};
 const SET: [u8; 16] = *b"a-test-host-id-1";
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-/// A scripted driver at `name`'s address over a fresh script.
+/// A scripted driver at `name`'s address over a fresh script, with no pair.
 fn driver(name: &str) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
-    SpdkDisk::<Scripted>::scripted(&format!("scripted:host-id:{name}"), limits(8))
+    SpdkDisk::<Scripted>::scripted(&format!("scripted:host-id:{name}"), limits(8)).without_pair()
 }
 
 /// Quiesces `disk` to `Stopped` and detaches it, and returns the cleanup branches its drop ran.
@@ -66,6 +69,41 @@ fn a_set_with_the_qpair_allocated_completes_and_the_next_read_returns_the_identi
         1,
         "every request was freed at its completion"
     );
+}
+
+/// The identifier a driver's pair names is set once, by the install: a driver that holds a pair refuses a Set
+/// Features ahead of the native layer, so no second set leaves its pair naming an identity the controller no
+/// longer holds, and it still reads the identifier.
+#[test]
+fn a_driver_that_holds_a_pair_refuses_a_set_ahead_of_the_native_layer_and_still_reads() {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:host-id:paired", limits(8));
+    assert!(disk.pair().is_some(), "premise: the driver holds a pair");
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Submit(-libc::ENXIO))
+    );
+    assert!(calls().is_empty(), "the refusal makes no native call");
+    assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
+    assert_eq!(disk.host_id_command(None, TIMEOUT), Ok([0; 16]));
+    assert!(!disk.lost());
+    detached(disk);
+}
+
+/// A request is submitted once: the wait reads any status as its command's completion, so a request that
+/// already holds one is refused by the helper's own check, in a build with debug assertions, ahead of the
+/// native layer.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a Host Identifier request is submitted once")]
+fn a_host_identifier_request_that_already_holds_a_status_is_refused_ahead_of_the_native_layer() {
+    let mut request = AdminRequest::<16>::new();
+    request.status = Some(0);
+    let ctrlr = NonNull::dangling();
+    // SAFETY: the request is live through the call, and the helper's own check panics ahead of every native
+    // call, so the dangling controller is never read.
+    let _ =
+        unsafe { host_id_request::<Scripted>(ctrlr, false, NonNull::from(&mut request), TIMEOUT) };
 }
 
 #[test]

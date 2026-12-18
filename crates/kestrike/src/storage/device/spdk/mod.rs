@@ -58,8 +58,10 @@
 //! - For tests and under the lab cfg alone, `withheld` attaches the
 //!   controller under no authority, with both host identifiers zero and the
 //!   medium withheld, and installs an authority on that attachment through
-//!   the admission the standing attaches run. No default build attaches
-//!   without an authority, and the startup canary and the attach that takes
+//!   the admission the standing attaches run. A default build's one attach
+//!   without an authority is the inspection's, whose handle offers the
+//!   acceptance record and the stop alone and is never promoted to a driver
+//!   that serves; the startup canary and the attach that takes
 //!   a pair with no admission stand in the test build alone.
 
 #[cfg(test)]

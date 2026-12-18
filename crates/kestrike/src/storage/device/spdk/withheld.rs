@@ -4,15 +4,19 @@
 //! every end hands the controller back for one stop ([`Handed`]).
 //!
 //! The module compiles for tests and under the lab cfg alone, and [`lab_withheld_attach`], under the lab cfg
-//! alone, is the one way a binary reaches it. The standing attaches are unchanged: they connect under an authority
-//! their admission formed, and no default build attaches without one.
+//! alone, is the one way a binary reaches it. The attaches under an authority (`SpdkDisk::attach`,
+//! `attach_mapped`, `attach_restart` and their single-reach forms), which these texts call the standing attaches,
+//! connect under an authority their admission formed. A default build's one attach without an authority is the
+//! inspection's, whose handle offers the acceptance record and the stop alone and is never promoted.
 //!
 //! Invariants:
 //!
 //! - WITHHELD: the withheld attach is one controller lease under the owner lock, the device lock and the checked
 //!   inventory. It connects with both host identifiers zero, so SPDK sends no Set Features Host Identifier, and
 //!   it issues the connect's admin commands alone: no reservation command, a Report included, and no read or
-//!   write. It reads no canary and holds no canary buffer.
+//!   write. It reads no canary and holds no canary buffer. The connect is SPDK's: it disables and enables again
+//!   a controller it finds enabled, identifies the controller and its namespaces, and the driver then creates
+//!   its I/O queue pair, as for every attach of the driver.
 //! - PENDING-REFUSES: until the install, the attached driver refuses every read and every write `NotVerified`,
 //!   refuses every reservation command `NotVerified` ahead of the native layer, since it holds no pair, and
 //!   `Disk::admit_medium` leaves its medium withheld whatever pair the gate value names. The handle exposes none
@@ -23,13 +27,18 @@
 //!   attach runs (`OwnerLock::restart_authority` over the record the restart's second step checked, or
 //!   `OwnerLock::prepare_authority` behind the fresh path's acknowledged compare-and-swap), holds the locked
 //!   mappings file to the running host and to the admitted entry through the check `connect_locked` runs, and
-//!   requires that entry to equal, in every field, the one the attach connected for. It makes no second attach
+//!   requires that entry to equal, in every field, the one the attach connected for. The restart's install also
+//!   holds the record it is given to the one the state directory holds, read through the owner lock as the
+//!   restart's second step reads it, ahead of the admission. It makes no second attach
 //!   and maps nothing.
 //! - INSTALL-REVALIDATES: ahead of the authority the install reads the controller's readiness, requires the
 //!   registration that leased the controller to be verified with the range the check recorded, and reads the
 //!   controller's identity, the namespace, the geometry and the limits again, which must be the attach's. It sets
 //!   the controller's extended host identifier to the authority's pair by Set Features and confirms it by Get
-//!   Features, then reads identity and namespace once more, since those admin polls can serve a namespace notice.
+//!   Features, then reads identity and namespace once more, since those admin polls can serve a namespace notice,
+//!   and the controller's registers once more. The reads of identity, namespace, geometry and limits are of
+//!   SPDK's cache, as the confirmation of an attach under an authority reads it: a change the controller did not
+//!   notify, or one whose refresh SPDK failed, is not seen.
 //!   Only then does the driver take the authority and the pair, ahead of any reservation command.
 //! - INSTALL-KEEPS-WITHHELD: an installed driver still refuses reads and writes until a gate pass for its own
 //!   pair (`Disk::admit_medium`), as an attach under an authority does. A refused install hands the driver back
@@ -57,6 +66,7 @@ use super::disk::{InstallRefusal, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::{Native, Spdk};
 use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::record::LocalRecord;
+use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, QuiesceProgress, ReservationLimits, SubmitRefusal,
@@ -135,13 +145,18 @@ impl<'l, N: Native> Pending<'l, N> {
     }
 
     /// The restart's install, at its connect: under `record`, which must be the record the restart checked at its
-    /// second step, read through the owner lock the attach borrowed (INSTALL-ONCE, INSTALL-REVALIDATES).
+    /// second step, read through the owner lock the attach borrowed (INSTALL-ONCE, INSTALL-REVALIDATES). The
+    /// install reads the state directory's record through that lock again, as the second step reads it, and
+    /// refuses a `record` that is not that one in every field, ahead of the admission and of every command: a
+    /// fencer compares the connected pair's host identifier alone, so a record of the same identifier under
+    /// another key would pass its step and spend a restart attempt.
     /// `registration` is the one the attach leased from, verified.
     ///
     /// # Errors
     ///
     /// Each error carries the driver, with no authority and the medium withheld (INSTALL-KEEPS-WITHHELD):
-    /// [`ConnectError::Unready`] with [`Unready::Install`] for a refusal of the admission
+    /// [`ConnectError::Unready`] with [`Unready::Install`] for a `record` that is not the state directory's, or
+    /// a state directory whose record does not read (`Authority(AdmissionError::Record)`), for a refusal of the admission
     /// (`OwnerLock::restart_authority`, as `attach_restart` maps it), of the mappings check, of an entry that
     /// differs from the attach's (`Authority(AdmissionError::Binding)`), of the controller's or the namespace's
     /// second read, or of the host identifier (`HostIdUnconfirmed`, `HostIdMismatch`);
@@ -156,6 +171,10 @@ impl<'l, N: Native> Pending<'l, N> {
     ) -> Connected<SpdkDisk<'l, N>> {
         let (host, lock) = (self.host.clone(), self.lock);
         self.install(registration, || {
+            if lock.local().ok().as_ref() != Some(&record) {
+                let stored = crate::failover::admission::AdmissionError::Record;
+                return Err(SpdkAttachError::Authority(stored));
+            }
             super::disk::restart_authority(&host, lock, record, None)
         })
     }
@@ -252,10 +271,13 @@ impl std::fmt::Display for StopCause {
     }
 }
 
-/// A stop that stayed unproven: what it held, which the caller keeps for the process's life, and why. The
-/// controller stays attached with its lease counted, so the registration refuses its undo. The arena stays
-/// mapped, and an outstanding table retains its commands' buffers even after the caller drops [`Unproven`].
-#[must_use = "custody behind an unproven stop stays held for the process's life"]
+/// A stop that stayed unproven: what it held, and why. Behind [`StopCause::Table`] and [`StopCause::Disable`]
+/// the controller stays attached with its lease counted, so the registration refuses its undo and the arena
+/// stays mapped: the caller keeps what was held for the process's life, and an outstanding table retains its
+/// commands' buffers even after the caller drops [`Unproven`]. Behind [`StopCause::Proof`] the driver is stopped
+/// and an earlier stop took its proof: the lease is retired by whoever holds that proof, and the driver that
+/// comes back detaches through `SpdkDisk::detach` against the undo of that holder's registration.
+#[must_use = "an unproven stop hands its custody back, and what a controller can still reach stays held"]
 pub struct Unproven<'a, 'l, N: Native = Spdk> {
     pub held: Handed<'a, 'l, N>,
     pub cause: StopCause,
@@ -271,8 +293,13 @@ pub struct Stopped<'l, N: Native = Spdk> {
 }
 
 impl<'a, 'l, N: Native> Handed<'a, 'l, N> {
-    /// Quiesces the controller until it reports `Stopped`, within `patience`, and takes its stop proof: a table
+    /// Quiesces the controller until it reports `Stopped` and takes its stop proof: a table
     /// first quiesces until every command of it ended and releases its driver. The stop parks nothing.
+    ///
+    /// `patience` bounds how long the stop keeps polling, and the table's quiesce and the controller's disable
+    /// share it. The clock is read between polls: a poll in flight runs to its end, and a `Stopped` that a poll
+    /// returns behind the patience still gives the proof. With no patience, the stop of a running driver starts
+    /// the disable and comes back unproven.
     ///
     /// # Errors
     ///
@@ -357,7 +384,11 @@ impl<N: Native> Stopped<'_, N> {
 ///
 /// # Errors
 ///
-/// As [`Pending::attach`].
+/// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
+/// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
+/// reservations, both ahead of every lock and native call; then the refusals of an inspection's connect, in its
+/// order. A refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
+/// `registration`, as [`SpdkAttachError`] describes.
 #[cfg(kestrike_lab)]
 pub fn lab_withheld_attach<'l>(
     host: &Host,

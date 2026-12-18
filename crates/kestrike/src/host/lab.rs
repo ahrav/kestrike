@@ -37,10 +37,10 @@
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
 //!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
 //!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
-//!   Before installation, the binary calls the handle's `check` on its verified registration.
-//!   If installation precedes `check`, the connection attempt fails because the registration is unverified.
-//!   The binary uses type inference for the value returned by an unproven stop.
-//!   The binary reads the cause of an unproven stop through `Display`.
+//!   The handle's `check` records the verified registration's range, and an install on a handle that recorded
+//!   none refuses as not verified, whatever the registration's own state.
+//!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
+//!   value by inference and reads its cause through `Display`.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
 //! withheld attach with its three types, whose

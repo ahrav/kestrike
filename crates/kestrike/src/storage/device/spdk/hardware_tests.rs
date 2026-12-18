@@ -2443,13 +2443,16 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
 /// returns is reported, and judged in one thing: it must not be the test identifier, since a controller that
 /// held it before the set shows nothing by returning it behind the set. A first read that ends in a timeout or
 /// a failed admin poll keeps its request, so the set is then refused with no command sent and the case fails at
-/// the set's judgment. Each `observe:` line prints the answer it names, a failure included.
+/// the set's judgment. Each `observe:` line prints the answer it names, a failure included, through a write
+/// whose failure the case drops: the controller is attached while the lines are written, and a failed write must
+/// not unwind ahead of its stop.
 ///
 /// The case sends no reservation command and no read or write of the medium. The controller keeps the test
 /// identifier until its reset, so no qualification profile attaches the same attachment in the same boot.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
 fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() {
+    use std::io::Write as _;
     const TEST_HOST_ID: [u8; 16] = *b"kestrike-host-id";
     let hex = |bytes: [u8; 16]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     let timeout = Duration::from_micros(CONFIG.timeout_admin_us);
@@ -2479,12 +2482,17 @@ fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() 
     )
     .unwrap()
     .into_disk();
+    let mut report = std::io::stderr();
     let before = disk.host_id_command(None, timeout);
-    eprintln!("observe: host-id before-set {:?}", before.map(hex));
+    let _ = writeln!(report, "observe: host-id before-set {:?}", before.map(hex));
     let set = disk.host_id_command(Some(TEST_HOST_ID), timeout);
-    eprintln!("observe: host-id set-status {:?}", set.map(|_| "success"));
+    let _ = writeln!(
+        report,
+        "observe: host-id set-status {:?}",
+        set.map(|_| "success")
+    );
     let after = disk.host_id_command(None, timeout);
-    eprintln!("observe: host-id after-set {:?}", after.map(hex));
+    let _ = writeln!(report, "observe: host-id after-set {:?}", after.map(hex));
     stop(&mut disk);
     teardown(registration, disk);
     assert_ne!(

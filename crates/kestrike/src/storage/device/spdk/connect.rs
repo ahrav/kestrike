@@ -34,7 +34,9 @@ use crate::storage::device::{
 #[derive(Debug)]
 pub enum ConnectError<D> {
     Attach(SpdkAttachError),
-    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear, or a register read failed.
+    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear, or a register read failed. An
+    /// install on a withheld attachment also answers it for a driver that left the running state under its Host
+    /// Identifier commands.
     Controller(Box<D>),
     Unready(Box<D>, Unready),
 }

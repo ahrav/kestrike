@@ -180,8 +180,9 @@ impl std::fmt::Display for SpdkAttachError {
 /// Features or the Get Features of an install on a withheld attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostIdFailure {
-    /// SPDK refused the submit with this result. A Host Identifier command on a driver that is not running, or
-    /// that holds another admin command of its own, is refused with `-ENXIO` ahead of SPDK, with no command
+    /// SPDK refused the submit with this result. A Host Identifier command on a driver that is not running, that
+    /// holds an accepted command or another admin command of its own, or, for a Set Features, that holds a pair
+    /// or an authority, is refused with `-ENXIO` ahead of SPDK, with no command
     /// sent.
     Submit(i32),
     /// An admin poll failed with this result.
@@ -982,7 +983,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// range [`record_range`](Self::record_range) recorded; the controller's identity, the namespace, the geometry
     /// and the limits ([`revalidate`](Self::revalidate)); the Set Features of the pair's extended host identifier
     /// and the Get Features that confirms it; the second [`revalidate`](Self::revalidate), behind the admin polls
-    /// of those two commands; and the driver's running state. Only then the driver takes the authority, its pair
+    /// of those two commands; and the controller's readiness once more, read from its registers behind those
+    /// commands. Only then the driver takes the authority, its pair
     /// and the closed medium gate of an attach under an authority. A refusal leaves the driver without authority
     /// and pair, with the medium withheld.
     ///
@@ -993,10 +995,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// host identifier, which the withheld attach refuses ahead of its connect, a refusal of
     /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
     /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
-    /// controller whose registers read CC.EN or CSTS.RDY clear or that left the running state behind the
-    /// confirming Get Features. A controller that fails under the Set Features turns the driver gone, and the
-    /// Get Features is then refused ahead of SPDK: that install answers `HostIdUnconfirmed` with
-    /// `Submit(-ENXIO)`, and no command was sent for it.
+    /// controller whose registers read CC.EN or CSTS.RDY clear, ahead of the two commands or behind the confirming
+    /// Get Features, or that left the running state under either command: a controller that fails under the Set
+    /// Features turns the driver gone, and the install answers `Controller` with no Get Features sent.
     /// `Unready(Unready::Reservations(_))` with `NotVerified` for the registration.
     pub(super) fn install(
         &mut self,
@@ -1035,13 +1036,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
         self.host_id_command(Some(exhid.bytes()), timeout)
             .map_err(unconfirmed)?;
+        if self.state != State::Running {
+            return Err(InstallRefusal::Controller);
+        }
         let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
         if held != exhid.bytes() {
             return Err(install(SpdkAttachError::HostIdMismatch));
         }
         self.revalidate(entry, config.queue_depth)
             .map_err(install)?;
-        if self.state != State::Running {
+        if !self.ready() {
             return Err(InstallRefusal::Controller);
         }
         self.install_authority(authority.into_record());
@@ -1050,13 +1054,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// Reads the connected controller and its namespace again and holds them to what the attach accepted for
     /// `entry` under `queue_depth`: the serial, model and PCI identity of the recorded identity; the namespace on
-    /// the active list, whose Identify capture equals the attach's; the recorded geometry; and the limits the
-    /// attach derived, so the reservation share it checked still fits. Every read is of SPDK's cache and issues no
-    /// device command. The driver then submits through the handle of this lookup.
+    /// the active list, whose Identify capture equals the attach's; the recorded geometry; the limits the
+    /// attach derived, so the reservation share it checked still fits; and the namespace's largest transfer and
+    /// its boundary, which the attach kept beside the limits it derived from them. Every read is of SPDK's cache and issues no
+    /// device command: the cache changes only where an admin poll served a namespace notice and SPDK's refresh
+    /// behind it succeeded, so a change the controller did not notify, or one whose refresh failed, is not seen
+    /// here, as it is not seen by the attach under an authority at its confirmation. The driver then submits through the handle of this lookup.
     ///
     /// # Errors
     ///
-    /// `Identity` with the part that differs, `Namespace` for a changed capture or changed limits; `Geometry`;
+    /// `Identity` with the part that differs, `Namespace` for a changed capture, changed limits or a changed
+    /// largest transfer or boundary; `Geometry`;
     /// `Limits` for namespace facts that admit no limits.
     fn revalidate(&mut self, entry: &NvmeBinding, queue_depth: u32) -> Result<(), SpdkAttachError> {
         use SpdkAttachError::Identity;
@@ -1088,7 +1096,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Geometry);
         }
         let limits = facts.limits(queue_depth).map_err(SpdkAttachError::Limits)?;
-        if limits != self.limits {
+        let kept = self.facts.identify.transfer();
+        if limits != self.limits
+            || (facts.max_transfer, facts.boundary) != (kept.namespace_max, kept.boundary)
+        {
             return Err(Identity(IdentityPart::Namespace));
         }
         self.ns = ns;
@@ -1735,9 +1746,29 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.medium_withheld = true;
     }
 
+    /// The pair the driver connected or was installed under.
+    ///
+    /// # Panics
+    ///
+    /// On a driver that holds no pair: an inspection's, and a withheld attachment's before its install, which
+    /// is also what a refused install and the stop of an unused connect hand back. A caller that holds such a
+    /// driver reads [`pair`](Self::pair).
     pub fn own(&self) -> Pair {
         self.own
             .expect("a driver outside an inspection and a withheld attachment holds its pair")
+    }
+
+    /// The pair the driver connected or was installed under, and `None` for a driver that holds none: an
+    /// inspection's, and a withheld attachment's before its install.
+    pub fn pair(&self) -> Option<Pair> {
+        self.own
+    }
+
+    /// This driver with no pair, as a withheld attachment holds none before its install.
+    #[cfg(test)]
+    pub(crate) fn without_pair(mut self) -> Self {
+        self.own = None;
+        self
     }
 
     #[cfg(test)]
@@ -2030,7 +2061,10 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// # Errors
     ///
     /// `Submit(-ENXIO)`, with no native call, for a driver that is not running, that holds an accepted command or
-    /// an outstanding statistics command, or whose earlier Host Identifier command is still outstanding; then the
+    /// an outstanding statistics command, or whose earlier Host Identifier command is still outstanding, and for
+    /// a Set Features on a driver that holds a pair or an authority: the identifier a driver's pair names is set
+    /// once, by the install, and a second set would leave the driver's pair naming an identity the controller no
+    /// longer holds. Then the
     /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
     /// controller detached, and every later Host Identifier command of the driver refuses.
     #[cfg(any(test, kestrike_lab))]
@@ -2043,7 +2077,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             && self.host_id.is_none()
             && matches!(self.log_page, LogPage::None)
             && self.staging().accepted() == 0;
-        if !idle {
+        let installed = self.own.is_some() || self.authority.is_some();
+        if !idle || (set.is_some() && installed) {
             return Err(HostIdFailure::Submit(-libc::ENXIO));
         }
         let mut request = Box::new(AdminRequest::<16>::new());
@@ -2641,17 +2676,24 @@ const EXTENDED_HOST_ID: u32 = 1;
 ///
 /// # Safety
 ///
-/// `ctrlr` is connected and polled only on this thread, `request` is live and no other admin command of the
-/// driver is outstanding. During these polls SPDK writes `request`, its payload and its status through
+/// `ctrlr` is connected with `disable_read_changed_ns_list_log_page` at 1 and polled only on this thread, and no
+/// other admin command of the driver is outstanding. `request` is live and was never submitted, so its status is
+/// `None`: the wait reads any status as this command's completion. `request` stays allocated until its callback
+/// ran or the controller detached, which behind `Err(Poll(_))` and `Err(Timeout)` is past this call's return: the
+/// caller frees it behind `Ok`, `Err(Submit(_))` and `Err(Status(_))` alone. During these polls SPDK writes `request`, its payload and its status through
 /// `admin_done`, and, where the caller registered the driver's timeout callback, the staging cell; the caller
 /// holds no reference into either across the call. No callback SPDK runs inside these polls fails, resets or
 /// disconnects `ctrlr`.
-unsafe fn host_id_request<N: Native>(
+pub(super) unsafe fn host_id_request<N: Native>(
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     set: bool,
     request: NonNull<AdminRequest<16>>,
     timeout: Duration,
 ) -> Result<(), HostIdFailure> {
+    // SAFETY: the caller's contract keeps `request` live, and nothing was submitted with it yet, so no native call
+    // writes it during this read.
+    let unsubmitted = unsafe { (*request.as_ptr()).status.is_none() };
+    debug_assert!(unsubmitted, "a Host Identifier request is submitted once");
     // SAFETY: the caller's contract keeps `request` live.
     let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
     let (ctrlr, feature) = (ctrlr.as_ptr(), HOST_IDENTIFIER);
