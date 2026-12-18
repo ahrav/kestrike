@@ -45,9 +45,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `store-regression` and `zones.store.alarm` for `store-regression-reconciler`; the value that matched there,
   `regression`, `checkpoint` or `log`; and the writer host, writer boot and sequence of the accepted record that
   raised it. What a deployed pager shows is unconfirmed. Where the alarm names all three, record them and take the
-  label from the value: it is the label the row fired on, also when a later read shows `clear`. The three say which
-  label matched and which record, and nothing else of the entry or the zone. Where the alarm does not name all
-  three, take the label from the field read first.
+  label from the value: it is the label the row fired on, also when a later read shows `clear`. Where a later read
+  names another of the three labels, record both: for `store-regression` open the procedure of each label, and for
+  `store-regression-reconciler` the journal line decides, as the Deviation states. The three say which label
+  matched and which record, and nothing else of the entry or the zone. Where the alarm does not name all three,
+  take the label from the field read first.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: the condition ended; record it. One read is no end:

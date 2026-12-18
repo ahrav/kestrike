@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::{
-    Deltas, Fired, Input, Reference, catalog, controls, evaluate, field, fired, report, row,
-    series_of, with_value,
+    Deltas, Fired, Input, Matched, Reference, catalog, controls, evaluate, field, fired, report,
+    row, series_of, with_value,
 };
+use crate::failover::records::VolumeId;
+use crate::net::ownership::Shard;
 
 /// Whether `row` is a row whose firing names what matched: its condition is `in` and its window is one report.
 fn one_report_in(row: &Value) -> bool {
@@ -41,6 +43,30 @@ fn named<'i>(inputs: &'i [Input], source: &Value, reference: &Reference) -> Vec<
         .collect()
 }
 
+/// What `fired`, a firing of `row` over `inputs`, names. The firing names one accepted record of the row's source,
+/// the row fired at that record's receive time, and the record's entry or zone part of the firing's series reads
+/// the named value at the named field.
+fn names_its_record<'f>(row: &Value, inputs: &[Input], fired: &'f Fired) -> &'f Matched {
+    let id = &row["id"];
+    let matched = fired.matched.as_ref();
+    let matched = matched.unwrap_or_else(|| panic!("{id}: the firing names what matched"));
+    let records = named(inputs, &row["source"], &matched.reference);
+    let [(at_us, view)] = records[..] else {
+        panic!("{id}: {:?} names one accepted record", matched.reference);
+    };
+    assert_eq!(at_us, fired.at_us, "{id}: the record the row fired on");
+    let series = series_of(&matched.field, view);
+    let scope = series.iter().find(|(key, _)| *key == fired.series);
+    let (_, scope) = scope.unwrap_or_else(|| panic!("{id}: the record carries the series"));
+    let read = field(view, scope, &matched.field);
+    assert_eq!(
+        read,
+        Some(&matched.value),
+        "{id}: the series reads the value"
+    );
+    matched
+}
+
 /// The reference of a firing that names what matched.
 fn reference(fired: &Fired) -> &Reference {
     let matched = fired.matched.as_ref();
@@ -49,9 +75,8 @@ fn reference(fired: &Fired) -> &Reference {
 
 /// Every shipped row whose condition is `in` over one report, on each value it lists: the row's control history
 /// with the signal set to that value fires once, and the firing names the row's signal, that value and one accepted
-/// record, the one the row fired on, whose entry or zone part of the firing's series reads the value at the signal.
-/// The rows list 64 values between them, two of them flags, and `store-regression-reconciler` on `log` and on
-/// `regression` are two of the 64.
+/// record, the one the row fired on. The rows list 64 values between them, two of them flags, and
+/// `store-regression-reconciler` on `log` and on `regression` are two of the 64.
 #[test]
 fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_the_record_that_raised_it()
  {
@@ -67,25 +92,12 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
             let each = with_value(&inputs, signal, value);
             let fired = evaluate(row, &each, Deltas::ResetAware);
             assert_eq!(fired.len(), 1, "{id} fires once on {value}");
-            let matched = fired[0].matched.as_ref();
-            let matched = matched.unwrap_or_else(|| panic!("{id} on {value} names what matched"));
+            let matched = names_its_record(row, &each, &fired[0]);
             assert_eq!(
                 (matched.field.as_str(), &matched.value),
                 (signal, value),
                 "{id}"
             );
-            let records = named(&each, &row["source"], &matched.reference);
-            let [(at_us, view)] = records[..] else {
-                panic!(
-                    "{id} on {value}: {:?} names one accepted record",
-                    matched.reference
-                );
-            };
-            assert_eq!(at_us, fired[0].at_us, "{id}: the record the row fired on");
-            let series = series_of(signal, view);
-            let scope = series.iter().find(|(key, _)| *key == fired[0].series);
-            let (_, scope) = scope.unwrap_or_else(|| panic!("{id}: the record carries the series"));
-            assert_eq!(field(view, scope, signal), Some(value), "{id}");
             pairs.push((id, value));
         }
     }
@@ -100,34 +112,53 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
     }
 }
 
-/// One report whose entry reads the refusal `unrestorable` with the cause `clock`: `load-refused` and
-/// `load-refused-clock` each fire once on it, each names its own field and value, and both name the one record.
+/// A report with no refusal, then one report of two entries: a bystander on another shard and volume that reads no
+/// refusal, and behind it the entry that reads the refusal `unrestorable` with the cause `clock`. `load-refused`
+/// and `load-refused-clock` each fire once, on the second entry's series, each names its own field and the value
+/// that entry reads there, and both name one record: the writer boot's second report, by its host, its boot nonce
+/// and the sequence 2.
 #[test]
 fn two_rows_that_fire_on_one_record_name_two_fields_and_one_reference() {
     let catalog = catalog();
-    let mut entry = controls::owner();
-    (entry.load_refusal, entry.load_cause) = controls::load_refused_clock().fault;
-    let steps = [report(entry)];
-    let [refused, clock] = ["load-refused", "load-refused-clock"].map(|id| {
-        let fired = fired(&row(&catalog, id), &steps);
+    let mut bystander = controls::owner();
+    bystander.shard = Shard::new(2).unwrap();
+    bystander.volume = VolumeId::new("vol-0b").unwrap();
+    let mut refused = controls::owner();
+    (refused.load_refusal, refused.load_cause) = controls::load_refused_clock().fault;
+    let both = controls::Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: vec![bystander, refused],
+    };
+    let (inputs, unaccepted) = controls::sealed(&[report(controls::owner()), both]);
+    assert_eq!(unaccepted, [], "both reports are accepted");
+    let second = Reference {
+        host: "1".to_owned(),
+        boot: format!("\"{}\"", "01".repeat(16)),
+        sequence: 2,
+    };
+    let names = |id: &str| {
+        let row = row(&catalog, id);
+        let fired = evaluate(&row, &inputs, Deltas::ResetAware);
         assert_eq!(fired.len(), 1, "{id} fires once");
-        fired[0]
-            .matched
-            .clone()
-            .expect("the firing names what matched")
-    });
+        let matched = names_its_record(&row, &inputs, &fired[0]);
+        assert_eq!(matched.reference, second, "{id}");
+        (
+            fired[0].series.clone(),
+            matched.field.clone(),
+            matched.value.clone(),
+        )
+    };
+    let (on_refusal, refusal, label) = names("load-refused");
+    let (on_cause, cause, clock) = names("load-refused-clock");
+    assert_eq!(on_refusal, on_cause, "one entry");
     assert_eq!(
-        (refused.field.as_str(), &refused.value),
-        ("entries.load_refusal", &json!("unrestorable"))
+        (refusal.as_str(), label),
+        ("entries.load_refusal", json!("unrestorable"))
     );
     assert_eq!(
-        (clock.field.as_str(), &clock.value),
-        ("entries.load_cause", &json!("clock"))
-    );
-    assert_eq!(refused.reference, clock.reference);
-    assert_eq!(
-        refused.reference.sequence, 1,
-        "the writer boot's first report"
+        (cause.as_str(), clock),
+        ("entries.load_cause", json!("clock"))
     );
 }
 
@@ -169,8 +200,9 @@ fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
 
 /// Every shipped row that is no `in` row over one report fires once on its control history and names nothing that
 /// matched: a `delta` row, the `absent` row, a `positive` row and an `in` row over a run of several reports are
-/// among them. An `in` row over one report whose `missing` policy is planted as `breach` fires on an entry that
-/// reads no value at its signal and names none either.
+/// among them. An `in` row over one report whose `missing` policy is planted as `breach` names nothing on its two
+/// firings without a value: on an entry that reads no value at its signal, and on a report that omits the entry of
+/// a series the row holds.
 #[test]
 fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     let catalog = catalog();
@@ -195,10 +227,24 @@ fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     ] {
         assert!(kinds.contains(&kind), "{kind:?}: {kinds:?}");
     }
-    let mut breach = row(&catalog, "load-refused");
-    assert!(one_report_in(&breach));
-    breach["missing"] = "breach".into();
-    let fired = fired(&breach, &[report(controls::owner())]);
-    assert_eq!(fired.len(), 1, "an unavailable value breaches");
-    assert_eq!(fired[0].matched, None);
+    let breach = |id: &str| {
+        let mut row = row(&catalog, id);
+        assert!(one_report_in(&row), "{id}");
+        row["missing"] = "breach".into();
+        row
+    };
+    let unread = fired(&breach("load-refused"), &[report(controls::owner())]);
+    assert_eq!(unread.len(), 1, "an unavailable value breaches");
+    assert_eq!(unread[0].matched, None);
+    let empty = controls::Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: Vec::new(),
+    };
+    let omitted = fired(
+        &breach("store-regression"),
+        &[report(controls::owner()), empty],
+    );
+    assert_eq!(omitted.len(), 1, "an omitted entry breaches");
+    assert_eq!(omitted[0].matched, None);
 }

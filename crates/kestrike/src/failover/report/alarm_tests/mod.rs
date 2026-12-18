@@ -12,9 +12,9 @@
 //! row fires once when its condition holds for its window on one series: an entry (writer host, shard, volume), a
 //! host (writer host and boot) or a zone part (writer host, zone). A firing (`Fired`) holds the row, the series, the
 //! receive time of the input it fired on and the severity the evaluator gives the row. A firing that one accepted
-//! record raises on a row whose condition is `in` over one report also names what matched (`Matched`): the row's
-//! signal, the value the record's series reads there and the record's writer host, writer boot and sequence. Every
-//! other firing names none. For run conditions, the evaluator also applies
+//! record raises on a row whose condition is `in` over one report, where the record's series reads one of the row's
+//! values, also names what matched (`Matched`): the row's signal, that value and the record's writer host, writer
+//! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
