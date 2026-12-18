@@ -681,10 +681,6 @@ impl ServeCore {
         read_ahead: u8,
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
-        debug_assert!(
-            read_ahead <= MAX_READ_AHEAD,
-            "attach refuses deeper read-ahead"
-        );
         let (request_slots, peers) = (requests.table().slots(), requests.table().peers());
         // A geometry the charge refuses fits no budget: a limit of `usize::MAX` would take a charge of that size.
         let Some(bytes) = Self::charge(&config, peers, request_slots, batch, windows, read_ahead)
@@ -695,6 +691,10 @@ impl ServeCore {
                 requested: usize::MAX,
             });
         };
+        debug_assert!(
+            read_ahead <= MAX_READ_AHEAD,
+            "attach refuses deeper read-ahead"
+        );
         budget.charge(bytes)?;
         let words = Self::ready_words(request_slots);
         let due = vec![u64::MAX; request_slots as usize].into_boxed_slice();

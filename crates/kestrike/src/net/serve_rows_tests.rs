@@ -210,7 +210,7 @@ fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_fir
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built.
+/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built. A depth past the volume's maximum beside such a geometry reads the same refusal: the constructor judges the geometry ahead of the depth, which it asserts for a geometry it charges.
 #[test]
 fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
     let table = RequestTable::<Request<Chunk>>::new(SLOTS, 0, 2);
@@ -220,19 +220,30 @@ fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
         replies: (1 << 31) + 1,
         ..CONFIG
     };
-    let refused = ServeCore::new(config, &requests, BATCH, 0, WINDOWS as u32, 0, &mut budget).err();
-    assert_eq!(
-        (refused, budget.used()),
-        (
-            Some(EngineBudgetExceeded {
-                limit: usize::MAX,
-                used: 0,
-                requested: usize::MAX,
-            }),
-            0
-        ),
-        "the constructor's refusal and the bytes it charged"
-    );
+    for read_ahead in [0, MAX_READ_AHEAD + 1] {
+        let refused = ServeCore::new(
+            config,
+            &requests,
+            BATCH,
+            0,
+            WINDOWS as u32,
+            read_ahead,
+            &mut budget,
+        )
+        .err();
+        assert_eq!(
+            (refused, budget.used()),
+            (
+                Some(EngineBudgetExceeded {
+                    limit: usize::MAX,
+                    used: 0,
+                    requested: usize::MAX,
+                }),
+                0
+            ),
+            "the constructor's refusal and the bytes it charged at a depth of {read_ahead}"
+        );
+    }
 }
 
 /// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own.
