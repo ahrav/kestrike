@@ -1578,9 +1578,10 @@ impl Churn {
         }
     }
 
-    /// Receives `bytes` into `fill`, holds every write the device has
-    /// pending and unexecuted and aborts the fill. Returns the fill's
-    /// allocation and the held writes.
+    /// Offers `bytes` to `fill` in one receive call that must succeed and
+    /// may take a prefix of them, holds every write the device has pending
+    /// and unexecuted and aborts the fill. Returns the fill's allocation
+    /// and the held writes.
     fn abort_holding_writes(
         &mut self,
         mut fill: WritableFill<'static, 'static, TestPlatform>,
@@ -1592,7 +1593,8 @@ impl Churn {
         (id, held)
     }
 
-    /// Receives `bytes` into `fill` and holds every write the device has
+    /// Offers `bytes` to `fill` in one receive call that must succeed and
+    /// may take a prefix of them, and holds every write the device has
     /// pending and unexecuted. The fill enters with no command outstanding:
     /// a write the device executed and has not delivered is one the fill
     /// counts and the hold leaves out, so a pending write of another fill
