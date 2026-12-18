@@ -2558,9 +2558,14 @@ fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
     let entry = entered(&base, user, |_| Ok(probed(&inputs)));
     let (guard, Admission { device, lock, .. }) = entry.expect("the run's entry");
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let (own, _) = Record::sample()
+        .swapped("vol0fedcba9876543210", "0000:00:1e.0")
+        .standing(Check::Current)
+        .unwrap();
     let reused = Device {
+        serial: "vol0own".to_owned(),
         step: Binding::Reuse,
-        bound: Some(binding.clone()),
+        bound: Some(own.clone()),
         ..probed(&inputs)
     };
     // At tenure close, the guard still holds the lifecycle lock through release and hand-back.
@@ -2575,6 +2580,7 @@ fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let held = (&binder as &dyn Steps, &guard);
     let asked = Err("the binder's release was asked".to_owned());
@@ -2590,6 +2596,11 @@ fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
     assert_eq!(ahead, busy, "between the tenure's close and the release");
     assert_eq!(between, busy, "ahead of the hand-back");
     assert_eq!(under, (0, 2), "both ran with no binding adopted");
+    let release = (device.serial.clone(), Some(binding));
+    let hand_back = ("vol0own".to_owned(), Some(own));
+    assert!(release.0 != hand_back.0 && release.1 != hand_back.1);
+    let asks = binder.asks.borrow();
+    assert_eq!(*asks, [release, hand_back], "each with its own binding");
     assert_eq!((released, handed), (asked.clone(), asked));
     assert_eq!(behind, Ok(()), "behind the release and the hand-back");
     assert_eq!(adopted.get(), 1);
@@ -3031,6 +3042,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, Standing::None, held, u64::MAX);
@@ -3141,6 +3153,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing.clone(), held, u64::MAX);
@@ -3195,6 +3208,9 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     let handed = unwound(&device, Standing::Unrestored, held, u64::MAX);
     let release = "the binder's release was asked".to_owned();
     assert_eq!((handed, binder.asked.get()), (Err(release), 1), "premise");
+    let own = (device.serial.clone(), device.bound.clone());
+    let asks = binder.asks.borrow();
+    assert_eq!(*asks, [own], "premise: the device's own binding");
 
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
@@ -4307,6 +4323,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing, held, u64::MAX);
@@ -5651,6 +5668,7 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
 struct Releasing {
     state: PathBuf,
     asked: Cell<u32>,
+    asks: std::cell::RefCell<Vec<(String, Option<Recorded>)>>,
 }
 
 impl Reads for Releasing {
@@ -5690,14 +5708,21 @@ impl Steps for Releasing {
         unreachable!("a release starts no tenure")
     }
 
-    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        _: Left<'_>,
+    ) -> Result<Recorded, String> {
         self.asked.set(self.asked.get() + 1);
+        let ask = (serial.to_owned(), whole.cloned());
+        self.asks.borrow_mut().push(ask);
         std::fs::write(self.state.join("released"), "through the state path\n").unwrap();
         Err("the binder's release was asked".to_owned())
     }
 }
 
-/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. Both are lent the admitted directory itself and read its numbers from its open descriptor inside the call: by the form of the call a caller hands them no numbers, so none of a directory it has dropped, which another directory could have taken since. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A directory made at the path behind the removal of the admitted one is refused the same way, since the lent directory, still open, keeps its numbers from passing to the new one. With the admitted directory at its name, each goes to the binder.
+/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. Both are lent the admitted directory itself and read its numbers from its open descriptor inside the call: by the form of the call a caller hands them no numbers, so none of a directory it has dropped, which another directory could have taken since. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A directory made at the path behind the removal of the admitted one is refused the same way, since the lent directory, still open, keeps its numbers from passing to the new one. With the admitted directory at its name, each goes to the binder: the release with the serial and the whole record it was given, and the hand-back with the serial and the record of the device's own binding.
 #[test]
 fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder() {
     use super::measure::{RELEASED_ELSEWHERE, released_in, unwound};
@@ -5708,11 +5733,17 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let (own, _) = Record::sample()
+        .swapped("vol0fedcba9876543210", "0000:00:1e.0")
+        .standing(Check::Current)
+        .unwrap();
     let device = Device {
+        serial: "vol0own".to_owned(),
         step: Binding::Reuse,
-        bound: Some(binding.clone()),
+        bound: Some(own.clone()),
         ..probed(&inputs(state.path(), false))
     };
     let released = || released_in("vol0abc", Some(&binding), (&binder, &admitted), u64::MAX);
@@ -5744,6 +5775,11 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     let asked = Err("the binder's release was asked".to_owned());
     assert_eq!((released(), handed()), (asked.clone(), asked));
     assert_eq!(binder.asked.get(), 2, "the admitted directory at its name");
+    let release = ("vol0abc".to_owned(), Some(binding.clone()));
+    let hand_back = ("vol0own".to_owned(), Some(own));
+    assert!(release.0 != hand_back.0 && release.1 != hand_back.1);
+    let asks = binder.asks.borrow().clone();
+    assert_eq!(asks, [release, hand_back], "each with its own binding");
     assert!(state.path().join("released").exists());
 
     std::fs::remove_dir_all(state.path()).unwrap();
