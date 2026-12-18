@@ -1671,6 +1671,14 @@ const WRITE: [RecordStep; 7] = [
     RecordStep::DirectorySync,
 ];
 
+const EXCLUSIVE: [RecordStep; 5] = [
+    RecordStep::Create,
+    RecordStep::Write,
+    RecordStep::FileSync,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+
 fn local(setup: &Setup) -> Result<LocalRecord, RecordError> {
     LocalRecord::decode(&fs::read(setup.state.join("authority")).unwrap())
 }
@@ -3543,9 +3551,18 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
             };
-            let left = SCRIPT.take().unwrap().outcomes;
+            let script = SCRIPT.take().unwrap();
+            let left = script.outcomes;
             assert!(left.is_empty(), "{at}: a fault was left: {left:?}");
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+            let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+            let tail = match second {
+                RecordStep::DirectoryOpen | RecordStep::DirectorySync => {
+                    vec![second, RecordStep::Create]
+                }
+                _ => [&[second][..], &EXCLUSIVE[..]].concat(),
+            };
+            assert!(steps.ends_with(&tail), "{at}: {steps:?} ends with {tail:?}");
             assert_eq!(
                 LocalRecord::decode(&fs::read(&path).unwrap()),
                 Ok(own.clone()),
@@ -3587,9 +3604,13 @@ fn a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hol
         observe: Box::new(|_| {}),
     }));
     let released = setup.lock.release_held(&own);
-    let left = SCRIPT.take().unwrap().outcomes;
+    let script = SCRIPT.take().unwrap();
+    let left = script.outcomes;
     assert!(left.is_empty(), "a fault was left: {left:?}");
     assert_eq!(released, Err(AdmissionError::DurableWrite));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    let tail = [&[RecordStep::Link][..], &EXCLUSIVE[..]].concat();
+    assert!(steps.ends_with(&tail), "{steps:?} ends with {tail:?}");
     assert_eq!(
         LocalRecord::decode(&fs::read(&path).unwrap()),
         Ok(own.clone()),
@@ -3604,6 +3625,56 @@ fn a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hol
     );
     assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
     fs::remove_file(&staging).unwrap();
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(local.held(&own), Ok(false));
+}
+
+#[test]
+fn a_release_whose_removal_and_both_write_backs_fail_leaves_no_hold_and_a_later_hold_and_release_succeed()
+ {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+            (RecordStep::Create, Scripted::Errno(libc::EIO)),
+            (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        ],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    let script = SCRIPT.take().unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "a fault was left: {:?}",
+        script.outcomes
+    );
+    assert_eq!(released, Err(AdmissionError::DurableWrite));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    assert!(
+        steps.ends_with(&[
+            RecordStep::DirectorySync,
+            RecordStep::Probe,
+            RecordStep::Create,
+            RecordStep::Create
+        ]),
+        "{steps:?}"
+    );
+    assert_eq!(
+        fs::symlink_metadata(&path)
+            .map(drop)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(local.held(&own), Ok(false));
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+    local.hold(&own).unwrap();
+    assert_eq!(local.held(&own), Ok(true));
     assert_eq!(setup.lock.release_held(&own), Ok(()));
     assert_eq!(local.held(&own), Ok(false));
 }
