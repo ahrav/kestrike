@@ -369,11 +369,12 @@ pub(crate) enum ReadFailure {
 /// A device may write an accepted read's memory until the read completes or a stop is proven, whatever driver
 /// `disk` is: a simulated device keeps the memory's address as a driver over hardware does, and a control of it
 /// runs a pending read. So the caller keeps two duties for every driver. On an unwind out of this call, which
-/// hands a batch's buffers back under its accepted reads, it aborts the process, or never again lets a call of
-/// the driver or of a simulated device's control run a command of that device, neither before the arena is
-/// dropped nor behind it. After an `Err`, which as `Late` leaves reads outstanding, it ends `disk` through a
-/// proven stop before the arena unmaps, or, for a simulated device, never again calls the driver or a control
-/// of it.
+/// hands a batch's buffers back under its accepted reads, it aborts the process: a controller over hardware
+/// finishes an accepted read with no further call of the host, so there the abort alone keeps the duty. For a
+/// simulated device alone it may instead never again let a call of the driver or of a control of that device
+/// run a command of it, neither before the arena is dropped nor behind it. After an `Err`, which as `Late`
+/// leaves reads outstanding, it ends `disk` through a proven stop before the arena unmaps, or, for a simulated
+/// device, never again calls the driver or a control of it.
 ///
 /// # Panics
 ///
