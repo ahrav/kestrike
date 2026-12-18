@@ -388,7 +388,7 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
-/// The cases' state directory is removed through the descriptor its fixture holds on its root, and the root's name only where that name still holds the root. The case moves its fixture's root to another name and puts a directory with a file at the root's name. The fixture's drop empties the root it holds, at the name the case moved it to, leaves the directory at the root's name and the file in it as they stand, and ends with an error for the name it left, which the case reads as the drop's unwind.
+/// The cases' state directory is removed through the descriptor its fixture holds on its root, and the root's name only where that name still holds the root. The case moves its fixture's root to another name and puts a directory with a file at the root's name. The fixture's drop empties the root it holds, at the name the case moved it to, leaves the directory at the root's name and the file in it as they stand, and ends with an error for the name it left, which the case reads as the drop's unwind. The case reads those three facts ahead of its own removals, removes the file and the two names it made beside the fixture's root, each with whatever stands in it and with the removal's result dropped, and holds the facts behind the removals, so a run that fails leaves nothing under the cases' base.
 #[test]
 fn the_cases_directory_leaves_what_took_its_roots_name() {
     use std::os::unix::fs::DirBuilderExt;
@@ -406,13 +406,16 @@ fn the_cases_directory_leaves_what_took_its_roots_name() {
     let sentinel = root.join("another");
     std::fs::write(&sentinel, b"another's bytes\n").unwrap();
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(dir)));
-    assert!(dropped.is_err(), "the drop names the root's name it left");
-    assert_eq!(std::fs::read(&sentinel).unwrap(), b"another's bytes\n");
-    let left = std::fs::read_dir(&moved).unwrap().count();
-    assert_eq!(left, 0, "the held root is emptied");
-    std::fs::remove_file(&sentinel).unwrap();
-    std::fs::remove_dir(&root).unwrap();
-    std::fs::remove_dir(&moved).unwrap();
+    let unwound = dropped.is_err();
+    let kept = std::fs::read(&sentinel).map_err(|error| error.kind());
+    let left = std::fs::read_dir(&moved).map(Iterator::count);
+    let left = left.map_err(|error| error.kind());
+    let _ = std::fs::remove_file(&sentinel);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&moved);
+    assert!(unwound, "the drop names the root's name it left");
+    assert_eq!(kept.as_deref(), Ok(&b"another's bytes\n"[..]));
+    assert_eq!(left, Ok(0), "the held root is emptied");
 }
 
 /// The open removes an owner file of the state directory and the device's authorization ahead of the driver's attach: at the attach neither stands, so an open of the device by the cell that finds what this open left is not warm.
