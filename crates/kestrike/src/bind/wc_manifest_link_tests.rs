@@ -147,3 +147,96 @@ fn a_link_to_a_manifest_refused_for_its_mode_is_refused_as_a_link() {
         "a link with a relative target is not read"
     );
 }
+
+thread_local! {
+    static REGULAR_FILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn regular(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool> {
+    let file = fs::File::from(held.try_clone_to_owned()?);
+    let regular = file.metadata()?.is_file();
+    if regular {
+        REGULAR_FILES.set(REGULAR_FILES.get() + 1);
+    }
+    Ok(regular)
+}
+
+fn served(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    match regular(held)? {
+        true => Ok(libc::FUSE_SUPER_MAGIC),
+        false => super::local_fs::type_of(held),
+    }
+}
+
+fn unread(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    match regular(held)? {
+        true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+        false => super::local_fs::type_of(held),
+    }
+}
+
+/// Dropping `StandInType` clears the calling thread's stand-in type reader.
+#[must_use]
+struct StandInType(std::marker::PhantomData<*const ()>);
+
+impl StandInType {
+    fn set(reader: super::binder::TypeReader) -> Self {
+        assert!(
+            super::binder::STAND_IN_TYPE.get().is_none(),
+            "a thread holds one stand-in type reader at a time"
+        );
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for StandInType {
+    fn drop(&mut self) {
+        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
+    }
+}
+
+#[test]
+fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_of_its_owner_and_mode()
+ {
+    let readers: [(&str, super::binder::TypeReader); 2] =
+        [("a served type", served), ("a failed type read", unread)];
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (row, reader) in readers {
+        for mode in [0o644, 0o666] {
+            let control = answers_at(mode);
+            let by_mode = match mode {
+                0o644 => control.by_owner.clone(),
+                _ => Err(WcError::Manifest("mode")),
+            };
+            REGULAR_FILES.set(0);
+            let stand_in = StandInType::set(reader);
+            let answers = answers_at(mode);
+            drop(stand_in);
+            seen.push((
+                (row, mode),
+                (
+                    control.premises.is_empty() && answers.premises.is_empty(),
+                    control.file == by_mode,
+                    REGULAR_FILES.get(),
+                ),
+                [answers.file, answers.absolute_link, answers.relative_link],
+            ));
+            wanted.push((
+                (row, mode),
+                (true, true, 1),
+                [
+                    Err(WcError::Manifest("file system")),
+                    refused_as_a_link(),
+                    refused_as_a_link(),
+                ],
+            ));
+        }
+    }
+    assert_eq!(
+        seen, wanted,
+        "((the stand-in's answer for a regular file, the manifest's mode), premise (the set-up stands, the \
+         manifest with no stand-in answers by its owner or mode, the regular files whose type was read), \
+         the answers under the stand-in for [the manifest's own path, an absolute link, a relative link])"
+    );
+}
