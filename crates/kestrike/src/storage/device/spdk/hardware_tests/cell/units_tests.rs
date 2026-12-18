@@ -3027,6 +3027,7 @@ pub(crate) struct Placed {
     pub(crate) read: Vec<(String, (u64, u64))>,
     pub(crate) listings: u32,
     pub(crate) stuck: bool,
+    pub(crate) unloaded_at_read: Vec<String>,
 }
 
 impl Placed {
@@ -3037,6 +3038,7 @@ impl Placed {
             read: Vec::new(),
             listings: 0,
             stuck: false,
+            unloaded_at_read: Vec::new(),
         }
     }
 }
@@ -3044,7 +3046,10 @@ impl Placed {
 impl Units for Placed {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.listings += 1;
-        let listed = |unit: &&String| self.stuck || !self.stopped.contains(unit);
+        let gone = |unit: &String| {
+            self.unloaded_at_read.contains(unit) && self.read.iter().any(|(read, _)| read == unit)
+        };
+        let listed = |unit: &&String| (self.stuck || !self.stopped.contains(unit)) && !gone(unit);
         let shown = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
@@ -3203,7 +3208,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
         3,
         "{refusal}"
     );
-    assert_eq!((foreign.stopped.len(), foreign.listings), (0, 1));
+    assert_eq!((foreign.stopped.len(), foreign.listings), (0, 2));
 
     let mut own = Placed::of(vec![(unit(1), Ok(launched_at(STATE)))]);
     assert_eq!(
@@ -3231,6 +3236,98 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     named(&late);
     assert_eq!(stuck.stopped, [unit(1), unit(5)], "one request a unit");
     assert_eq!(stuck.read.len(), 6, "one read a unit across the listings");
+}
+
+#[test]
+fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (own, gone) = (unit_name(&base, 1), unit_name(&base, 2));
+    let shown = |unit: &String| -> (String, Result<String, String>) {
+        let environment = if *unit == own {
+            launched_at(STATE)
+        } else {
+            String::new()
+        };
+        (unit.clone(), Ok(environment))
+    };
+    let left = format!("stop left the unit {gone} running: it states no KESTRIKE_CELL_STATE_ID");
+    let rows: [(&str, &[&String], bool, Result<bool, String>, &[&String]); 3] = [
+        ("the refused unit alone", &[&gone], true, Ok(false), &[]),
+        (
+            "beside a unit it stops",
+            &[&own, &gone],
+            true,
+            Ok(true),
+            &[&own],
+        ),
+        (
+            "a refused unit still listed",
+            &[&gone],
+            false,
+            Err(left),
+            &[],
+        ),
+    ];
+    for (what, listed, unloaded, outcome, stopped) in rows {
+        let mut units = Placed::of(listed.iter().map(|unit| shown(unit)).collect());
+        if unloaded {
+            units.unloaded_at_read.push(gone.clone());
+        }
+        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(ended_now, outcome, "{what}");
+        let asked: Vec<&String> = units.stopped.iter().collect();
+        assert_eq!(asked, stopped, "{what}: the stop requests");
+        let read: Vec<&String> = units.read.iter().map(|(unit, _)| unit).collect();
+        assert_eq!(read, listed, "{what}: one read of each listed unit");
+        assert_eq!(
+            units.listings, 2,
+            "{what}: a listing behind the refused read"
+        );
+    }
+    let mut garbled = Garbled::default();
+    let unread = ended(&base, STATE, &mut garbled, (&mut clock(), u64::MAX)).unwrap_err();
+    let row =
+        "the units' listing holds a row that names no unit of the cycle: loaded inactive dead";
+    let left = format!("stop left the unit {gone} running: it states no KESTRIKE_CELL_STATE_ID");
+    assert_eq!(
+        unread,
+        format!("{row}; {left}"),
+        "a row that may be the unit"
+    );
+    assert_eq!(garbled.listings, 2);
+}
+
+#[derive(Default)]
+struct Garbled {
+    listings: u32,
+}
+
+impl Units for Garbled {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        let row = match self.listings {
+            1 => Live {
+                unit: format!("{prefix}2"),
+                state: Some("active".to_owned()),
+                named: true,
+            },
+            _ => Live {
+                unit: "loaded inactive dead".to_owned(),
+                state: None,
+                named: false,
+            },
+        };
+        Ok(vec![row])
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        panic!("a stop request to {unit}, whose launch was refused")
+    }
+
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        stated_over("", state)
+    }
 }
 
 #[test]
