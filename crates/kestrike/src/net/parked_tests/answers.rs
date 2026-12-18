@@ -1202,24 +1202,45 @@ fn a_full_share() {
             let prompt = ended.decided_us - asked <= 10 * TURN_US;
             (ended.outcome, ended.decided_by, prompt)
         });
-        assert_eq!(
-            (
-                refused,
-                scene.owner.serve_report().refused_pressure.peer - refusals,
-                gets.map(|id| scene.clients[1].outcome(id)),
+        let counted = scene.owner.serve_report().refused_pressure.peer - refusals;
+        let waiting = gets.map(|id| {
+            (scene.clients[1].terminal(id)).map(|ended| (ended.outcome, ended.decided_by))
+        });
+        if crate::net::parked::planted(Plant::NoAnswer) {
+            // The control's run, each premise under words of its own, so that the assertion it is expected to fail fails on the next GET's refusal alone.
+            assert_eq!(
+                waiting,
+                [Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)); 2],
+                "premise of the control: both parked GETs ended as silent, decided by their reader's wait"
+            );
+            assert_eq!(
                 parked(&scene),
-            ),
-            (
-                Some((
-                    Outcome::Pressure(Status::RequestPressure),
-                    Decider::Owner,
-                    true
-                )),
-                1,
-                [None, None],
-                2,
-            ),
-            "the next GET's refusal by the owner within ten turns, its count at the peer's share, and the two parked GETs, which wait on"
+                0,
+                "premise of the control: no GET is parked"
+            );
+            assert_eq!(
+                counted, 0,
+                "premise of the control: the owner counted no refusal at the peer's share"
+            );
+            assert_eq!(
+                refused.map(|(outcome, ..)| outcome),
+                Some(Outcome::Complete),
+                "premise of the control: the next GET is admitted and completes"
+            );
+        }
+        assert_eq!(
+            refused,
+            Some((
+                Outcome::Pressure(Status::RequestPressure),
+                Decider::Owner,
+                true
+            )),
+            "the next GET's refusal by the owner within ten turns"
+        );
+        assert_eq!(
+            (counted, waiting, parked(&scene)),
+            (1, [None, None], 2),
+            "the refusal's count at the peer's share, and the two parked GETs, which wait on"
         );
         scene.clients[1].cancel(gets[0]);
         super::drive(&mut scene, 40);
@@ -1242,7 +1263,9 @@ fn a_reader_whose_parked_gets_fill_its_share_has_its_next_get_refused_inside_its
 
 /// The planted owner queues no answer, so both parked GETs end as silent
 /// at their ladder's end and give up their places, as they did before the
-/// owner answered, and the reader's next GET is admitted.
+/// owner answered, and the reader's next GET is admitted. The run asserts
+/// each of those apart, under words of its own, ahead of the one assertion
+/// it is expected to fail: the next GET's refusal.
 #[test]
 #[should_panic(expected = "the next GET's refusal by the owner within ten turns")]
 fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
