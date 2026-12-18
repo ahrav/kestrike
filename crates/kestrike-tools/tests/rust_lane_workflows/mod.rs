@@ -361,7 +361,7 @@ fn keyed_step(job: &str, name: &str) -> workflow::Keyed {
 }
 
 /// `step_names` returns the name of each step of `job`, in the job's order, and for a step
-/// without one the action it uses.
+/// without one the action it uses, without the `@` and the pin behind it.
 ///
 /// # Panics
 ///
@@ -370,9 +370,11 @@ fn step_names(job: &str) -> Vec<String> {
     workflow::steps(job)
         .expect("the job's steps read")
         .iter()
-        .map(|step| step.find("name").or_else(|| step.find("uses")))
-        .map(|name| {
-            name.expect("a step without a name uses an action")
+        .map(|step| {
+            let action = || step.find("uses").map(|uses| before(uses, "@"));
+            step.find("name")
+                .or_else(action)
+                .expect("a step without a name uses an action")
                 .to_owned()
         })
         .collect()
@@ -956,8 +958,8 @@ fn every_rust_job_installs_toolchains_before_its_lane() {
 
 #[test]
 fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
-    const CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
     const MODELS: &str = "Quint models under the pinned JDK, Node.js, Apalache and Quint";
+    const JUDGE: &str = "Judge all Quint shards";
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
     // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
@@ -975,28 +977,40 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // The shard job's first step makes one directory and hands it on as the lane's `EVIDENCE`
     // and as its own output `path`. The models' step runs the matrix's shard into `EVIDENCE`,
     // and the upload stands behind it and takes the output's directory, so each raw run holds
-    // the cases of the shard its name gives.
+    // the cases of the shard its name gives. The first step holds its id, the shard's index
+    // and its command, the models' step the index and its command, and neither a key more, so
+    // each runs its command under no condition and in the runner's own shell.
     assert_eq!(
         step_names(shard),
         [
             "Prepare shard evidence",
-            CHECKOUT,
+            "actions/checkout",
             "Pinned toolchains",
             MODELS,
             "Raw shard evidence"
         ]
     );
     assert_eq!(
-        prepared(shard, "Prepare shard evidence"),
+        prepared(
+            shard,
+            "Prepare shard evidence",
+            &["env", "id", "name", "run"]
+        ),
         format!(
             "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-shard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$QUINT_SHARD.XXXXXXXX\")\n{HANDED_ON}"
         )
     );
     let models = keyed_step(shard, MODELS);
-    assert_eq!(
-        members(models.get("env"), 10).iter().collect::<Vec<_>>(),
-        [("QUINT_SHARD", "${{ matrix.shard }}")]
-    );
+    assert_eq!(sorted(models.names()), ["env", "name", "run"]);
+    for step in ["Prepare shard evidence", MODELS] {
+        assert_eq!(
+            members(keyed_step(shard, step).get("env"), 10)
+                .iter()
+                .collect::<Vec<_>>(),
+            [("QUINT_SHARD", "${{ matrix.shard }}")],
+            "{step}"
+        );
+    }
     assert!(
         models
             .get("run")
@@ -1028,17 +1042,19 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     );
     // The join's first step makes one directory with `shards` in it and hands it on the same
     // way, so the download and the two uploads, which read the output, and the judge, which
-    // reads `EVIDENCE`, stand in one directory. The download stands ahead of the judge, which
-    // reads the directories it fills, and the upload behind the judge and the credit step,
-    // which write the files it lists.
+    // reads `EVIDENCE`, stand in one directory. The first step holds its id and its command
+    // and the judge its command alone, so no condition, shell or environment of a step stands
+    // between either command and that directory. The download stands ahead of the judge,
+    // which reads the directories it fills, and the upload behind the judge and the credit
+    // step, which write the files it lists.
     assert_eq!(
         step_names(join),
         [
             "Prepare Quint receipt",
-            CHECKOUT,
+            "actions/checkout",
             "This attempt's Quint shards",
             "Pinned toolchain",
-            "Judge all Quint shards",
+            JUDGE,
             "Summary",
             "Obligation receipt and credit",
             "Evidence",
@@ -1046,7 +1062,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ]
     );
     assert_eq!(
-        prepared(join, "Prepare Quint receipt"),
+        prepared(join, "Prepare Quint receipt", &["id", "name", "run"]),
         format!(
             "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.XXXXXXXX\")\nmkdir \"$evidence/shards\"\n{HANDED_ON}"
         )
@@ -1055,8 +1071,9 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         "rustup toolchain install \"$STABLE\" --profile minimal",
         keyed_step(join, "Pinned toolchain").get("run"),
     );
+    assert_eq!(sorted(keyed_step(join, JUDGE).names()), ["name", "run"]);
     assert_eq!(
-        named_step(join, "Judge all Quint shards").1,
+        named_step(join, JUDGE).1,
         "bash scripts/tool.sh judge-quint judge --evidence \"$EVIDENCE\"\n"
     );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
@@ -1078,10 +1095,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // the pinned action gives each of the two a directory of its name under `shards/`, the
     // names the Quint judge asks there.
     let download = keyed_step(join, "This attempt's Quint shards");
-    assert_eq!(
-        download.names().collect::<Vec<_>>(),
-        ["name", "uses", "with"]
-    );
+    assert_eq!(sorted(download.names()), ["name", "uses", "with"]);
     assert_eq!(
         download.get("uses"),
         "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
@@ -1097,9 +1111,9 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
             ("merge-multiple", "false")
         ]
     );
-    // The gate judges the lane a second time from the join's artifact, so the upload lists the
-    // join's five saved files and the directory of both raw shard runs, in the `with` mapping
-    // the action reads.
+    // Where the gate judges the lane a second time, it reads the join's artifact, so the
+    // upload lists the join's five saved files and the directory of both raw shard runs, in
+    // the `with` mapping the action reads.
     let upload = keyed_step(join, "Evidence");
     let with = members(upload.get("with"), 10);
     let carried = [
@@ -1132,8 +1146,8 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // the join's artifact by its whole name, and the aggregate reads the lane from the
     // directory of that name.
     assert_eq!(
-        with.names().collect::<Vec<_>>(),
-        ["name", "path", "retention-days", "if-no-files-found"]
+        sorted(with.names()),
+        ["if-no-files-found", "name", "path", "retention-days"]
     );
     assert_eq!(
         with.get("name"),
@@ -1148,10 +1162,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // wherever the first step made the directory, so a join whose judge refused uploads what
     // it holds. The action at this commit roots the listed paths at the directory they share
     // and uploads files alone, so the artifact holds the five files beside `shards/`.
-    assert_eq!(
-        upload.names().collect::<Vec<_>>(),
-        ["name", "if", "uses", "with"]
-    );
+    assert_eq!(sorted(upload.names()), ["if", "name", "uses", "with"]);
     assert_eq!(
         upload.get("if"),
         "always() && steps.prepare.outputs.path != ''"
@@ -1172,10 +1183,13 @@ const HANDED_ON: &str = "printf 'EVIDENCE=%s\\n' \"$evidence\" >> \"$GITHUB_ENV\
 ///
 /// # Panics
 ///
-/// `prepared` panics where the step's `id` is not `prepare`, the id under which the job's
-/// expressions read the step's output.
-fn prepared(job: &str, name: &str) -> String {
-    assert_eq!(keyed_step(job, name).get("id"), "prepare", "{name}");
+/// `prepared` panics where the step's keys, in the order of their names, are not `keys`, and
+/// where its `id` is not `prepare`, the id under which the job's expressions read the step's
+/// output.
+fn prepared(job: &str, name: &str, keys: &[&str]) -> String {
+    let step = keyed_step(job, name);
+    assert_eq!(sorted(step.names()), keys, "{name}");
+    assert_eq!(step.get("id"), "prepare", "{name}");
     named_step(job, name).1
 }
 
@@ -1545,10 +1559,17 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             ("path", "lanes")
         ]
     );
-    // The step's command is the aggregate alone, over the directory the download fills and for
-    // the revision, the run and the attempt of this workflow run.
+    // The step holds its guard and its command and no other key, so the runner's own shell
+    // runs the command and the step ends as the command does. The command is the aggregate
+    // alone, over the directory the download fills and for the revision, the run and the
+    // attempt of this workflow run.
+    let aggregate = "Every selected lane credited its declared domain";
     assert_eq!(
-        named_step(gate, "Every selected lane credited its declared domain").1,
+        sorted(keyed_step(gate, aggregate).names()),
+        ["if", "name", "run"]
+    );
+    assert_eq!(
+        named_step(gate, aggregate).1,
         "bash scripts/tool.sh verify-receipts aggregate --lanes lanes \
          --event \"$GITHUB_EVENT_NAME\" --revision \"$GITHUB_SHA\" \
          --run \"$GITHUB_RUN_ID\" --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n"
