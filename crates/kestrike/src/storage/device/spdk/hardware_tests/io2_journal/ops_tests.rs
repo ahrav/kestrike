@@ -1349,11 +1349,12 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     });
 }
 
-/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, through 256 polls of the volume, and are acknowledged again once the block is sealed, as a pass's start seals it, and the volume wrote it.
+/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, through 256 polls of the volume, are refused still once the block is sealed, as a pass's start seals it, while the device holds the block's write, through 256 polls more, and are acknowledged again once the device is let end that write and the volume counted it.
 #[test]
 fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
     let plan = plan(RECORDS);
     over(&plan, |rig, tenure| {
+        let control = rig.control().expect("the tenure's driver").clone();
         let storage = tenure.volume.storage();
         let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         for nth in 0..12 {
@@ -1372,6 +1373,22 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
         assert_eq!(ops.logged(), Some(waiting));
 
         storage.with_suffix(|log| log.seal_cut()).unwrap();
+        let write = (0..64).find_map(|_| {
+            idled(&mut ops);
+            control.ready(Stage::Execute).first().copied()
+        });
+        let write = write.expect("the block's write reaches the device");
+        control.hold(write);
+        for _ in 0..256 {
+            idled(&mut ops);
+        }
+        let unwritten = read(waiting.records, 1, 0);
+        assert_eq!(ops.logged(), Some(unwritten), "the write the device holds");
+        let refused = sent(&mut ops, &[held]);
+        assert_eq!(refused, [Outcome::Refused], "sealed and not yet written");
+        assert_eq!(ops.logged(), Some(unwritten));
+
+        control.release(write);
         let written = until(&mut ops, |log| log.written == 1);
         assert_eq!((written.sealed, written.written), (1, 1));
         assert_eq!(until(&mut ops, |_| false), written);
