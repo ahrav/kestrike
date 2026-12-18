@@ -2656,7 +2656,8 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
 /// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
 /// call of either writer between the offer and the report fails as a second call of the open writer there
-/// does. And its line is the line of the open the result carries, which is the open the caller was told of.
+/// does. And its line is the line of the open the result carries, which is the open the caller was told of:
+/// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
@@ -2697,15 +2698,35 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
     if ran.order.get(open.at) != Some(&"told") || behind.any(|offer| offer.at == open.at) {
         return Err("an open line was offered at another point than the caller's report");
     }
-    let line = OpenLine {
-        volume: ran.volume,
-        incarnation: ran.numbered,
-        open: &ending.open,
-    };
-    if open.bytes != format!("{line}\n").as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
+    let line = stated(ran.volume, ran.numbered, &ending.open);
+    if open.bytes != line.as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
         return Err("an open line names another open than the result and the caller's report");
     }
     Ok(())
+}
+
+/// An open's line with its line feed, stated here from the form [`Composition::opens`] documents and apart from
+/// the formatter the driver prints with: the volume and the incarnation the run was composed with, then
+/// `opened`, the temperature and the tenure's `(g, a)`, or `refused` and the cause as it prints, with each line
+/// feed and carriage return of the cause's text written as a space. A line that the driver's formatter prints
+/// otherwise differs from this one, so [`one_line`] fails on it.
+fn stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> String {
+    let (volume, incarnation) = (volume.as_str(), incarnation.get());
+    let head = format!("open volume={volume} incarnation={incarnation}");
+    let (temperature, g, a) = match open {
+        Opening::Warm(g, a) => ("warm", g, a),
+        Opening::Cold(g, a) => ("cold", g, a),
+        Opening::Fresh(g, a) => ("fresh", g, a),
+        Opening::Refused(cause) => {
+            let cause = cause.to_string().replace(['\n', '\r'], " ");
+            return format!("{head} refused {cause}\n");
+        }
+    };
+    format!(
+        "{head} opened {temperature} tenure={}.{}\n",
+        g.get(),
+        a.get()
+    )
 }
 
 /// The warm volume with nobody holding the reservation, so its restart refuses `Unheld`.
