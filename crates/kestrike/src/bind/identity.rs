@@ -134,8 +134,9 @@ const _: () = {
     }
 };
 
-/// Each combination of device kind and PCI ID pair occurs exactly once in
-/// the output.
+/// `identities` yields the rows of the identity table, each as the device
+/// kind, the model text the controller reports and its PCI (vendor ID,
+/// device ID) pair.
 pub fn identities() -> impl Iterator<Item = (DeviceKind, &'static str, (u16, u16))> {
     IDENTITIES
         .iter()
