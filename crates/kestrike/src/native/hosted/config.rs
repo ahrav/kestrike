@@ -134,8 +134,10 @@ pub enum ConfigError {
     Teardown,
     /// The mappings path is relative or names no `mappings` file; or, at the start, the lock of its directory could not be taken, the file could not be read, or it records another host's or another boot's devices, as the text says.
     Mappings(String),
-    /// The clients are not one client for the dataplane's one peer.
+    /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,
+    /// The dataplane's peer list does not hold exactly one peer, the one owner endpoint the runtime's one client serves.
+    Peers,
     /// The client authenticates as another principal than the runtime's.
     Principal,
     /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
@@ -165,6 +167,7 @@ impl ConfigError {
             Self::Teardown => "dataplane.teardown",
             Self::Mappings(_) => "mappings",
             Self::Clients => "clients",
+            Self::Peers => "dataplane.peers",
             Self::Principal => "principal",
             Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
             Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
@@ -242,7 +245,7 @@ impl Config {
             return Err(ConfigError::Clients);
         };
         if self.dataplane.peers.len() != 1 {
-            return Err(ConfigError::Clients);
+            return Err(ConfigError::Peers);
         }
         if client.principal != self.principal {
             return Err(ConfigError::Principal);

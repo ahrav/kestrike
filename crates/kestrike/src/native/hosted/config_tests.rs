@@ -43,7 +43,7 @@ pub(super) fn client() -> ClientConfig {
     }
 }
 
-/// A valid configuration over the dataplane value the bring-up's scripted stages start from.
+/// A valid configuration over the dataplane value the bring-up's scripted stages start from. It holds the configuration's view alone and is no example a writing service can copy: the client's own check of the reserve against the transport's receive ring is not run here, and a reserve equal to the client's batch, as this value has it, builds a client only on a transport whose receive ring reads zero.
 pub(super) fn config() -> Config {
     let dataplane = bringup_tests::config();
     Config {
@@ -138,8 +138,13 @@ const ROWS: &[Row] = &[
     },
     Row {
         bound: "no peer",
-        field: "clients",
+        field: "dataplane.peers",
         change: |config| config.dataplane.peers.clear(),
+    },
+    Row {
+        bound: "two peers for one client",
+        field: "dataplane.peers",
+        change: |config| config.dataplane.peers.extend_from_within(..),
     },
     Row {
         bound: "a client under another principal",
@@ -253,6 +258,7 @@ fn refused(row: &Row) {
     }
 }
 
+/// The scripted stages' configuration passes the checks and lends the bring-up its own form. The case holds the configuration's view alone: it builds no client and no driver, so the client's own check of the transport's receive ring is not run here, and the value is no example a writing service can copy.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -457,6 +463,39 @@ fn a_watched_deadline_of_zero_is_refused_by_its_own_error_and_the_least_positive
         Ok(()),
         "a positive deadline passes, with an idle period of zero"
     );
+}
+
+/// The client list's refusals name `clients` and the peer list's name `dataplane.peers`: with one correct client, a missing or a second peer names the list whose edit cures it. The unchanged value, one client for one peer, is the control.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
+    let checked = |change: fn(&mut Config)| {
+        let mut config = config();
+        change(&mut config);
+        config.validate().map(|_| ())
+    };
+    assert_eq!(checked(|_| {}), Ok(()), "one client for one peer passes");
+    let clients: [fn(&mut Config); 2] = [
+        |config| config.clients.clear(),
+        |config| config.clients.push(client()),
+    ];
+    for change in clients {
+        let refused = checked(change).expect_err("a client list of another count than one");
+        assert_eq!(refused, ConfigError::Clients);
+        assert_eq!(refused.field(), "clients");
+    }
+    let peers: [fn(&mut Config); 2] = [
+        |config| config.dataplane.peers.clear(),
+        |config| config.dataplane.peers.extend_from_within(..),
+    ];
+    for change in peers {
+        let refused = checked(change).expect_err("a peer list of another count than one");
+        assert_eq!(refused, ConfigError::Peers);
+        assert_eq!(refused.field(), "dataplane.peers");
+    }
 }
 
 /// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's.
