@@ -83,6 +83,11 @@ const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The names by which Cargo takes the directory of a build's artifacts and the directory of
+/// its intermediate units, where it also keeps the build's lock and the test executables a
+/// rerun starts. Cargo places the second in the first only where neither this name nor a
+/// `build.build-dir` of a configuration file gives it another place.
+const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
@@ -456,29 +461,30 @@ fn stored(
 }
 
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
-/// without [`STEP_FILES`], without [`STARTUP_FILES`] and without [`LOCKFILE_PATH`], by which a
+/// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], by which a
 /// caller gives Cargo a lock file outside the copy: a child's Cargo resolves under `--locked`
 /// from the lock file of the copy it runs in, the judged commit's own, as the tool's plant
-/// runner has its builds resolve from their tree's.
+/// runner has its builds resolve from their tree's; and without the caller's directory of a
+/// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
+/// Cargo would compile the copy, and start its test executables, outside the copy.
 fn inherited(environ: &Environ) -> Environ {
     let mut inherited = environ.clone();
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
-    for name in names.chain([&LOCKFILE_PATH]) {
+    for name in names.chain([&LOCKFILE_PATH, &BUILD_DIRECTORIES[1]]) {
         environ::remove(&mut inherited, name);
     }
     inherited
 }
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
-/// arm inherits, by [`inherited`], with a build directory beside the copy's worktree and
+/// arm inherits, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
+/// beside the copy's worktree and
 /// without the caller's run names and evidence.
 fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
     let mut environ = inherited(run.environ);
-    environ::set(
-        &mut environ,
-        "CARGO_TARGET_DIR",
-        copy.beside("target").into(),
-    );
+    for name in BUILD_DIRECTORIES {
+        environ::set(&mut environ, name, copy.beside("target").into());
+    }
     for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
