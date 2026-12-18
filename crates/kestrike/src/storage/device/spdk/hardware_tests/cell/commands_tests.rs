@@ -13485,11 +13485,15 @@ fn state_socket_room(root: &Path) -> Result<(), String> {
 }
 
 fn scratch_admitted(root: &Path) -> Result<(), String> {
+    chained(root)?;
+    matrix_socket_room(root)
+}
+
+fn chained(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
         return Err(format!("state path {} must be absolute", root.display()));
     }
-    ruled_by(&base(root), euid())?;
-    matrix_socket_room(root)
+    ruled_by(&base(root), euid())
 }
 
 pub(super) fn private_scratch() -> Scratch {
@@ -13554,9 +13558,13 @@ const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
 /// `WIDEST` is the byte length of the longest root name `Scratch::under` makes, with a process ID of seven digits.
 const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
 
-/// A directory path of `DEEP` bytes gives a root with a `NARROWEST`-byte name a 108-byte state socket path, one byte
-/// over the limit.
+/// Below a directory path of `DEEP` bytes that ends in a name, a root with a `NARROWEST`-byte name has a 108-byte
+/// state socket path, one byte over the 107 bytes `SocketAddr::from_pathname` takes.
 const DEEP: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len() + 1;
+
+/// Under a `ROOMLESS`-byte directory path ending in a name, a `NARROWEST`-byte root name leaves the root path at 106
+/// bytes, so an entry of one byte below the root has a 108-byte path.
+const ROOMLESS: usize = 107 - (1 + NARROWEST) - "/x".len() + 1;
 
 /// `rooted` stands for a root with a `width`-byte name below `base` where a check reads the path's length alone.
 fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
@@ -13566,8 +13574,14 @@ fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
 /// Every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket path over the 107-byte
 /// limit.
 fn deep(base: &Path) -> std::path::PathBuf {
+    padded(base, DEEP)
+}
+
+/// `padded` appends a nonempty name. The result is the longer of `length` bytes and the byte length of
+/// `base.join("t")`.
+fn padded(base: &Path, length: usize) -> std::path::PathBuf {
     let joined = base.join("t").as_os_str().len();
-    base.join("t".repeat(1 + DEEP.saturating_sub(joined)))
+    base.join("t".repeat(1 + length.saturating_sub(joined)))
 }
 
 #[test]
@@ -13601,32 +13615,31 @@ fn root_widths() -> (usize, usize) {
 #[derive(Debug, PartialEq, Eq)]
 enum ByWidth {
     Every,
-    None(String),
-    Some(String),
+    Refused(String),
+    Partial(String),
 }
 
 impl std::fmt::Display for ByWidth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Every => f.write_str("admits a root of every width"),
-            Self::None(why) => write!(f, "refuses a root of every width: {why}"),
-            Self::Some(why) => write!(f, "admits the roots of some widths alone: {why}"),
+            Self::Refused(why) => write!(f, "refuses a root of every width: {why}"),
+            Self::Partial(why) => write!(f, "admits the roots of some widths alone: {why}"),
         }
     }
 }
 
-/// `by_width` classifies one probe result across the range of root widths under `base`. It returns `Every` when the
-/// probe passed and the matrix socket fits at the widest root. It returns `None` when the probe failed and the socket
-/// exceeds the available room at the narrowest root or fits at the widest root, so the refusal applies across the
-/// range. It returns `Some` when the socket exceeds the available room at the widest root and either the probe
-/// passed or the socket fits at the narrowest root.
-fn by_width(base: &Path, probe: Result<(), String>, widths: (usize, usize)) -> ByWidth {
+/// `by_width` classifies a base from `chain`, the verdict of the path rule on a root made there, and from the matrix
+/// socket's room at the narrowest and the widest root. A refusal of the rule holds for every width. Where the rule
+/// passes, it returns `Every` when the socket fits at the widest root, `Refused` when it exceeds the room at the
+/// narrowest root, and `Partial` when the socket fits at the narrowest root and exceeds the room at the widest.
+fn by_width(base: &Path, chain: Result<(), String>, widths: (usize, usize)) -> ByWidth {
     let (narrowest, widest) = widths;
     let room = |width| matrix_socket_room(&rooted(base, width));
-    match (probe, room(narrowest), room(widest)) {
-        (Ok(()), _, Ok(())) => ByWidth::Every,
-        (Err(why), Err(_), _) | (Err(why), _, Ok(())) => ByWidth::None(why),
-        (_, _, Err(over)) => ByWidth::Some(format!(
+    match (chain, room(narrowest), room(widest)) {
+        (Err(why), _, _) | (Ok(()), Err(why), _) => ByWidth::Refused(why),
+        (Ok(()), Ok(()), Ok(())) => ByWidth::Every,
+        (Ok(()), Ok(()), Err(over)) => ByWidth::Partial(format!(
             "a root of {narrowest} bytes holds the socket and one of {widest} does not: {over}"
         )),
     }
@@ -13635,7 +13648,17 @@ fn by_width(base: &Path, probe: Result<(), String>, widths: (usize, usize)) -> B
 fn probed(base: &Path) -> ByWidth {
     let candidate = Scratch::under(base);
     let root = candidate.path().to_owned();
-    let read = by_width(base, admitted(candidate).map(drop), root_widths());
+    let (narrowest, widest) = root_widths();
+    let width = root.file_name().map_or(0, |name| name.len());
+    let named = (narrowest..=widest).contains(&width);
+    assert!(
+        named,
+        "{}: a name outside {narrowest}..={widest}",
+        root.display()
+    );
+    let chain = chained(&root).map_err(|why| format!("{}: {why}", root.display()));
+    drop(candidate);
+    let read = by_width(base, chain, (narrowest, widest));
     let left = root
         .symlink_metadata()
         .map(drop)
@@ -13655,14 +13678,12 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
     assert_eq!(matrix_socket_room(&rooted(&edge, 27)), Ok(()), "premise");
     assert!(matrix_socket_room(&rooted(&edge, 28)).is_err(), "premise");
     let refused = || Err::<(), _>("refused".to_owned());
-    let start = (NARROWEST, WIDEST);
-    for probe in [Ok(()), refused()] {
-        let read = by_width(&edge, probe.clone(), start);
-        assert!(matches!(read, ByWidth::Some(_)), "{probe:?}: {read:?}");
-    }
-    let head = (WIDEST, WIDEST);
-    let refusal = ByWidth::None("refused".to_owned());
-    assert_eq!(by_width(&edge, refused(), head), refusal);
+    let refusal = ByWidth::Refused("refused".to_owned());
+    let (start, head) = ((NARROWEST, WIDEST), (WIDEST, WIDEST));
+    let read = by_width(&edge, Ok(()), start);
+    assert!(matches!(read, ByWidth::Partial(_)), "{read:?}");
+    let read = by_width(&edge, Ok(()), head);
+    assert!(matches!(read, ByWidth::Refused(_)), "{read:?}");
     let roomy = Path::new("/").join("b".repeat(50));
     assert_eq!(
         matrix_socket_room(&rooted(&roomy, WIDEST)),
@@ -13680,15 +13701,18 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
             ByWidth::Every,
             "{widths:?}"
         );
-        for base in [&roomy, &roomless] {
+        let read = by_width(&roomless, Ok(()), widths);
+        assert!(matches!(read, ByWidth::Refused(_)), "{widths:?}: {read:?}");
+        for base in [&edge, &roomy, &roomless] {
             assert_eq!(by_width(base, refused(), widths), refusal, "{widths:?}");
         }
     }
 }
 
-/// `SOCKET_CASES` lists cases shared by both forms that bind a socket under a scratch root or derive an abstract
-/// socket name from that root.
-const SOCKET_CASES: [&str; 73] = [
+/// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
+/// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
+/// socket name from it.
+const SOCKET_CASES: [&str; 74] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13749,6 +13773,7 @@ const SOCKET_CASES: [&str; 73] = [
     "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
     "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
     "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
+    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
     "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
     "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
     "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
@@ -13774,12 +13799,13 @@ const HEAD_SOCKET_CASES: [&str; 3] = [
 #[test]
 fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
 {
-    const THREADS: usize = 8;
+    const THREADS: usize = 1;
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let long = deep(scratch.path());
+    let long = padded(scratch.path(), ROOMLESS);
     super::owner_tests::private(&long);
-    let premise = state_socket_room(&rooted(&long, NARROWEST)).is_err();
+    let entry = rooted(&long, NARROWEST).join("x");
+    let premise = std::os::unix::net::SocketAddr::from_pathname(&entry).is_err();
     assert!(premise, "premise: {} leaves room", long.display());
     let executable = std::env::current_exe().unwrap();
     let beside = probed(executable.parent().unwrap());
@@ -16156,7 +16182,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     let row = ("the executable", executable.as_path(), long.as_path());
     match (probed(beside), &home) {
         (ByWidth::Every, _) => rows.push((row, Home::Inherited, beside.to_owned())),
-        (ByWidth::None(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
+        (ByWidth::Refused(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
         (read, home) => {
             let home = home
                 .as_ref()
@@ -16299,7 +16325,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 super::owner_tests::private(&held);
                 std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
                 let refused = probed(&shared);
-                let refused = matches!(&refused, ByWidth::None(why) if why.contains("is writable by another user"));
+                let shared_by = format!("{} is writable by another user", shared.display());
+                let refused = matches!(&refused, ByWidth::Refused(why) if why.contains(&shared_by));
                 let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
                 let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
                 let premise = format!("premise: {refused} {state} {matrix}");

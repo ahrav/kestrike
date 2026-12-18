@@ -3021,19 +3021,20 @@ fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_ran
 
 #[test]
 fn a_listener_error_cuts_serve_behind_its_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape) = (scratch.path(), shape());
     let storages = Storages::default();
     let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
     let socket = dir.join(super::channel::SOCKET);
-    let mut asked = 0u32;
+    let asked = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&asked);
     let requested = move || {
-        asked += 1;
-        if asked == 1 {
+        counted.set(counted.get() + 1);
+        if counted.get() == 1 {
             super::channel_tests::unlistened(&socket);
         }
-        asked > 64
+        counted.get() > 64
     };
     assert_eq!((rig.stops, rig.attached()), (0, true));
     let served = super::exercise::serve(
@@ -3049,6 +3050,10 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
     assert!(
         cut.as_ref().is_some_and(|what| what.starts_with("socket ")),
         "{cut:?}"
+    );
+    assert!(
+        asked.get() > 0,
+        "serve bound its listener and asked: {cut:?}"
     );
     assert_eq!((rig.stops, rig.attached()), (1, false));
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);

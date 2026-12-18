@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::binding::{Binder, Host, OwnerLock, admitted_volume, spawn_quiet};
 use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
 use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
-use super::commands_tests::{private_scratch, state_scratch};
+use super::commands_tests::state_scratch;
 use super::exercise::{record_name, start_record};
 use super::exercise_tests::base;
 use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
@@ -81,8 +81,9 @@ fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
 fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
-    let scratch = private_scratch();
-    let name = format!("kestrike-cell-extend-{}", scratch.path().display());
+    let scratch = Scratch::new();
+    let root = scratch.path().file_name().unwrap().to_str().unwrap();
+    let name = format!("kestrike-cell-extend-{root}");
     let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
     let socket = UnixDatagram::bind_addr(&address).unwrap();
     socket.set_nonblocking(true).unwrap();
