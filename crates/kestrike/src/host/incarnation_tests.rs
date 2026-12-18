@@ -4925,3 +4925,196 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
     let periods = ran.events.iter().filter(|event| **event == "park").count();
     assert_eq!(periods, 1, "{:?}", ran.events);
 }
+
+/// What each turn of a host's agent left: its time, the report it sealed and the health bit behind it.
+type Sealed = Rc<RefCell<Vec<(u64, Vec<u8>, bool)>>>;
+
+/// The agent of `world`'s owner host as a closure that turns it once a status period over the status `link`'s
+/// cell holds, with what each turn left.
+fn reporting_agent(world: &World, link: &'static Link) -> (impl FnMut() + use<>, Sealed) {
+    let (mut agent, placement) = agent_of(world);
+    let store = world.store.clone();
+    let sealed: Sealed = Rc::default();
+    let (turns, mut now) = (Rc::clone(&sealed), 0);
+    let turn = move || {
+        now += STATUS_US;
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let synced = Synced {
+            records: &[shard_now(&store)],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let out = agent.turn(now, inputs);
+        let report = out.report.expect("a report each status period");
+        turns.borrow_mut().push((now, report, agent.healthy(now)));
+    };
+    (turn, sealed)
+}
+
+/// What a host's reports show of one volume's refused restart: how many of them carry an entry of the shard with a
+/// recovery check, the second of the first turn that read the host unhealthy, and each row of the alarm catalog
+/// that fired over them with its severity and the second of its first firing.
+#[derive(Debug, PartialEq, Eq)]
+struct Paged {
+    checked: usize,
+    unhealthy: Option<u64>,
+    fired: BTreeMap<String, (&'static str, u64)>,
+}
+
+fn paged(sealed: &Sealed) -> Paged {
+    use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
+    let shard = inputs().shard();
+    let sealed = sealed.borrow();
+    let mut reader = Reader::default();
+    let (mut records, mut checked) = (Vec::new(), 0);
+    for (at, bytes, _) in sealed.iter() {
+        let report = reader.accept(bytes, reader_key).expect("a sealed report");
+        let mut own = report.entries.iter().filter(|entry| entry.shard == shard);
+        checked += usize::from(own.any(|entry| entry.recovery.check.is_some()));
+        records.push(Input::Record {
+            at_us: *at,
+            source: "report",
+            view: crate::failover::report::tests::view(&report),
+        });
+    }
+    let catalog = catalog();
+    let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    let mut fired = BTreeMap::new();
+    for alarm in (rows.iter()).flat_map(|row| evaluate(row, &records, Deltas::ResetAware)) {
+        let first = fired.entry(alarm.row).or_insert((alarm.severity, u64::MAX));
+        first.1 = first.1.min(alarm.at_us / STATUS_US);
+    }
+    let unhealthy = sealed.iter().find(|(.., healthy)| !healthy);
+    Paged {
+        checked,
+        unhealthy: unhealthy.map(|(at, ..)| at / STATUS_US),
+        fired,
+    }
+}
+
+/// The turns of the agent each case reads: 90 status periods, past the restart grace.
+const TURNS: usize = 90;
+
+/// A restart that ends ahead of a tenure, by what refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// Nobody holds the reservation beside recorded registrants.
+    Unheld,
+    /// The record names a suffix and no checkpoint.
+    SuffixOnly,
+    /// The driver's attach refuses.
+    Driver,
+    /// The bump's reply is lost.
+    UnknownBump,
+}
+
+/// One incarnation whose restart `refused` ends, on a record that names a standby on another host when `standby`,
+/// with the host's agent turned in each call of the park and then to [`TURNS`] turns: the incarnation's result and
+/// what the agent's reports show.
+fn refused_restart(refused: Refused, standby: bool) -> (Ran, Paged) {
+    use crate::failover::records::{Ancestry, Suffix};
+    let mut world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    rewrite(&world.store, |record| ShardRecord {
+        standby: standby.then(c_host),
+        ..record
+    });
+    match refused {
+        Refused::Unheld => {
+            let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
+            world.registry = shared_table(unheld);
+        }
+        Refused::SuffixOnly => rewrite(&world.store, |record| {
+            let suffix = Suffix {
+                session: crate::net::ownership::session_of(record.generation.get() as u32, 4),
+                start: 0,
+                certified: 3,
+                end: 3,
+            };
+            ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::new(&[suffix]).unwrap(),
+                ..record
+            }
+        }),
+        Refused::Driver | Refused::UnknownBump => {}
+    }
+    let (mut turn, sealed) = reporting_agent(&world, link);
+    // The lost reply is armed behind the agent's own first read of the record.
+    if refused == Refused::UnknownBump {
+        for _ in 0..5 {
+            world.store.schedule(Arm::Pass);
+        }
+        world.store.schedule(Arm::Timeout { commit: true });
+    }
+    let drive = Drive {
+        refused: (refused == Refused::Driver).then_some(SpdkAttachError::Connect),
+        park: &mut turn,
+        park_calls: 45,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    while sealed.borrow().len() < TURNS {
+        turn();
+    }
+    let paged = paged(&sealed);
+    (ran, paged)
+}
+
+/// A restart that ends ahead of its bump leaves its refusal in the volume's recovery status and in no report. Nobody
+/// holding and a suffix-only record park the process, and a refused attach ends it held: each publishes the
+/// `Starting` status alone, so none of the host's 90 reports carries an entry of the shard, and the one row of the
+/// catalog that fires is the ticket `producer-missing`, at the third report. `hold-no-holder` and `suffix-only`
+/// read an entry's recovery check and fire on no report. With a standby named on another host the health bit
+/// drops once the `Starting` status is older than the restart grace.
+#[test]
+fn a_restart_that_ends_ahead_of_its_bump_seals_no_entry_and_fires_no_page() {
+    use crate::failover::report::RecoveryCheck;
+    let silent = Paged {
+        checked: 0,
+        unhealthy: Some(62),
+        fired: BTreeMap::from([("producer-missing".to_owned(), ("ticket", 3))]),
+    };
+    for (refused, check, parks) in [
+        (Refused::Unheld, RecoveryCheck::Unheld, true),
+        (Refused::SuffixOnly, RecoveryCheck::SuffixOnly, true),
+        (Refused::Driver, RecoveryCheck::Ready, false),
+    ] {
+        let (ran, paged) = refused_restart(refused, true);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit.parks(), parks, "{refused:?}: {:?}", ending.exit);
+        assert_eq!(ran.status.recovery(0).check, Some(check), "{refused:?}");
+        assert_eq!(paged, silent, "{refused:?}");
+    }
+    // With no standby named the host reads healthy for as long as the park lasts.
+    let (_, paged) = refused_restart(Refused::Unheld, false);
+    assert_eq!(
+        paged,
+        Paged {
+            unhealthy: None,
+            ..silent
+        }
+    );
+}
+
+/// The same reports page where a status carries the refusal: a restart held behind a bump whose reply is lost
+/// hands its held status over, each of the host's 90 reports carries its entry, and `unknown-recovery-write` fires
+/// at the first one.
+#[test]
+fn control_a_restart_held_behind_an_unknown_bump_pages_from_its_held_entry() {
+    let (ran, paged) = refused_restart(Refused::UnknownBump, true);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Held { .. }),
+        "{:?}",
+        ending.exit
+    );
+    assert_eq!((paged.checked, paged.unhealthy), (TURNS, Some(1)));
+    assert_eq!(paged.fired["unknown-recovery-write"], ("page", 1));
+}
