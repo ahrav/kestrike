@@ -121,10 +121,19 @@ impl Tree {
         &self.0
     }
 
-    /// `cwd` returns the row's working directory. It panics if any path component is a symbolic
-    /// link.
+    /// `cwd` returns the row's working directory. The name holds ordinary components alone, is
+    /// empty or is `.`, the tree's root, so a row names no directory outside the tree. `cwd`
+    /// panics on any other name, and if any path component is a symbolic link. It judges the
+    /// recorded name as the tree stands at the call and confines no child behind it.
     fn cwd(&self, row: &Object) -> PathBuf {
         let below = name(member(row, "cwd"));
+        let plain = Path::new(&below)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        assert!(
+            plain || below == ".",
+            "{below:?} names a working directory below the tree"
+        );
         self.unlinked(Path::new(&below), true);
         self.path().join(below)
     }
@@ -636,4 +645,38 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
             .count();
         assert_eq!(held, 1, "{edit}");
     }
+}
+
+/// A row's working directory lies below its tree. A recorded name that is absolute, here an
+/// existing directory outside the tree, or that holds `..` is refused where the row's working
+/// directory is read, which is ahead of each child's start; the empty name and a nested one give
+/// the tree's root and a directory below it.
+#[test]
+fn a_working_directory_outside_the_tree_is_refused() {
+    let tree = Tree::made("chaos-contract-freeze-cwd");
+    let outside = Tree::made("chaos-contract-freeze-beside");
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let row = |cwd: &str| match json::parse(&format!(r#"{{"cwd": "{}"}}"#, hex(cwd))) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    };
+    let beside = outside.path().to_str().expect("the scratch path is UTF-8");
+    let above = format!(
+        "../{}",
+        outside.path().file_name().unwrap().to_str().unwrap()
+    );
+    for cwd in [beside, above.as_str(), "tree/../.."] {
+        let row = row(cwd);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.cwd(&row)));
+        let payload = read.expect_err("the working directory is refused");
+        let said = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(
+            said.contains("names a working directory below the tree"),
+            "{cwd}: {said}"
+        );
+    }
+    assert_eq!(tree.cwd(&row("")), tree.path());
+    assert_eq!(tree.cwd(&row("tree/two")), tree.path().join("tree/two"));
 }
