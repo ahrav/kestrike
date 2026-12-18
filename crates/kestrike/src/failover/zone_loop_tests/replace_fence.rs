@@ -1434,7 +1434,8 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
     assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert_eq!(versions(&cell, &keys), before, "flip_to's own read refuses");
-    let entry: [(&str, fn(&mut crate::failover::loss::Receipt)); 3] = [
+    type Change = fn(&mut crate::failover::loss::Receipt);
+    let entry: [(&str, Change); 3] = [
         ("an open phase", |planted| planted.phase = Phase::Open),
         ("an issued phase", |planted| planted.phase = Phase::Issued),
         ("another created volume", |planted| {
