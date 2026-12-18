@@ -12,6 +12,8 @@
 //! and an optional visibility, with `struct`, `enum`, `union` or `type` and the name.
 
 use std::fs;
+use std::io::{ErrorKind, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use kestrike_tools::chaos_contract::{under, yaml_list};
@@ -50,16 +52,28 @@ const EXCEPTIONS: &[&str] = &[
 /// `top`. It follows no link. It reads an entry's type first and passes over an entry that is
 /// neither a directory nor a regular file `*.rs`, whatever bytes its name holds; a directory or a
 /// Rust file whose name is no UTF-8 text fails the walk, by a text that names the directory and
-/// the name.
+/// the name. The tree it reads can hold directories that Git does not track and that other
+/// processes write, a build directory among them, so it passes over a directory that holds the
+/// tag Cargo writes into a build directory, `CACHEDIR.TAG`, and over a directory or an entry
+/// that is gone between its listing and its read.
 fn rust_files(top: &Path, below: &str, found: &mut Vec<String>) {
     let directory = top.join(below);
-    let entries = fs::read_dir(&directory).unwrap_or_else(|error| panic!("{below}: {error}"));
+    if fs::symlink_metadata(directory.join("CACHEDIR.TAG")).is_ok() {
+        return;
+    }
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => panic!("{below}: {error}"),
+    };
     for entry in entries {
         let entry = entry.unwrap_or_else(|error| panic!("{below}: {error}"));
         let name = entry.file_name();
-        let kind = entry
-            .file_type()
-            .unwrap_or_else(|error| panic!("{below}/{name:?}: {error}"));
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => panic!("{below}/{name:?}: {error}"),
+        };
         let rust = kind.is_file() && name.as_encoded_bytes().ends_with(b".rs");
         if !(kind.is_dir() || rust) {
             continue;
@@ -180,7 +194,9 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
         if path == HELPER || under(&Text::from(path.as_str()), &frozen) {
             continue;
         }
-        let bytes = fs::read(top.join(&path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let Some(bytes) = source(top, &path, SOURCE_LIMIT) else {
+            continue;
+        };
         let listed = EXCEPTIONS.contains(&path.as_str());
         let (defined, found) = judged(&path, &String::from_utf8_lossy(&bytes), listed);
         failures.extend(found);
@@ -209,9 +225,40 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
     );
 }
 
+/// The most bytes the case reads of one source file. The largest Rust file under `crates/` holds
+/// under a mebibyte.
+const SOURCE_LIMIT: u64 = 8 << 20;
+
+/// `source` reads the file `path` below `top` that the walk listed as a regular file. It opens
+/// the name once, with no link followed and no wait for a writer, and reads only where that
+/// descriptor reports a regular file, and no more than `limit` bytes. A file that is gone since
+/// its listing gives `None`. A name that then holds a link, a FIFO or another file that is no
+/// regular one, and a file past the bound, fail the case by a text that names the path; none of
+/// them holds the case.
+fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = match options.open(top.join(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => panic!("{path}: a link, or a file that does not open: {error}"),
+    };
+    let regular = file.metadata().is_ok_and(|status| status.is_file());
+    assert!(regular, "{path}: no regular file behind its listing");
+    let mut bytes = Vec::new();
+    let read = file.take(limit + 1).read_to_end(&mut bytes);
+    read.unwrap_or_else(|error| panic!("{path}: {error}"));
+    let within = u64::try_from(bytes.len()).is_ok_and(|length| length <= limit);
+    assert!(within, "{path}: past the bound of {limit} bytes");
+    Some(bytes)
+}
+
 /// The walk reads an entry's type ahead of its name. Under a directory of the checked helper it
 /// finds the Rust file of a plain subdirectory and passes over a file that is no Rust file, whose
-/// name is no UTF-8 text; a Rust file of such a name fails it, by a text that names the
+/// name is no UTF-8 text, and over a directory that holds Cargo's tag of a build directory; a
+/// Rust file of a name that is no text fails it, by a text that names the
 /// directory it stands in.
 #[cfg(target_os = "linux")]
 #[test]
@@ -221,6 +268,9 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
     let top = scratch.0.as_path();
     fs::create_dir_all(top.join("crates/plain")).expect("the directories are made");
     fs::write(top.join("crates/plain/one.rs"), "").expect("the file is written");
+    fs::create_dir(top.join("crates/built")).expect("the directory is made");
+    fs::write(top.join("crates/built/CACHEDIR.TAG"), "").expect("the tag is written");
+    fs::write(top.join("crates/built/made.rs"), "").expect("the file is written");
     let odd = |name: &[u8]| top.join("crates").join(std::ffi::OsStr::from_bytes(name));
     fs::write(odd(b"odd-\xff.txt"), "").expect("the file is written");
     let mut found = Vec::new();
@@ -233,6 +283,54 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
         .downcast_ref::<String>()
         .expect("a formatted message");
     assert!(said.starts_with("crates: the name "), "{said}");
+}
+
+/// The read of a listed file opens its name once, with no link followed and no wait. A file
+/// that is gone since its listing gives none, and a file within the bound gives its bytes; a
+/// link and a FIFO at the name, and a file past the bound, each fail the read by a text that
+/// begins with the path. The reads run on a thread whose answer the case awaits for five
+/// seconds, so a read that waited on the FIFO would fail the case and not hang it.
+#[test]
+fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let scratch = crate::paths::tests::Scratch::new("paths-count-read");
+    let top = scratch.0.clone();
+    fs::write(top.join("plain.rs"), "four").expect("the file is written");
+    std::os::unix::fs::symlink("plain.rs", top.join("link.rs")).expect("the link is made");
+    let fifo = top.join("fifo.rs");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let refused = |path: &str, limit: u64| {
+            let read = std::panic::catch_unwind(|| source(&top, path, limit));
+            let said = read
+                .err()
+                .and_then(|payload| payload.downcast::<String>().ok());
+            said.map_or_else(String::new, |said| *said)
+        };
+        let read = (source(&top, "absent.rs", 8), source(&top, "plain.rs", 4));
+        let refusals = [
+            refused("link.rs", 8),
+            refused("fifo.rs", 8),
+            refused("plain.rs", 3),
+        ];
+        answer.send((read, refusals))
+    });
+    let answered = read.recv_timeout(std::time::Duration::from_secs(5));
+    let ((gone, whole), [link, fifo, long]) = answered.expect("a read waits");
+    assert_eq!(gone, None);
+    assert_eq!(whole.as_deref(), Some(&b"four"[..]));
+    assert!(
+        link.starts_with("link.rs: a link, or a file that does not open"),
+        "{link}"
+    );
+    assert!(fifo.starts_with("fifo.rs: no regular file"), "{fifo}");
+    assert!(
+        long.starts_with("plain.rs: past the bound of 3 bytes"),
+        "{long}"
+    );
 }
 
 /// The scan takes each form of a definition and no use of the name, and reads a sentence that the
