@@ -150,7 +150,9 @@ impl Tree {
         at
     }
     /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
-    /// tree stands at the call, and under `whole` where its last component is one.
+    /// tree stands at the call, and under `whole` where its last component is one. A component
+    /// that is absent is no link: the paths it reads are yet to be made. A status that fails to
+    /// read for any other reason refuses the entry, and is not taken for the absence of a link.
     fn unlinked(&self, below: &Path, whole: bool) {
         let mut at = self.path().to_path_buf();
         let mut parts = below.components().peekable();
@@ -159,7 +161,11 @@ impl Tree {
             if parts.peek().is_none() && !whole {
                 break;
             }
-            let linked = fs::symlink_metadata(&at).is_ok_and(|status| status.is_symlink());
+            let linked = match fs::symlink_metadata(&at) {
+                Ok(status) => status.is_symlink(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("{below:?}: a status below the tree does not read: {error}"),
+            };
             assert!(!linked, "{below:?} passes through a link below the tree");
         }
     }
@@ -657,6 +663,33 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
             .count();
         assert_eq!(held, 1, "{edit}");
     }
+}
+
+/// An entry below a regular file is refused where a component's status does not read. The walk
+/// of the paths that are yet to be made takes an absent name for no link, and a status that
+/// fails for another reason, here a name beneath a file, refuses the entry ahead of its making.
+#[test]
+fn an_entry_whose_status_does_not_read_is_refused() {
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let file = |name: &str| format!(r#"{{"file": "{}", "hex": ""}}"#, hex(name));
+    let tree = format!(
+        r#"{{"tree": [{}, {}]}}"#,
+        file("plain"),
+        file("plain/below/new")
+    );
+    let row = match json::parse(&tree) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    };
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| built(&row).1));
+    let payload = made.expect_err("the entry is refused");
+    let said = payload
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        said.contains("a status below the tree does not read"),
+        "{said}"
+    );
 }
 
 /// A row's working directory lies below its tree and stands there. A recorded name that is
