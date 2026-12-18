@@ -916,10 +916,13 @@ impl<'c> Fleet<'c> {
             self.reread_hosts(at);
             let serving = live[at].take().expect("the stopped tenure");
             let tenure = serving.tenure;
-            // The outgoing owner's process is over, and no next incarnation of it is queued. The cell's holder
-            // is still that owner here, ahead of the target-dies cell's change of it.
-            self.end_process(self.cells[at].holder, at, &crate::host::Exit::Stopped);
-            let _ = self.tear_down(at, serving);
+            // The outgoing owner's process is over once the teardown returned its parts, and no next
+            // incarnation of it is queued: its supervisor reads the end there. A kept owner's process runs on.
+            // The cell's holder is still that owner here, ahead of the target-dies cell's change of it.
+            let holder = self.cells[at].holder;
+            if self.tear_down(at, serving) {
+                self.end_process(holder, at, &crate::host::Exit::Stopped);
+            }
             self.release_watches(at);
             self.waves.log.borrow_mut().transfers[index].stopped = Some((round, tenure));
             // In the target-dies cell the target holds the shard from the transfer on, so its crash loses the shard

@@ -3240,13 +3240,19 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monit
 /// that host receives, of the volume and in this order: the boot tenure's statuses; the rerun's `Starting`
 /// status, which `begin` published and the link side took inside its wait, with the exit label of the run ahead
 /// of it, in the turn of the first status the fleet built for the rising tenure and ahead of it; the fleet's
-/// statuses of the bring-up; the held final status, with the target of the tenure the rerun acquired and the
-/// held-load entry, in the turn of the `Withdrawn` status the fleet makes for the publication that stopped and
-/// ahead of it; and then the `Starting` status and the statuses of the next incarnation, which serves cold.
+/// statuses of the bring-up, one a turn; the `Withdrawn` status the fleet makes for the bring-up's statuses that
+/// stopped, under the label the rerun's start carried, and behind it in the same turn the held final status,
+/// with the target of the tenure the rerun acquired and the held-load entry, as the rerun's last status; and
+/// then the `Starting` status and the
+/// statuses of the next incarnation, which serves cold. The case reads every status of the volume the agent's
+/// turns received, each with its turn, from the slice the fleet hands each turn. The agent ends the turn of the
+/// held final status on that status: its host reads held from that turn, which a `Withdrawn` status behind the
+/// held one would have undone within the turn.
 #[test]
 fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status_in_their_volume_s_order()
  {
     use crate::failover::report::{Ended, Phase};
+    use crate::host::link::Run;
     let config = Config::cold_fallback(1, false);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
@@ -3273,41 +3279,73 @@ fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status
     let report = ran.expect("a run that ends");
     let shard = &report.shards[FAULTED];
     assert_eq!(shard.blockers, ["Unloadable(Unrestorable)"]);
-    // Each run's phases at the agent, in the order it received them, a phase once for the turns that repeat it.
-    let mut order: Vec<_> = (watched.iter())
-        .map(|(_, status)| (status.run(), status.phase))
+    // Every status of the volume the agent's turns received, in order: its turn, its run and its phase.
+    let received: Vec<(u64, Run, Phase)> = (watched.iter())
+        .map(|(turn, status)| (*turn, status.run(), status.phase))
         .collect();
-    order.dedup();
-    let phases: Vec<Phase> = order.iter().map(|(_, phase)| *phase).collect();
-    let expected = [
-        Phase::Serving,
-        Phase::Starting,
-        Phase::Recovering,
-        Phase::Held,
-        Phase::Withdrawn,
-        Phase::Starting,
-        Phase::Recovering,
-        Phase::Serving,
-    ];
-    assert_eq!(phases, expected, "{order:?}");
-    let (boot, rerun, cold) = (order[0].0, order[1].0, order[5].0);
-    assert!(boot.1 < rerun.1 && rerun.1 < cold.1, "{order:?}");
-    assert!(order[1..5].iter().all(|(run, _)| *run == rerun));
-    assert!(order[5..].iter().all(|(run, _)| *run == cold));
+    let mut runs: Vec<Run> = Vec::new();
+    for (_, run, _) in &received {
+        if !runs.contains(run) {
+            runs.push(*run);
+        }
+    }
+    let [boot, rerun, cold] = runs[..] else {
+        panic!("three runs of the volume: {received:?}");
+    };
+    assert!(boot.1 < rerun.1 && rerun.1 < cold.1, "{received:?}");
+    let ordered = received.windows(2).all(|pair| pair[0].1.1 <= pair[1].1.1);
+    assert!(
+        ordered,
+        "no status of an older run follows a newer run's: {received:?}"
+    );
+    let of = |run: Run| -> Vec<(u64, Phase)> {
+        let own = received.iter().filter(|(_, of, _)| *of == run);
+        own.map(|(turn, _, phase)| (*turn, *phase)).collect()
+    };
+    let serves = |(_, phase): &(u64, Phase)| *phase == Phase::Serving;
+    assert!(of(boot).iter().all(serves), "{received:?}");
+    // The rerun: its `Starting` status and its first rising status in one turn, a rising status in each turn
+    // behind it, and in the last the `Withdrawn` status the fleet makes for the rising statuses that stopped and
+    // the held final status behind it, the rerun's last status.
+    let own = of(rerun);
+    let rising = own.len().checked_sub(3).filter(|rising| *rising > 0);
+    let rising = rising.unwrap_or_else(|| panic!("the rerun's statuses: {own:?}"));
+    let phases: Vec<Phase> = own.iter().map(|(_, phase)| *phase).collect();
+    let mut expected = vec![Phase::Starting];
+    expected.extend(std::iter::repeat_n(Phase::Recovering, rising));
+    expected.extend([Phase::Withdrawn, Phase::Held]);
+    assert_eq!(phases, expected, "{received:?}");
+    assert_eq!(own[0].0, own[1].0, "one turn holds both");
+    let turns = own[1..=rising + 1]
+        .windows(2)
+        .all(|pair| pair[0].0 < pair[1].0);
+    assert!(turns, "one status of the rerun a turn: {own:?}");
+    assert_eq!(own[rising + 1].0, own[rising + 2].0, "one turn holds both");
+    // The cold incarnation: one `Starting` status, then its bring-up, then its service.
+    let rank = |phase: Phase| match phase {
+        Phase::Starting => 0,
+        Phase::Recovering => 1,
+        Phase::Serving => 2,
+        phase => panic!("a status of the cold incarnation in {phase:?}: {received:?}"),
+    };
+    let ranks: Vec<u8> = of(cold).iter().map(|(_, phase)| rank(*phase)).collect();
+    assert!(ranks.is_sorted(), "{received:?}");
+    let count = |of: u8| ranks.iter().filter(|rank| **rank == of).count();
+    assert_eq!(count(0), 1, "{received:?}");
+    assert!(count(1) > 0 && count(2) > 0, "{received:?}");
     let first = |run, phase: Phase| {
         let found =
             (watched.iter()).find(|(_, status)| (status.run(), status.phase) == (run, phase));
         *found.expect("a status the order holds")
     };
     // The `Starting` status is the one `begin` published: no tenure, no entry and the label of the run ahead.
-    let (announced_at, starting) = first(rerun, Phase::Starting);
+    let (_, starting) = first(rerun, Phase::Starting);
     assert_eq!(
         (starting.tenure, starting.target, starting.entry),
         (None, None, None)
     );
     assert_eq!(starting.ended, Some(Ended::Rerun));
     let (rising_at, rising) = first(rerun, Phase::Recovering);
-    assert_eq!(announced_at, rising_at, "one turn holds both");
     // The held final status is the one the bring-up's end handed over, of the tenure the rerun acquired.
     let (held_at, held) = first(rerun, Phase::Held);
     let target = held.target.expect("a held final status names its target");
@@ -3319,7 +3357,103 @@ fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status
     );
     assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
     assert!(held.entry.is_some_and(|entry| entry.held_load()));
-    let (stopped_at, _) = first(rerun, Phase::Withdrawn);
-    assert_eq!(held_at, stopped_at, "one turn holds both");
     assert!(rising_at < held_at);
+    // The `Withdrawn` status of the rerun carries the label the rerun's start carried, as its `Starting`
+    // status does, and no entry.
+    let (stopped_at, stopped) = first(rerun, Phase::Withdrawn);
+    assert_eq!(stopped_at, held_at);
+    assert_eq!((stopped.ended, stopped.entry), (Some(Ended::Rerun), None));
+    // What the agent made of the turn: it ends the turn of the held final status on that status, so its host
+    // reads held, which the fleet lists for each shard the host holds. No report seals inside the turns the
+    // latch stands in this run, where the cold incarnation starts inside one report period.
+    let held_shard = shard.placement.shard.get();
+    assert!(
+        report.hosts.exempt.contains(&held_shard),
+        "the host of the held bring-up never read held: {:?}",
+        report.hosts.exempt
+    );
+}
+
+/// The held final status that the settlement alone publishes reaches the host's agent through the volume's cell.
+/// On the cold-fallback fleet the faulted cell's saved state is damaged on a trusted clock, so the rerun's
+/// bring-up ends short of `Live` with the verdict to drop the checkpoint: `serve::ended_short` withholds the held
+/// final status, and the settlement's fallback issues the clear. Where the clear is not sent, a definite
+/// refusal, the fallback did not commit, and `settle` releases the withheld status to the volume's cell: the
+/// agent of the owner's host receives it once, under the refusing run, with the held-load entry, the exit label
+/// `held` and the target of the tenure that run acquired. Where the store acknowledges the clear, the bring-up
+/// fell back and nothing was held: the agent receives no `Held` status of that run. The watch starts behind the
+/// boot and ahead of the refusing rerun, which its `Starting` status names.
+#[test]
+fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_behind_an_acknowledged_clear()
+ {
+    use crate::failover::report::{Ended, Phase};
+    use crate::storage::warm_sim::{block_unit, region};
+    let (passes, _) = drop_write();
+    for arm in [Arm::Unsent, Arm::Pass] {
+        let config = Config::cold_fallback(1, false);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let mut watched = Vec::new();
+        let mut activated = Vec::new();
+        let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let fill = fleet.config.shape.objects + 1;
+            fleet.send(live, FAULTED, fill, Purpose::Sweep);
+            fleet.drain(live)?;
+            let member = fleet.cells[FAULTED].holder;
+            fleet.cells[FAULTED].world.corrupt(block_unit(region()));
+            {
+                let mut faults = fleet.faults.store.borrow_mut();
+                let actor = restarting::owner_actor(member);
+                for _ in 0..passes {
+                    faults.arm_write(actor, Arm::Pass);
+                }
+                faults.arm_write(actor, arm);
+            }
+            fleet.hosts[member].watch = Some(fleet.cells[FAULTED].placement.volume);
+            let serving = live[FAULTED].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+            let ran = fleet.run_hosts(live, slots);
+            // The agents' next turn takes what the settlement left in the volume's cell, ahead of any start
+            // the host loop would make behind it.
+            fleet.turn(live);
+            watched.clone_from(&fleet.hosts[member].watched);
+            let own = fleet.activations.iter().filter(|(of, ..)| *of == FAULTED);
+            activated = own.map(|&(_, tenure, _)| tenure).collect();
+            ran
+        });
+        let starting = (watched.iter()).find(|(_, status)| status.phase == Phase::Starting);
+        let (_, starting) =
+            starting.unwrap_or_else(|| panic!("{arm:?}: the rerun's Starting status"));
+        assert_eq!(starting.ended, Some(Ended::Rerun), "{arm:?}");
+        let rerun = starting.run();
+        // The held final status carries the held-load entry, which no status the fleet builds for a hold does.
+        let held: Vec<_> = (watched.iter())
+            .filter(|(_, status)| status.run() == rerun && status.phase == Phase::Held)
+            .filter(|(_, status)| status.entry.is_some_and(|entry| entry.held_load()))
+            .collect();
+        let seen: Vec<_> = (watched.iter())
+            .map(|(turn, status)| (*turn, status.run(), status.phase))
+            .collect();
+        if arm == Arm::Pass {
+            assert!(
+                held.is_empty(),
+                "an acknowledged clear holds nothing: {seen:?}"
+            );
+            continue;
+        }
+        let [(_, held)] = held[..] else {
+            panic!("one held final status of the refusing run: {seen:?}");
+        };
+        let target = held.target.expect("a held final status names its target");
+        let refusing = owners::tenure_at(target);
+        assert!(activated.contains(&refusing), "{activated:?}");
+        assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
+        assert!(held.entry.is_some_and(|entry| entry.held_load()));
+    }
 }

@@ -12,7 +12,8 @@
 //! The core's wake is not a second timer of the fleet.
 //!
 //! What the fleet models of a process and what it leaves out. A process ends where the fleet starts its next
-//! incarnation, where a kill drops it ([`Fleet::kill`]), where the fleet tears its tenure down and queues no next
+//! incarnation, where a kill or a crash of the process drops it ([`Fleet::kill`], [`Fleet::end_crashed`]), where
+//! the fleet tears its tenure down and queues no next
 //! incarnation of it ([`Fleet::end_process`]), where the turn of its ended tenure's rerun drops that rerun
 //! ([`Fleet::end_dropped`]), or with its host; the supervisor reads the end there,
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
@@ -20,7 +21,11 @@
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
 //! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
 //! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
-//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A
+//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A process that ended at a rerun exit whose next
+//! incarnation the fleet queued is marked the same way. Where that incarnation is queued as the process's next
+//! role read ([`Fleet::queue_rerun`]), its wait runs no period ahead of it ([`Fleet::awaits_rerun`]): one start
+//! follows the exit. Where it is the rerun of a tenure the fleet tore down, which runs as the owner's restart
+//! alone, a wait the host runs ahead of its turn is the process's next incarnation and takes that start. A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
@@ -31,8 +36,10 @@
 //!
 //! A volume's status cell keeps the later of two publications the host's agent has not taken. A final status a
 //! hand-over published stands in the supervisor's cell until the agent's turn takes it ([`Fleet::handed_over`])
-//! or until the supervisor's next child starts: that child's first publication replaces it, so the agent then
-//! reads the successor's status and never the predecessor's ([`Fleet::start_child`]). The planted early start
+//! or until the supervisor's next child that announces starts: that child's first publication replaces it, so
+//! the agent then reads the successor's status and never the predecessor's ([`Fleet::start_child`]). A child
+//! that announces nothing, a wait's, leaves it there: the agent's turn takes it, but in a turn where the fleet
+//! builds a status of the volume under the newer run, which is that later publication. The planted early start
 //! publishes the final status behind the successor's, in place of the status the fleet built for the successor
 //! in that turn. An agent that received the successor's `Starting` status ahead of it drops it as a
 //! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
@@ -85,8 +92,8 @@ use super::super::ROUND_US;
 use super::super::cycles::Verdict;
 use super::{Fleet, Live, Plant, Report, Stopped};
 
-/// The oracle's rule for a successor that published its `Starting` status while its predecessor's hand-over was
-/// open.
+/// The oracle's rule for a successor that started, or published its `Starting` status, while its predecessor's
+/// hand-over was open, and for an end that opened a second hand-over inside an open one.
 pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
 /// The oracle's rule for a run of a process that did not take a greater incarnation than every run ahead of it:
 /// a start that does not carry a greater incarnation than every start of its supervisor ahead of it, and a
@@ -94,7 +101,8 @@ pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
 /// `Starting` status ahead of it.
 pub(crate) const INCARNATIONS_INCREASE: &str = "incarnations increase";
 /// The oracle's rule for an incarnation whose role read and sequence did not follow its own `Starting` status, or
-/// whose `Starting` status followed a store request or a reservation command of the incarnation. The requests
+/// whose first status was in another phase or followed a store request or a reservation command of the
+/// incarnation. The requests
 /// are those the volume's backing store counted for the shard's record and the volume's, and the commands those
 /// the reservation table logged: a read that a fault layer refused ahead of the store, a read of another key and
 /// a command refused ahead of the log are not among them. The phase's own cases hold the first attempted read
@@ -130,7 +138,8 @@ fn policy() -> Policy {
 /// One entry of a cell's supervision log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Supervised {
-    /// The supervisor of `host` started a child that publishes as `incarnation`, behind an end labelled `ended`.
+    /// The supervisor of `host` started a child, behind an end labelled `ended`: `incarnation` is the one its
+    /// core's start gave, which the child's statuses carry, but under [`Plant::ReusedIncarnation`].
     Start {
         host: Host,
         incarnation: Incarnation,
@@ -156,9 +165,9 @@ pub(crate) enum Supervised {
         requests: u64,
         commands: usize,
     },
-    /// The supervisor of `host` gave its core the end of the child that published as `incarnation`, under
-    /// `label`. `unpublished` reads true where the core answered with the first publish try of a final status
-    /// the child left: the end opened a hand-over.
+    /// The supervisor of `host` gave its core the end of a child under `label`: `incarnation` is the one the
+    /// child's start carried, which the keeper's end names. `unpublished` reads true where the core answered
+    /// with the first publish try of a final status the child left: the end opened a hand-over.
     End {
         host: Host,
         incarnation: Incarnation,
@@ -185,11 +194,9 @@ struct Child {
     /// The label of the child's own exit once the fleet read one ([`Fleet::note_exit`]): none while the child
     /// runs, and none at its end for a child a kill ended.
     exit: Option<Ended>,
-    /// Whether a takeover deposed the tenure the child runs ([`Fleet::depose_child`]): the end the fleet reads
-    /// where that tenure withdraws is this child's, and no child's that started behind it.
-    deposed: bool,
-    /// Whether a view period of the child's wait ended with the exit noted ([`Fleet::note_waited`]): the
-    /// process ended there, and the host's next run of it takes a start of its own.
+    /// Whether the process ended at the exit noted, at a view period of the child's wait or at a rerun exit
+    /// whose next incarnation the fleet queued ([`Fleet::note_waited`]): the host's next run of the process
+    /// takes a start of its own.
     waited: bool,
 }
 
@@ -308,13 +315,16 @@ impl Fleet<'_> {
     /// The run `member`'s process for cell `at` publishes as: its process id and the incarnation of its
     /// supervisor's child (NUMBERED-BY-THE-CORE). A process whose supervisor holds no child starts here: its
     /// first status finds the core with no child, at the fleet's start, behind its host's boot or behind an end
-    /// that queued no next incarnation, and asks it for its start. So does a process whose wait ended at a view
-    /// period with another exit than `Stopped` ([`Fleet::note_waited`]): the supervisor reads that child's end
+    /// that queued no next incarnation, and asks it for its start. So does a process that ended at a wait's view
+    /// period with another exit than `Stopped`, or at a rerun exit whose queued incarnation has not run
+    /// ([`Fleet::note_waited`]): the supervisor reads that child's end
     /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
     /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
-    /// status: the fleet runs those periods through `host::stand_by`, and the Starting-order oracle judges the
-    /// incarnations that run their role read through `begin`.
+    /// status: the fleet runs those periods through `host::stand_by`. The Starting-order oracle holds such a
+    /// start to a greater incarnation than every start of its supervisor ahead of it and to no open hand-over;
+    /// its clauses on a `Starting` status and on the role read behind it read the incarnations that run their
+    /// role read through `begin`.
     pub(super) fn run_or_start(&self, member: usize, at: usize) -> Run {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
@@ -322,16 +332,20 @@ impl Fleet<'_> {
             .and_then(|of| of.child.as_ref());
         let started = child.filter(|child| !child.waited).map(|child| child.stamp);
         drop(supervisors);
-        let stamp = started.unwrap_or_else(|| self.start_run(member, at).1);
+        let stamp = started.unwrap_or_else(|| {
+            self.end_child(member, at, None);
+            self.start_child(member, at, false)
+        });
         (Self::pid(member, at), stamp)
     }
 
     /// The run of the next incarnation of `member`'s process for cell `at`, which the fleet's queue runs now: the
     /// supervisor reads the end of the child it holds, if any ([`Fleet::end_child`]), and asks its core for the
-    /// start.
+    /// start. The incarnation announces on the volume's link, so its first publication replaces what the
+    /// volume's cell holds ([`Fleet::start_child`]).
     pub(super) fn start_run(&self, member: usize, at: usize) -> Run {
         self.end_child(member, at, None);
-        (Self::pid(member, at), self.start_child(member, at))
+        (Self::pid(member, at), self.start_child(member, at, true))
     }
 
     /// What the next incarnation of `member`'s process for cell `at` is started with, which the fleet's queue
@@ -356,8 +370,10 @@ impl Fleet<'_> {
     /// Asks the core of `member`'s supervisor for cell `at` for a start with a tick at the supervisor's clock,
     /// keeps the child's handle and logs the start. Returns the incarnation the child publishes as. A status
     /// the agent has not taken, a final status a hand-over published or one its predecessor published, leaves
-    /// the volume's cell at the start: the child's first publication replaces it there, as the cell keeps the
-    /// later publication.
+    /// the volume's cell at the start of a child that `announces`: the child's first publication replaces it
+    /// there, as the cell keeps the later publication. A child that announces nothing, as a wait's child does
+    /// ([`Fleet::run_or_start`]), publishes nothing over a final status a hand-over published: that status
+    /// stands in the cell for the agent's take ([`Fleet::handed_over`]).
     ///
     /// Under [`Plant::EarlyStart`] a supervisor whose hand-over still waits for its first publish try starts
     /// the child itself, with the number the core's rule gives: the core answers that start's tick with
@@ -369,7 +385,7 @@ impl Fleet<'_> {
     /// When the core answers the tick with no start: the supervisor holds a child or an open hand-over, which
     /// [`Fleet::start_run`] ended first, or its clock passed the incarnations' range. Under
     /// [`Plant::EarlyStart`], when the core answers the tick inside its open hand-over with an output.
-    fn start_child(&self, member: usize, at: usize) -> Incarnation {
+    fn start_child(&self, member: usize, at: usize, announces: bool) -> Incarnation {
         let host = self.topology.members[member].host;
         let reused = self.config.planted_at(Plant::ReusedIncarnation, at);
         let mut supervisors = self.supervisors.borrow_mut();
@@ -389,8 +405,10 @@ impl Fleet<'_> {
             }
             None => match of.core.step(Event::Tick { now_us }) {
                 Some(Output::Start { incarnation, ended }) => {
-                    let _ = of.wire.link.status.take();
-                    of.handed = false;
+                    if announces || !of.handed {
+                        let _ = of.wire.link.status.take();
+                        of.handed = false;
+                    }
                     (incarnation, ended)
                 }
                 output => panic!(
@@ -413,16 +431,17 @@ impl Fleet<'_> {
             stamp,
             behind,
             exit: None,
-            deposed: false,
             waited: false,
         });
         drop(supervisors);
+        // The log keeps what the core gave, and each status of the child the stamp: the oracle holds the two
+        // against each other.
         self.cells[at]
             .supervised
             .borrow_mut()
             .push(Supervised::Start {
                 host,
-                incarnation: stamp,
+                incarnation,
                 ended: behind,
             });
         stamp
@@ -461,11 +480,14 @@ impl Fleet<'_> {
     }
 
     /// Notes that a view period of the wait of `member`'s process for cell `at` ended with `exit`, another exit
-    /// than `Stopped`: the exit is its process's ([`Fleet::note_exit`]), and the process ended there. The
-    /// supervisor reads the end, once and under that exit's label, where the host next runs the process: at the
-    /// wait's next period, a takeover's period or a status of the process ([`Fleet::run_or_start`]), or at the
-    /// rerun the fleet queued behind a rerun exit ([`Fleet::start`]). Either takes a start of its own from the
-    /// core, with a greater incarnation. A period that ended `Stopped` ends no process and is not noted.
+    /// than `Stopped`, or that the process ended with the rerun exit `exit` and its next incarnation is queued
+    /// ([`Fleet::queue_rerun`], and the rerun of a tenure the fleet tore down): the exit is its process's
+    /// ([`Fleet::note_exit`]), and the process ended there. The supervisor reads the end, once and under that
+    /// exit's label, where the host next runs the process: at the wait's next period, a takeover's period or a
+    /// status of the process ([`Fleet::run_or_start`]), at the rerun the fleet queued behind a rerun exit
+    /// ([`Fleet::start`]), or where that rerun's turn drops it ([`Fleet::end_dropped`]). A run of the process
+    /// takes a start of its own from the core, with a greater incarnation. A period that ended `Stopped` ends no
+    /// process and is not noted.
     pub(super) fn note_waited(&self, member: usize, at: usize, exit: &Exit) {
         self.note_exit(member, at, exit);
         let mut supervisors = self.supervisors.borrow_mut();
@@ -475,8 +497,22 @@ impl Fleet<'_> {
         }
     }
 
+    /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
+    /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
+    /// the incarnation is queued. Such a process runs no period of a wait until that turn. The queued
+    /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
+    /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
+    /// and the queued incarnation a second one, behind an end that no exit produced and under no label.
+    pub(super) fn awaits_rerun(&self, member: usize, at: usize) -> bool {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors
+            .get(&(member, at))
+            .and_then(|of| of.child.as_ref());
+        child.is_some_and(|child| child.waited) && self.refused.contains_key(&(at, member))
+    }
+
     /// Forgets the exit noted for the child of `member`'s supervisor for cell `at`: the end of a process a kill
-    /// drops carries no label.
+    /// or a crash drops carries no label.
     fn unlabel(&self, member: usize, at: usize) {
         let mut supervisors = self.supervisors.borrow_mut();
         let child = supervisors.get_mut(&(member, at));
@@ -528,37 +564,55 @@ impl Fleet<'_> {
         }
     }
 
-    /// Marks the child of `member`'s supervisor for cell `at` as the one whose tenure a takeover deposed. The
-    /// tenure steps on under its host until it withdraws, and [`Fleet::end_deposed`] then ends this child and no
-    /// other.
-    pub(super) fn depose_child(&self, member: usize, at: usize) {
-        let mut supervisors = self.supervisors.borrow_mut();
-        let child = supervisors.get_mut(&(member, at));
-        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
-            child.deposed = true;
+    /// Lists the tenure of cell `at` that a takeover deposes on `holder`'s host in the deposed slots, and keeps
+    /// the handle of the child that runs it with the slot ([`Fleet::depose_child`]). The tenure's withdrawal
+    /// ends that child and no other ([`Fleet::end_deposed`]).
+    pub(super) fn depose(&mut self, at: usize, holder: usize) {
+        let slot = self.deposed.len();
+        self.deposed.push((at, holder));
+        if let Some(child) = self.depose_child(holder, at) {
+            self.deposed_children.insert(slot, child);
         }
     }
 
+    /// The handle of the child of `member`'s supervisor for cell `at` whose tenure a takeover deposes: the
+    /// incarnation its core's start gave it, and none where the supervisor holds no child. The tenure steps on
+    /// under its host until it withdraws, and the fleet keeps the handle with the tenure's deposed slot, so
+    /// [`Fleet::end_deposed`] ends this child and no other.
+    pub(super) fn depose_child(&self, member: usize, at: usize) -> Option<Incarnation> {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors.get(&(member, at))?.child.as_ref()?;
+        Some(child.incarnation)
+    }
+
     /// The end of the process of `member`'s deposed tenure of cell `at`, which withdrew with `exit`
-    /// ([`Fleet::end_process`]). The supervisor reads it where its child is the one that tenure ran
-    /// ([`Fleet::depose_child`]). A child that started behind the deposed one is another process: the supervisor
-    /// read the deposed child's end at that start, and this exit is not that child's.
-    pub(super) fn end_deposed(&self, member: usize, at: usize, exit: &Exit) {
+    /// ([`Fleet::end_process`]). The supervisor reads it where its child is still `deposed`, the one that
+    /// tenure ran ([`Fleet::depose_child`]). A child that started behind the deposed one is another process,
+    /// whether or not a takeover deposed its tenure too: the supervisor read the deposed child's end at that
+    /// start, and this exit is not that child's.
+    pub(super) fn end_deposed(
+        &self,
+        member: usize,
+        at: usize,
+        deposed: Option<Incarnation>,
+        exit: &Exit,
+    ) {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        let deposed = child.is_some_and(|child| child.deposed);
+        let held = child.map(|child| child.incarnation);
         drop(supervisors);
-        if deposed {
+        if deposed.is_some() && held == deposed {
             self.end_process(member, at, exit);
         }
     }
 
-    /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]): no
-    /// next incarnation follows, so the supervisor reads the end at once ([`Fleet::end_child`]), under the label
-    /// `Rerun` the teardown noted, where its child is still the one that exit ended. A child with no rerun exit
-    /// noted is of another incarnation, one that runs or holds, and reads no end here.
+    /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]), under a
+    /// record or a cell that no longer admits it or with no free slot: no next incarnation follows, so the
+    /// supervisor reads the end at once ([`Fleet::end_child`]), under the label `Rerun` the teardown noted, where
+    /// its child is still the one that exit ended. A child with no rerun exit noted is of another incarnation,
+    /// one that runs or holds, and reads no end here.
     pub(super) fn end_dropped(&self, member: usize, at: usize) {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
@@ -569,6 +623,16 @@ impl Fleet<'_> {
         if exited {
             self.end_child(member, at, None);
         }
+    }
+
+    /// Gives the supervisor of `member`'s process for cell `at` the end of a child that a signal or a crash of
+    /// the process ended, with the host running on: at once and under no label, whatever exit an earlier period
+    /// of the process noted, with `unpublished`, the final status the process left ([`Fleet::end_child`]). A
+    /// rerun the fleet queues behind it starts from a supervisor that holds no child, and one its turn drops
+    /// reads no second end.
+    pub(super) fn end_crashed(&self, member: usize, at: usize, unpublished: Option<Box<Status>>) {
+        self.unlabel(member, at);
+        self.end_child(member, at, unpublished);
     }
 
     /// Gives the core of `member`'s supervisor for cell `at` the end of the child it holds, through the keeper's
@@ -616,7 +680,7 @@ impl Fleet<'_> {
         let mut log = self.cells[at].supervised.borrow_mut();
         log.push(Supervised::End {
             host,
-            incarnation: child.stamp,
+            incarnation: ended,
             label,
             unpublished: opened.is_some(),
         });
@@ -637,7 +701,7 @@ impl Fleet<'_> {
 
     /// The final statuses the supervisors of `member` handed over to their volumes' cells, which the host's agent
     /// takes this turn as the link side takes a cell: one a volume at most, and none of a volume whose next
-    /// child started since the hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a
+    /// child announced since the hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a
     /// hand-over whose first publish try waited runs here first, behind its successor's start. A status that
     /// an incarnation published stays in its cell for [`Fleet::announced`].
     pub(super) fn handed_over(&self, member: usize) -> Vec<Status> {
@@ -696,11 +760,16 @@ impl Fleet<'_> {
     /// supervisor for the cell starts again ([`Supervisor::restart`]) and reads no end, so the replacement's first
     /// start comes from a core that assigned no incarnation, carries no exit label of a process of the displaced
     /// volume, and no process of the replacement publishes under a displaced child's run (ONE-CORE-A-VOLUME).
+    /// The hosts' agents run on across the replacement: the statuses the link side already took for an agent's
+    /// next turn ([`Wire::take`]) stand on the new link and reach that turn ([`Fleet::announced`]). A host's boot
+    /// alone drops them, with the agent that would have received them ([`Fleet::reset_supervisors`]).
     pub(super) fn retire_supervisors(&self, at: usize) {
         let mut supervisors = self.supervisors.borrow_mut();
         let own = supervisors.iter_mut().filter(|((_, of), _)| *of == at);
         for (_, supervisor) in own {
+            let taken = std::mem::take(&mut *supervisor.wire.taken.borrow_mut());
             supervisor.restart();
+            *supervisor.wire.taken.borrow_mut() = taken;
         }
     }
 
@@ -743,8 +812,7 @@ impl Fleet<'_> {
         // The kill is a crash episode of the run, as a host's crash is one for the volume and settle judgments.
         self.crashes += 1;
         // A kill's end carries no label, whatever exit an earlier period of the process noted.
-        self.unlabel(member, at);
-        self.end_child(member, at, Some(Box::new(last)));
+        self.end_crashed(member, at, Some(Box::new(last)));
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)?;
         self.restarts.push_back(at);
         Ok(())
@@ -770,17 +838,21 @@ fn of_host(log: &[Supervised], host: Host) -> impl Iterator<Item = &Supervised> 
 }
 
 /// The Starting-order oracle over each shard's supervision log, host by host, in log order. It fails by the
-/// first of three rules a log breaks:
+/// first of three rules a log breaks, at the entry that breaks it:
 ///
-/// - [`HAND_OVER_FIRST`]: no `Starting` status stands between an end that left a final status unpublished and
-///   the close of that status's hand-over, published or abandoned (P11).
+/// - [`HAND_OVER_FIRST`]: no start of the host's supervisor and no `Starting` status stand between an end that
+///   left a final status unpublished and the close of that status's hand-over, published or abandoned, and no
+///   end opens a second hand-over there (P11). A start inside an open hand-over fails whether its `Starting`
+///   status follows the close or it publishes none.
 /// - [`INCARNATIONS_INCREASE`]: each start of the host's supervisor carries a greater incarnation than every
-///   start ahead of it, and each `Starting` status carries the incarnation of the start ahead of it, a greater
-///   one than every `Starting` status of the host ahead of it (P10). A start with no `Starting` status behind
-///   it, as a standby's wait takes one, breaks no rule.
-/// - [`STARTING_FIRST`]: the role read and sequence of an incarnation follow a `Starting` status of its own run,
-///   published with no request for the shard's record or the volume's and no reservation command of the
-///   incarnation ahead of it (P4).
+///   start ahead of it, and each `Starting` status carries the incarnation of the start ahead of it, the one
+///   the core gave, and a greater one than every `Starting` status of the host ahead of it (P10). A start with
+///   no `Starting` status behind it, as a standby's wait takes one, is held to the first clause and to
+///   [`HAND_OVER_FIRST`] alone.
+/// - [`STARTING_FIRST`]: the first status of an incarnation is a `Starting` one, published with no request
+///   for the shard's record or the volume's and no reservation command of the incarnation ahead of it, and the
+///   role read and sequence of an incarnation follow that status of its own run (P4). A status in another
+///   phase, or behind a request or a command, fails where the log holds it, whatever follows it.
 ///
 /// `None` for a report whose logs keep all three.
 pub(crate) fn starting_order(report: &Report) -> Option<Verdict> {
@@ -810,18 +882,36 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
     // status no recovery has followed yet, and the incarnation of the supervisor's last start.
     let (mut open, mut greatest, mut announced, mut started) = (None, None, None, None);
     for entry in entries {
+        let inside = open.map_or(0, Incarnation::get);
         match *entry {
+            Supervised::End {
+                incarnation,
+                unpublished: true,
+                ..
+            } if open.is_some() => {
+                let what = format!(
+                    "the end of incarnation {} opened a hand-over inside the hand-over of {inside}",
+                    incarnation.get()
+                );
+                return Some((HAND_OVER_FIRST, what));
+            }
             Supervised::End {
                 incarnation,
                 unpublished: true,
                 ..
             } => open = Some(incarnation),
             Supervised::HandedOver { incarnation, .. } if open == Some(incarnation) => open = None,
+            Supervised::Start { incarnation, .. } if open.is_some() => {
+                let what = format!(
+                    "incarnation {} started inside the hand-over of {inside}",
+                    incarnation.get()
+                );
+                return Some((HAND_OVER_FIRST, what));
+            }
             Supervised::Starting { run, .. } if open.is_some() => {
                 let what = format!(
-                    "incarnation {} published Starting inside the hand-over of {}",
-                    run.1.get(),
-                    open.map_or(0, Incarnation::get)
+                    "incarnation {} published Starting inside the hand-over of {inside}",
+                    run.1.get()
                 );
                 return Some((HAND_OVER_FIRST, what));
             }
@@ -848,9 +938,18 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 commands,
                 ..
             } => {
+                // A first status in another phase, or behind a request or a command, breaks the rule where it
+                // stands: a log that ends at it, or goes on with another incarnation, fails as one whose
+                // recovery follows it.
+                if phase != Phase::Starting || requests != 0 || commands != 0 {
+                    let what = format!(
+                        "incarnation {} published {phase:?} behind {requests} requests and {commands} commands",
+                        run.1.get()
+                    );
+                    return Some((STARTING_FIRST, what));
+                }
                 greatest = Some(run.1);
-                let first = phase == Phase::Starting && requests == 0 && commands == 0;
-                announced = first.then_some(run);
+                announced = Some(run);
             }
             Supervised::Recovered { run, .. } => {
                 if announced.take() != Some(run) {
@@ -877,9 +976,12 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
 /// ([`KILLED`]), on its owner's host, an end under no label that left a final status unpublished; the close of
 /// that status's hand-over as published, ahead of the host's next `Starting` status ([`FINAL_HANDED_OVER`]); and
 /// behind it the killed run's successor, the host's next `Starting` status with the start ahead of it: both
-/// under no label and under one incarnation, a greater one than the killed run's, with a recovery of the shard
-/// on that host after the loss whose sweep ran and no tenure of the shard activated on another host
-/// ([`SUPERVISED_RESTART`]). A standby's takeover of the shard is no supervised restart.
+/// under no label and under one incarnation, a greater one than the killed run's. The successor is the
+/// incarnation that serves: its own `Recovered` entry follows its `Starting` status, the host's log holds no end
+/// and no start behind it, and the shard's last recovery is one of that host after the loss whose sweep ran,
+/// with no tenure of the shard activated on another host ([`SUPERVISED_RESTART`]). A successor whose role read
+/// fails, and whose retry serves under a later incarnation, earns no witness, and a standby's takeover of the
+/// shard is no supervised restart.
 pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let missing = vec![(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)];
     let Some(shard) = report.shards.get(KILLED) else {
@@ -920,10 +1022,22 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         matches!(*behind[started], Supervised::Starting { run, ended: None, .. }
             if Some(run.1) == given && run.1 > incarnation)
     });
+    // The successor's own recovery: its `Recovered` entry behind its `Starting` status, with no end and no
+    // start of the host behind that, so the incarnation whose sweep ran is the successor and no retry of it.
+    let recovered = started.is_some_and(|started| {
+        let Supervised::Starting { run, .. } = *behind[started] else {
+            return false;
+        };
+        let mut later = behind[started + 1..].iter();
+        let own = matches!(later.next(), Some(Supervised::Recovered { run: of, .. }) if *of == run);
+        own && later
+            .all(|entry| !matches!(entry, Supervised::End { .. } | Supervised::Start { .. }))
+    });
     let own = |host: Host| host == shard.owner;
-    let swept = (shard.recoveries.iter())
-        .any(|recovery| recovery.after_crash && recovery.sweep.is_some() && own(recovery.host));
-    let served = swept && shard.activated.iter().all(|(_, host)| own(*host));
+    let swept = (shard.recoveries.last()).is_some_and(|recovery| {
+        recovery.after_crash && recovery.sweep.is_some() && own(recovery.host)
+    });
+    let served = recovered && swept && shard.activated.iter().all(|(_, host)| own(*host));
     vec![
         (handed, FINAL_HANDED_OVER),
         (successor && served, SUPERVISED_RESTART),
