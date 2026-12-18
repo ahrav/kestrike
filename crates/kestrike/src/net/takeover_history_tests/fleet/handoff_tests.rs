@@ -645,7 +645,9 @@ fn a_restart_that_parks_drops_the_rerun_queued_for_its_process_s_ended_tenure() 
     at_the_handoff(&Config::handoff_ended(1), |fleet, live, slots| {
         let queue = |fleet: &mut Fleet<'_>, target: usize, tenure| {
             let ended = fleet.round - 1;
-            fleet.reruns.insert(HANDOFF_CELL, (target, tenure, ended));
+            fleet
+                .reruns
+                .insert(HANDOFF_CELL, (target, tenure, ended, None));
         };
         let (_, _, dropped) =
             park_the_target_behind_a_queued_incarnation(fleet, live, slots, queue);
@@ -657,12 +659,14 @@ fn a_restart_that_parks_drops_the_rerun_queued_for_its_process_s_ended_tenure() 
         let queue = |fleet: &mut Fleet<'_>, target: usize, tenure| {
             assert_ne!(other, target);
             let ended = fleet.round - 1;
-            fleet.reruns.insert(HANDOFF_CELL, (other, tenure, ended));
+            fleet
+                .reruns
+                .insert(HANDOFF_CELL, (other, tenure, ended, None));
         };
         let (_, tenure, dropped) =
             park_the_target_behind_a_queued_incarnation(fleet, live, slots, queue);
         let queued: Vec<_> = (fleet.reruns.iter())
-            .map(|(&at, &(member, ended, _))| (at, member, ended))
+            .map(|(&at, &(member, ended, ..))| (at, member, ended))
             .collect();
         assert_eq!(queued, [(HANDOFF_CELL, other, tenure)]);
         assert_eq!(fleet.log.rerun_dropped, dropped, "another process's rerun");

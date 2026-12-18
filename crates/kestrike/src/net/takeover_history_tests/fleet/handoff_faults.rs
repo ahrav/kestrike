@@ -473,7 +473,8 @@ impl<'c> Fleet<'c> {
         let member = self.cells[at].holder;
         self.end_crashed(member, at, None);
         if self.record_now(at).owner == self.topology.members[member].host {
-            let displaced = self.reruns.insert(at, (member, tenure, self.round));
+            // The supervisor read the crashed child's end above, so the queued rerun owns no child's end.
+            let displaced = self.reruns.insert(at, (member, tenure, self.round, None));
             self.log.rerun_displaced += u32::from(displaced.is_some());
         }
     }

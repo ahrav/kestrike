@@ -5242,8 +5242,9 @@ impl<'c> Fleet<'c> {
             // A rerun waits until each open loss has sent its drawn GETs, so its load takes no round from them.
             let sent = self.losses.iter().all(|loss| loss.episode.due.is_empty());
             if sent && let Some(at) = self.rerun_due() {
-                let (member, tenure, ended) = self.reruns.remove(&at).expect("the due rerun");
-                self.rerun(live, slots, (at, member, tenure, ended))?;
+                let (member, tenure, ended, child) =
+                    self.reruns.remove(&at).expect("the due rerun");
+                self.rerun(live, slots, (at, member, tenure, ended), child)?;
                 continue;
             }
             // A due activation, a first one or a retry, waits for a free tenure slot of its owner, as a held

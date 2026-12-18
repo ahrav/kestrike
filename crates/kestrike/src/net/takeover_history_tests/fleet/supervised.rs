@@ -573,21 +573,22 @@ impl Fleet<'_> {
     }
 
     /// Lists the tenure of cell `at` that a takeover deposes on `holder`'s host in the deposed slots, and keeps
-    /// the handle of the child that runs it with the slot ([`Fleet::depose_child`]). The tenure's withdrawal
+    /// the handle of the child that runs it with the slot ([`Fleet::held_child`]). The tenure's withdrawal
     /// ends that child and no other ([`Fleet::end_deposed`]).
     pub(super) fn depose(&mut self, at: usize, holder: usize) {
         let slot = self.deposed.len();
         self.deposed.push((at, holder));
-        if let Some(child) = self.depose_child(holder, at) {
+        if let Some(child) = self.held_child(holder, at) {
             self.deposed_children.insert(slot, child);
         }
     }
 
-    /// The handle of the child of `member`'s supervisor for cell `at` whose tenure a takeover deposes: the
-    /// incarnation its core's start gave it, and none where the supervisor holds no child. The tenure steps on
-    /// under its host until it withdraws, and the fleet keeps the handle with the tenure's deposed slot, so
-    /// [`Fleet::end_deposed`] ends this child and no other.
-    pub(super) fn depose_child(&self, member: usize, at: usize) -> Option<Incarnation> {
+    /// The handle of the child `member`'s supervisor for cell `at` holds: the incarnation its core's start gave
+    /// it, and none where the supervisor holds no child. The fleet keeps it with what owns that child's end
+    /// behind a later start of the supervisor: the deposed slot of a tenure a takeover deposes, which steps on
+    /// under its host until it withdraws, and the queued rerun of a tenure that ended at a rerun exit. So
+    /// [`Fleet::end_deposed`] and [`Fleet::end_dropped`] end this child and no other.
+    pub(super) fn held_child(&self, member: usize, at: usize) -> Option<Incarnation> {
         let supervisors = self.supervisors.borrow();
         let child = supervisors.get(&(member, at))?.child.as_ref()?;
         Some(child.incarnation)
@@ -595,7 +596,7 @@ impl Fleet<'_> {
 
     /// The end of the process of `member`'s deposed tenure of cell `at`, which withdrew with `exit`
     /// ([`Fleet::end_process`]). The supervisor reads it where its child is still `deposed`, the one that
-    /// tenure ran ([`Fleet::depose_child`]). A child that started behind the deposed one is another process,
+    /// tenure ran ([`Fleet::held_child`]). A child that started behind the deposed one is another process,
     /// whether or not a takeover deposed its tenure too: the supervisor read the deposed child's end at that
     /// start, and this exit is not that child's.
     pub(super) fn end_deposed(
@@ -619,16 +620,14 @@ impl Fleet<'_> {
     /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]), under a
     /// record or a cell that no longer admits it or with no free slot: no next incarnation follows, so the
     /// supervisor reads the end at once ([`Fleet::end_child`]), under the label `Rerun` the teardown noted, where
-    /// its child is still the one that exit ended. A child with no rerun exit noted is of another incarnation,
-    /// one that runs or holds, and reads no end here.
-    pub(super) fn end_dropped(&self, member: usize, at: usize) {
-        let supervisors = self.supervisors.borrow();
-        let child = supervisors
-            .get(&(member, at))
-            .and_then(|of| of.child.as_ref());
-        let exited = child.is_some_and(|child| child.exit == Some(Ended::Rerun));
-        drop(supervisors);
-        if exited {
+    /// its child is still `owned`, the one that exit ended and whose handle the queued rerun kept
+    /// ([`Fleet::held_child`]). A child that started behind that one is another process, whatever exit the
+    /// fleet noted for it: the supervisor read the owned child's end at that start, and a later child that
+    /// itself ended at a rerun exit keeps its handle for its own queued incarnation. A rerun that owns no
+    /// child's end, queued behind an end the supervisor already read, reads none here.
+    pub(super) fn end_dropped(&self, member: usize, at: usize, owned: Option<Incarnation>) {
+        let held = self.held_child(member, at);
+        if owned.is_some() && held == owned {
             self.end_child(member, at, None);
         }
     }

@@ -4726,7 +4726,9 @@ fn a_first_fresh_activation_drops_the_incarnations_queued_for_its_cell() {
             fleet.held_returns.insert(key);
         }
         let ended = Tenure { g: 1, a: 2 };
-        fleet.reruns.insert(at, (other, ended, fleet.round - 1));
+        fleet
+            .reruns
+            .insert(at, (other, ended, fleet.round - 1, None));
         fleet.activate_fresh(live, slots, at)?;
         let cells = |keys: Vec<(usize, usize)>| -> Vec<usize> {
             keys.into_iter().map(|(cell, _)| cell).collect()

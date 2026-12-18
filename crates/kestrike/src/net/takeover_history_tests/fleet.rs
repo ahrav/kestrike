@@ -3997,10 +3997,14 @@ struct Fleet<'c> {
     faulted_withdrawal: Option<crate::failover::serving::Cause>,
     /// [`DutyLog::torn`].
     torn: Vec<(u32, Tenure, bool)>,
-    /// The cells whose next incarnation a tenure's exit queued, each with its member, its ended tenure and the round
-    /// it ended, until that restart runs. The host loop runs each once every open loss has sent its drawn GETs, so a
-    /// rerun's load and sweep take no round from them, and while its host is not paused (`Fleet::rerun_due`).
-    reruns: std::collections::BTreeMap<usize, (usize, Tenure, u64)>,
+    /// The cells whose next incarnation a tenure's exit queued, each with its member, its ended tenure, the round
+    /// it ended and the handle of the child whose end the rerun owns, until that restart runs: the incarnation
+    /// the supervisor's core gave the child that ran the tenure (`Fleet::held_child`), and none where the
+    /// supervisor read that child's end ahead of the queueing, as it reads a crash's (`Fleet::end_crashed`). A
+    /// rerun its turn drops ends that child and no other (`Fleet::end_dropped`). The host loop runs each once
+    /// every open loss has sent its drawn GETs, so a rerun's load and sweep take no round from them, and while
+    /// its host is not paused (`Fleet::rerun_due`).
+    reruns: std::collections::BTreeMap<usize, QueuedRerun>,
     /// Each host's supervisors, one a cell ([`supervised::Supervisor`]).
     supervisors: supervised::Supervisors,
     /// The members whose next sealed report reaches its zone loop altered ([`faults::Action::ForgeReport`]).
@@ -4192,6 +4196,10 @@ fn device_reads(serving: &Serving<'_>) -> u64 {
 }
 
 type Live<'w> = Vec<Option<Serving<'w>>>;
+
+/// A tenure's queued rerun (`Fleet::reruns`): the member whose process reruns, the tenure that ended, the round
+/// it ended, and the incarnation the supervisor's core gave the child whose end the rerun owns, if any.
+type QueuedRerun = (usize, Tenure, u64, Option<crate::host::link::Incarnation>);
 
 impl<'c> Fleet<'c> {
     /// Draws the topology and seeds every cell's records and media.
@@ -5120,7 +5128,9 @@ impl<'c> Fleet<'c> {
                 // own and no period runs under the child that exited.
                 Some(exit) if owns => {
                     self.note_waited(member, at, &exit);
-                    let displaced = self.reruns.insert(at, (member, tenure, self.round));
+                    let child = self.held_child(member, at);
+                    let queued = (member, tenure, self.round, child);
+                    let displaced = self.reruns.insert(at, queued);
                     self.log.rerun_displaced += u32::from(displaced.is_some());
                 }
                 // A rerun under a record that names another owner queues no next incarnation: the process is

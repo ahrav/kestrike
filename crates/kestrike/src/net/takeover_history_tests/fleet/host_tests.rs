@@ -3262,7 +3262,7 @@ fn a_rerun_whose_cell_a_tenure_serves_is_dropped_and_runs_no_incarnation() {
         }
         let member = fleet.cells[at].holder;
         let tenure = live[at].as_ref().expect("the boot tenure").tenure;
-        fleet.reruns.insert(at, (member, tenure, fleet.round));
+        fleet.reruns.insert(at, (member, tenure, fleet.round, None));
         fleet.run_hosts(live, slots)?;
         assert!(fleet.reruns.is_empty(), "the rerun had its turn");
         let serving = live[at].as_ref().map(|serving| serving.tenure);
@@ -3304,7 +3304,7 @@ fn a_rerun_at_a_tenure_the_record_no_longer_names_is_dropped_and_runs_no_incarna
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
         ended = Some(serving.tenure);
         fleet.turn(live);
-        let queued = fleet.reruns.get(&at).map(|&(_, tenure, _)| tenure);
+        let queued = fleet.reruns.get(&at).map(|&(_, tenure, ..)| tenure);
         assert_eq!(queued, ended, "the exit queued a rerun at its tenure");
         let read = fleet.record_now(at);
         let bumped = ShardRecord {
@@ -3470,7 +3470,8 @@ fn a_rerun_dropped_under_a_record_that_names_another_owner_ends_its_child_at_the
         let serving = live[at].as_mut().expect("the boot tenure");
         serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
         fleet.tear_down_ended(live);
-        let (of, tenure, ended) = fleet.reruns.remove(&at).expect("the exit queued a rerun");
+        let (of, tenure, ended, child) =
+            (fleet.reruns.remove(&at)).expect("the exit queued a rerun");
         let queued = supervised_on(fleet, at, member);
         let taken = ShardRecord {
             owner: taker,
@@ -3479,7 +3480,7 @@ fn a_rerun_dropped_under_a_record_that_names_another_owner_ends_its_child_at_the
             ..record
         };
         commit_shard(fleet, &taken);
-        fleet.rerun(live, slots, (at, of, tenure, ended))?;
+        fleet.rerun(live, slots, (at, of, tenure, ended), child)?;
         assert_eq!(fleet.log.rerun_dropped, 1, "the rerun's turn dropped it");
         let dropped = supervised_on(fleet, at, member);
         // The takeover that writes such a record holds the cell from its commit, and the record's standby
@@ -3535,9 +3536,17 @@ fn a_rerun_dropped_under_a_record_that_names_another_owner_ends_its_child_at_the
 /// drops the rerun and reads no second end. In the second the rerun's turn finds no free tenure slot of H2
 /// and the rerun leaves the queue: the supervisor reads the end at that turn, and the wait that later runs
 /// under the moved record takes its start behind it.
+///
+/// A dropped rerun ends the child whose handle it kept and no child that started behind it. On s3, whose owner
+/// H3 holds free tenure slots, the wait's child ends at a rerun exit of its own: its period that carries a
+/// witness ends `Rerun(Records)` at its role read and queues the process's next incarnation. The turn of the
+/// torn-down tenure's rerun then drops that rerun and reads no end: the supervisor's child is the later one.
+/// That child keeps its reservation, so no period of the wait runs ahead of its queued incarnation, which
+/// reads the child's one end and takes the one start behind it, both under the label `Rerun`.
 #[test]
 fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_with_no_free_slot() {
     use super::supervised::Supervised;
+    use crate::failover::detect::host::Revalidated;
     use crate::failover::report::Ended;
     use crate::host::{Exit, Rerun};
     for unslotted in [false, true] {
@@ -3562,7 +3571,8 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
             let serving = live[at].as_mut().expect("the boot tenure");
             serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
             fleet.tear_down_ended(live);
-            let (of, tenure, ended) = fleet.reruns.remove(&at).expect("the exit queued a rerun");
+            let (of, tenure, ended, child) =
+                (fleet.reruns.remove(&at)).expect("the exit queued a rerun");
             assert_eq!(
                 supervised_on(fleet, at, member),
                 before,
@@ -3573,7 +3583,7 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
                 // The torn-down tenure keeps its slot, and H2 holds no other.
                 assert!(!slots.free(of), "H2 holds no free slot");
                 let counted = fleet.log.unslotted;
-                fleet.rerun(live, slots, (at, of, tenure, ended))?;
+                fleet.rerun(live, slots, (at, of, tenure, ended), child)?;
                 assert_eq!(
                     fleet.log.unslotted,
                     counted + 1,
@@ -3599,7 +3609,7 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
             );
             let waited = supervised_on(fleet, at, member);
             if !unslotted {
-                fleet.rerun(live, slots, (at, of, tenure, ended))?;
+                fleet.rerun(live, slots, (at, of, tenure, ended), child)?;
                 assert_eq!(fleet.log.rerun_dropped, 1, "the rerun's turn dropped it");
                 assert_eq!(
                     supervised_on(fleet, at, member),
@@ -3648,6 +3658,154 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
         };
         assert!(next > first, "{next:?} follows {first:?}");
     }
+    // The child that started behind the one that exited ends at a rerun exit of its own. s3's boot tenure on
+    // H3, which holds free tenure slots, names `Rerun(Withdrawn)`, and the record then names H3 standby: H3's
+    // wait starts a child of its own, and that child's next period, which carries a witness, ends
+    // `Rerun(Records)` at its role read and queues the process's next incarnation. The turn of the torn-down
+    // tenure's rerun then drops that rerun.
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = 3;
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let host = fleet.topology.members[member].host;
+        let record = fleet.record_now(at);
+        let taker = record.standby.expect("s3's standby");
+        let serving = live[at].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
+        fleet.tear_down_ended(live);
+        let (of, tenure, ended, child) =
+            (fleet.reruns.remove(&at)).expect("the exit queued a rerun");
+        let taken = ShardRecord {
+            owner: taker,
+            standby: Some(host),
+            attempts: record.attempts + 1,
+            ..record
+        };
+        commit_shard(fleet, &taken);
+        // The takeover that writes such a record holds the cell from its commit, and the hosts of the zone
+        // read the record.
+        fleet.cells[at].holder = fleet.member_of(taker).expect("the taker's member");
+        fleet.reread_hosts(at);
+        fleet.standby_waits();
+        let waiting = supervised_on(fleet, at, member);
+        // The period's volume read passes and its shard read returns the version before the move.
+        for arm in [Arm::Pass, Arm::StaleRead] {
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+        }
+        let witness = Revalidated {
+            shard: taken.shard,
+            target: crate::failover::retire::Target::of(&taken),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (taken.active, witness, 0))?;
+        let refused = fleet.log.takeovers.last().and_then(|of| of.refused.clone());
+        assert_eq!(refused.as_deref(), Some("Rerun(Records)"));
+        assert!(
+            fleet.refused.contains_key(&(at, member)),
+            "the later child's next incarnation is queued"
+        );
+        let exited = supervised_on(fleet, at, member);
+        fleet.rerun(live, slots, (at, of, tenure, ended), child)?;
+        assert_eq!(fleet.log.rerun_dropped, 1, "the rerun's turn dropped it");
+        let dropped = supervised_on(fleet, at, member);
+        let periods = fleet.cells[at].waits.len();
+        fleet.standby_waits();
+        let idle = (
+            fleet.cells[at].waits.len(),
+            supervised_on(fleet, at, member),
+        );
+        let (_, after_loss) =
+            (fleet.refused.remove(&(at, member))).expect("the queued incarnation");
+        fleet.rerun_refused(live, slots, (at, member, after_loss))?;
+        let retried = supervised_on(fleet, at, member);
+        read = Some((
+            host,
+            child,
+            waiting,
+            [exited, dropped],
+            (periods, idle),
+            retried,
+        ));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (host, owned, waiting, [exited, dropped], (periods, (waited, idle)), retried) =
+        read.expect("the script ran");
+    let [
+        ..,
+        Supervised::End {
+            incarnation: first,
+            label: Some(Ended::Rerun),
+            unpublished: false,
+            ..
+        },
+        Supervised::Start {
+            incarnation: later,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = waiting[..]
+    else {
+        panic!("the exited child's end and the start of the wait's child: {waiting:?}");
+    };
+    assert_eq!(
+        owned,
+        Some(first),
+        "the queued rerun keeps the handle of the child its tenure ran"
+    );
+    assert!(later > first, "{later:?} follows {first:?}");
+    assert_eq!(
+        exited, waiting,
+        "the later child's exit is read at its next run"
+    );
+    assert_eq!(
+        dropped, exited,
+        "the drop of the torn-down tenure's rerun appends no end for the later child"
+    );
+    assert_eq!(
+        (waited, &idle),
+        (periods, &exited),
+        "the later child keeps its reservation: no period runs ahead of its queued incarnation"
+    );
+    let end = Supervised::End {
+        host,
+        incarnation: later,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    let [
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Starting {
+            run: announced,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Recovered { .. },
+    ] = retried[exited.len()..]
+    else {
+        panic!(
+            "the later child's one end and its retry's one start, each under `Rerun`: {:?}",
+            &retried[exited.len()..]
+        );
+    };
+    assert_eq!(read, end, "the later child's exit is its one end");
+    assert!(next > later, "{next:?} follows {later:?}");
+    assert_eq!(announced.1, next);
 }
 
 /// The agent ends the turn of a run's held final status on that status, and its next report seals the held
@@ -4449,7 +4607,7 @@ fn a_handed_crash_that_replaces_a_queued_rerun_fails_the_run_by_name() {
         }
         let member = fleet.cells[at].holder;
         let tenure = live[at].as_ref().expect("the boot tenure").tenure;
-        fleet.reruns.insert(at, (member, tenure, fleet.round));
+        fleet.reruns.insert(at, (member, tenure, fleet.round, None));
         let shard = fleet.cells[at].placement.shard;
         let host = fleet.topology.members[member].host;
         {
@@ -4500,8 +4658,8 @@ fn a_teardown_that_replaces_a_queued_rerun_fails_the_run_by_name() {
         let serving = live[at].as_mut().expect("the boot tenure");
         let tenure = serving.tenure;
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
-        let ended = (member, tenure, fleet.round);
-        let queued = (member, tenure, fleet.round - 1);
+        let ended = (member, tenure, fleet.round, fleet.held_child(member, at));
+        let queued = (member, tenure, fleet.round - 1, None);
         assert_eq!(fleet.reruns.insert(at, queued), None, "no rerun is queued");
         fleet.tear_down_ended(live);
         assert!(live[at].is_none(), "the ended tenure is torn down");
@@ -14775,8 +14933,8 @@ fn a_tenure_that_waits_for_its_teardown_keeps_the_cycle_boundary_unsampled() {
         sampled.push(fleet.cycles.sampled);
         assert_eq!(sampled, [0, 0], "a queued rerun");
         // The rerun takes its turn and its bring-up rises, as the host loop runs them.
-        let (member, tenure, ended) = fleet.reruns.remove(&0).expect("the queued rerun");
-        fleet.rerun(live, slots, (0, member, tenure, ended))?;
+        let (member, tenure, ended, child) = fleet.reruns.remove(&0).expect("the queued rerun");
+        fleet.rerun(live, slots, (0, member, tenure, ended), child)?;
         for _ in 0..WAIT_ROUNDS {
             fleet.step_rises(live)?;
             if fleet.rises.is_empty() {

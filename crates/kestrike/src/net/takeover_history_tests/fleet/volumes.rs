@@ -808,14 +808,16 @@ impl Fleet<'_> {
     /// the host runs, on a free tenure slot of the host. It follows no loss or crash, so its recovery arms no loss
     /// plant, counts no drop and counts its rounds from `ended`. A rerun the record, the cell or the host no longer
     /// admits, and one with no free slot, runs no incarnation and is counted. Either leaves the queue with no next
-    /// incarnation, so on a running host the process is over, and its supervisor reads the end there
-    /// ([`Fleet::end_dropped`]). The host loop calls this for a host that is not paused (`Fleet::rerun_due`), so a
-    /// host that does not run here is a stopped one.
+    /// incarnation, so on a running host the process is over, and its supervisor reads the end there where its
+    /// child is still `child`, the one whose end the queued rerun owns ([`Fleet::end_dropped`]). The host loop
+    /// calls this for a host that is not paused (`Fleet::rerun_due`), so a host that does not run here is a
+    /// stopped one.
     pub(super) fn rerun<'w>(
         &mut self,
         live: &mut Live<'w>,
         slots: &mut Slots<'w>,
         (at, member, tenure, ended): (usize, usize, crate::oracle::Tenure, u64),
+        child: Option<crate::host::link::Incarnation>,
     ) -> Result<(), Stopped> {
         let record = self.record_now(at);
         let named = record.owner == self.topology.members[member].host
@@ -826,14 +828,14 @@ impl Fleet<'_> {
             // A dropped rerun queues no next incarnation. A stopped host's supervisors ended with its processes
             // and read no end.
             if runs {
-                self.end_dropped(member, at);
+                self.end_dropped(member, at, child);
             }
             return Ok(());
         }
         if !slots.free(member) {
             self.log.unslotted += 1;
             // The rerun left the queue and none follows it: the supervisor reads the end here too.
-            self.end_dropped(member, at);
+            self.end_dropped(member, at, child);
             return Ok(());
         }
         // The rerun's recovery counts its rounds from the round its tenure ended.
