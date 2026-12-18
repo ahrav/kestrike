@@ -1404,7 +1404,8 @@ impl Fleet<'_> {
     /// judges a rerun exit (`hosts::unscripted_wait`), and ends its process: the supervisor reads that child's
     /// end, once and under the exit's label, where the host next runs the process, at the wait's next period
     /// or at the rerun the period queued ([`Fleet::note_waited`]), under a start of its own, and a period that
-    /// ended `Stopped` keeps its child. The untouched-shard rule
+    /// ended `Stopped` keeps its child. A process that ended at a rerun exit and whose next incarnation is
+    /// queued runs no period here until that incarnation's turn ([`Fleet::awaits_rerun`]). The untouched-shard rule
     /// bounds every period at two reads and
     /// no write. Under [`super::Plant::StandbyExtraRead`] the standby of the shard the index names reads a shard
     /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
@@ -1456,6 +1457,11 @@ impl Fleet<'_> {
             let Some(member) = waiter else {
                 continue;
             };
+            // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
+            // read starts its wait again.
+            if self.awaits_rerun(member, at) {
+                continue;
+            }
             let cell = &self.cells[at];
             // A process whose inbox holds a nomination for the shard's active volume runs its period with the
             // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
@@ -1584,6 +1590,10 @@ impl Fleet<'_> {
             }
         }
         for (at, member) in due {
+            // A process that ended at a rerun exit runs no period ahead of its queued incarnation.
+            if self.awaits_rerun(member, at) {
+                continue;
+            }
             let of = self.topology.members[member];
             let placement = self.cells[at].placement;
             let aimed = || {

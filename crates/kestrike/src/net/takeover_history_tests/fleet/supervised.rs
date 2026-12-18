@@ -12,7 +12,8 @@
 //! The core's wake is not a second timer of the fleet.
 //!
 //! What the fleet models of a process and what it leaves out. A process ends where the fleet starts its next
-//! incarnation, where a kill drops it ([`Fleet::kill`]), where the fleet tears its tenure down and queues no next
+//! incarnation, where a kill or a crash of the process drops it ([`Fleet::kill`], [`Fleet::end_crashed`]), where
+//! the fleet tears its tenure down and queues no next
 //! incarnation of it ([`Fleet::end_process`]), where the turn of its ended tenure's rerun drops that rerun
 //! ([`Fleet::end_dropped`]), or with its host; the supervisor reads the end there,
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
@@ -20,7 +21,9 @@
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
 //! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
 //! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
-//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A
+//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A process that ended at a rerun exit whose next
+//! incarnation the fleet queued is marked the same way, and its wait runs no period ahead of that incarnation
+//! ([`Fleet::awaits_rerun`]): one start follows the exit. A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
@@ -185,8 +188,9 @@ struct Child {
     /// The label of the child's own exit once the fleet read one ([`Fleet::note_exit`]): none while the child
     /// runs, and none at its end for a child a kill ended.
     exit: Option<Ended>,
-    /// Whether a view period of the child's wait ended with the exit noted ([`Fleet::note_waited`]): the
-    /// process ended there, and the host's next run of it takes a start of its own.
+    /// Whether the process ended at the exit noted, at a view period of the child's wait or at a rerun exit
+    /// whose next incarnation the fleet queued ([`Fleet::note_waited`]): the host's next run of the process
+    /// takes a start of its own.
     waited: bool,
 }
 
@@ -305,8 +309,9 @@ impl Fleet<'_> {
     /// The run `member`'s process for cell `at` publishes as: its process id and the incarnation of its
     /// supervisor's child (NUMBERED-BY-THE-CORE). A process whose supervisor holds no child starts here: its
     /// first status finds the core with no child, at the fleet's start, behind its host's boot or behind an end
-    /// that queued no next incarnation, and asks it for its start. So does a process whose wait ended at a view
-    /// period with another exit than `Stopped` ([`Fleet::note_waited`]): the supervisor reads that child's end
+    /// that queued no next incarnation, and asks it for its start. So does a process that ended at a wait's view
+    /// period with another exit than `Stopped`, or at a rerun exit whose queued incarnation has not run
+    /// ([`Fleet::note_waited`]): the supervisor reads that child's end
     /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
     /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
@@ -457,11 +462,14 @@ impl Fleet<'_> {
     }
 
     /// Notes that a view period of the wait of `member`'s process for cell `at` ended with `exit`, another exit
-    /// than `Stopped`: the exit is its process's ([`Fleet::note_exit`]), and the process ended there. The
-    /// supervisor reads the end, once and under that exit's label, where the host next runs the process: at the
-    /// wait's next period, a takeover's period or a status of the process ([`Fleet::run_or_start`]), or at the
-    /// rerun the fleet queued behind a rerun exit ([`Fleet::start`]). Either takes a start of its own from the
-    /// core, with a greater incarnation. A period that ended `Stopped` ends no process and is not noted.
+    /// than `Stopped`, or that the process ended with the rerun exit `exit` and its next incarnation is queued
+    /// ([`Fleet::queue_rerun`], and the rerun of a tenure the fleet tore down): the exit is its process's
+    /// ([`Fleet::note_exit`]), and the process ended there. The supervisor reads the end, once and under that
+    /// exit's label, where the host next runs the process: at the wait's next period, a takeover's period or a
+    /// status of the process ([`Fleet::run_or_start`]), at the rerun the fleet queued behind a rerun exit
+    /// ([`Fleet::start`]), or where that rerun's turn drops it ([`Fleet::end_dropped`]). A run of the process
+    /// takes a start of its own from the core, with a greater incarnation. A period that ended `Stopped` ends no
+    /// process and is not noted.
     pub(super) fn note_waited(&self, member: usize, at: usize, exit: &Exit) {
         self.note_exit(member, at, exit);
         let mut supervisors = self.supervisors.borrow_mut();
@@ -471,8 +479,22 @@ impl Fleet<'_> {
         }
     }
 
+    /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
+    /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
+    /// the incarnation is queued. Such a process runs no period of a wait until that turn. The queued
+    /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
+    /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
+    /// and the queued incarnation a second one, behind an end that no exit produced and under no label.
+    pub(super) fn awaits_rerun(&self, member: usize, at: usize) -> bool {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors
+            .get(&(member, at))
+            .and_then(|of| of.child.as_ref());
+        child.is_some_and(|child| child.waited) && self.refused.contains_key(&(at, member))
+    }
+
     /// Forgets the exit noted for the child of `member`'s supervisor for cell `at`: the end of a process a kill
-    /// drops carries no label.
+    /// or a crash drops carries no label.
     fn unlabel(&self, member: usize, at: usize) {
         let mut supervisors = self.supervisors.borrow_mut();
         let child = supervisors.get_mut(&(member, at));
@@ -568,10 +590,11 @@ impl Fleet<'_> {
         }
     }
 
-    /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]): no
-    /// next incarnation follows, so the supervisor reads the end at once ([`Fleet::end_child`]), under the label
-    /// `Rerun` the teardown noted, where its child is still the one that exit ended. A child with no rerun exit
-    /// noted is of another incarnation, one that runs or holds, and reads no end here.
+    /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]), under a
+    /// record or a cell that no longer admits it or with no free slot: no next incarnation follows, so the
+    /// supervisor reads the end at once ([`Fleet::end_child`]), under the label `Rerun` the teardown noted, where
+    /// its child is still the one that exit ended. A child with no rerun exit noted is of another incarnation,
+    /// one that runs or holds, and reads no end here.
     pub(super) fn end_dropped(&self, member: usize, at: usize) {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
@@ -582,6 +605,16 @@ impl Fleet<'_> {
         if exited {
             self.end_child(member, at, None);
         }
+    }
+
+    /// Gives the supervisor of `member`'s process for cell `at` the end of a child that a signal or a crash of
+    /// the process ended, with the host running on: at once and under no label, whatever exit an earlier period
+    /// of the process noted, with `unpublished`, the final status the process left ([`Fleet::end_child`]). A
+    /// rerun the fleet queues behind it starts from a supervisor that holds no child, and one its turn drops
+    /// reads no second end.
+    pub(super) fn end_crashed(&self, member: usize, at: usize, unpublished: Option<Box<Status>>) {
+        self.unlabel(member, at);
+        self.end_child(member, at, unpublished);
     }
 
     /// Gives the core of `member`'s supervisor for cell `at` the end of the child it holds, through the keeper's
@@ -756,8 +789,7 @@ impl Fleet<'_> {
         // The kill is a crash episode of the run, as a host's crash is one for the volume and settle judgments.
         self.crashes += 1;
         // A kill's end carries no label, whatever exit an earlier period of the process noted.
-        self.unlabel(member, at);
-        self.end_child(member, at, Some(Box::new(last)));
+        self.end_crashed(member, at, Some(Box::new(last)));
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)?;
         self.restarts.push_back(at);
         Ok(())

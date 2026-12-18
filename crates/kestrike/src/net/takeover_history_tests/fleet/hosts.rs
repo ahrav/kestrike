@@ -5433,8 +5433,12 @@ impl<'c> Fleet<'c> {
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
     /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
     /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
-    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A view period that ended `Stopped` ends no
-    /// process: its wait goes on, and nothing is noted for it.
+    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A rerun exit ended the process where it was
+    /// read, at a role read, a refusal or a wait's period, and the queued incarnation is its next run: the child
+    /// is marked ended here ([`Fleet::note_waited`]), at every caller, so nothing the host runs for the cell
+    /// ahead of that incarnation runs under the child that exited, and the wait runs no period ahead of it
+    /// ([`Fleet::awaits_rerun`]). A view period that ended `Stopped` ends no process: its wait goes on, and
+    /// nothing is noted for it.
     pub(super) fn queue_rerun(
         &mut self,
         at: usize,
@@ -5442,8 +5446,10 @@ impl<'c> Fleet<'c> {
         exit: &crate::host::Exit,
         after_loss: bool,
     ) {
-        if *exit != crate::host::Exit::Stopped {
-            self.note_exit(member, at, exit);
+        match exit {
+            crate::host::Exit::Stopped => {}
+            crate::host::Exit::Rerun(_) => self.note_waited(member, at, exit),
+            _ => self.note_exit(member, at, exit),
         }
         self.schedule_rerun(at, member, exit, after_loss);
     }

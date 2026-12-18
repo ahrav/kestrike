@@ -3525,6 +3525,131 @@ fn a_rerun_dropped_under_a_record_that_names_another_owner_ends_its_child_at_the
     assert!(next > first, "{next:?} follows {first:?}");
 }
 
+/// A torn-down tenure's process ended at its rerun exit, whatever becomes of the rerun the teardown queues. On
+/// the host-loss layout with no fault scripted, s4's boot tenure on H2 names `Rerun(Withdrawn)` under a record
+/// that names H2 owner, and the teardown queues the rerun. Two orders follow. In the first the store commits
+/// s4's record under its standby as owner, with H2 the standby, and the wait of the standby the record names
+/// runs its period ahead of the rerun's turn: the period does not run under the child that exited, so the
+/// supervisor reads that child's end there, under the label `Rerun` and with no final status, and the wait
+/// takes a start of its own from the core, with a greater incarnation and that label; the rerun's turn then
+/// drops the rerun and reads no second end. In the second the rerun's turn finds no free tenure slot of H2
+/// and the rerun leaves the queue: the supervisor reads the end at that turn, and the wait that later runs
+/// under the moved record takes its start behind it.
+#[test]
+fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_with_no_free_slot() {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    use crate::host::{Exit, Rerun};
+    for unslotted in [false, true] {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::DUTY_CELL;
+        let mut read = None;
+        let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let member = fleet.cells[at].holder;
+            let host = fleet.topology.members[member].host;
+            let before = supervised_on(fleet, at, member);
+            let record = fleet.record_now(at);
+            let taker = record.standby.expect("s4's standby");
+            let serving = live[at].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
+            fleet.tear_down_ended(live);
+            let (of, tenure, ended) = fleet.reruns.remove(&at).expect("the exit queued a rerun");
+            assert_eq!(
+                supervised_on(fleet, at, member),
+                before,
+                "the teardown reads no end"
+            );
+            let mut dropped = None;
+            if unslotted {
+                // The torn-down tenure keeps its slot, and H2 holds no other.
+                assert!(!slots.free(of), "H2 holds no free slot");
+                let counted = fleet.log.unslotted;
+                fleet.rerun(live, slots, (at, of, tenure, ended))?;
+                assert_eq!(
+                    fleet.log.unslotted,
+                    counted + 1,
+                    "the turn found no free slot"
+                );
+                dropped = Some(supervised_on(fleet, at, member));
+            }
+            let taken = ShardRecord {
+                owner: taker,
+                standby: Some(host),
+                attempts: record.attempts + 1,
+                ..record
+            };
+            commit_shard(fleet, &taken);
+            // The takeover that writes such a record holds the cell from its commit.
+            fleet.cells[at].holder = fleet.member_of(taker).expect("the taker's member");
+            let periods = fleet.cells[at].waits.len();
+            fleet.standby_waits();
+            assert_eq!(
+                fleet.cells[at].waits.len(),
+                periods + 1,
+                "H2's wait ran a period"
+            );
+            let waited = supervised_on(fleet, at, member);
+            if !unslotted {
+                fleet.rerun(live, slots, (at, of, tenure, ended))?;
+                assert_eq!(fleet.log.rerun_dropped, 1, "the rerun's turn dropped it");
+                assert_eq!(
+                    supervised_on(fleet, at, member),
+                    waited,
+                    "the drop reads no second end"
+                );
+            }
+            read = Some((host, before, dropped, waited));
+            Ok(())
+        });
+        let (host, before, dropped, waited) = read.expect("the script ran");
+        let Some(&Supervised::Start {
+            incarnation: first, ..
+        }) = (before.iter().rev()).find(|entry| matches!(entry, Supervised::Start { .. }))
+        else {
+            panic!("the boot child's start: {before:?}");
+        };
+        let end = Supervised::End {
+            host,
+            incarnation: first,
+            label: Some(Ended::Rerun),
+            unpublished: false,
+        };
+        let mut ended = before.clone();
+        ended.push(end);
+        if let Some(dropped) = dropped {
+            assert_eq!(
+                dropped, ended,
+                "the turn with no free slot gives the supervisor its child's one end"
+            );
+        }
+        assert_eq!(
+            waited.get(..ended.len()),
+            Some(&ended[..]),
+            "unslotted {unslotted}: the wait does not run under the child that exited"
+        );
+        let [
+            Supervised::Start {
+                incarnation: next,
+                ended: Some(Ended::Rerun),
+                ..
+            },
+        ] = waited[ended.len()..]
+        else {
+            panic!("unslotted {unslotted}: one start behind the end, for the wait: {waited:?}");
+        };
+        assert!(next > first, "{next:?} follows {first:?}");
+    }
+}
+
 /// A tenure that names its exit on a host that then pauses waits for the resume to be torn down, as its rerun
 /// does: a paused host's processes run nothing. s4's tenure names `Rerun(Withdrawn)` and H2 pauses before the round
 /// that would tear it down: the round leaves the tenure in its slot, lists no teardown and queues no rerun. Once H2
@@ -9093,16 +9218,18 @@ fn an_idle_standby_period_that_ends_at_another_exit_than_stopped_ends_its_child_
 }
 
 /// A period of a standby's wait that carries a witness and ends at its role read with a rerun exit ends its
-/// process, as an idle period does. On the host-loss layout with no fault scripted, s5's standby, H1, waits
+/// process, as an idle period does, and one start follows that end. On the host-loss layout with no fault
+/// scripted, s5's standby, H1, waits
 /// under one child. The store commits a bump of s5's record, the wait reads it, and the shard read of H1's
 /// next period, which carries a witness, returns the version before it: the regression withdraws the period's
 /// store client, and the period ends `Rerun(Records)` ahead of any takeover and queues the process's next
-/// incarnation. The wait's next idle period runs ahead of that incarnation, under a record that still names H1
-/// standby, and not under the child that ended: the supervisor reads that child's end there, under the label
-/// `Rerun` and with no final status, and the period takes a start of its own from the core, with a greater
-/// incarnation and that label.
+/// incarnation. The wait's view round ahead of that incarnation's turn runs no period for H1, under a record
+/// that still names H1 standby: the process ended, and the queued incarnation is its next run. That
+/// incarnation reads the child's end, under the label `Rerun` and with no final status, and takes the one
+/// start behind it from the core, with a greater incarnation and that label; its role read finds the wait
+/// again. The wait's next idle period runs under that child and takes no start of its own.
 #[test]
-fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_the_next_wait_starts_a_newer_one()
+fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_its_queued_incarnation_takes_the_one_start_behind_it()
  {
     use super::supervised::Supervised;
     use crate::failover::detect::host::Revalidated;
@@ -9147,13 +9274,31 @@ fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_the_next_wai
             "the next incarnation is queued"
         );
         let ended = supervised_on(fleet, at, member);
+        let periods = fleet.cells[at].waits.len();
         fleet.standby_waits();
+        assert_eq!(
+            fleet.cells[at].waits.len(),
+            periods,
+            "the ended process runs no period ahead of its queued incarnation"
+        );
+        let idle = supervised_on(fleet, at, member);
+        let (_, after_loss) =
+            (fleet.refused.remove(&(at, member))).expect("the queued incarnation");
+        fleet.rerun_refused(live, slots, (at, member, after_loss))?;
+        assert!(fleet.cells[at].waiting.is_some_and(|(of, ..)| of == member));
+        let rerun = supervised_on(fleet, at, member);
+        fleet.standby_waits();
+        assert_eq!(
+            fleet.cells[at].waits.len(),
+            periods + 1,
+            "the wait runs on behind the incarnation's role read"
+        );
         let waited = supervised_on(fleet, at, member);
-        read = Some((host, waiting, ended, waited));
+        read = Some((host, waiting, [ended, idle], rerun, waited));
         Ok(())
     });
     ran.expect("a run inside the limits");
-    let (host, waiting, ended, waited) = read.expect("the script ran");
+    let (host, waiting, [ended, idle], rerun, waited) = read.expect("the script ran");
     let Some(&Supervised::Start {
         incarnation: first, ..
     }) = waiting.last()
@@ -9163,6 +9308,10 @@ fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_the_next_wai
     assert_eq!(
         ended, waiting,
         "the process's next run reads the period's end"
+    );
+    assert_eq!(
+        idle, waiting,
+        "no start stands between the period's end and the queued incarnation"
     );
     let end = Supervised::End {
         host,
@@ -9177,12 +9326,26 @@ fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_the_next_wai
             ended: Some(Ended::Rerun),
             ..
         },
-    ] = waited[waiting.len()..]
+        Supervised::Starting {
+            run: announced,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Recovered { .. },
+    ] = rerun[waiting.len()..]
     else {
-        panic!("one end and one start behind the period that ended `Rerun(Records)`: {waited:?}");
+        panic!(
+            "one end and one start behind the period that ended `Rerun(Records)`, the queued incarnation's: \
+             {rerun:?}"
+        );
     };
     assert_eq!(read, end, "the period's exit is its child's one end");
     assert!(next > first, "{next:?} follows {first:?}");
+    assert_eq!(announced.1, next);
+    assert_eq!(
+        waited, rerun,
+        "the wait behind the incarnation runs under its child"
+    );
 }
 
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of
@@ -10931,11 +11094,16 @@ fn a_stale_role_read_after_a_published_status_regresses_and_ends_the_status() {
 /// is torn down. The store then commits the record under another owner, with H3 its standby and the same
 /// checkpoint under another unit count, which is no clear of it. The role read of H3's next incarnation fails
 /// on that record with its client's `Checkpoint` alarm raised: `begin` ends `Rerun(Records)` with no value of
-/// the error, and the fleet rebuilds it from the alarm (`owners::unread`).
+/// the error, and the fleet rebuilds it from the alarm (`owners::unread`). The failed role read ended the
+/// process and queued its next incarnation: under another holder of the cell, the wait's view round ahead of
+/// that incarnation's turn runs no period for H3, the record's standby, and the queued incarnation reads the
+/// child's end under the label `Rerun` and takes the one start behind it.
 #[test]
 fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_checkpoint_regression() {
+    use super::supervised::Supervised;
     use super::volumes::Restarted;
     use crate::failover::records::NamedCheckpoint;
+    use crate::failover::report::Ended;
     use crate::storage::store::{Regression, StoreError};
     let config = Config::host_loss(1);
     let (mut fleet, _draws) = hosted(&config);
@@ -10990,6 +11158,39 @@ fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_check
     assert_eq!(check, Some(format!("{unread:?}")));
     assert!(fleet.refused.contains_key(&(at, member)));
     assert_eq!(fleet.cells[at].waiting, None);
+
+    // The owner such a record names holds the cell, and H3 is its standby.
+    fleet.cells[at].holder = member + 1;
+    let ended = supervised_on(&fleet, at, member);
+    let periods = fleet.cells[at].waits.len();
+    fleet.standby_waits();
+    assert_eq!(
+        fleet.cells[at].waits.len(),
+        periods,
+        "the ended process runs no period ahead of its queued incarnation"
+    );
+    assert_eq!(supervised_on(&fleet, at, member), ended);
+    let (_, after_loss) = (fleet.refused.remove(&(at, member))).expect("the queued incarnation");
+    let rerun = fleet.rerun_refused(&mut live, &mut slots, (at, member, after_loss));
+    rerun.expect("a rerun that stops on no wait");
+    let log = supervised_on(&fleet, at, member);
+    let [
+        Supervised::End {
+            label: Some(Ended::Rerun),
+            unpublished: false,
+            ..
+        },
+        Supervised::Start {
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        rest @ ..,
+    ] = &log[ended.len()..]
+    else {
+        panic!("the failed role read's end and the queued incarnation's start: {log:?}");
+    };
+    let started = |entry: &&Supervised| matches!(entry, Supervised::Start { .. });
+    assert_eq!(rest.iter().filter(started).count(), 0, "{log:?}");
 }
 
 /// An incarnation whose role read returns a role other than standby ends the `Standby` status its process published

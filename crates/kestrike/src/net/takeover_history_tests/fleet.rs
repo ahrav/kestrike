@@ -5102,7 +5102,12 @@ impl<'c> Fleet<'c> {
             }
             let owns = self.record_now(at).owner == self.topology.members[member].host;
             match rerun.filter(|_| shut) {
-                Some(_) if owns => {
+                // The tenure's process ended at its exit, and the queued rerun is its next incarnation. The
+                // rerun's turn may drop it, and the record may come to name the host standby ahead of that
+                // turn: the child is marked ended here, so the wait the host then runs takes a start of its
+                // own and no period runs under the child that exited.
+                Some(exit) if owns => {
+                    self.note_waited(member, at, &exit);
                     let displaced = self.reruns.insert(at, (member, tenure, self.round));
                     self.log.rerun_displaced += u32::from(displaced.is_some());
                 }
