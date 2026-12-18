@@ -988,6 +988,22 @@ fn a_recovery_line_whose_value_is_no_number_is_refused_whatever_its_token_holds(
     }
 }
 
+/// `line_value` skips matching lines with invalid value tokens. If another member separates `target` from `value` on a matching line, `line_value` immediately returns `Ok(Value::Null)`.
+#[test]
+fn a_line_whose_token_the_reader_refuses_is_passed_over_for_the_next_line_of_its_head() {
+    let read = |lines: &[String]| line_value(lines, "io2", ("refill-time", "refill_time"));
+    let line = |value: &str| bound_line("refill-time", value, "9").trim_end().to_owned();
+    let later = read(&[line("0412"), line("412")]);
+    assert_eq!(later, Ok(json!(412)), "a refused token, then a figure");
+    let refused = read(&[line("0412"), line("nul")]);
+    assert_eq!(refused, Ok(Value::Null), "two refused tokens");
+    let first = read(&[line("412"), line("7")]);
+    assert_eq!(first, Ok(json!(412)), "the first line's figure");
+    let bare = r#"MEASURE {"target": "io2.refill-time", "low": 0, "value": 412}"#;
+    let ended = read(&[bare.to_owned(), line("412")]);
+    assert_eq!(ended, Ok(Value::Null), "a head with another member next");
+}
+
 /// A printed `refill-time` line whose figure exceeds `u64::MAX` reads as unknown under `seen`; judge lines with such a figure and without a `refill-time` line read false.
 #[test]
 fn a_refill_line_whose_figure_lies_past_64_bits_reads_as_unknown_under_seen() {
