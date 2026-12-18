@@ -56,10 +56,10 @@
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
 //! of its cut ahead of its activation where the count depends on its place, a warm read under another layout than
 //! the fixture's, under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's
-//! units, or other damage rows behind its `Activate` row than those
+//! units, a checkpoint whose range of units ends past the last unit a `u32` names, or other damage rows behind its `Activate` row than those
 //! of its lies, which `activate` wrote there first, ahead of the tenure's restores. Each is a fault of the history's own bookkeeping, as a row
 //! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs none of the
-//! last three: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
+//! last four: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
 //! a load's installed count.
 //!
 //! The legs reach the loads of a history that `World::judged` judges and no other. `World::judged_history`,
@@ -89,6 +89,10 @@ const NO_RECORD: &str =
 /// What a note lacks when the judgment stops on it: a layout of its warm read that holds its checkpoint's units.
 const NO_UNITS: &str =
     "the report match lacks the units of a noted load's checkpoint under its layout";
+/// What a note lacks when the judgment stops on it: a `u32` for the end of its checkpoint's range of units, which
+/// ends past the last unit a `u32` names.
+const PAST_UNITS: &str =
+    "the report match lacks a noted load's checkpoint units past the last unit a u32 names";
 /// What a note lacks when the judgment stops on it: the damage rows of its lies as the first damage rows behind
 /// its `Activate` row.
 const NO_LIE_ROWS: &str =
@@ -105,9 +109,10 @@ pub(super) struct Load {
     /// read that lied to the tenure's bootstrap.
     lies: Vec<u32>,
     /// The device units the load read of the checkpoint its activation names: the units the checkpoint names in
-    /// its slot under the layout of the warm read, and none where the attach began no warm read. `None` for a load
-    /// that names no cut and for a checkpoint whose units that layout does not hold, on which the judgment stops.
-    slot: Option<Range<u32>>,
+    /// its slot under the layout of the warm read, and none where the attach began no warm read. For a checkpoint
+    /// that names no such range, the sentence of what the note lacks, on which the judgment stops; a load that
+    /// names no cut is not judged and holds [`NO_UNITS`].
+    slot: Result<Range<u32>, &'static str>,
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
@@ -127,16 +132,22 @@ pub(super) struct Load {
     repairs: Vec<(u32, usize)>,
 }
 
-/// The device units `named` names in its slot under `layout`. `None` where the layout does not hold the slot, and
-/// where the checkpoint names no unit or more units than a slot holds. A range that ends past the last unit a
-/// `u32` names is `None` as well: a damage row names its unit in a `u32`, and no world of the harness holds a
-/// device of that many units.
-fn named_units(named: NamedCheckpoint, layout: &Layout) -> Option<Range<u32>> {
+/// The device units `named` names in its slot under `layout`.
+///
+/// # Errors
+///
+/// The sentence of what a note of the checkpoint lacks: [`NO_UNITS`] where the layout does not hold the slot, and
+/// where the checkpoint names no unit or more units than a slot holds, and [`PAST_UNITS`] for a range that ends
+/// past the last unit a `u32` names, whose end no `Range<u32>` holds: a damage row names its unit in a `u32`, and
+/// no world of the harness holds a device of that many units.
+fn named_units(named: NamedCheckpoint, layout: &Layout) -> Result<Range<u32>, &'static str> {
     if !(1..=layout.slot_units).contains(&named.units) {
-        return None;
+        return Err(NO_UNITS);
     }
-    let first = u32::try_from(layout.prefix_unit(named.slot, 0)?).ok()?;
-    Some(first..first.checked_add(named.units)?)
+    let first = layout.prefix_unit(named.slot, 0).ok_or(NO_UNITS)?;
+    let first = u32::try_from(first).map_err(|_| PAST_UNITS)?;
+    let end = first.checked_add(named.units).ok_or(PAST_UNITS)?;
+    Ok(first..end)
 }
 
 /// The units of `slot` of which the device delivered no read with success, by the commands and deliveries of a
@@ -190,16 +201,18 @@ impl Load {
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
         let fixture = crate::storage::warm_sim::layout();
-        let slot = loaded.and_then(|named| match serving.owner.warm_layout() {
+        let slot = loaded.map_or(Err(NO_UNITS), |named| match serving.owner.warm_layout() {
             // The harness writes its `Captured` rows under the fixture's layout, so a warm read under another
             // layout has no rows to be held to, and the judgment stops on its note.
-            Some(layout) if layout != fixture => None,
+            Some(layout) if layout != fixture => Err(NO_UNITS),
             Some(layout) => named_units(named, &layout),
             // The attach began no warm read, so the load read no unit of the checkpoint.
-            None => Some(0..0),
+            None => Ok(0..0),
         });
         let capture = crate::net::adapters::boundary(&serving.control.capture());
-        let unread = slot.as_ref().map(|units| undelivered(&capture, units));
+        let unread = slot
+            .as_ref()
+            .map_or_else(|_| Vec::new(), |units| undelivered(&capture, units));
         let outcome = serving.owner.volume_metadata_outcome();
         let ended = matches!(
             outcome,
@@ -212,7 +225,7 @@ impl Load {
             at,
             lies: lies.to_vec(),
             slot,
-            unread: unread.unwrap_or_default(),
+            unread,
             staged,
             report: serving.owner.recovery_report(),
             retired,
@@ -275,7 +288,8 @@ impl Load {
     ///
     /// # Errors
     ///
-    /// The sentence of what the leg lacks: [`NO_UNITS`] when the note names no range of units, [`NO_RECORD`] when
+    /// The sentence of what the leg lacks: the note's own, [`NO_UNITS`] or [`PAST_UNITS`], when the note names no
+    /// range of units, [`NO_RECORD`] when
     /// `events` holds no cut record of `cut` ahead of the activation, or more than one, and a row the count reads
     /// stands where the window's readings differ, and [`NO_LIE_ROWS`] when the first damage
     /// rows behind the `Activate` row are not the damage rows of the noted lies.
@@ -288,8 +302,9 @@ impl Load {
         if !self.staged {
             return Ok(None);
         }
-        let Some(slot) = self.slot.as_ref() else {
-            return Err(format!("{NO_UNITS}: {tenure:?} of {cut:?}"));
+        let slot = match self.slot.as_ref() {
+            Ok(slot) => slot,
+            Err(lack) => return Err(format!("{lack}: {tenure:?} of {cut:?}")),
         };
         let ahead = &events[..at];
         let read = |unit: &u32| slot.contains(unit) && !self.unread.contains(unit);
@@ -431,7 +446,8 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
 /// # Panics
 ///
 /// When a noted load that names a cut lacks what the legs judge it by, with the sentence that names the lack:
-/// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`] or
+/// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`],
+/// [`PAST_UNITS`] or
 /// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
 /// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
@@ -472,7 +488,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         cut: Some(CUT),
         at,
         lies: Vec::new(),
-        slot: Some(9..12),
+        slot: Ok(9..12),
         unread: Vec::new(),
         staged: true,
         report: Default::default(),
@@ -547,7 +563,7 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
         (41, 1),
         "the true report"
     );
-    let units = Some(9..12);
+    let units = Ok(9..12);
     assert_eq!(world.loads[0].slot, units, "the checkpoint's three units");
     let account = account(world.judged());
     let mut excused: Vec<u8> = account.excused.iter().map(|(key, _)| key.0).collect();
@@ -674,7 +690,7 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
         });
         assert!(stop.starts_with(lack), "{name}: {stop}");
     };
-    let slot = world.loads[0].slot.take();
+    let slot = std::mem::replace(&mut world.loads[0].slot, Err(NO_UNITS));
     let ahead = first_leg(activation);
     assert_eq!(
         judge(&world.events, &world.loads),
@@ -843,7 +859,7 @@ fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units
         activate(later),
         restore(later),
     ];
-    let unnamed: fn(&mut Load) = |load| load.slot = None;
+    let unnamed: fn(&mut Load) = |load| load.slot = Err(NO_UNITS);
     let lied: fn(&mut Load) = |load| load.lies = vec![11];
     let whole: fn(&mut Load) = |_| {};
     let table = [
@@ -932,7 +948,7 @@ fn a_second_activate_row_of_a_notes_tenure_and_cut_stops_the_judgment() {
 #[test]
 fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_leg() {
     let (mut world, ..) = deposed_fill(false);
-    let units = Some(9..11);
+    let units = Ok(9..11);
     assert_eq!(world.loads[0].slot, units, "a checkpoint of four entries");
     assert_eq!(
         judge(&world.events, &world.loads),
@@ -1281,6 +1297,11 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
 /// places it. A checkpoint of one unit and one of a whole slot name their units; a checkpoint of no unit, one of
 /// more units than a slot holds and one in a slot past the layout name no range, so the failed-units leg judges no
 /// load against the units of a neighbouring slot.
+///
+/// The unit numbers end at the last one a `u32` names. Under a layout of one-unit slots, the checkpoint whose
+/// range ends at that unit is the last that fits: it names its unit, and a load of it is judged and passes. The
+/// checkpoint one slot on, whose range ends past that unit, and the one whose range starts past it name no
+/// range, and the judgment of a load of the first stops with the sentence that says so.
 #[test]
 fn a_checkpoint_names_units_of_its_own_slot_alone() {
     let fixture = crate::storage::warm_sim::layout();
@@ -1299,14 +1320,51 @@ fn a_checkpoint_names_units_of_its_own_slot_alone() {
         for slot in 0..layout.slots {
             let start = 9 + slot * width;
             let units = |units| named_units(named(slot, units), &layout);
-            assert_eq!(units(1), Some(start..start + 1), "slot {slot}");
-            assert_eq!(units(width), Some(start..start + width), "slot {slot}");
-            assert_eq!(units(0), None, "no unit in slot {slot}");
-            assert_eq!(units(width + 1), None, "past slot {slot}");
+            assert_eq!(units(1), Ok(start..start + 1), "slot {slot}");
+            assert_eq!(units(width), Ok(start..start + width), "slot {slot}");
+            assert_eq!(units(0), Err(NO_UNITS), "no unit in slot {slot}");
+            assert_eq!(units(width + 1), Err(NO_UNITS), "past slot {slot}");
         }
         let past = named_units(named(layout.slots, 1), &layout);
-        assert_eq!(past, None, "a slot past the layout");
+        assert_eq!(past, Err(NO_UNITS), "a slot past the layout");
     }
+
+    // Slot `s` of this layout is device unit 9 + s.
+    let long = Layout {
+        slots: u32::MAX,
+        slot_units: 1,
+        ..fixture
+    };
+    let last = u32::MAX - 10;
+    let fits = named_units(named(last, 1), &long);
+    assert_eq!(fits, Ok(u32::MAX - 1..u32::MAX), "the last range that fits");
+    let ends_past = named_units(named(last + 1, 1), &long);
+    assert_eq!(ends_past, Err(PAST_UNITS), "the first range that does not");
+    let starts_past = named_units(named(last + 2, 1), &long);
+    assert_eq!(starts_past, Err(PAST_UNITS), "a range that starts past");
+    let tenure = Tenure { g: 3, a: 12 };
+    let events = [
+        Event::Cut { cut: CUT },
+        Event::Activate {
+            tenure,
+            cut: Some(CUT),
+        },
+    ];
+    let of = |slot| {
+        [Load {
+            slot,
+            ..note(tenure, 1)
+        }]
+    };
+    assert_eq!(
+        judge(&events, &of(fits)),
+        Ok(()),
+        "the last range that fits"
+    );
+    let stop = refusal(|| {
+        let _ = judge(&events, &of(ends_past));
+    });
+    assert!(stop.starts_with(PAST_UNITS), "{stop}");
 }
 
 /// A load that began no warm read read no unit of its checkpoint, so the failed-units leg holds its report to no
@@ -1327,7 +1385,7 @@ fn a_load_that_began_no_warm_read_reports_no_failed_unit() {
     let load = &world.loads[0];
     assert_eq!(
         (load.cut, load.slot.clone(), load.report.warm.failed_units),
-        (Some(CUT), Some(0..0), 0),
+        (Some(CUT), Ok(0..0), 0),
         "the load names the cut, read no unit and counts no failed unit"
     );
     assert_eq!(broken(&world), [""; 0], "the true report");
@@ -1600,7 +1658,7 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     let (world, counts) = loaded(World::new(50, false), &repaired, name);
     let (first_unit, at) = (header(&world), world.loads[0].at);
     let slot = world.loads[0].slot.clone();
-    assert_eq!(slot.map(|units| units.start), Some(first_unit), "{name}");
+    assert_eq!(slot.map(|units| units.start), Ok(first_unit), "{name}");
     assert_eq!(counts, (50, 0), "{name}");
     assert_eq!(world.loads[0].repairs, [(first_unit, at)], "{name}");
     let mut world = wrong(world, 1, name);
