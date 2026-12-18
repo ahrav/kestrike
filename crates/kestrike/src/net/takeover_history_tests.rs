@@ -135,6 +135,7 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
+mod readmitted;
 mod stale_owner;
 
 /// The hypothesis the recovery rows are recorded under.

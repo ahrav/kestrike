@@ -1,0 +1,1382 @@
+//! Histories of a deposed owner that writes on the volume while no host holds its reservation.
+//!
+//! C takes the volume over, opens its suffix and serves. The reconciler designates the fresh host D, D's takeover
+//! preempts C, and D serves inside C's tenure: it reads every object, opens its suffix or lets its serving duties
+//! publish a checkpoint, publishes the row's fills and acknowledges the row's INVALIDATE. D's tenure ends with no
+//! quiesce and its registration leaves the shared table with the type at 0, the table a volume shows behind a boot
+//! of the holder's instance. C has issued no command and no Report since the preempt. It runs again with the
+//! reservation script off, since a volume with no reservation completes the medium commands of every attached
+//! host, and performs the row's [`Act`]s through its own owner and device. The interval then ends as the row's
+//! [`Exit`] says, and two tenures recover behind it. Each history records every load's report and a sweep of GETs
+//! of every object behind each load.
+//!
+//! What the histories show, as each test asserts:
+//!
+//! - Every hit of every tenure returns its label's exact bytes, and an entry whose payload unit the readmitted
+//!   owner rewrote ends missing or unreadable.
+//! - The next recovery replays the blocks the readmitted owner appended inside its recorded reservation: it
+//!   installs that owner's fills, applies its removals and serves its replacements.
+//! - A fill of the readmitted owner at a cache version an acknowledged INVALIDATE covers is omitted, and one at a
+//!   version past the interval is served.
+//! - A checkpoint the successor published ends the replay of the interval's blocks. A checkpoint the readmitted
+//!   owner stages in the slot of the successor's named checkpoint refuses the next load `Unloadable(StaleWrite)`.
+//! - A moving clock withdraws the readmitted owner at its first Report, and its serving duties exit `Deposed` at
+//!   their first record view.
+//! - With the thread's closed-tail switch set, a replay stops a superseded suffix at its certified end and reads no
+//!   block of the interval. The payload and checkpoint rows read as they do without the switch.
+//!
+//! The ownership monitor fails each history in which a command of the readmitted owner succeeded, under the rule
+//! [`DEPOSED`]: that verdict states the history's premise. The history rows' verdict is read apart from it
+//! ([`World::judged_history`]).
+//!
+//! The reservation is the stage's shared table and each tenure's script, a round is no time, and the tenures run
+//! the world's frozen clock unless a row sets a moving one.
+
+use super::*;
+use crate::failover::fresh::tests::registrant;
+use crate::failover::restart;
+use crate::failover::takeover::tests::holder_of;
+use crate::storage::RecoveryReport;
+use crate::storage::warm_sim::{block_unit, layout};
+
+/// One thing the readmitted owner does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    /// A fill of a key under its first label at cache version 0.
+    Fill(u8),
+    /// A fill of a key at a cache version under the label [`relabelled`] gives it.
+    Refill(u8, u64),
+    /// An INVALIDATE the owner holds: the entry leaves its index and no coverage page write follows.
+    Drop(u8),
+    /// The owner's capture pass, which seals its suffix records, and 400 rounds.
+    Seal,
+    /// The owner stages a checkpoint of its membership in a slot free under the record it read last, unit by unit,
+    /// and stops ahead of the Publish.
+    Stage,
+    /// The owner's serving duties turn until they exit or the rounds end.
+    Duties(u64),
+}
+
+/// How the unheld interval ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    /// D's pair is written back into the table, registered and holding, and D's restart runs.
+    StandIn,
+    /// D's restart runs on the unheld table.
+    Refuses,
+    /// D's pair is written back as in `StandIn`, the record names A standby, and A's takeover and then A's restart
+    /// run in place of D's restarts.
+    Successor,
+    /// The record names A standby and A's takeover runs on the unheld table.
+    SuccessorUnheld,
+    /// The control: D's registration stands through C's acts, as behind an end of D's process with no boot, and D's
+    /// restart runs.
+    Held,
+}
+
+/// One history.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    /// The fills C publishes and makes durable ahead of D's takeover.
+    before: &'static [u8],
+    /// The fills D publishes.
+    fills: &'static [u8],
+    /// The object whose INVALIDATE D acknowledges, and the last cache version its interval covers.
+    invalidate: Option<(u8, u64)>,
+    /// Whether D's serving duties publish a checkpoint.
+    capture: bool,
+    /// What C does while nobody holds. Empty in the sibling, where C stays stopped.
+    acts: &'static [Act],
+    exit: Exit,
+    /// Whether every replay of the history stops a superseded suffix at its certified end.
+    closed: bool,
+    /// The owner clock strategy under the moving bounds; `None` runs the world's frozen clock.
+    moving: Option<Strategy>,
+}
+
+impl Row {
+    const fn of(acts: &'static [Act]) -> Self {
+        Self {
+            before: &[5],
+            fills: &[],
+            invalidate: None,
+            capture: false,
+            acts,
+            exit: Exit::StandIn,
+            closed: false,
+            moving: None,
+        }
+    }
+}
+
+/// The label of a refill of object `n` at `version`: no label another publication of the history carries.
+fn relabelled(n: u8, version: u64) -> Label {
+    Label(100 + 10 * version + u64::from(n))
+}
+
+/// Hits, each an object with its label.
+type Hits = Vec<(u8, u64)>;
+
+/// The answers of one pass of GETs over every object the history knows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Sweep {
+    /// Each hit with its label.
+    hits: Hits,
+    inexact: Vec<u8>,
+    missed: Vec<u8>,
+    unreadable: Vec<u8>,
+    refused: Vec<u8>,
+}
+
+fn sweep(world: &World, from: usize) -> Sweep {
+    let mut sweep = Sweep::default();
+    for event in &world.events[from..] {
+        let Event::Read { n, answer, .. } = event else {
+            continue;
+        };
+        match answer {
+            Answer::Hit(label, bytes) => {
+                if *bytes != content(*n, *label) {
+                    sweep.inexact.push(*n);
+                }
+                sweep.hits.push((*n, label.0));
+            }
+            Answer::Missing => sweep.missed.push(*n),
+            Answer::Unreadable(_) => sweep.unreadable.push(*n),
+            _ => sweep.refused.push(*n),
+        }
+    }
+    sweep.hits.sort_unstable();
+    sweep.hits.dedup();
+    for answers in [
+        &mut sweep.inexact,
+        &mut sweep.missed,
+        &mut sweep.unreadable,
+        &mut sweep.refused,
+    ] {
+        answers.sort_unstable();
+        answers.dedup();
+    }
+    sweep
+}
+
+/// One tenure's load and the sweeps of GETs it answered.
+#[derive(Debug, Clone)]
+struct Tenured {
+    outcome: MetadataOutcome,
+    report: RecoveryReport,
+    ends: Vec<(u64, u64)>,
+    sweeps: Vec<Sweep>,
+    acknowledged: Option<bool>,
+}
+
+fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
+    Tenured {
+        outcome,
+        report: serving.owner.recovery_report(),
+        ends: serving.owner.certified().unwrap_or_default(),
+        sweeps: Vec::new(),
+        acknowledged: None,
+    }
+}
+
+fn read_sweep(world: &mut World, serving: &mut Serving<'_>, tenured: &mut Tenured) {
+    let from = world.events.len();
+    serving.read_all(world);
+    tenured.sweeps.push(sweep(world, from));
+}
+
+/// The tenure's suffix open, certifying `ends` as the serving duties' open certifies the ends its load offers.
+fn open_certifying(serving: &Serving<'_>, records: &Shared, ends: &[(u64, u64)]) -> bool {
+    use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
+    let mut host = store_client(records);
+    let key = crate::storage::store::Key::Shard(serving.shard);
+    let read = (host.read::<ShardRecord>(key)).expect("premise: the shard record reads");
+    let record = *read.value();
+    let session =
+        crate::net::ownership::session_of(record.generation.get() as u32, record.attempts * 2);
+    let mut possible = PossiblyNamed::new((serving.shard, session), layout(), record.checkpoint);
+    let own = crate::failover::retire::Target::of(&record);
+    let opened = open_suffix(
+        &mut host,
+        &mut possible,
+        (read, own),
+        (serving.storage, ends),
+        suffix_bounds(),
+    );
+    match opened {
+        Ok((_, opened)) => opened,
+        Err(WriteRefused::Chain) => false,
+        Err(refused) => panic!("premise: the suffix reservation: {refused:?}"),
+    }
+}
+
+/// `host`'s same-host restart over the record and the shared reservation as they stand.
+fn restart_of(
+    world: &World,
+    host: Host,
+) -> (Result<Restarted, restart::Refused>, Vec<&'static str>) {
+    let (mut card, local) = world.host(host);
+    let restarted = restart_tests::restart_of(shard(), holder_of(host)).run(
+        &mut store_client(&world.records),
+        &local,
+        &mut card,
+    );
+    if let Ok(restarted) = &restarted {
+        world.fence(restarted);
+    }
+    (restarted, card.log)
+}
+
+/// The payload unit of each of `objects` in the tenure's index; `None` for a key it holds no entry of.
+fn payloads(serving: &Serving<'_>, objects: &[u8]) -> Vec<(u8, Option<u32>)> {
+    let resident = serving.resident();
+    (objects.iter())
+        .map(|&n| {
+            let fingerprint = serving.storage.fingerprint_of(&object_key(n));
+            let unit = fingerprint.and_then(|(_, _, fingerprint)| {
+                (resident.iter().find(|(of, _)| *of == fingerprint)).map(|(_, unit)| *unit as u32)
+            });
+            (n, unit)
+        })
+        .collect()
+}
+
+/// The production serving duties of `host` over `serving`, with a capture policy that publishes a checkpoint.
+fn duties_of<'w>(world: &World, serving: &Serving<'w>, host: Host) -> StageDuties<'w> {
+    use crate::host::duties::Periods;
+    use crate::host::duties::capture_tests::policy_bounded;
+    let view_us = 256 * ROUND_US;
+    let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
+    let ceiling_ns = (serving.time() + 12 * ROUND_US) * 1_000;
+    capturing_duties(
+        serving,
+        host,
+        store_client(&world.records),
+        (
+            periods.expect("premise: periods the world's bounds admit"),
+            policy_bounded(ceiling_ns, 1 << 12),
+        ),
+    )
+}
+
+/// The serving duties a tenure of the stage runs.
+type StageDuties<'w> =
+    crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
+
+/// Turns D's serving duties until the record names a checkpoint of D's session, and returns them.
+fn published<'w>(world: &mut World, serving: &mut Serving<'w>) -> StageDuties<'w> {
+    let mut duties = duties_of(world, serving, d_host());
+    let tenure = serving.tenure;
+    let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
+    for _ in 0..4096 {
+        let now = serving.step();
+        let exit = duties.turn(&mut serving.owner, now);
+        assert_eq!(exit, None, "premise: D's duties keep the tenure serving");
+        if (world.checkpoint_named()).is_some_and(|named| named.session == session) {
+            world.note_capture(serving);
+            return duties;
+        }
+    }
+    panic!("premise: D's duties publish a checkpoint of D's session");
+}
+
+/// A fill of object `n` at `version` under `label`, streamed through the owner and published. Returns whether it
+/// published. The history then knows `label` as the object's later label on the unit its entry names.
+fn fill_as(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    n: u8,
+    version: u64,
+    label: Label,
+) -> bool {
+    let (metadata, body) = (METADATA as usize, BODY as usize);
+    let key = object_key(n);
+    let version = CacheVersion(version);
+    let reserved =
+        crate::storage::owner_fixture::reserve_at(serving.storage, &key, version, metadata, body);
+    let Ok(mut fill) = reserved else {
+        return false;
+    };
+    let payload = content(n, label);
+    let mut taken = 0;
+    for _ in 0..400 {
+        if serving.owner.fill_progress(&fill).is_ready() {
+            break;
+        }
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let rest = &payload[taken..];
+        if !rest.is_empty()
+            && let Ok(n) = serving.owner.receive_fill(&mut fill, rest, &mut budget)
+        {
+            taken += n;
+        }
+        serving.step();
+    }
+    if !serving.owner.fill_progress(&fill).is_ready() {
+        return false;
+    }
+    let mut budget = WorkBudget::new(1024);
+    if (serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
+        return false;
+    }
+    let tenure = Some(serving.tenure);
+    world.events.push(Event::Publish { n, label, tenure });
+    world.members.borrow_mut().set(serving.tenure, n, true);
+    let unit = payloads(serving, &[n])[0].1.unwrap_or(0);
+    let later = (label != first(n)).then_some((label, unit));
+    match world.objects.iter_mut().find(|object| object.n == n) {
+        Some(object) => object.later = later.or(object.later),
+        None => world.objects.push(Object {
+            n,
+            units: None,
+            later,
+        }),
+    }
+    true
+}
+
+/// The device units of the media whose bytes differ from `before`, as counts: checkpoint slot units, delta blocks
+/// and payload units.
+fn changed(world: &World, before: &[u8]) -> (usize, usize, usize) {
+    let media = world.a.media.borrow();
+    let journal = block_unit(0) as usize;
+    let prefix = layout().units as usize;
+    let (mut slots, mut blocks, mut payload) = (0, 0, 0);
+    for (unit, (now, was)) in (media.chunks(IO_UNIT).zip(before.chunks(IO_UNIT))).enumerate() {
+        if now == was {
+            continue;
+        }
+        if unit < journal {
+            slots += 1;
+        } else if unit < prefix {
+            blocks += 1;
+        } else {
+            payload += 1;
+        }
+    }
+    (slots, blocks, payload)
+}
+
+/// Seals the tenure's suffix records by a capture pass and serves 400 rounds. Returns whether the pass ran whole.
+fn seal(serving: &mut Serving<'_>) -> bool {
+    let sealed = (|| {
+        let counter = serving.storage.start_capture(1024, true, 1024).ok()?;
+        while serving.storage.capture_visit(counter, 64, |_| {}).ok()? > 0 {}
+        crate::storage::finish_test_capture(serving.storage, counter).ok()
+    })();
+    for _ in 0..400 {
+        serving.step();
+    }
+    sealed.is_some()
+}
+
+/// Stages a checkpoint of the tenure's membership in a slot free beside `known`, writes each of its units and
+/// returns the slot and the units written as text.
+fn stage(serving: &mut Serving<'_>, known: Option<NamedCheckpoint>) -> String {
+    use crate::storage::UnitDone;
+    use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+    use crate::storage::device::BlockWrite;
+    let storage = serving.storage;
+    let tenure = serving.tenure;
+    let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
+    let mut possible = PossiblyNamed::new((serving.shard, session), layout(), known);
+    let Ok(counter) = storage.start_capture(layout().entries as usize, true, 1024) else {
+        return "stage: no capture pass".to_string();
+    };
+    let mut entries = Vec::new();
+    while let Ok(visited) = storage.capture_visit(counter, 64, |entry| entries.push(entry.clone()))
+    {
+        if visited == 0 {
+            break;
+        }
+    }
+    entries.extend(storage.capture_saved(counter).unwrap_or_default());
+    let checkpoint = Checkpoint {
+        shard: serving.shard,
+        session,
+        capture: counter,
+    };
+    let budget = EngineBudget::unlimited();
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
+    let staged = StagedCheckpoint::new(seal, &mut possible, (checkpoint, &entries), &budget);
+    let Ok(mut staged) = staged else {
+        return "stage: no free slot".to_string();
+    };
+    let (units, slot) = (staged.units().len() as u32, staged.slot());
+    let mut written = 0;
+    for at in 0..units {
+        let submitted = storage.submit_capture_unit(counter, || {
+            (serving.owner).stage_unit_write(&possible, &mut staged, at)
+        });
+        if submitted != Ok(Ok(())) {
+            break;
+        }
+        let mut done = None;
+        for _ in 0..64 {
+            serving.step();
+            done = serving.owner.take_unit_for(&mut staged);
+            if done.is_some() {
+                break;
+            }
+        }
+        if !matches!(done, Some(UnitDone::Written { .. })) {
+            break;
+        }
+        written += 1;
+    }
+    format!(
+        "stage: slot {slot:?} entries {} units {written} of {units}",
+        entries.len()
+    )
+}
+
+/// One act of the readmitted owner, with what it returned as text.
+fn act_of(
+    world: &mut World,
+    c: &mut Serving<'_>,
+    act: Act,
+    known: Option<NamedCheckpoint>,
+) -> String {
+    match act {
+        Act::Fill(n) => format!("fill {n}: {}", fill_as(world, c, n, 0, first(n))),
+        Act::Refill(n, version) => {
+            let label = relabelled(n, version);
+            format!(
+                "refill {n}@{version}: {}",
+                fill_as(world, c, n, version, label)
+            )
+        }
+        Act::Drop(n) => format!("drop {n}: {:?}", hold(c, n)),
+        Act::Seal => format!("seal: {}", seal(c)),
+        Act::Stage => stage(c, known),
+        Act::Duties(rounds) => {
+            let mut duties = duties_of(world, c, c_host());
+            let (mut exit, mut turned) = (None, 0);
+            for _ in 0..rounds {
+                let now = c.step();
+                exit = duties.turn(&mut c.owner, now);
+                turned += 1;
+                if exit.is_some() {
+                    break;
+                }
+            }
+            format!("duties: {turned} turns, exit {exit:?}")
+        }
+    }
+}
+
+/// What one history showed.
+#[derive(Debug)]
+struct Shown {
+    /// C's load and its sweep ahead of D's takeover.
+    c: Tenured,
+    d: Tenured,
+    /// What each act of C returned, then whether C's seal ran whole.
+    acts: Vec<String>,
+    /// C's authority state behind its acts.
+    state: String,
+    /// The slot units, delta blocks and payload units C's acts changed on the media.
+    changed: (usize, usize, usize),
+    /// The write commands C's device accepted in the interval.
+    writes: usize,
+    /// The slot of the checkpoint the record named ahead of D's takeover, and at the history's end with its session.
+    known: Option<u32>,
+    named: Option<(u32, u64)>,
+    /// The device commands of each recovery's card, in order.
+    logs: Vec<String>,
+    /// The recoveries behind the interval, each its tenure or its refusal as text.
+    again: Vec<Result<Tenured, String>>,
+    /// The history rows' verdict and the ownership monitor's, each a pass or the failed rule.
+    history: Result<usize, String>,
+    ownership: Result<(), String>,
+}
+
+/// Holds an INVALIDATE of object `n` over the cache versions 0 to `last` in the tenure's coverage, as [`hold`] holds
+/// one over version 0.
+fn hold_to(serving: &mut Serving<'_>, n: u8, last: u64) -> Result<bool, String> {
+    let interval = Interval::new(CacheVersion(0), CacheVersion(last)).expect("an ordered interval");
+    let mut budget = WorkBudget::new(1 << 20);
+    let held = (serving.owner).invalidate_interval(&object_key(n), interval, 4, &mut budget);
+    let held = held.map_err(|refused| format!("{refused:?}"))?;
+    let removed = held.is_some_and(|invalidation| invalidation.removed.is_some());
+    if removed {
+        (serving.members.borrow_mut()).set(serving.tenure, n, false);
+    }
+    Ok(removed)
+}
+
+/// D's tenure inside C's: its load, its open or its published checkpoint, the row's fills and INVALIDATE.
+fn successor(
+    row: Row,
+    world: &mut World,
+    d: &mut Serving<'_>,
+    outcome: MetadataOutcome,
+) -> Tenured {
+    let mut tenured = loaded(d, outcome);
+    assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
+    let mut duties = None;
+    if row.capture {
+        duties = Some(published(world, d));
+    } else {
+        let opened = open_certifying(d, &world.records, &tenured.ends);
+        assert!(opened, "premise: D's suffix opens");
+    }
+    read_sweep(world, d, &mut tenured);
+    for n in row.fills {
+        assert!(d.fill(world, *n), "premise: D publishes fill {n}");
+    }
+    if let Some((n, last)) = row.invalidate {
+        let held = hold_to(d, n, last);
+        assert!(held.is_ok(), "premise: D holds the INVALIDATE: {held:?}");
+        let mut client = store_client(&world.records);
+        tenured.acknowledged = Some(publish(world, d, n, &mut client));
+    }
+    read_sweep(world, d, &mut tenured);
+    match &mut duties {
+        // The duties' own turns flush the suffix records of the fills behind their checkpoint.
+        Some(duties) => {
+            let named = world.checkpoint_named();
+            let turns = if row.fills.is_empty() { 0 } else { 600 };
+            for _ in 0..turns {
+                let now = d.step();
+                let exit = duties.turn(&mut d.owner, now);
+                assert_eq!(exit, None, "premise: D's duties keep the tenure serving");
+            }
+            if world.checkpoint_named() != named {
+                world.note_capture(d);
+            }
+        }
+        None => {
+            d.capture_pass();
+            d.run_until_quiet();
+        }
+    }
+    for n in row.fills {
+        assert!(
+            world.join_fill(d, *n),
+            "premise: D's fill {n} is resident at D's end"
+        );
+    }
+    tenured
+}
+
+fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
+    judged.map_err(|verdict| match verdict.violated() {
+        Some((_, rule)) => rule.to_string(),
+        None => format!("{verdict:?}"),
+    })
+}
+
+/// Sets the thread's closed-tail switch and clears it on drop.
+struct Closed;
+
+impl Closed {
+    fn set(closed: bool) -> Self {
+        crate::storage::DELTA_REPLAY_CLOSED_TAIL.with(|switch| switch.set(closed));
+        Self
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        crate::storage::DELTA_REPLAY_CLOSED_TAIL.with(|switch| switch.set(false));
+    }
+}
+
+fn run(row: Row) -> Shown {
+    let _closed = Closed::set(row.closed);
+    let third = matches!(row.exit, Exit::Successor | Exit::SuccessorUnheld);
+    let mut world = World::new(4, false);
+    if let Some(strategy) = row.moving {
+        world.set_moving_clock(strategy);
+    }
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("premise: C's takeover");
+    let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        let mut seen = loaded(c, outcome);
+        let opened = open_certifying(c, &world.records, &seen.ends);
+        assert!(opened, "premise: C's suffix opens");
+        for n in row.before {
+            assert!(c.fill(world, *n), "premise: C publishes fill {n}");
+        }
+        c.capture_pass();
+        c.run_until_quiet();
+        for n in row.before {
+            assert!(
+                world.join_fill(c, *n),
+                "premise: C's fill {n} is resident ahead of the takeover"
+            );
+        }
+        read_sweep(world, c, &mut seen);
+        let known = restart_tests::shard_now(&world.records).checkpoint;
+        world.designate_fresh();
+        c.idle_device();
+        let (taken, _) = world.takeover(d_host());
+        let taken = taken.expect("premise: D's takeover");
+        assert!(c.deposed(), "premise: D's preempt removed C's registration");
+        let d = serve(world, taken, Source::Named, |world, d, outcome| {
+            successor(row, world, d, outcome)
+        });
+        // D's instance boots: its registration leaves the table and no reservation stands. In the control it stays.
+        let d_pair = world.fresh.as_ref().expect("D's record").pair();
+        let unheld = row.exit != Exit::Held;
+        if unheld {
+            let mut reservation = world.reservation.borrow_mut();
+            reservation.entries.retain(|entry| entry.pair != d_pair);
+            assert!(
+                reservation.entries.iter().all(|entry| !entry.holder),
+                "premise: nobody holds"
+            );
+            reservation.rtype = 0;
+        }
+        // A volume with no reservation takes C's medium commands; beside D's reservation they conflict.
+        let media = world.a.media.borrow().clone();
+        let writes = c.control.accepted(Operation::Write);
+        c.scripts_conflict = !unheld;
+        let mut acts: Vec<String> = Vec::new();
+        for act in row.acts {
+            acts.push(act_of(world, c, *act, known));
+        }
+        if !row.acts.is_empty() {
+            acts.push(format!("seal: {}", seal(c)));
+        }
+        let state = format!("{:?}", c.owner.authority_report().state);
+        let changed = changed(world, &media);
+        let writes = c.control.accepted(Operation::Write) - writes;
+        // D's pair stands registered and holding again, the table behind a Register and an Acquire. C's commands
+        // conflict from here on.
+        if matches!(row.exit, Exit::StandIn | Exit::Successor) {
+            let mut reservation = world.reservation.borrow_mut();
+            reservation.entries.push(registrant(d_pair, 9, true));
+            reservation.rtype = 2;
+        }
+        c.scripts_conflict = true;
+        (seen, d, acts, state, changed, writes, known)
+    };
+    let (c, d, acts, state, changed, writes, known) =
+        serve(&mut world, taken, Source::Named, owner);
+    let mut again = Vec::new();
+    let mut logs = Vec::new();
+    for round in 0..2 {
+        let (restarted, log) = if third && round == 0 {
+            crate::failover::takeover::tests::designate(
+                &world.records,
+                Some(restart_tests::host()),
+            );
+            let (taken, log) = world.takeover(restart_tests::host());
+            (taken.map_err(|refused| format!("{refused:?}")), log)
+        } else {
+            let host = if third {
+                restart_tests::host()
+            } else {
+                d_host()
+            };
+            let (restarted, log) = restart_of(&world, host);
+            (restarted.map_err(|refused| format!("{refused:?}")), log)
+        };
+        logs.push(log.join(" "));
+        match restarted {
+            Ok(restarted) => {
+                let tenured = serve(
+                    &mut world,
+                    restarted,
+                    Source::Named,
+                    |world, serving, outcome| {
+                        let mut tenured = loaded(serving, outcome);
+                        if outcome == MetadataOutcome::Open {
+                            read_sweep(world, serving, &mut tenured);
+                        }
+                        tenured
+                    },
+                );
+                again.push(Ok(tenured));
+            }
+            Err(refused) => {
+                again.push(Err(refused));
+                break;
+            }
+        }
+    }
+    let named = world.checkpoint_named();
+    let named = named.map(|named| (named.slot, named.session));
+    let known = known.map(|known| known.slot);
+    let history = rule_of(world.judged_history()).map(|accounts| accounts.len());
+    let ownership = rule_of(world.ownership());
+    Shown {
+        c,
+        d,
+        acts,
+        state,
+        changed,
+        writes,
+        known,
+        named,
+        again,
+        logs,
+        history,
+        ownership,
+    }
+}
+
+fn told(tenured: &Tenured) -> String {
+    let warm = tenured.report.warm;
+    let sweeps: Vec<String> = (tenured.sweeps.iter())
+        .map(|sweep| {
+            format!(
+                "hits {:?} inexact {:?} missed {:?} unreadable {:?} refused {:?}",
+                sweep.hits, sweep.inexact, sweep.missed, sweep.unreadable, sweep.refused
+            )
+        })
+        .collect();
+    format!(
+        "{:?} installed {} omitted {} failed {} damage {} tails {} dropped {} cause {:?} ends {:?} ack {:?}; {}",
+        tenured.outcome,
+        warm.installed,
+        warm.omitted,
+        warm.failed_units,
+        warm.suffix_damage,
+        warm.suffix_tails,
+        warm.suffix_dropped,
+        warm.cause,
+        tenured.ends,
+        tenured.acknowledged,
+        sweeps.join("; ")
+    )
+}
+
+/// The hits of `later`'s first sweep that D's last sweep did not hold, and D's hits that `later` lacks.
+fn against(d: &Tenured, later: &Tenured) -> (Hits, Hits) {
+    let served = d.sweeps.last().map(|sweep| sweep.hits.clone());
+    let served = served.unwrap_or_default();
+    let hits = later.sweeps.first().map(|sweep| sweep.hits.clone());
+    let hits = hits.unwrap_or_default();
+    let restored = (hits.iter().filter(|hit| !served.contains(hit)))
+        .copied()
+        .collect();
+    let lost = (served.iter().filter(|hit| !hits.contains(hit)))
+        .copied()
+        .collect();
+    (restored, lost)
+}
+
+fn line(row: Row, shown: &Shown) -> String {
+    let again: Vec<String> = (shown.again.iter())
+        .map(|again| match again {
+            Ok(tenured) => {
+                let (restored, lost) = against(&shown.d, tenured);
+                format!("{} beyond-D {restored:?} lost-of-D {lost:?}", told(tenured))
+            }
+            Err(refused) => format!("refused {refused}"),
+        })
+        .collect();
+    format!(
+        "readmitted: before {:?} fills {:?} invalidate {:?} capture {} exit {:?} closed {} moving {:?} acts {:?}: C: {} \
+         | D: {} \
+         | interval: {:?} \
+         state {} changed {:?} writes {} known {:?} named {:?} | restarts: {} | history {:?} | ownership {:?} \
+         | cards {:?}",
+        row.before,
+        row.fills,
+        row.invalidate,
+        row.capture,
+        row.exit,
+        row.closed,
+        row.moving,
+        row.acts,
+        told(&shown.c),
+        told(&shown.d),
+        shown.acts,
+        shown.state,
+        shown.changed,
+        shown.writes,
+        shown.known,
+        shown.named,
+        again.join(" || "),
+        shown.history,
+        shown.ownership,
+        shown.logs
+    )
+}
+
+const RESTORED: &str = "a recovery restored an entry its cut never captured";
+const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
+const COVERED: &str = "a recorded restore of a covered version";
+/// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
+const DEPOSED: &str =
+    "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
+/// The device commands of a restart or a takeover that stops behind its first Report.
+const REPORT_ONLY: &str = "start ready host report";
+
+/// Runs `row` and prints its line. Every hit of every tenure returns its label's exact bytes, the second recovery
+/// reads what the first read, and the ownership monitor fails exactly the histories in which a write of the deposed
+/// owner changed the media.
+fn seen(row: Row) -> (String, Shown) {
+    let shown = run(row);
+    let name = line(row, &shown);
+    println!("{name}");
+    let later = shown.again.iter().flatten();
+    for tenured in [&shown.c, &shown.d].into_iter().chain(later) {
+        for sweep in &tenured.sweeps {
+            assert!(
+                sweep.inexact.is_empty(),
+                "every hit returns its label's exact bytes: {name}"
+            );
+        }
+    }
+    if let [Ok(first), Ok(second)] = shown.again.as_slice() {
+        assert_eq!(
+            (first.outcome, &first.sweeps),
+            (second.outcome, &second.sweeps),
+            "the second recovery reads what the first read: {name}"
+        );
+    }
+    let deposed = (shown.changed != (0, 0, 0)).then(|| DEPOSED.to_string());
+    assert_eq!(
+        shown.ownership.clone().err(),
+        deposed,
+        "the monitor fails the histories in which a write of the deposed owner changed the media: {name}"
+    );
+    (name, shown)
+}
+
+/// The first recovery behind the interval.
+fn recovered<'a>(name: &str, shown: &'a Shown) -> &'a Tenured {
+    match shown.again.first() {
+        Some(Ok(tenured)) => tenured,
+        other => panic!("premise: a tenure recovers behind the interval: {other:?}: {name}"),
+    }
+}
+
+/// The first recovery's first sweep.
+fn swept<'a>(name: &str, shown: &'a Shown) -> &'a Sweep {
+    let sweeps = &recovered(name, shown).sweeps;
+    sweeps
+        .first()
+        .unwrap_or_else(|| panic!("premise: the recovery serves: {name}"))
+}
+
+/// The hits of the first recovery that D's last sweep did not hold, and D's hits that it lacks.
+fn moved(name: &str, shown: &Shown) -> (Hits, Hits) {
+    against(&shown.d, recovered(name, shown))
+}
+
+/// The hits of objects under their first labels.
+fn firsts(objects: &[u8]) -> Hits {
+    objects.iter().map(|&n| (n, u64::from(n))).collect()
+}
+
+const F9: Act = Act::Fill(9);
+const F10: Act = Act::Fill(10);
+const F11: Act = Act::Fill(11);
+const F12: Act = Act::Fill(12);
+const SEVEN: [Act; 7] = [
+    F9,
+    F10,
+    F11,
+    F12,
+    Act::Fill(13),
+    Act::Fill(14),
+    Act::Fill(15),
+];
+const DROPS: [Act; 4] = [Act::Drop(1), Act::Drop(2), Act::Drop(3), Act::Drop(4)];
+
+/// A row in which D publishes fills 6 and 7.
+fn filled(acts: &'static [Act]) -> Row {
+    Row {
+        fills: &[6, 7],
+        ..Row::of(acts)
+    }
+}
+
+/// A row in which D acknowledges an INVALIDATE of object `n` over the cache versions 0 to `last`.
+fn covered(n: u8, last: u64, acts: &'static [Act]) -> Row {
+    Row {
+        invalidate: Some((n, last)),
+        ..Row::of(acts)
+    }
+}
+
+/// A row in which D's serving duties publish a checkpoint.
+fn captured(acts: &'static [Act]) -> Row {
+    Row {
+        capture: true,
+        ..Row::of(acts)
+    }
+}
+
+#[test]
+fn the_next_recovery_installs_the_fills_a_readmitted_owner_appended() {
+    let (name, sibling) = seen(Row::of(&[]));
+    assert_eq!(
+        (
+            moved(&name, &sibling),
+            recovered(&name, &sibling).report.warm.installed,
+            &sibling.history
+        ),
+        ((Vec::new(), Vec::new()), 5, &Ok(4)),
+        "with C stopped the recovery serves what D served: {name}"
+    );
+    let rows: [&'static [Act]; 4] = [&[F9], &[F9, F10], &[F9, F10, F11, F12], &SEVEN];
+    for acts in rows {
+        let (name, shown) = seen(Row::of(acts));
+        let fills: Vec<u8> = (9..).take(acts.len()).collect();
+        assert_eq!(
+            (shown.changed, shown.state.as_str()),
+            ((0, 1, acts.len()), "Serving"),
+            "C writes one payload unit a fill and one block, and stays serving: {name}"
+        );
+        assert_eq!(
+            (
+                moved(&name, &shown),
+                recovered(&name, &shown).report.warm.installed,
+                &shown.history
+            ),
+            (
+                (firsts(&fills), Vec::new()),
+                5 + acts.len() as u64,
+                &Err(RESTORED.to_string())
+            ),
+            "the recovery installs and serves each fill of the interval: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_readmitted_owner_appends_no_block_past_its_recorded_reservation() {
+    const ACTS: [Act; 5] = [F9, Act::Seal, F10, Act::Seal, F11];
+    let (name, shown) = seen(Row::of(&ACTS));
+    assert_eq!(
+        (&shown.acts[2], shown.changed, moved(&name, &shown).0),
+        (&"fill 10: false".to_string(), (0, 1, 3), firsts(&[9])),
+        "one reserved block is left behind the block C wrote ahead of the takeover: {name}"
+    );
+    let row = Row {
+        before: &[],
+        ..Row::of(&ACTS)
+    };
+    let (name, shown) = seen(row);
+    assert_eq!(
+        (
+            &shown.acts[2],
+            &shown.acts[4],
+            shown.changed,
+            moved(&name, &shown).0
+        ),
+        (
+            &"fill 10: true".to_string(),
+            &"fill 11: false".to_string(),
+            (0, 2, 3),
+            firsts(&[9, 10])
+        ),
+        "both reserved blocks are left where C wrote none ahead of the takeover: {name}"
+    );
+}
+
+#[test]
+fn the_next_recovery_applies_the_removals_and_replacements_of_a_readmitted_owner() {
+    let (name, shown) = seen(Row::of(&[Act::Drop(1)]));
+    assert_eq!(
+        (moved(&name, &shown), &shown.history),
+        ((Vec::new(), firsts(&[1])), &Err(LOST.to_string())),
+        "an INVALIDATE C held and never acknowledged removes D's entry: {name}"
+    );
+    let (name, shown) = seen(Row::of(&DROPS));
+    assert_eq!(
+        (
+            moved(&name, &shown),
+            recovered(&name, &shown).report.warm.installed,
+            shown.changed
+        ),
+        ((Vec::new(), firsts(&[1, 2, 3, 4])), 1, (0, 1, 0)),
+        "one block of removals ends every object of the cut: {name}"
+    );
+    for version in [0, 1] {
+        const ACTS: [[Act; 1]; 2] = [[Act::Refill(1, 0)], [Act::Refill(1, 1)]];
+        let (name, shown) = seen(Row::of(&ACTS[version as usize]));
+        assert_eq!(
+            (moved(&name, &shown), &shown.history),
+            (
+                (vec![(1, relabelled(1, version).0)], firsts(&[1])),
+                &Err(RESTORED.to_string())
+            ),
+            "the recovery serves C's replacement of an object of the cut: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_readmitted_owners_payload_writes_end_its_successors_fills_and_surface_no_byte() {
+    let (name, sibling) = seen(filled(&[]));
+    assert_eq!(
+        (moved(&name, &sibling), &sibling.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "with C stopped the recovery serves D's fills: {name}"
+    );
+    let (name, shown) = seen(filled(&[F9, F10]));
+    assert_eq!(
+        (
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (
+            (Vec::new(), firsts(&[6, 7])),
+            &vec![6, 7, 9, 10],
+            &Err(UNSERVED.to_string())
+        ),
+        "C's fills take the payload units of D's fills, and both pairs end missing: {name}"
+    );
+    let (name, shown) = seen(filled(&[F9, F10, F11, F12]));
+    assert_eq!(
+        moved(&name, &shown),
+        (firsts(&[11, 12]), firsts(&[6, 7])),
+        "the fills of C on units D never took are installed: {name}"
+    );
+    let (name, shown) = seen(filled(&[Act::Refill(6, 0)]));
+    assert_eq!(
+        (
+            moved(&name, &shown),
+            &swept(&name, &shown).unreadable,
+            &shown.history
+        ),
+        ((Vec::new(), firsts(&[6])), &vec![6], &Err(LOST.to_string())),
+        "C's bytes under D's entry of the same key end the GET unreadable: {name}"
+    );
+}
+
+#[test]
+fn a_refill_at_a_covered_version_is_omitted_and_one_past_the_interval_is_served() {
+    let (name, sibling) = seen(covered(2, 0, &[]));
+    assert_eq!(
+        (&swept(&name, &sibling).missed, &sibling.history),
+        (&vec![2], &Ok(4)),
+        "with C stopped the invalidated object misses: {name}"
+    );
+    let inside: [(u64, &'static [Act]); 2] = [(0, &[Act::Refill(2, 0)]), (5, &[Act::Refill(2, 1)])];
+    for (last, acts) in inside {
+        let (name, shown) = seen(covered(2, last, acts));
+        assert_eq!(
+            (
+                recovered(&name, &shown).report.warm.omitted,
+                &swept(&name, &shown).missed,
+                &shown.history
+            ),
+            (1, &vec![2], &Ok(4)),
+            "the load omits C's refill at a version D's INVALIDATE covers: {name}"
+        );
+    }
+    let (name, shown) = seen(covered(2, 0, &[Act::Drop(2), Act::Refill(2, 0)]));
+    assert_eq!(
+        (&shown.acts[1], &swept(&name, &shown).missed),
+        (&"refill 2@0: false".to_string(), &vec![2]),
+        "C refuses a fill at a version its own held INVALIDATE covers: {name}"
+    );
+    let past: [(u64, u64, &'static [Act]); 2] =
+        [(0, 1, &[Act::Refill(2, 1)]), (5, 6, &[Act::Refill(2, 6)])];
+    for (last, version, acts) in past {
+        let (name, shown) = seen(covered(2, last, acts));
+        assert_eq!(
+            (moved(&name, &shown).0, &shown.history),
+            (
+                vec![(2, relabelled(2, version).0)],
+                &Err(COVERED.to_string())
+            ),
+            "the load serves C's refill at the version behind the interval's last: {name}"
+        );
+    }
+    let (name, shown) = seen(covered(5, 0, &[F9]));
+    assert_eq!(
+        (moved(&name, &shown).0, &swept(&name, &shown).missed),
+        (firsts(&[9]), &vec![5]),
+        "the INVALIDATE of C's earlier fill holds beside the interval's fill: {name}"
+    );
+}
+
+#[test]
+fn a_checkpoint_the_successor_published_ends_the_replay_of_the_interval() {
+    let (name, shown) = seen(captured(&[F9, F10]));
+    assert_eq!(
+        (
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        ((Vec::new(), Vec::new()), &vec![9, 10], &Ok(4)),
+        "a load of D's checkpoint reads no block of C's suffix: {name}"
+    );
+    let (name, shown) = seen(captured(&[Act::Drop(1)]));
+    assert_eq!(
+        (moved(&name, &shown), &shown.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "C's removal stays unread behind D's checkpoint: {name}"
+    );
+    let with_fills = |acts: &'static [Act]| Row {
+        fills: &[6, 7],
+        ..captured(acts)
+    };
+    let (name, sibling) = seen(with_fills(&[]));
+    assert_eq!(
+        (moved(&name, &sibling), &sibling.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "with C stopped the recovery serves the fills D's duties flushed: {name}"
+    );
+    let (name, shown) = seen(with_fills(&[F9, F10]));
+    assert_eq!(
+        (moved(&name, &shown), &shown.history),
+        ((Vec::new(), firsts(&[6, 7])), &Err(UNSERVED.to_string())),
+        "C's payload writes end D's fills behind D's checkpoint as well: {name}"
+    );
+}
+
+/// The outcome, the cause, the failed units and the installed entries of each recovery's load.
+fn loads(shown: &Shown) -> Vec<(String, String, u32, u64)> {
+    (shown.again.iter().flatten())
+        .map(|tenured| {
+            let warm = tenured.report.warm;
+            let (outcome, cause) = (
+                format!("{:?}", tenured.outcome),
+                format!("{:?}", warm.cause),
+            );
+            (outcome, cause, warm.failed_units, warm.installed)
+        })
+        .collect()
+}
+
+#[test]
+fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next_load() {
+    const STAGED: &str = "stage: slot 1 entries 5 units 2 of 2";
+    let (name, shown) = seen(Row::of(&[Act::Stage]));
+    assert_eq!(
+        (
+            shown.acts[0].as_str(),
+            shown.changed,
+            shown.named.map(|named| named.0),
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (STAGED, (2, 0, 0), Some(0), (Vec::new(), Vec::new()), &Ok(4)),
+        "a stage in a slot no record names changes nothing a recovery serves: {name}"
+    );
+    let (name, shown) = seen(captured(&[Act::Stage]));
+    let refused = (
+        "Unloadable(StaleWrite)".to_string(),
+        "Some(Saved)".to_string(),
+        2,
+        0,
+    );
+    assert_eq!(
+        (
+            shown.acts[0].as_str(),
+            shown.named.map(|named| named.0),
+            loads(&shown),
+            &shown.history
+        ),
+        (
+            STAGED,
+            Some(1),
+            vec![refused.clone(), refused],
+            &Err(LOST.to_string())
+        ),
+        "C's stage lies on the slot of D's one checkpoint, and each recovery refuses its load: {name}"
+    );
+    let row = Row {
+        fills: &[6, 7],
+        ..captured(&[Act::Stage])
+    };
+    let (name, shown) = seen(row);
+    assert_eq!(
+        (shown.named.map(|named| named.0), moved(&name, &shown)),
+        (Some(2), (Vec::new(), Vec::new())),
+        "behind D's second checkpoint the staged slot holds a checkpoint the record left: {name}"
+    );
+}
+
+#[test]
+fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_view() {
+    for strategy in [honest(0), slow(0)] {
+        let row = Row {
+            moving: Some(strategy),
+            ..Row::of(&[F9])
+        };
+        let (name, shown) = seen(row);
+        assert_eq!(
+            (
+                shown.acts[0].as_str(),
+                shown.state.as_str(),
+                shown.changed,
+                moved(&name, &shown),
+                &shown.history
+            ),
+            (
+                "fill 9: false",
+                "Withdrawn",
+                (0, 0, 1),
+                (Vec::new(), Vec::new()),
+                &Ok(4)
+            ),
+            "a Report of the unheld table withdraws C ahead of its fill's publication: {name}"
+        );
+    }
+    let (name, shown) = seen(Row::of(&[Act::Duties(4096)]));
+    assert_eq!(
+        (shown.acts[0].as_str(), shown.state.as_str(), shown.writes),
+        ("duties: 2 turns, exit Some(Deposed)", "Withdrawn", 0),
+        "the duties' first view of the record ends C with no write: {name}"
+    );
+    let (name, shown) = seen(Row::of(&[F9, Act::Duties(4096)]));
+    assert_eq!(
+        (
+            shown.changed,
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        ((0, 0, 1), (Vec::new(), Vec::new()), &vec![9], &Ok(4)),
+        "a fill C published ahead of that view has no block on the media: {name}"
+    );
+}
+
+#[test]
+fn the_restart_and_a_takeover_refuse_the_unheld_table_behind_the_interval() {
+    let exits = [
+        (Exit::Refuses, "check: Unheld"),
+        (Exit::SuccessorUnheld, "check: Holder(Unresolved)"),
+    ];
+    for (exit, check) in exits {
+        let row = Row {
+            exit,
+            ..Row::of(&[F9])
+        };
+        let (name, shown) = seen(row);
+        let [Err(refused)] = shown.again.as_slice() else {
+            panic!("no tenure starts on the unheld table: {name}");
+        };
+        assert!(
+            refused.contains(check) && !refused.contains("flip: Some"),
+            "the refusal names the unheld table and asks for no flip: {name}"
+        );
+        assert_eq!(
+            (shown.logs.as_slice(), shown.changed),
+            ([REPORT_ONLY.to_string()].as_slice(), (0, 1, 1)),
+            "the refusal follows the first Report, with C's block and payload on the media: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_takeover_by_a_third_host_reads_the_interval_as_the_restart_does() {
+    let rows = [
+        Row::of(&[F9, F10]),
+        Row::of(&DROPS),
+        filled(&[F9, F10]),
+        covered(2, 5, &[Act::Refill(2, 6)]),
+        captured(&[Act::Stage]),
+    ];
+    for row in rows {
+        let (_, restart) = seen(row);
+        let row = Row {
+            exit: Exit::Successor,
+            ..row
+        };
+        let (name, takeover) = seen(row);
+        assert_eq!(
+            (loads(&takeover), &takeover.history),
+            (loads(&restart), &restart.history),
+            "A's takeover loads what D's restart loads: {name}"
+        );
+        let sweeps = |shown: &Shown| -> Vec<Vec<Sweep>> {
+            let tenures = shown.again.iter().flatten();
+            tenures.map(|tenured| tenured.sweeps.clone()).collect()
+        };
+        assert_eq!(
+            (sweeps(&takeover), takeover.logs[0].as_str()),
+            (
+                sweeps(&restart),
+                "start ready host report register preempt report"
+            ),
+            "A registers, preempts D and serves what D's restart serves: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_replay_that_ends_a_superseded_suffix_at_its_certified_end_reads_no_block_of_the_interval() {
+    let closed = |row: Row| Row {
+        closed: true,
+        ..row
+    };
+    let journal = [
+        Row::of(&[F9]),
+        Row::of(&SEVEN),
+        Row::of(&DROPS),
+        Row::of(&[Act::Refill(1, 0)]),
+        Row::of(&[Act::Refill(1, 1)]),
+        covered(2, 0, &[Act::Refill(2, 1)]),
+        covered(2, 5, &[Act::Refill(2, 6)]),
+        covered(5, 0, &[F9]),
+    ];
+    for row in journal {
+        let (name, present) = seen(row);
+        assert!(
+            present.history.is_err(),
+            "premise: the row fails the history's rules as the tree reads it: {name}"
+        );
+        let (name, shown) = seen(closed(row));
+        assert_eq!(
+            (moved(&name, &shown), &shown.history),
+            ((Vec::new(), Vec::new()), &Ok(4)),
+            "the recovery serves what D served: {name}"
+        );
+    }
+    let (name, shown) = seen(closed(filled(&[F9, F10])));
+    assert_eq!(
+        (moved(&name, &shown), &shown.history),
+        ((Vec::new(), firsts(&[6, 7])), &Err(UNSERVED.to_string())),
+        "C's payload writes end D's fills as before: {name}"
+    );
+    let (name, shown) = seen(closed(captured(&[Act::Stage])));
+    assert_eq!(
+        (loads(&shown)[0].0.as_str(), &shown.history),
+        ("Unloadable(StaleWrite)", &Err(LOST.to_string())),
+        "C's stage refuses the load as before: {name}"
+    );
+    let (name, sibling) = seen(closed(filled(&[])));
+    assert_eq!(
+        (moved(&name, &sibling), &sibling.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "with C stopped the closed replay serves D's fills: {name}"
+    );
+}
+
+#[test]
+fn control_with_the_successors_registration_standing_the_same_acts_change_no_unit() {
+    let rows: [&'static [Act]; 3] = [&[F9, F10], &DROPS, &[Act::Stage]];
+    for acts in rows {
+        let row = Row {
+            exit: Exit::Held,
+            ..captured(acts)
+        };
+        let (name, shown) = seen(row);
+        assert!(shown.writes > 0, "C's write reaches the device: {name}");
+        assert_eq!(
+            (
+                shown.changed,
+                shown.state.as_str(),
+                moved(&name, &shown),
+                &shown.history,
+                &shown.ownership
+            ),
+            (
+                (0, 0, 0),
+                "Withdrawn",
+                (Vec::new(), Vec::new()),
+                &Ok(4),
+                &Ok(())
+            ),
+            "the conflict withdraws C, the media keeps its bytes and the recovery serves what D served: {name}"
+        );
+    }
+}
