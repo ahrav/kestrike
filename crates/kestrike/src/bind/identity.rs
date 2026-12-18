@@ -681,8 +681,8 @@ impl Host {
     /// `fdinfo` showed no whole listing of the ring's registered files;
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
-    /// any other failed read, an unreadable descriptor table among them,
-    /// and for a refused wait as the walk's.
+    /// any other failed or malformed read, an unreadable descriptor table
+    /// among them, and for a refused wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of

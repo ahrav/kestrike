@@ -207,8 +207,8 @@
 //! `rings-reads`, a ring showed no whole listing of its registered files
 //! at every read; `rings-passes`, a task's descriptors showed a sign of a
 //! moved ring in every pass, a number that vanished or rings at other
-//! numbers; `rings-unread`, any other read failed or the wait behind a
-//! pass was refused.
+//! numbers; `rings-unread`, any other failed or malformed read, or a
+//! refused wait behind a pass.
 //! Either reading: `processes-covered`, a mount covers an entry of `/proc`
 //! that the readings judge, or the tool cannot tell where `/proc` stands
 //! among the mounts. Under a `moving`, `listing` or `threads`
