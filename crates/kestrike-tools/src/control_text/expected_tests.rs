@@ -566,6 +566,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("own"),
         ),
         (
+            "above a declaration that a `;` ends, ahead of a module with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t();\n    mod m {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "above a declaration that a macro's brace ends, ahead of a module with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t()\n}\nmod m {\n    #![should_panic]\n}\n",
+            text("own"),
+        ),
+        (
             "in an inner attribute of a body that a macro forwards from behind a literal whose suffix spells `fn`",
             "macro_rules! row {\n    (#[test] fn $name:ident() $lit:tt $tag:tt $body:tt) => {\n        #[test]\n        fn $name() $body\n    };\n}\nrow! {\n    #[test]\n    fn t() \"\"fn tag {\n        #![should_panic(expected = \"real\")]\n        let _ = \"guard\";\n        panic!(\"real\");\n    }\n}\n",
             Unreadable,
