@@ -849,3 +849,63 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
         [(first, Phase::Withdrawn), (next, Phase::Starting)]
     );
 }
+
+/// On the impaired-brief fleet, the agent on the stalled cell's holder observes three runs of the cell's
+/// process: the boot run serves, the restart behind the stall holds, and its successor recovers and serves.
+/// On each run's first observed turn, the agent receives `Starting` before the fleet-generated phase:
+/// `Serving`, `Held`, and `Recovering`, respectively. The restart's `Starting` status carries no exit label.
+/// The successor's first observed `Starting`, `Recovering`, and `Serving` statuses each carry `Ended::Held`.
+#[test]
+fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes_for_the_run_that_turn()
+ {
+    let config = Config::impaired_brief(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _guards = guards(&config);
+    let mut watched = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.cells[hosts::FAULTED].holder;
+        fleet.hosts[member].watch = Some(fleet.cells[hosts::FAULTED].placement.volume);
+        fleet.run_hosts(live, slots)?;
+        watched.clone_from(&fleet.hosts[member].watched);
+        Ok(())
+    });
+    ran.expect("a run that ends");
+    // Consecutive statuses of one run and phase count as one entry, which keeps the first one's turn and label.
+    let mut order: Vec<(u64, Run, Phase, Option<Ended>)> = Vec::new();
+    for &(turn, status) in &watched {
+        let last = order.last().map(|&(_, run, phase, _)| (run, phase));
+        if last != Some((status.run(), status.phase)) {
+            order.push((turn, status.run(), status.phase, status.ended));
+        }
+    }
+    let phases: Vec<Phase> = order.iter().map(|&(_, _, phase, _)| phase).collect();
+    let expected = [
+        Phase::Starting,
+        Phase::Serving,
+        Phase::Starting,
+        Phase::Held,
+        Phase::Starting,
+        Phase::Recovering,
+        Phase::Serving,
+    ];
+    assert_eq!(phases, expected, "{order:?}");
+    let (boot, held, successor) = (order[0].1, order[2].1, order[4].1);
+    assert!(boot.1 < held.1 && held.1 < successor.1, "{order:?}");
+    for starting in [0, 2, 4] {
+        let (announced, built) = (order[starting], order[starting + 1]);
+        assert_eq!(
+            (announced.0, announced.1),
+            (built.0, built.1),
+            "one turn holds both statuses of one run: {order:?}"
+        );
+    }
+    assert_eq!(order[6].1, successor, "{order:?}");
+    let labels: Vec<Option<Ended>> = order.iter().map(|&(.., label)| label).collect();
+    let held_label = Some(Ended::Held);
+    let expected = [
+        None, None, None, held_label, held_label, held_label, held_label,
+    ];
+    assert_eq!(labels, expected, "{order:?}");
+}
