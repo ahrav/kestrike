@@ -22,7 +22,7 @@ use super::{ENDPOINT, SLOTS};
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
-/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 and 13 stay free for the two endings a caller adds around the driver, a stop and a containment.
+/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
@@ -48,6 +48,8 @@ pub enum Outcome {
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
+    /// A request that had no terminal when its runtime stopped; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in [`Table::stop`](super::table::Table::stop), which its caller calls behind a proven stop alone, and the driver writes it for no operation.
+    Stopped = 12,
 }
 
 /// What an operation asks of the owner.
@@ -66,8 +68,7 @@ pub enum Request {
     Invalidate { low: u64, high: u64 },
 }
 
-/// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps.
-#[derive(Debug)]
+/// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -79,6 +80,20 @@ pub struct Submit {
     pub deadline_us: u64,
     /// A put's bytes, a get's room of at least both caps, and nothing an invalidate reads.
     pub buffer: Box<[u8]>,
+}
+
+/// The request and its instants, with the buffer as its length: a buffer is used again from request to request, and bytes an earlier one left may stand in it.
+impl std::fmt::Debug for Submit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Submit")
+            .field("key", &self.key)
+            .field("request", &self.request)
+            .field("intended_us", &self.intended_us)
+            .field("attempted_us", &self.attempted_us)
+            .field("deadline_us", &self.deadline_us)
+            .field("room", &self.buffer.len())
+            .finish()
+    }
 }
 
 /// The caps every get asks with and every put's lengths stay within.
@@ -114,7 +129,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 and 4 stay free for the two causes a caller adds around the driver, a stop and a containment.
+/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's, which a caller around the driver answers and the driver's own submit never does, and 4 stays free for the other cause such a caller adds, a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -122,6 +137,8 @@ pub enum Refusal {
     Busy = 1,
     /// [`Limits::admits`] refused the submit.
     Invalid = 2,
+    /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
+    Stopped = 3,
 }
 
 /// A refused submit. Nothing changed, and the submit returns whole.
@@ -148,30 +165,84 @@ pub struct Object {
     pub allocation: Option<u64>,
 }
 
-/// An operation's one terminal.
-#[derive(Debug, PartialEq, Eq)]
+/// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
+#[derive(PartialEq, Eq)]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
-    /// The object of a `Complete` get; `None` under every other outcome.
+    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,
     /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,
     pub intended_us: u64,
     pub attempted_us: u64,
-    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted.
+    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle writes itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
     pub admitted_us: Option<u64>,
-    /// The time of the turn that wrote this terminal.
+    /// The time of the turn that wrote this terminal; in one the completion table writes itself, the clock read its take, its turn or its stop passed.
     pub decided_us: u64,
 }
 
+/// Every field but the buffer, which stands as its length: only [`Terminal::bytes`] of it is this operation's, and bytes an earlier request left may stand in the rest.
+impl std::fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminal")
+            .field("outcome", &self.outcome)
+            .field("status", &self.status)
+            .field("endpoint", &self.endpoint)
+            .field("object", &self.object)
+            .field("room", &self.buffer.len())
+            .field("intended_us", &self.intended_us)
+            .field("attempted_us", &self.attempted_us)
+            .field("admitted_us", &self.admitted_us)
+            .field("decided_us", &self.decided_us)
+            .finish()
+    }
+}
+
 impl Terminal {
-    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, and for an object whose lengths a caller set past the buffer.
+    /// A terminal that carries no result of the engine and no buffer: `outcome`, decided at `decided_us`, with no status, endpoint or object.
+    pub(super) fn without_result(
+        outcome: Outcome,
+        intended_us: u64,
+        attempted_us: u64,
+        admitted_us: Option<u64>,
+        decided_us: u64,
+    ) -> Self {
+        Self {
+            outcome,
+            status: None,
+            endpoint: None,
+            object: None,
+            buffer: Box::default(),
+            intended_us,
+            attempted_us,
+            admitted_us,
+            decided_us,
+        }
+    }
+
+    /// The terminal a polling side that ran no engine publishes for `submit`: `outcome`, decided at `decided_us` by no endpoint, with the request's own buffer and instants and no admission.
+    #[cfg(test)]
+    pub(crate) fn of(submit: Submit, outcome: Outcome, decided_us: u64) -> Self {
+        Self {
+            buffer: submit.buffer,
+            ..Self::without_result(
+                outcome,
+                submit.intended_us,
+                submit.attempted_us,
+                None,
+                decided_us,
+            )
+        }
+    }
+
+    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, whatever object the terminal names, and for an object whose lengths a caller set past the buffer.
     pub fn bytes(&self) -> &[u8] {
-        let len = self.object.map_or(0, |object| {
+        let object = (self.object).filter(|_| self.outcome == Outcome::Complete);
+        let len = object.map_or(0, |object| {
             object.metadata_len as usize + object.body_len as usize
         });
         self.buffer.get(..len).unwrap_or(&[])
@@ -181,6 +252,16 @@ impl Terminal {
     pub fn into_buffer(self) -> Box<[u8]> {
         self.buffer
     }
+
+    /// Whether the terminal's buffer is the one `place` names by its address and its length. A buffer moves from holder to holder and is never copied, so while it lives the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
+    pub(super) fn stands_at(&self, place: (usize, usize)) -> bool {
+        place_of(&self.buffer) == place
+    }
+}
+
+/// The place of `buffer`, its address and its length, by which the completion table holds a buffer that comes back to the one that left.
+pub(super) fn place_of(buffer: &[u8]) -> (usize, usize) {
+    (buffer.as_ptr().addr(), buffer.len())
 }
 
 /// What a take of an operation's terminal found.
