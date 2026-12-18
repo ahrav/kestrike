@@ -1500,6 +1500,8 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
             &|record: &mut Value| {
                 record["class"] = "candidate".into();
                 record["targets_sha256"] = "5e".repeat(32).into();
+                unlisted(record, "made.first-recovered-hit");
+                unlisted(record, "made.refill-time");
             },
         ),
         ("no targets_sha256", &|record: &mut Value| {
@@ -1538,6 +1540,8 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
             // A run with a targets file is a candidate's, which the checker holds the record's class to.
             record["class"] = "candidate".into();
             record["targets_sha256"] = "5e".repeat(32).into();
+            unlisted(record, "made.first-recovered-hit");
+            unlisted(record, "made.refill-time");
             record["seen"] = json!({"first_recovered_hit": hit, "refill_time": refill});
         })
     };
@@ -1959,6 +1963,8 @@ fn a_targets_sha256_that_is_neither_null_nor_a_digest_is_refused_beside_either_c
             }
             record["class"] = class.clone();
             record["targets_sha256"] = targets.clone();
+            unlisted(record, "made.first-recovered-hit");
+            unlisted(record, "made.refill-time");
             (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
             record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
         })
@@ -2507,4 +2513,68 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_a_capture_open_of_c
     });
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     assert_eq!(unfresh, lines, "the word cut beside an open of warm");
+}
+
+/// At `exit` 0 or 1, `capture` may relay only IDs in its `owed` list. The same rule applies to `none` when `targets_sha256` holds a digest. When `targets_sha256` is null, `none` may also relay `made.origin-load` without changing the result for either exit.
+#[test]
+fn an_arm_relays_ids_of_its_owed_list_alone_but_the_arm_none_with_no_targets_file() {
+    let dir = holding();
+    let state = dir.path();
+    let stated = |ids: &[&str], owed: &[&str]| arm_stated(None, ids, Some(owed));
+    let read = |exit: u64, sealed: bool, none: Value, capture: Value| {
+        changed(state, &|record| {
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+            if sealed {
+                record["class"] = "candidate".into();
+                record["targets_sha256"] = "5e".repeat(32).into();
+                (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+                record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+            }
+            record["arms"] = json!({"none": none.clone(), "capture": capture.clone()});
+        })
+    };
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let more = |ids: &[&'static str], id: &'static str| [ids, &[id]].concat();
+    let capture = || stated(&OWED_CAPTURE, &OWED_CAPTURE);
+    for (exit, reads) in [(0, ok), (1, cut)] {
+        let plain = || stated(&NONE_IDS, &OWED_NONE);
+        assert_eq!(read(exit, false, plain(), capture()), reads, "exit {exit}");
+        let beside = stated(&more(&NONE_IDS, "made.origin-load"), &OWED_NONE);
+        let read_beside = read(exit, false, beside, capture());
+        assert_eq!(read_beside, reads, "exit {exit}: the arm none, no targets");
+        for id in ["made.hit-latency-p90-capture", "made.fill-throughput"] {
+            let other = stated(&more(&OWED_CAPTURE, id), &OWED_CAPTURE);
+            let refused = read(exit, false, plain(), other);
+            assert_eq!(refused, (1, None), "exit {exit}: the capture arm, {id}");
+        }
+
+        let rows = || stated(&OWED_NONE, &OWED_NONE);
+        assert_eq!(read(exit, true, rows(), capture()), reads, "exit {exit}");
+        for id in ["made.origin-load", "made.refill-time"] {
+            let other = stated(&more(&OWED_NONE, id), &OWED_NONE);
+            let refused = read(exit, true, other, capture());
+            assert_eq!(refused, (1, None), "exit {exit}: the arm none, {id}");
+        }
+        let two = [OWED_NONE[0], OWED_NONE[2]];
+        assert_eq!(
+            read(exit, true, stated(&two, &two), capture()),
+            reads,
+            "exit {exit}: two rows owed and relayed"
+        );
+        let third = stated(&more(&two, OWED_NONE[1]), &two);
+        let refused = read(exit, true, third, capture());
+        assert_eq!(refused, (1, None), "exit {exit}: a row its copy lacks");
+        let pair = [OWED_CAPTURE[0], OWED_CAPTURE[2]];
+        let third = stated(&more(&pair, OWED_CAPTURE[1]), &pair);
+        let refused = read(exit, true, rows(), third);
+        assert_eq!(
+            refused,
+            (1, None),
+            "exit {exit}: a capture row past its copy"
+        );
+    }
 }

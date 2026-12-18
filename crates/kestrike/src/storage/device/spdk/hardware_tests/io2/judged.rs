@@ -90,7 +90,10 @@ of baseline, noise and candidate, the classes the measure case runs under, for o
 candidate beside a targets_sha256 of null or another class beside a digest there, for one that states a
 targets_sha256 of null and, for either arm, another owed than the rows a run with no targets file owes, and
 for one that states a digest there and, for either arm, an owed row that is none of the rows that arm owes
-with no targets file, or one row twice. Exit 1 as
+with no targets file, or one row twice. Exit 1 as well, at every exit, for a capture arm that states an owed
+list and relays a target that is none of its ids, and for an arm none that does so in a record whose
+targets_sha256 is a digest. With no targets file the arm none relays every line its judge prints, the two
+recovery lines among them, beside the rows it owes. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
@@ -182,10 +185,12 @@ struct Arm<'r> {
     whole: bool,
     /// The ids the arm states as owed, in the record's order, or `None` for an `owed` of null.
     owed: Option<Vec<&'r str>>,
+    /// True where the arm states an `owed` list and a relayed id outside it.
+    beyond: bool,
     relayed: u64,
 }
 
-/// A `candidate` record states under `targets_sha256` the sealed targets file's digest, a text that [`digest`] takes, and reports each arm's `owed` ids or null. Each list is held to the rows its arm can owe: every id is one of the arm's ids of [`Owed::plain`](super::relay::Owed::plain) for `kind`, and none stands twice, since a targets file's copy for an arm holds rows of that arm's measures alone and no id twice. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`. The class is held to the classes the measure case runs under: a text among the cell's classes that [`class_admitted`](super::measure::class_admitted) takes, so `baseline`, `noise` and `candidate` stand and `characterization`, the raw volume's class, another text and a value that is no text are refused.
+/// A `candidate` record states under `targets_sha256` the sealed targets file's digest, a text that [`digest`] takes, and reports each arm's `owed` ids or null. Each list is held to the rows its arm can owe: every id is one of the arm's ids of [`Owed::plain`](super::relay::Owed::plain) for `kind`, and none stands twice, since a targets file's copy for an arm holds rows of that arm's measures alone and no id twice. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`. The class is held to the classes the measure case runs under: a text among the cell's classes that [`class_admitted`](super::measure::class_admitted) takes, so `baseline`, `noise` and `candidate` stand and `characterization`, the raw volume's class, another text and a value that is no text are refused. At every exit, each id the capture arm relays is one of its `owed` ids, and each id the arm "none" relays under a `targets_sha256` digest is one of its own: the measure case keeps the capture arm's lines by its rows' names, and a judge handed a targets copy prints lines of that copy's rows alone. Under a null `targets_sha256` the arm "none" relays every line its judge prints, the two recovery lines among them, beside the rows it owes.
 fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), String> {
     let sealed = match stated(record, "targets_sha256")? {
         Value::Null => false,
@@ -197,6 +202,12 @@ fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), St
         .ok_or("the record's class is none the measure case runs under")?;
     if sealed != (class == "candidate") {
         return Err("the record's class and its targets_sha256 are not of one run".to_owned());
+    }
+    if capture.beyond || (sealed && none.beyond) {
+        return Err(
+            "the record states for an arm a relayed target that is none of the rows it owes"
+                .to_owned(),
+        );
     }
     let plain = super::relay::Owed::plain(kind);
     if sealed {
@@ -263,11 +274,15 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     let whole = owed
         .as_ref()
         .is_some_and(|owed| owed.iter().all(|id| targets.contains(id)));
+    let beyond = owed
+        .as_ref()
+        .is_some_and(|owed| targets.iter().any(|id| !owed.contains(id)));
     Ok(Arm {
         printed,
         withheld,
         whole,
         owed,
+        beyond,
         relayed: targets.len() as u64,
     })
 }
