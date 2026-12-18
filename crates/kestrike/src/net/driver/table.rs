@@ -296,6 +296,9 @@ impl Entry {
     }
 }
 
+/// The bytes the allocator is asked for one entry's record, the entry's fixed fields beside its buffer: the size this build gives the record. A caller that charges the table's memory counts it once for each entry, beside each entry's buffer of both caps.
+pub(crate) const RECORD_BYTES: usize = size_of::<Entry>();
+
 impl Table {
     /// A table of `entries` free entries at generation 1, each with a buffer of both caps of `limits`; with that first generation no ticket of the table is all zero. The buffers are `entries` allocations of both caps each: the table forms no product of them and charges no budget, so its caller bounds the total.
     pub fn new(entries: u32, limits: Limits) -> Self {
