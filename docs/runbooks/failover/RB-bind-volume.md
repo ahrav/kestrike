@@ -256,16 +256,17 @@ statements, and what does not:
   namespace, by a relative path and by a path from `/`, `regular file 0:0`, on a link `symbolic link 0:0`,
   and on a path that leads to no file an error, with exit 1. It ran 0 times as root, 0
   times on a path taken from a line of the read, and 0 times for a file that a process in another mount
-  namespace holds. On a path whose directory was a link to another directory it printed `regular file 0:0`,
-  the type of the file under that other directory, and on that link itself `symbolic link 0:0`: the read
-  follows a link in a directory above the path's last name, and none at the last name. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
+  namespace holds. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
   once on that host, as that user, on a mapping of a process of that user: the kernel refused it with
   `Operation not permitted`, as it refuses a caller without `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`,
   and the entry's name was the range as `maps` printed it. It ran 0 times as root. Those reads carried no
-  `LC_ALL=C`. With it, in a shell whose locale was German, `LC_ALL=C stat -c '%F %t:%T'` ran 3 times on an
-  aarch64 host (Linux 6.12), as an unprivileged user: on that host's own NVMe namespace node, on
+  `LC_ALL=C`. With it, in a shell whose locale was German, `LC_ALL=C stat -c '%F %t:%T'` ran 5 times on an
+  aarch64 host (Linux 6.12), as an unprivileged user. On that host's own NVMe namespace node, on
   `/dev/zero` and on a regular file it printed `block special file 103:0`, `character special file 1:5`
-  and `regular file 0:0`, where the same three reads without it printed each type in German words. In that
+  and `regular file 0:0`, where the same three reads without it printed each type in German words. On a
+  path whose directory was a link to another directory it printed `regular file 0:0`, the type of the
+  file under that other directory, and on that link itself `symbolic link 0:0`: the read follows a link
+  in a directory above the path's last name, and none at the last name. In that
   shell `LC_ALL=C stat -L -c '%F %t:%T'` on an entry of `map_files` ran once, on a mapping of a process of
   that user: the kernel refused it, and the error ended `Operation not permitted`. The read of a task's
   mount namespace ran on that host, as that user: for two tasks of
