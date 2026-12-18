@@ -159,8 +159,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `unit_test!` ahead of its module declarations, no file of `host` defines
    one of its own, and a test of `host` that a lane, a registry row, a
    hardware profile or the inventory places in the library's target is
-   refused; a name of `host` on a line of `scripts/rust-lane.sh` or in the
-   keyops driver counts as one a lane places there.
+   refused; a path of `host` at any depth, a filter among them, on a line
+   of `scripts/rust-lane.sh` outside the line's comment or in a string of
+   the keyops driver counts as one a lane places there.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -5618,15 +5619,18 @@ here says whether a compile fits a runner service's 12 GiB maximum there.
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
 the crate's whole module tree: the simulation worker's, `net_unit`,
-`failover_unit`, `storage_unit` and the library's test target. Behind them
-comes the compiler of the tools crate's library test target, which holds
-that crate's unit tests. The workspace lane builds the six
+`failover_unit`, `storage_unit` and the library's test target. Beside them
+stands the compiler of the tools crate's library test target, which holds
+that crate's unit tests: in the read of 2026-12-18 below it is the second
+largest of the six, behind the library's. The workspace lane builds the six
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
 one gibibyte under the maximum: a step above the bound fails the lane with
-its figure while its compiler still fits a runner, and the lane's summary
-states each step's figure in every run. In a run of the lane on 2026-12-03 on
+its figure while its compiler still fits a runner. The lane's summary
+states the steps' figures in the lane's order; on two Cargo workers it ends
+at the first figure above the bound, in a red line, and states no figure of
+a step behind that one. In a run of the lane on 2026-12-03 on
 an aarch64 host (Neoverse V2, 16 CPUs), on two workers from an empty target
 directory, in a cgroup with a 12 GiB memory maximum, no swap and a four-CPU
 quota, the three steps the lane then had read 5.05 GiB for the worker's
