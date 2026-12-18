@@ -553,3 +553,90 @@ fn a_fault_whose_sentence_finds_no_room_is_still_a_fault() {
         assert_eq!(words.to_string(), sentence, "{limit}");
     }
 }
+
+/// A document read from `text`, and the bytes of its file in the form: what the layout writes for
+/// it and one line feed.
+fn document_and_formed_bytes(text: &str) -> (json::Value, u64) {
+    let document = json::parse(text).expect("the text is JSON");
+    let formed = json::indented_in_order(&document).len() + 1;
+    (document, formed as u64)
+}
+
+/// The measure counts what the writer writes: for each document it holds exactly at the bytes of
+/// the writer's layout with its final line feed and fails one byte below. The documents hold each
+/// escape the layout writes, an empty list and an empty map, nested lists and maps, `true`,
+/// `false` and `null`, and the committed catalog is one of them.
+#[test]
+fn the_measure_of_a_formed_catalog_is_the_bytes_the_layout_writes() {
+    let escapes = r#"{"records": [], "t\"\\\b\f\n\r\t\u0001\u007f\u00e9\u2028\ud83d\ude00 ~": [[], {}, [[true, false, null, {"a": {"b": ["c"]}}]], ""]}"#;
+    let committed = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(CATALOG),
+    )
+    .expect("the catalog reads");
+    for text in [
+        formed().as_str(),
+        catalog(&[]).as_str(),
+        "{}",
+        "[]",
+        "\"\"",
+        escapes,
+        committed.as_str(),
+    ] {
+        let (document, bytes) = document_and_formed_bytes(text);
+        assert!(super::formed_within(&document, bytes), "{bytes}: {text}");
+        assert!(
+            !super::formed_within(&document, bytes - 1),
+            "{bytes}: {text}"
+        );
+        assert!(super::formed_within(&document, u64::MAX), "{text}");
+    }
+    let number = json::parse("{\"records\": [], \"count\": 1}").expect("JSON");
+    assert!(!super::formed_within(&number, u64::MAX));
+}
+
+/// The line writes the catalog in its form, and `check` reads no file past its reader's bound, so
+/// a catalog whose form is larger gets no line: the line's output would be refused unread. The
+/// records out of order and the record on one line both hold the document of `formed`, whose
+/// form is the measure here. At that bound each refusal holds the line; one byte below, each is
+/// the refusal of the size. A text in the form passes at every bound.
+#[test]
+fn a_catalog_whose_form_passes_the_reader_s_bound_gets_no_line_of_the_cure() {
+    let formed = formed();
+    let bound = formed.len() as u64;
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    let judged = |text: &str, bound: u64| {
+        let document = json::parse(text).expect("the text is JSON");
+        super::judged_within(text, &document, None, bound)
+            .unwrap_or_else(|error| panic!("the text is judged: {error:?}"))
+            .map(|problem| problem.to_string())
+    };
+    for (text, found) in [
+        (
+            catalog(&[FIRST, THIRD, SECOND, FOURTH]),
+            "the catalog's record 2, 'b-second', stands behind 'c-third', ",
+        ),
+        (
+            catalog(&[FIRST, SECOND, line, FOURTH]),
+            "the catalog's line 17 holds ",
+        ),
+    ] {
+        let within = judged(&text, bound).expect("the text is refused");
+        assert!(
+            within.starts_with(found) && within.ends_with(&cure()),
+            "{within}"
+        );
+        assert_eq!(
+            judged(&text, bound - 1),
+            Some(format!(
+                "the catalog written in its form is too large: it holds more than {} bytes, the \
+                 most `check` reads of one file; bring it within that size by hand, since the \
+                 line of `jq` would write a file that `check` refuses",
+                bound - 1
+            )),
+            "{found}"
+        );
+    }
+    assert_eq!(judged(&formed, 0), None);
+}

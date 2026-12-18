@@ -27,13 +27,15 @@
 //! writer repairs the value first. Past [`MAX_REGISTRY_DEPTH`] levels of lists and maps, the depth
 //! to which the check loads a catalog, a build of `jq` writes a marker in a value's place and
 //! exits 0, so a text out of the form that nests deeper is refused for its depth, with no line.
+//! A text out of the form whose form holds more bytes than the selector's reader takes of one
+//! file is refused for that size, with no line: `check` would not read what the line writes.
 
 use std::path::Path;
 
 use super::check::at;
 use super::input::read_raw_walked;
 use super::registry::{MAX_REGISTRY_DEPTH, depth};
-use super::{CATALOG, Error};
+use super::{CATALOG, Error, READ_BYTES};
 use crate::json::{self, Value};
 use crate::text::{Text, text, try_text};
 
@@ -144,6 +146,10 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
 /// and exits 0. A text that is out of order or off the layout and nests deeper is refused for
 /// its depth alone. A text in the form passes at every depth the reader takes.
 ///
+/// The line is given for a catalog whose file in its form holds at most [`READ_BYTES`] bytes, the
+/// most the selector's reader takes: a text that is out of order or off the layout and whose form
+/// is larger is refused for that size, behind the depth and a repeated member.
+///
 /// The order is judged ahead of the layout: a text whose records stand in the order of their ids
 /// equals the writing of its sorted document exactly when it equals the writing of the document
 /// it holds. Records of one id stand in order either way round.
@@ -171,8 +177,21 @@ pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
 /// holds the line only where `text` nests at most [`MAX_REGISTRY_DEPTH`] levels and a second
 /// reading of `text` gives `document`, members in their order. Where it gives another document
 /// or no JSON, `text` is not the text `document` was read from, and the refusal is [`CHANGED`].
+/// The line is given only for a catalog whose form the selector's reader takes: one that holds
+/// more than [`READ_BYTES`] bytes in its form is refused for its size, with no line.
 /// `tree` is the top whose catalog `text` is, where the caller read it from one.
 fn judged(text: &str, document: &Value, tree: Option<&Path>) -> Result<Option<Text>, Error> {
+    judged_within(text, document, tree, READ_BYTES)
+}
+
+/// `judged_within` applies `bound` where [`judged`] applies [`READ_BYTES`], the most bytes of a
+/// file that the selector's reader takes.
+fn judged_within(
+    text: &str,
+    document: &Value,
+    tree: Option<&Path>,
+    bound: u64,
+) -> Result<Option<Text>, Error> {
     let Some(Value::Array(records)) = at(document, &["records"]) else {
         return Ok(Some(Text::from("the catalog holds no list of records")));
     };
@@ -209,13 +228,94 @@ fn judged(text: &str, document: &Value, tree: Option<&Path>) -> Result<Option<Te
             " of one object; keep one of them by hand, since `jq` keeps the last and drops the \
              others"
         ),
-        Ok(reread) if reread == *document => cured(found.refusal(), tree),
+        Ok(reread) if reread == *document => {
+            if formed_within(document, bound) {
+                cured(found.refusal(), tree)
+            } else {
+                text!(
+                    "the catalog written in its form is too large: it holds more than ",
+                    bound.to_string(),
+                    " bytes, the most `check` reads of one file; bring it within that size by \
+                     hand, since the line of `jq` would write a file that `check` refuses"
+                )
+            }
+        }
         Ok(_) | Err(json::UniqueError::Syntax(_)) => Text::from(CHANGED),
     }))
 }
 
 fn unfit(unfit: json::Unfit) -> Error {
     no_room(unfit.bytes())
+}
+
+/// `formed_within` is whether the catalog's file in its form holds at most `bound` bytes: the
+/// layout of `document` and its final line feed. The layout of a document holds as many bytes
+/// with its records in the order of their ids as in the order it holds them, so the count is the
+/// same behind a refusal of the order and behind one of the layout. `formed_within` counts as
+/// [`json::indented_in_order`] writes, asks for no memory and stops at the first byte past
+/// `bound`.
+fn formed_within(document: &Value, bound: u64) -> bool {
+    let mut left = bound;
+    spend(&mut left, 1)
+        .and_then(|()| written_within(document, 0, &mut left))
+        .is_some()
+}
+
+/// `spend` takes `bytes` from `left`, or returns `None` where `left` holds fewer.
+fn spend(left: &mut u64, bytes: u64) -> Option<()> {
+    *left = left.checked_sub(bytes)?;
+    Some(())
+}
+
+/// `written_within` takes from `left` the bytes that the layout writes for `value` whose line
+/// stands `depth` levels deep, or returns `None` at the first byte that `left` does not hold. A
+/// list or a map with an entry writes its brackets, each entry on a line of its own behind two
+/// spaces a level, a comma between two entries and its closing bracket on a line of its own. A
+/// number counts as past every bound: the form holds none, the rule refuses one ahead of the
+/// measure, and the line is given for no text that holds one.
+fn written_within(value: &Value, depth: u64, left: &mut u64) -> Option<()> {
+    let entry = |at: usize, left: &mut u64| spend(left, u64::from(at > 0) + 1 + 2 * (depth + 1));
+    match value {
+        Value::Null | Value::Bool(true) => spend(left, 4),
+        Value::Bool(false) => spend(left, 5),
+        Value::Integer(_) | Value::Float(_) => None,
+        Value::String(text) => quoted_within(text, left),
+        Value::Array(items) => {
+            spend(left, 2)?;
+            for (at, item) in items.iter().enumerate() {
+                entry(at, left)?;
+                written_within(item, depth + 1, left)?;
+            }
+            spend(left, if items.is_empty() { 0 } else { 1 + 2 * depth })
+        }
+        Value::Object(members) => {
+            spend(left, 2)?;
+            for (at, (name, member)) in members.iter().enumerate() {
+                entry(at, left)?;
+                quoted_within(name, left)?;
+                spend(left, 2)?;
+                written_within(member, depth + 1, left)?;
+            }
+            spend(left, if members.is_empty() { 0 } else { 1 + 2 * depth })
+        }
+    }
+}
+
+/// `quoted_within` takes from `left` the bytes of `text` as the layout quotes it: its two quotes,
+/// and between them two for a quote, a backslash and each control character that has a short
+/// escape, one for each other code point from U+0020 to U+007E, and six for each escape of four
+/// hexadecimal digits, of which a code point above U+FFFF takes two.
+fn quoted_within(text: &Text, left: &mut u64) -> Option<()> {
+    spend(left, 2)?;
+    text.code_points().try_for_each(|code| {
+        let bytes = match code {
+            0x22 | 0x5c | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 2,
+            0x20..=0x7e => 1,
+            ..0x1_0000 => 6,
+            _ => 12,
+        };
+        spend(left, bytes)
+    })
 }
 
 /// `no_room` is the fault of a judgment that finds no room for `bytes` more bytes. The fault's
