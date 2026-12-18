@@ -170,13 +170,13 @@ fn body(n: u8) -> Vec<u8> {
 /// that no entry of those keys held where the load left out a key other than 20 and 37.
 const WIDE_KEY: u8 = 62;
 
-/// The units of the one extent the wide fill holds, the widest record [`capacity_storage`] admits.
+/// The units of the one extent the wide fill holds: its body of one unit less, with its header.
 const WIDE: u32 = 16;
 
-/// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, whose body
-/// cap admits the wide fill as one extent.
+/// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, under a body
+/// cap of [`WIDE`] units, which admits the wide fill as one extent.
 fn capacity_storage() -> Storage<TestPlatform> {
-    storage_changed(|config| config.body_cap = body(WIDE_KEY).len())
+    storage_changed(|config| config.body_cap = WIDE as usize * crate::storage::IO_UNIT)
 }
 
 /// Where a key is held: a slot, and the device units of that slot's one extent. [`located`] reads it from a
@@ -649,11 +649,16 @@ fn warm_tenure(
         plan.slots
             .map_or_else(|| storage(1), |(slots, shards)| storage_of(slots, shards))
     };
+    let plan = Warm {
+        slots: None,
+        arena: false,
+        ..plan
+    };
     warm_tenure_on(&storage, (records, medium), (e, covered), keys, plan)
 }
 
-/// [`warm_tenure`] over `storage`, a fresh storage whose pool the caller reads once the tenure is lost; the `slots`
-/// and the `arena` of `plan` choose no storage here.
+/// [`warm_tenure`] over `storage`, a fresh storage whose pool the caller reads once the tenure is lost. The caller
+/// chose the storage, so `plan` names none by its `slots` or its `arena`.
 fn warm_tenure_on(
     storage: &Storage<TestPlatform>,
     (records, medium): (&Shared, &Media),
@@ -661,6 +666,10 @@ fn warm_tenure_on(
     keys: &[u8],
     plan: Warm,
 ) -> Tenure {
+    assert!(
+        plan.slots.is_none() && !plan.arena,
+        "premise: the tenure runs the caller's storage, and its plan names no other"
+    );
     let mut host = client(records);
     let read = host
         .read::<ShardRecord>(StoreKey::Shard(shard()))
@@ -2163,7 +2172,9 @@ struct Capacity {
 /// second tenure's load leaves out, which the first tenure's stored record places in one unit: a row of its
 /// checkpoint, or, where the second tenure's load misreads, the one insert of the first block of its suffix, the
 /// block at the suffix's certified end, in the device unit the fault takes. The second tenure's load ends `Open`,
-/// installs an entry for every other key the first tenure acknowledged, and the tenure serves each of them.
+/// installs an entry for every other key the first tenure acknowledged, and the tenure serves each of them. The
+/// store's coverage pages hold version 0 of each key of `covered` under the first tenure's fence, so a host that
+/// restarts over the store fences the coverage the two loads ran under.
 fn capacity_history(
     (before, first): (u8, First),
     (covered, misread): (&[u8], u32),
@@ -2172,6 +2183,9 @@ fn capacity_history(
     ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
     let storage = capacity_storage();
     let (records, medium, kept) = first_tenure_on(&storage, before, first);
+    for &n in covered {
+        super::super::sim_tests::acknowledged_invalidation(&records, key(n));
+    }
     assert!(
         kept.contains(&absent),
         "premise: the first tenure acknowledged the fill of key {absent}"
@@ -2265,8 +2279,10 @@ fn judge_acknowledged(seen: &Capacity) {
 /// Judges a history of the unit capacity that registers the defect, in the order of its steps. The second tenure
 /// acknowledged the wide fill, its one record ([`judge_acknowledged`]). The third tenure's load refused the record
 /// `Units` for a limit. A host that then restarts over the same record refuses its load the same way, its fallback
-/// drops the checkpoint, and the record names no checkpoint, cut 0 and no suffix. The load of the third tenure is
-/// judged before the host restarts, so its end is reported whatever the restart does.
+/// drops the checkpoint, and the record names no checkpoint, cut 0 and no suffix. Ahead of the restart the record
+/// named a checkpoint and a suffix at cut 0, so the drop is judged by the checkpoint and the suffixes it clears,
+/// and the cut reads 0 on both sides of it. The load of the third tenure is judged before the host restarts, so
+/// its end is reported whatever the restart does.
 fn judge_registered(seen: &Capacity) {
     use crate::host::fallback::{Fallback, reach_tests::Host};
     let refused = (
@@ -2280,6 +2296,11 @@ fn judge_registered(seen: &Capacity) {
         "the third tenure's load counts the absent entry's unit beside the wide fill's {WIDE} and refuses the \
          record for its units"
     );
+    let before = restart_tests::shard_now(&seen.records);
+    assert!(
+        before.checkpoint.is_some() && !before.ancestry.as_slice().is_empty() && before.cut == 0,
+        "premise: ahead of the restart the record names a checkpoint and a suffix, at cut 0: {before:?}"
+    );
     let (ended, cause, fallen) = Host::fallen((&seen.records, &seen.medium), &capacity_storage());
     assert_eq!(
         (ended, cause),
@@ -2290,11 +2311,17 @@ fn judge_registered(seen: &Capacity) {
         matches!(fallen, Fallback::Dropped(_)),
         "the host's fallback drops the checkpoint: {fallen:?}"
     );
-    let record = restart_tests::shard_now(&seen.records);
     assert_eq!(
-        (record.checkpoint, record.cut, record.ancestry),
-        (None, 0, crate::failover::records::Ancestry::default()),
-        "behind the drop the record names no checkpoint, cut 0 and no suffix"
+        restart_tests::shard_now(&seen.records),
+        ShardRecord {
+            attempts: before.attempts + 1,
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..before
+        },
+        "behind the drop the record names no checkpoint, cut 0 and no suffix, and differs from the record ahead of \
+         the restart by those and by the restart's one attempt"
     );
 }
 
