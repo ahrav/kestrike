@@ -5388,8 +5388,8 @@ incarnation `i` is production incarnation `base + i`. Each trace replays at
 `u64::MAX`, and every committed trace but `retire`, the one trace that
 retires a buffer, also replays at `base = 0` with the same outcomes. The
 test reads whether a trace retires a buffer from its states, a buffer of
-the class `Retired` in one of them: a trace that retires none and holds
-the word in its metadata alone reads as not retiring. The
+the class `Retired` in one of them: a trace that retires none and holds the word in its metadata alone,
+or in a further member of a buffer's record beside the buffer's class, reads as not retiring. The
 model's `lent` and `raw` counts stand for the replay's own holds and raw
 references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
@@ -5606,8 +5606,8 @@ state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, and a state
 whose pin rows name other readers than 0 and then 1: a missing row, a
-doubled row, two rows of one reader and the two rows in the other order
-fail at their state. It fails as well a state whose pass records a
+doubled row, two rows of one reader, the two rows in the other order and
+a further row behind the two fail at their state. It fails as well a state whose pass records a
 negative smallest pin, in a pass or outside one: -9223372036854775806,
 whose production era is `u64::MAX`, does not read as the value that the
 cursor reports while its pass has seen no pin, for which the model records
@@ -5618,7 +5618,11 @@ no stamp below the certified era.
 Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. A state's label is its
+with a raised certified era fails at its state. A trace altered in one
+member of one recorded event (a pin's outcome, a retirement's value or its
+closing flag) fails at that step, through the comparison of the call's
+return with the event, and a state altered in its era, in a pin or in a
+field of its pass fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
 fails at that state. The replay is evidence for
@@ -5906,8 +5910,8 @@ state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, a state
 whose pin rows name other readers than 0 and then 1 (a missing row, a
-doubled row, two rows of one reader and the two rows in the other order
-fail at their state), and a state
+doubled row, two rows of one reader, the two rows in the other order and
+a further row behind the two fail at their state), and a state
 whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
 1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
 records a negative smallest pin, in a pass or outside one: -1 does not
@@ -5917,6 +5921,12 @@ records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
 change, and a trace with a raised certified era fails at its state. A
+trace altered in one member of one recorded event (a certification's
+outcome or its value, a service's released or returned flag) fails at that
+step, through the comparison of the call's return with the event, and a
+state altered in one member the replay compares (the era, a pin, the
+slot's incarnation, its count, its stamp, a field of its pass, what is
+outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
 `someRetire` or `someENTER` fails at that state. The
