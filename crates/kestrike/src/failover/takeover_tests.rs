@@ -4205,7 +4205,7 @@ fn negative_control_a_volume_first_step_1_strands_the_shard() {
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();
         let tenure = racing.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        let (tenure, _) = path.step_one(tenure, volume).unwrap();
+        let (tenure, ..) = path.step_one(tenure, volume).unwrap();
         racing.take_over(&tenure, path.target, c_host()).unwrap();
         assert_eq!(
             shard_now(&store),

@@ -666,6 +666,7 @@ fn takeover_checks(
         ),
         (takeover::Check::Volume(Trigger::Activation), None),
         (takeover::Check::Predecessor, None),
+        (takeover::Check::Unfenced, None),
         (takeover::Check::Local(Local::Absent), None),
         (takeover::Check::TakeOver(store), Some(class)),
         (takeover::Check::Driver(Driver::LiveQueues), None),

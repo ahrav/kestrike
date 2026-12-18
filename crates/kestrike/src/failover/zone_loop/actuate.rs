@@ -471,7 +471,7 @@ fn tried_key(step: Step) -> Step {
 /// The volume and instance a `Detach` step of `shard` for `host` requests the detach of, as `view` read them.
 fn detaching(view: &ZoneView, shard: Shard, host: Host) -> Option<(VolumeId, InstanceId)> {
     let active = &records(view, shard)?.active;
-    Some((active.volume, active.latest(host)?.1.instance?))
+    Some((active.volume, active.latest_entry(host)?.1.instance?))
 }
 
 /// A `true` result means `view` leaves a possible `Detach` of `shard` from `volume` unresolved.
@@ -1579,6 +1579,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(&listing.shard),
             },
         );
+        self.deposing.retain(
+            |(volume, seq), (shard, _)| match by_shard.get(shard) {
+                Some(held) => held.volume == *volume && kept(held, *seq),
+                None => listed.contains(shard),
+            },
+        );
         self.unissued.retain(
             |shard, &mut (request, attempt, _)| match records(view, *shard) {
                 Some(held) => pending(held).is_some_and(|receipt| {
@@ -1700,7 +1706,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, None, reclaim)
             }
             Step::Detach { shard, host } => {
-                let (verdict, reclaim) = self.detach(tick, shard, host, budget, effects);
+                let (verdict, reclaim) = self.detach(gate, tick, shard, host, budget, effects);
                 (verdict, None, reclaim)
             }
             Step::ReleaseAttach { shard, host } => {
@@ -1745,6 +1751,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for fencing in self.fences.values_mut() {
             fencing.stamp(now_us);
+        }
+        for (_, sent) in self.deposing.values_mut() {
+            sent.returned_us.get_or_insert(now_us.max(sent.at_us));
         }
     }
 

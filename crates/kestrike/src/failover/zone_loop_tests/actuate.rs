@@ -11,7 +11,8 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
-    CoveragePage, EventKind, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    CoveragePage, EventKind, Host, Layout, Namespace, Record, RecordedPair, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::{Gauge, Headroom, VolumeEntry};
 use crate::failover::retire::Target;
@@ -588,15 +589,16 @@ impl Cell {
     pub(super) fn drop_ended_pairs(&mut self) {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
-            let active = self.shard(number).active;
-            let read = client.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+            let record = self.shard(number);
+            let read = client.read::<VolumeRecord>(Key::Volume(record.active)).unwrap();
             let held = read.value();
-            let ended = |attach: u32| {
-                (held.event(attach)).is_some_and(|event| event.kind == EventKind::Ended)
+            let ended = |pair: &RecordedPair| {
+                let ended = held.event(pair.attach);
+                pair.host != record.owner && ended.is_some_and(|event| event.kind == EventKind::Ended)
             };
-            if held.pairs.iter().any(|pair| ended(pair.attach)) {
+            if held.pairs.iter().any(ended) {
                 let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair.attach));
+                next.pairs.retain(|pair| !ended(pair));
                 client.replace(&read, next).unwrap();
             }
         }
@@ -739,7 +741,13 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
             let found = view.shards.iter().find(|held| held.shard == shard);
             let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
             let record = records.map(|records| records.record);
-            if record.is_some_and(|record| record.owner == host || record.standby == Some(host)) {
+            let fenced = records.is_some_and(|records| {
+                let (record, volume) = (&records.record, &records.active);
+                let enrolled = |standby| volume.live(standby).and_then(|seq| volume.pinned(standby, seq));
+                host == record.owner && record.standby.and_then(enrolled).is_some()
+            });
+            let named = |record: ShardRecord| record.owner == host || record.standby == Some(host);
+            if !fenced && record.is_some_and(named) {
                 breaks.push(format!("{shard:?}: {step:?} names role host {host:?}"));
             }
         }

@@ -1723,6 +1723,39 @@ impl<'a> Zone<'a> {
         open.then_some(host)
     }
 
+    /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
+    /// `record.active`.
+    fn fences(&mut self, records: &ShardRecords) -> Option<Step> {
+        let record = &records.record;
+        let volume = &records.active;
+        let (shard, owner) = (record.shard, record.owner);
+        let standby = record.standby?;
+        let enrolled = volume.live(standby).and_then(|seq| volume.pinned(standby, seq));
+        let shared = record.reach == Reach::Shared && volume.volume == record.active;
+        if record.attempts == 0 || !shared || enrolled.is_none() {
+            return None;
+        }
+        let (seq, event) = volume.latest(owner)?;
+        let deposes = self.lost(owner) && !self.lost(standby);
+        match event.kind {
+            EventKind::Attach if deposes && self.binds(volume, owner) => {
+                Some(Step::End { shard, host: owner })
+            }
+            EventKind::Attach if deposes => {
+                self.refused.push(Step::End { shard, host: owner });
+                None
+            }
+            EventKind::Ended if volume.pinned(owner, seq).is_some() => {
+                let host = owner;
+                match self.shows(records, event.instance?)? {
+                    true => Some(Step::Detach { shard, host }),
+                    false => Some(Step::ReleaseAttach { shard, host }),
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// For each host outside the record's owner and standby roles whose latest entry has ended and whose pair is gone,
     /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it.
     fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
@@ -1738,7 +1771,7 @@ impl<'a> Zone<'a> {
                 }
                 continue;
             }
-            let Some((seq, event)) = volume.latest(host) else {
+            let Some((seq, event)) = volume.latest_entry(host) else {
                 continue;
             };
             if event.kind != EventKind::Ended || volume.pinned(host, seq).is_some() {
@@ -2690,6 +2723,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     reclaims.push(Step::End { shard, host });
                 }
                 reclaims.extend(zone.unwinds(records));
+                reclaims.extend(zone.fences(records));
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
                 }

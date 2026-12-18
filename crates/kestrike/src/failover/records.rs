@@ -1739,6 +1739,32 @@ impl VolumeRecord {
         Some((event.seq, event))
     }
 
+    /// `latest_entry` selects `host`'s latest event unless that event is a takeover-fence mark: a detach with no
+    /// instance that immediately follows an `Ended` or `Gone` event with an instance in `host`'s event sequence. In
+    /// that case, `latest_entry` selects the preceding `Ended` or `Gone` event.
+    pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
+        let mut own = self.events.iter().rev().filter(|event| event.host == host);
+        let latest = own.next()?;
+        let behind = own.next().filter(|entry| {
+            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
+            closed && entry.instance.is_some()
+        });
+        let entry = match behind {
+            Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
+            _ => latest,
+        };
+        Some((entry.seq, entry))
+    }
+
+    /// TAKEOVER-FENCE: `deposed` returns `(seq, instance)` for `host`'s `Ended` entry when `host`'s latest event is
+    /// the takeover-fence mark immediately following the entry and `pinned(host, seq)` returns `Some`.
+    pub(crate) fn deposed(&self, host: Host) -> Option<(u32, InstanceId)> {
+        let (latest, _) = self.latest(host)?;
+        let (seq, entry) = self.latest_entry(host)?;
+        let marked = seq != latest && entry.kind == EventKind::Ended;
+        (marked && self.pinned(host, seq).is_some()).then_some((seq, entry.instance?))
+    }
+
     /// `has_attach_event` returns true while the record retains an event of `host` whose kind satisfies
     /// `attachment()`, so it stays true after a detach or force-detach.
     pub fn has_attach_event(&self, host: Host) -> bool {
