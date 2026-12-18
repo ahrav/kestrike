@@ -1761,6 +1761,13 @@ impl<D: Disk> Holding<D> {
 /// ahead of the held one and no other, also behind a further pick. Where the trip record does not
 /// publish, here over a directory at its name, the hold's line stands, the record is latched and no park
 /// is called.
+///
+/// Each write lends bytes of its own, and each unit holds other bytes of its own ahead of the tenure. The
+/// trip record that publishes states, unaltered, the held write's bytes as `new` and as `old` what the
+/// range held at the hold: the unit's bytes from ahead of the tenure, and for the delta region's first
+/// unit behind the fill the bytes of the tenure's earlier write of that unit. The medium holds the old
+/// image behind a kept write and the new one behind a landed one, and behind the stop each write's
+/// buffer holds what it lent.
 #[test]
 fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
     let order = [0_u64, 8, 4, 21, 32, 44, 36, 12, 20, 21];
@@ -1778,14 +1785,28 @@ fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
     let states = held_at.map(|(instant, ..)| instant);
     assert_eq!(states, Instant::ALL, "each of the nine states");
     let arena = arena_with(4, order.len() as u32);
+    let patterned = |modulus: usize, with: u8| -> Vec<u8> {
+        (0..IO_UNIT).map(|at| (at % modulus) as u8 ^ with).collect()
+    };
+    let lent = |number: usize| patterned(251, number as u8 + 1);
+    let stood = |unit: u64| patterned(241, 0x80 | unit as u8);
     let buffers: Vec<_> = (0..order.len())
-        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].copy_from_slice(&lent(number));
+            buffer
+        })
         .collect();
     let rows = held_at.into_iter();
     for ((instant, at, kept), published) in rows.flat_map(|row| [(row, true), (row, false)]) {
         let name = instant.name();
         assert_eq!(instant.keeps(), kept, "{name}");
         let mut case = holding(instant);
+        let media = case.control.shared_media();
+        for unit in order {
+            let place = unit as usize * IO_UNIT;
+            media.borrow_mut()[place..place + IO_UNIT].copy_from_slice(&stood(unit));
+        }
         if !published {
             std::fs::create_dir(case.scratch.path().join(TRIP)).unwrap();
         }
@@ -1811,8 +1832,30 @@ fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
         let stands = (true, published, u32::from(published));
         assert_eq!(case.stands(), stands, "{name}");
         let trip = Trip::standing(case.scratch.path());
-        assert_eq!(trip.is_ok_and(|trip| trip.is_some()), published, "{name}");
+        assert_eq!(
+            trip.as_ref().is_ok_and(|trip| trip.is_some()),
+            published,
+            "{name}"
+        );
+        let earlier = order[..at].iter().rposition(|unit| *unit == order[at]);
+        let old = earlier.map_or_else(|| stood(order[at]), lent);
+        if let Ok(Some(trip)) = trip {
+            assert_eq!(
+                trip.new,
+                [sha256_of(&lent(at))],
+                "{name}: the write's bytes"
+            );
+            assert_eq!(trip.old, [sha256_of(&old)], "{name}: what the range held");
+        }
+        let range = order[at] as usize * IO_UNIT;
+        let behind = if kept { old } else { lent(at) };
+        let holds = media.borrow()[range..range + IO_UNIT] == behind[..];
+        assert!(holds, "{name}: the medium behind the hold");
         case.stopped();
+        for (number, buffer) in buffers.iter().enumerate() {
+            let whole = buffer.bytes()[..IO_UNIT] == lent(number)[..];
+            assert!(whole, "{name}: the buffer of write {number}");
+        }
     }
 }
 
@@ -3017,5 +3060,51 @@ fn a_hold_s_line_that_is_not_the_wrapper_s_does_not_replay() {
         assert_ne!(altered, record, "{what}: the record states the line");
         let refused = super::reading::replay(altered.as_bytes());
         assert!(refused.is_err(), "{what}");
+    }
+}
+
+/// The trip record states the two images of the held range: `old`, one digest for each piece of what the
+/// range held at the hold, as the read through the driver gave it, and `new`, one for each piece of the
+/// held write's own bytes. The write lends two pieces of bytes of its own over a range of two pieces of
+/// other bytes. For a state that keeps its write and for one that lands it, the published record's
+/// digests are those of the two images, piece for piece, the medium holds the old image behind the kept
+/// write and the new one behind the landed one, and the write's buffer holds what it lent.
+#[test]
+fn the_trip_record_states_what_the_range_held_and_the_write_s_own_bytes_piece_for_piece() {
+    let image = |first: u8| -> Vec<u8> { [[first; IO_UNIT], [first + 1; IO_UNIT]].concat() };
+    let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
+    let (stood, lent) = (image(0x11), image(0xa5));
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+        let name = instant.name();
+        buffer.bytes_mut()[..2 * IO_UNIT].copy_from_slice(&lent);
+        let memory = buffer.range(2 * UNIT as u32).unwrap();
+        let mut case = holding(instant);
+        let (media, at) = (case.control.shared_media(), 40 * IO_UNIT);
+        media.borrow_mut()[at..at + 2 * IO_UNIT].copy_from_slice(&stood);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves; its bytes are read again only behind that stop.
+        let submitted = unsafe { case.held.submit_write(token(1), units(40, 2), memory) };
+        assert_eq!(submitted.is_err(), instant.keeps(), "{name}");
+        assert_eq!(
+            case.picked(),
+            [0_u64; 0],
+            "{name}: the held write's completion"
+        );
+        let trip = case.trip().expect("the hold's trip record");
+        let held = (trip.start, trip.len, trip.kept);
+        assert_eq!(
+            held,
+            (40 * UNIT, 2 * UNIT as u32, instant.keeps()),
+            "{name}"
+        );
+        assert_eq!(trip.old, digests(&stood), "{name}: what the range held");
+        assert_eq!(trip.new, digests(&lent), "{name}: the write's own bytes");
+        let behind = if instant.keeps() { &stood } else { &lent };
+        let holds = media.borrow()[at..at + 2 * IO_UNIT] == behind[..];
+        assert!(holds, "{name}: the medium behind the hold");
+        case.stopped();
+        let whole = buffer.bytes()[..2 * IO_UNIT] == lent[..];
+        assert!(whole, "{name}: the write's buffer holds what it lent");
     }
 }
