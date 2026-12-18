@@ -327,7 +327,11 @@ driver at the hold, where the hold's trip record would pass the bytes its reader
 more than about thirty mebibytes gives, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, and the
-tenure runs on as one that holds nothing; at the first five the write or its completion passes on. The hold
+tenure runs on as one that holds nothing; at the first five the write or its completion passes on. A write
+that passes on behind a read at the hold that failed is submitted as it came and takes its own status from
+the device, which the wrapper hands on unchanged. A status of the read at the hold, a deposing one among
+them, does not latch the record: what the device answers the write reaches the owner by that write's
+completion, as it would with no wrapper. The hold
 takes a write only in the shape of its state's: the activation record is one unit at unit 8, a suffix block
 is one unit inside the delta region, and a root slot's write lies inside the root area. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
@@ -377,11 +381,12 @@ retention does not outlive the cycle: the step `wipe` removes it with the direct
 
 ### What the device must hold ahead of a cycle
 
-`wipe` clears the state directory and writes nothing to the device, and every cycle behind it runs under one
+The step `wipe`, as this guide states it, clears the state directory; what the cell does to the device at
+that step stands outside this repository. Every cycle behind it runs under one
 session: the owner seeds the shard record at generation 1 (`records` in `gated/owner.rs`), and the fresh
 sequence's own bump activates the first epoch. So a cycle meets on the device what an earlier cycle of the
-same session left there. Three things follow from the code, and the cell's recipe supplies the first two as
-a step of its own ahead of the cycle's first `start`:
+same session left there, where the cell's act did not clear it. Four things follow from the code. The
+first two say what the cell's act on the device must cover ahead of the cycle's first `start`:
 
 - **Unit 8 holds known other bytes ahead of a cycle of `activation-write`.** Unit 8 is the 4,096 bytes from
   byte 32,768 to byte 36,863 of the device: the activation record's unit is the first past the root area of
@@ -403,15 +408,39 @@ a step of its own ahead of the cycle's first `start`:
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
   `activation-write` ends at its hold ahead of that probe and needs unit 8 alone.
 - **A root slot's write and a suffix block are not the bytes an earlier cycle left.** Both are metadata
-  blocks, and each carries the format ID that is drawn once when the volume is formatted
-  (`FormatId` in `crates/kestrike/src/storage/recovery/block.rs`). Over a root area of zeros the first root
-  slot's write is held with two images, and the first suffix block of a fill is held over the block an
-  earlier cycle landed at the same place with two images too. Whether a segment's or a header's write can
-  meet its own bytes in the payload is the fill's matter: what a fill writes for a seed is not read here.
+  blocks, and each carries the format ID, sixteen bytes that a formatting draws once from the system's
+  entropy (`FormatId` in `crates/kestrike/src/storage/recovery/block.rs`; `format_from` in
+  `crates/kestrike/src/storage/volume/metadata.rs`). Over a root area of zeros the start formats anew, so
+  the first root slot's write is held with two images, and the first suffix block of a fill is held over
+  the block an earlier cycle landed at the same place with two images too, whatever the fill's seed.
+- **A segment's and a header's write follow the fill's seed.** The held units of a fill lie past the root
+  area and unit 8: the delta region begins behind the checkpoint slots, at unit 9 or later, and the payload
+  behind the layout's units. A zeroing of bytes 0 to 36,863 reaches none of them, so their old image is what
+  an earlier cycle left there. A record's payload is the pattern's bytes, a function of the seed, the key,
+  the version and the length alone (`content` in `cell/ops.rs`, which the gated fill calls in
+  `gated/ops.rs`): a SplitMix64 stream, of which every eight-byte word is another under another seed. A
+  later segment of a record holds payload bytes. The header segment opens with the record's fixed fields,
+  108 bytes: the key, the allocation, the session, the version and the lengths, which do not follow the
+  seed, and two checksums; then one crc32c for each chunk of the payload, and then the payload, which do
+  (`crates/kestrike/src/storage/record/header.rs`). So a fill under another seed than an earlier cycle's
+  writes other bytes into each piece of a held segment and of a held header. A fill under the same seed,
+  key and version writes the same payload, and where its record lands on an earlier cycle's the unit's two
+  images are one.
 
-Three cases over the simulated disk hold these: a cycle of `activation-write` over the record an earlier
-cycle left, the same cycle over a unit of zeros, and the starts of `root-slot-write` and `suffix-write` over
-an earlier cycle's roots and over a root area of zeros.
+Three cases over the simulated disk hold these, each a cycle in a state directory of no earlier entry over
+the device as an earlier cycle left it. Every row of this table is a row of one of them:
+
+| The later cycle | Zeros laid ahead of it | Its first start |
+| --- | --- | --- |
+| `activation-write` | none | held; the trip record's two images are one; the reading states `same` true and fails as `check:held-unit` |
+| `activation-write` | unit 8 | held; two images; the unit reads `old`, and the reading states no failing fact |
+| `root-slot-write` | none, or unit 8 alone | refused as `StaleSession`; no write of the state's and no trip record |
+| `root-slot-write` | units 0 to 7 | held at byte 0; two images |
+| `segment-write` | units 0 to 7 | opens cold; held; two images |
+| `suffix-write` | units 0 to 7 | opens cold; held over the suffix block the earlier cycle landed at the same place; two images |
+
+The first two rows are the cases of a cycle of `activation-write` over the record an earlier cycle left and
+over a unit of zeros; the others are the rows of the case of a start past its activation.
 
 ## The reading
 

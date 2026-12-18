@@ -8970,34 +8970,38 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 /// no earlier entry and so under the earlier cycle's session. The open behind the activation probes both
 /// root slots and refuses a valid root at or above its session: over the roots an earlier cycle left the
 /// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
-/// bytes. Over a root area of zeros the start formats anew: the first root slot's write is held with two
-/// images, a cycle of a fill's state opens cold, and the suffix block it holds is not the block the
-/// earlier cycle left at the same place.
+/// bytes. Over a root area of zeros the start formats anew:
+/// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
+/// and the suffix block it holds is not the block the earlier cycle left at the same place.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";
-    let rows = [
-        (Instant::SegmentWrite, Instant::RootSlotWrite, 0..0, true),
-        (Instant::SegmentWrite, Instant::RootSlotWrite, 8..9, true),
-        (Instant::SegmentWrite, Instant::RootSlotWrite, 0..8, false),
-        (Instant::SuffixLanded, Instant::SuffixWrite, 0..8, false),
-    ];
-    for (ahead, instant, zeros, refused) in rows {
-        let row = format!("{} over units {zeros:?} of zeros", instant.name());
+    // The device as an earlier cycle left it: one held at its first payload write, and one held at a
+    // suffix block that landed, with that cycle's trip record.
+    let left_by = |ahead: Instant| {
         let earlier = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let first = hung(&earlier, &mut rig, ahead, true);
-        assert_eq!(
-            first.tenured.open,
-            Opened::Cold,
-            "{row}: {:?}",
-            first.tenured
-        );
-        let left = first.at_park.and_then(|park| park.trip);
+        assert_eq!(first.tenured.open, Opened::Cold, "{:?}", first.tenured);
+        let medium = rig.media.borrow().clone();
+        (medium, first.at_park.and_then(|park| park.trip))
+    };
+    let (formatted, _) = left_by(Instant::SegmentWrite);
+    let (landed, block) = left_by(Instant::SuffixLanded);
+    let rows = [
+        (&formatted, Instant::RootSlotWrite, 0..0, true),
+        (&formatted, Instant::RootSlotWrite, 8..9, true),
+        (&formatted, Instant::RootSlotWrite, 0..8, false),
+        (&formatted, Instant::SegmentWrite, 0..8, false),
+        (&landed, Instant::SuffixWrite, 0..8, false),
+    ];
+    for (medium, instant, zeros, refused) in rows {
+        let row = format!("{} over units {zeros:?} of zeros", instant.name());
         let wiped = owner_setup();
-        let again = shape().arena(TestPlatform::heap(4096));
-        let mut rig = rebooted(&rig, &again);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        rig.media.borrow_mut().clone_from(medium);
         let (from, to) = ((zeros.start * UNIT) as usize, (zeros.end * UNIT) as usize);
         rig.media.borrow_mut()[from..to].fill(0);
         let held = hung(&wiped, &mut rig, instant, true);
@@ -9012,8 +9016,10 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
         assert_ne!(trip.old, trip.new, "{row}: two images");
         if !instant.opens() {
             assert_eq!(held.tenured.open, Opened::Cold, "{row}");
+        }
+        if instant == Instant::SuffixWrite {
             // The earlier cycle's landed block stands where this cycle's is held, with other bytes.
-            let left = left.expect("the earlier cycle's trip record");
+            let left = block.as_ref().expect("the earlier cycle's trip record");
             assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
             assert_eq!(
                 left.new, trip.old,
