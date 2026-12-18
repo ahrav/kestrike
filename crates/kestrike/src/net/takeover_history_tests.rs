@@ -75,6 +75,12 @@
 //! emits `Commands`, the first turn whose authority reads `Withdrawn` emits `Withdrawn`, as does a stale-owner
 //! history after a coverage call that withdrew the tenure between turns, and each activation emits
 //! `Recovered`.
+//!
+//! When the monitor passes as well, `World::judged` holds each load's own report to the rows by the two legs of
+//! [`report_match`]: the `installed` count against the tenure's `Restore` rows, and `failed_units` against the
+//! damaged units of the loaded checkpoint. [`activate`] notes each load with its report for them. The legs run in
+//! `World::judged` alone, so a history judged by `World::judged_history` or `World::judged_group` is not held to
+//! them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -134,6 +140,7 @@ pub(crate) mod fleet;
 mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
+mod report_match;
 mod stale_owner;
 
 /// The hypothesis the recovery rows are recorded under.
@@ -432,6 +439,9 @@ struct World {
     lied: Vec<(u32, u64, Vec<u8>)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
+    /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
+    /// [`report_match`].
+    loads: Vec<report_match::Load>,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -707,6 +717,7 @@ impl World {
             lies: Vec::new(),
             lied: Vec::new(),
             lie_taken: None,
+            loads: Vec::new(),
         }
     }
 
@@ -1370,11 +1381,15 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
+    /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
+    /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
+    /// the load's `Activate` row in the world's events.
     /// A pass returns the summed accounts.
     /// Call `judged` after all tenures end so `world` holds their guard records.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let total = self.judged_history()?;
         self.ownership()?;
+        report_match::judge(&self.events, &self.loads)?;
         assert!(
             !write_guard::armed(),
             "a history is judged after its tenures end, when their guard records are in the world"
@@ -2571,6 +2586,8 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
+/// Every load, a refused one included, is noted with a copy of the owner's recovery report for the legs of
+/// [`report_match`], which `World::judged` runs; the note judges nothing here.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
 /// A lie that the bootstrap took is checked spent ahead of the activation ([`World::lies_spent`]), and its damage
@@ -2613,6 +2630,11 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         ),
     }
     let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    // No slot the load installed was retired ahead of the look at the resident slots below: between its open and
+    // this call a tenure takes the turns of its bootstrap alone, and a bootstrap takes no INVALIDATE.
+    let retired = 0;
+    let rows = (world.events.len(), lied.len());
+    (world.loads).push(report_match::Load::noted(serving, cut, rows, retired));
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
