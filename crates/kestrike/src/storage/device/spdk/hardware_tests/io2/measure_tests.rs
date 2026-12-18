@@ -2734,6 +2734,44 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     assert!(again.is_ok(), "behind the first run's end");
 }
 
+/// The guard rejects a competing run before owner-lock acquisition. The guard holder's successful admission confirms that acquisition creates `bind.lock`.
+#[test]
+fn a_run_the_guard_refuses_on_a_fresh_directory_makes_no_owner_lock_file() {
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let lock_file = state.path().join("bind.lock");
+    let made = || lock_file.symlink_metadata().is_ok();
+    let guard = AdmittedDir::at(state.path()).expect("the run's guard alone");
+    let empty = entries(state.path()).is_empty();
+    assert!(empty, "premise: the guard makes no entry");
+
+    let second = entered(&base, user, probe).map(|_| ());
+    let taken = (made(), probes.get());
+    assert_eq!(taken, (false, 0), "no owner lock file is made: {second:?}");
+    assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
+    let empty = entries(state.path()).is_empty();
+    assert!(empty, "the refused run made no entry");
+
+    let admitted = guard.admitting(&base, user, probe);
+    let refusal = admitted.as_ref().err();
+    assert!(
+        refusal.is_none(),
+        "premise: the guard's own run: {refusal:?}"
+    );
+    let taken = (made(), probes.get());
+    assert_eq!(
+        taken,
+        (true, 1),
+        "premise: an admission makes the lock file"
+    );
+}
+
 /// The admission's lock is held to the directory the run's guard was taken on, inside the admission's probe. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused with its probe never called: the device is not read, the guard's directory stays empty, and the lock's directory holds no identity record and no entry but the lock file that the acquisition by name made. So a run of another cycle, which a claim of the refused run would keep out, is admitted there under the guard of the state directory itself, with the guard and the lock on one directory by their numbers.
 #[test]
 fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
