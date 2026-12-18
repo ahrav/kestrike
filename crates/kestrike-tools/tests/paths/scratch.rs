@@ -123,25 +123,31 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
 }
 
 /// `exposed` returns the first member of `parent`'s lineage, from the root down to `parent`, that
-/// [`exposes`] holds for with `uid` and `root`. It takes a resolved path and reads each member's
-/// own status, following no link and passing over no member: it reads a member only behind every
-/// member above it, and it reads nothing below the member it returns or panics at. What it returns
-/// is a reading of each member's reported owner id and mode bits. It holds while the owners that
-/// [`exposes`] passes rename no member of the lineage and relax no mode, and it reads no access
-/// list on a member; the walk shows no more. A member above `parent` that is absent or no
-/// directory stands in a resolved path only where the lineage changed behind the resolution, and
-/// the account that changed it can put a directory of its own there next.
+/// [`exposes`] holds for with `uid` and `root`. It takes an absolute path, resolved, and builds
+/// its members from the path's components, root first: it pushes one component at a time and
+/// resolves nothing, so each lookup names the member it judges, and a trailing `/` or `/.` of the
+/// spelling names no member of its own, through which a lookup would follow a last member that is
+/// a link. It reads each member's own status, following no link and passing over no member: it
+/// reads a member only behind every member above it, and it reads nothing below the member it
+/// returns or panics at. What it returns is a reading of each member's reported owner id and mode
+/// bits. It holds while the owners that [`exposes`] passes rename no member of the lineage and
+/// relax no mode, and it reads no access list on a member; the walk shows no more. A member above
+/// `parent` that is absent or no directory stands in a resolved path only where the lineage
+/// changed behind the resolution, and the account that changed it can put a directory of its own
+/// there next.
 ///
 /// # Panics
 ///
 /// `exposed` panics, naming the member, at the first member from the root whose status does not
 /// read or that is no directory.
 pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let lineage: Vec<&Path> = parent.ancestors().collect();
-    let first = lineage.into_iter().rev().find(|member| {
-        let status = fs::symlink_metadata(member)
+    let mut parts = parent.components().peekable();
+    let mut member = PathBuf::new();
+    while let Some(part) = parts.next() {
+        member.push(part);
+        let status = fs::symlink_metadata(&member)
             .unwrap_or_else(|error| panic!("{}: {error}", member.display()));
-        let cause = if *member == parent {
+        let cause = if parts.peek().is_none() {
             ""
         } else {
             ": the lineage changed behind its resolution"
@@ -151,9 +157,11 @@ pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
             "{} is no directory{cause}",
             member.display()
         );
-        exposes(&status, uid, root)
-    });
-    first.map(Path::to_path_buf)
+        if exposes(&status, uid, root) {
+            return Some(member);
+        }
+    }
+    None
 }
 
 impl Scratch {

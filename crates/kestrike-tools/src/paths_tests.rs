@@ -1246,6 +1246,28 @@ fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
     assert_eq!(first.ok(), Some(Some(open)));
 }
 
+/// The walk judges the member that a path names, however the path's end is spelled: it builds its
+/// members from the path's components, so a trailing `/` or `/.` names no member through which a
+/// lookup follows the last one. A link to a private directory is refused as no directory, by
+/// name, under the bare spelling, with a trailing `/` and with a trailing `/.`; a lookup of either
+/// longer spelling reads the private directory behind the link, which the rule passes.
+#[test]
+fn a_last_member_that_is_a_link_is_refused_however_the_end_of_the_path_is_spelled() {
+    let scratch = Scratch::new("paths-spelled");
+    let (uid, root) = (real_uid(), root_id());
+    let link = scratch.0.join("link");
+    private(&scratch.0.join("private"));
+    symlink("private", &link).expect("the link is made");
+    let sentence = format!("{} is no directory", link.display());
+    for end in ["", "/", "/."] {
+        let spelled = PathBuf::from(format!("{}{end}", link.display()));
+        let followed = fs::symlink_metadata(&spelled).expect("the spelling reads");
+        assert_eq!(followed.is_dir(), !end.is_empty(), "{end:?}");
+        let said = refusal(&spelled, || exposed(&spelled, uid, root));
+        assert_eq!(said, sentence, "{end:?}");
+    }
+}
+
 /// On drop a scratch that no entry consumed removes the directory that was made for it, whatever
 /// its first field then names: a directory whose path a holder wrote into the field stands behind
 /// the drop.
