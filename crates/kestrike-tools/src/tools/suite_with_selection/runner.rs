@@ -53,9 +53,12 @@
 //! on a 32-bit GNU target in the libc crate's default build, it refuses a FILE of 2 GiB
 //! or more, as `line_ended` states. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ blocked in its thread, so a write past the file size
-//! limit fails and no signal ends the entry, and changes no disposition of that signal; behind
-//! the write it sets its mask back. The program so gets the signal's disposition, the mask and a
-//! pending instance of the signal as the entry got them.
+//! limit fails and no signal ends the entry, and changes no disposition of that signal. Where
+//! the signal stands blocked as the entry gets it, the entry changes no mask and takes no
+//! pending instance. Where it stands unblocked, the entry blocks that one signal for the write,
+//! takes the instance that a write past the limit left pending, and unblocks that one signal
+//! behind the write; it writes no whole mask. The program so gets the signal's disposition, the
+//! mask and a pending instance of the signal as the entry got them.
 //!
 //! The program is started by one `execve` of its path, or of each candidate path of a bare name, through
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
@@ -296,19 +299,34 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// The write runs with SIGXFSZ blocked in the calling thread, and `line_ended` changes no
 /// disposition. The kernel sends the signal of a write past the soft file size limit to the
 /// thread that writes, where it then stands pending: the write fails with `EFBIG` and no signal
-/// ends the entry, whatever action the signal has. Where the write fails, `line_ended` takes
-/// one pending instance of the signal, or none where none stands, without waiting for one, and
-/// the entry then starts no program. The thread's own pending signals come first, so where the
-/// write raised the signal it takes that instance, or the one it fell into; the instance it
-/// takes can be one that stood pending at the call. Behind the write, failed or not,
-/// `line_ended` sets the thread's mask back to what it was. It takes none behind a write that
-/// succeeds, so a program that starts gets the signal's disposition, the mask and a pending
-/// instance of the signal as the entry got them.
+/// ends the entry, whatever action the signal has. `line_ended` first reads from the thread's
+/// mask whether the signal stands blocked there.
+///
+/// Where it stands blocked, `line_ended` writes and does nothing else of the signal: it changes
+/// no mask, takes no pending instance and sets nothing back, so the thread's signals stand as
+/// the entry got them, with the instance of a write past the limit pending beside them.
+///
+/// Where it stands unblocked, `line_ended` blocks that one signal and writes. Behind a write that
+/// failed with `EFBIG`, and behind no other write, it takes one pending instance of the signal
+/// with a `sigtimedwait` of no time, and reads the answer. The thread's own pending signals come
+/// first there, and the write's signal is one of them. A taken instance ends the take, and so
+/// does `EAGAIN`, the answer that none stands pending, as behind a write that the kernel failed
+/// with `EFBIG` and raised no signal for. Any other answer is the error that `line_ended`
+/// returns, and the signal then stays blocked: the instance that was not taken ends no entry at
+/// an unblocking, and the entry starts no program. Behind the write that succeeded, the write
+/// that failed for another cause and the take that ended, `line_ended` unblocks that one signal.
+/// It writes no whole mask, so every other signal of the thread's mask stays as the entry got
+/// it: a whole mask written through the C library would unblock the signals that library keeps
+/// for itself, which glibc takes out of a mask it is given.
+///
+/// It takes no instance behind a write that succeeds, so a program that starts gets the signal's
+/// disposition, the mask and a pending instance of the signal as the entry got them.
 ///
 /// # Errors
 ///
-/// The file's status, the open for reading, the read or the write fails, or `pthread_sigmask`
-/// fails.
+/// The file's status, the open for reading, the read or the write fails, `pthread_sigmask`
+/// fails, or the take behind a write that failed with `EFBIG` fails for another cause than that
+/// no instance stands pending.
 fn line_ended(mut errors: &File) -> io::Result<()> {
     let entry = errors.metadata()?;
     let length = entry.len();
@@ -324,37 +342,61 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
         return Ok(());
     }
     // SAFETY: the zeroed bytes are a valid `sigset_t`, which `sigemptyset` initializes and to
-    // which `sigaddset` adds the one signal. `pthread_sigmask` reads that set and writes the
-    // calling thread's mask as it stood through the second pointer; both name live values.
-    let (only, earlier, blocked) = unsafe {
+    // which `sigaddset` adds the one signal. Given a null set, `pthread_sigmask` changes no mask,
+    // whatever its first word, and writes the calling thread's mask through its last pointer,
+    // which names a live value; `sigismember` reads that value once the call has written it.
+    let (only, read, ahead) = unsafe {
         let mut only: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&raw mut only);
         libc::sigaddset(&raw mut only, libc::SIGXFSZ);
-        let mut earlier: libc::sigset_t = std::mem::zeroed();
-        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const only, &raw mut earlier);
-        (only, earlier, blocked)
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask);
+        let ahead = libc::sigismember(&raw const mask, libc::SIGXFSZ) == 1;
+        (only, read, ahead)
     };
+    if read != 0 {
+        return Err(io::Error::from_raw_os_error(read));
+    }
+    if ahead {
+        // The signal stands blocked as the entry got it: the write's signal, where it raises
+        // one, stays pending, and nothing of the thread's signals is changed or set back.
+        return errors.write_all(b"\n");
+    }
+    // SAFETY: `pthread_sigmask` reads `only`, the set of the one signal, and takes a null pointer
+    // for the mask it changes.
+    let blocked =
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const only, std::ptr::null_mut()) };
     if blocked != 0 {
         return Err(io::Error::from_raw_os_error(blocked));
     }
-    // No step from here to the mask's restore returns: the write's result is handed on.
     let written = errors.write_all(b"\n");
-    if written.is_err() {
+    if let Err(failed) = &written
+        && failed.raw_os_error() == Some(libc::EFBIG)
+    {
         // SAFETY: the zeroed bytes are a valid `timespec`, a time of zero. `sigtimedwait` reads
-        // the set of the one signal and that time, so it returns at once, with the instance it
-        // took or with none; a null pointer takes no description of the signal.
-        unsafe {
+        // the set of the one signal and that time, so it returns at once, with the number of the
+        // instance it took or with -1; a null pointer takes no description of the signal.
+        let taken = unsafe {
             let no_time: libc::timespec = std::mem::zeroed();
-            libc::sigtimedwait(&raw const only, std::ptr::null_mut(), &raw const no_time);
+            libc::sigtimedwait(&raw const only, std::ptr::null_mut(), &raw const no_time)
+        };
+        if taken == -1 {
+            let refused = io::Error::last_os_error();
+            if refused.raw_os_error() != Some(libc::EAGAIN) {
+                // The signal stays blocked: the instance that was not taken stands pending, and
+                // an unblocking would deliver it at the action the entry was started with.
+                return Err(io::Error::other(format!(
+                    "{failed}, and the pending SIGXFSZ of that write could not be taken: {refused}"
+                )));
+            }
         }
     }
-    // SAFETY: `pthread_sigmask` reads `earlier`, the mask that the call above wrote for this
-    // thread, and takes a null pointer for the mask it replaces.
-    let restored = unsafe {
-        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const earlier, std::ptr::null_mut())
-    };
-    if restored != 0 {
-        return Err(io::Error::from_raw_os_error(restored));
+    // SAFETY: `pthread_sigmask` reads `only`, the set of the one signal, which stood unblocked
+    // at the call, and takes a null pointer for the mask it changes.
+    let unblocked =
+        unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const only, std::ptr::null_mut()) };
+    if unblocked != 0 {
+        return Err(io::Error::from_raw_os_error(unblocked));
     }
     written
 }

@@ -5168,9 +5168,18 @@ fn no_further_process() -> io::Result<()> {
     Ok(())
 }
 
+/// The mask of signals that the line `name` of a program's status holds in `recorded`, the
+/// program's record of lines of that status.
+fn mask_of(recorded: &str, name: &str) -> u64 {
+    let line = recorded.lines().find_map(|line| line.strip_prefix(name));
+    let mask = line.unwrap_or_else(|| panic!("the record holds no {name}: {recorded:?}"));
+    u64::from_str_radix(mask.trim(), 16).expect("the record holds a mask of signals")
+}
+
 /// A program that the entry starts gets a blocked signal and a pending instance of it as the
-/// entry got them, also where the entry writes its line feed: the entry blocks SIGXFSZ in its
-/// thread for that write, sets its mask back and changes no disposition. The case starts the
+/// entry got them, also where the entry writes its line feed: an entry that finds SIGXFSZ
+/// blocked in its thread writes with that mask, changes none, takes no pending instance and
+/// changes no disposition. The case starts the
 /// entry with SIGXFSZ blocked and one instance of it pending, both set in the started process,
 /// over a file whose last line stands open, so the entry appends its line feed. The program
 /// records the masks of its blocked and of its pending signals from its own status, which it
@@ -5217,11 +5226,7 @@ fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pend
         "{status:?}"
     );
     let recorded = record_at(&record);
-    let mask = |name: &str| {
-        let line = recorded.lines().find_map(|line| line.strip_prefix(name));
-        let mask = line.unwrap_or_else(|| panic!("the record holds no {name}: {recorded:?}"));
-        u64::from_str_radix(mask.trim(), 16).expect("the record holds a mask of signals")
-    };
+    let mask = |name: &str| mask_of(&recorded, name);
     let signal = 1 << (libc::SIGXFSZ - 1);
     assert_ne!(
         mask("SigBlk:") & signal,
@@ -5329,6 +5334,244 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
         errors.ends_with("its last line cannot be ended: File too large (os error 27)\n"),
         "{errors}"
     );
+}
+
+/// Sets the whole mask of blocked signals of the thread that calls it to `mask`, a mask as a
+/// process's status shows one, through the kernel's own call and not through the C library's,
+/// which takes the signals it keeps for itself out of a mask it is given: the kernel blocks
+/// those too. The kernel's set of signals is the eight bytes of `mask` on each target whose
+/// kernel knows 64 signals.
+fn mask_through_the_kernel(mask: u64) -> io::Result<()> {
+    let set = (&raw const mask) as usize as libc::c_long;
+    let how = libc::c_long::from(libc::SIG_SETMASK);
+    // SAFETY: `rt_sigprocmask` reads eight bytes through its second word, which names `mask`,
+    // a live value of that size, and writes no former mask through a null third word.
+    let set =
+        unsafe { crate::process_support::raw(libc::SYS_rt_sigprocmask, [how, set, 0, 8, 0, 0]) };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A program that starts behind the entry's line feed gets the whole mask of blocked signals
+/// that the entry got: the entry blocks SIGXFSZ for its write and unblocks that one signal
+/// behind it, and writes no whole mask. The case starts the entry with SIGXFSZ unblocked and
+/// with the signals 32 and 33 blocked and no other, set through the kernel's own call in the
+/// started process. glibc keeps those two for itself and takes them out of each mask it is
+/// given, so an entry that reads its mask and sets that whole mask back behind its write
+/// unblocks them: the program then starts with another mask where the stream's file ended in an
+/// open line than where it did not. The program records its mask of blocked signals from its
+/// own status. Over a file whose last line stands ended the entry writes nothing, and the
+/// record is the mask that was set, which is the case's premise: a C library that unblocks
+/// those signals at each program's start, as glibc ahead of 2.34 does in a program that holds
+/// its thread library, hands on another mask there. Over a file whose last line stands open the
+/// entry appends its line feed, and the record is the same whole mask.
+#[test]
+fn a_program_started_behind_the_entry_s_line_feed_gets_the_whole_mask_the_entry_got() {
+    /// The signals 32 and 33, as a mask of a process's status.
+    const KEPT: u64 = 0b11 << 31;
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    let [recorder, record] = ["recorder", "record"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&recorder, &status_recorder("SigBlk:*"));
+    // The program's mask of blocked signals and the last bytes of the stream's file, behind a
+    // start through the entry over that file with `held` as its bytes.
+    let started = |held: &str| {
+        fs::write(&file, held).expect("the stream's file is written");
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["suite-with-selection", "--test-program-runner"])
+            .args([&file, &recorder])
+            .arg("a line\n")
+            .arg(&record);
+        // SAFETY: `default_sigxfsz` and `mask_through_the_kernel` make async-signal-safe system
+        // calls alone, set no handler and touch no memory the parent shares.
+        unsafe {
+            command.pre_exec(|| {
+                default_sigxfsz()?;
+                mask_through_the_kernel(KEPT)
+            });
+        }
+        let (status, printed, errors) = ran(command, "the program did not end");
+        assert_eq!(
+            (status.code(), printed.as_str(), errors.as_str()),
+            (Some(0), "", ""),
+            "{held:?}"
+        );
+        let recorded = record_at(&record);
+        fs::remove_file(&record).expect("the program's record is removed");
+        let blocked = format!("{:016x}", mask_of(&recorded, "SigBlk:"));
+        (blocked, ending(&file, 16))
+    };
+    let kept = format!("{KEPT:016x}");
+    assert_eq!(
+        started("closed\n"),
+        (kept.clone(), b"closed\na line\n".to_vec()),
+        "premise: a program that the entry starts with no write keeps the mask that was set"
+    );
+    assert_eq!(
+        started("open"),
+        (kept, b"open\na line\n".to_vec()),
+        "behind the entry's line feed"
+    );
+}
+
+/// Where the entry's take of its write's signal is refused, the entry ends with its status behind
+/// its line and no signal ends it. The stream's file stands at the file size limit of the entry's
+/// process with an open last line, and SIGXFSZ stands unblocked at its default action, so the
+/// entry blocks the signal, its line feed fails past the limit and the write's signal stands
+/// pending. The started process also holds a filter of system calls, the cases' injector, that
+/// answers each `rt_sigtimedwait`, the call through which the C library of a 64-bit target takes
+/// a pending signal, with `EPERM`. The entry reads that answer: it leaves the signal blocked,
+/// ends 1 behind a line that names the write's error and the take's, and starts no program. An
+/// entry that drops the answer unblocks the signal with the instance still pending, which ends
+/// it at the default action with no line and no status.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn an_entry_whose_take_of_its_write_s_signal_is_refused_ends_1_behind_its_line() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    File::create(&file)
+        .and_then(|made| made.set_len(FILE_LIMIT))
+        .expect("the file at the limit is made");
+    let [maker, started] = ["maker", "started"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&maker, "#!/bin/sh\n: > \"$1\"\n");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .args([&file, &maker, &started]);
+    // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no memory
+    // the parent shares. `call_answered` makes two system calls and allocates nothing where the
+    // kernel takes the filter; where the kernel refuses it, the helper's panic aborts the
+    // started process, which the case then reads as a status that is no code.
+    unsafe {
+        command.pre_exec(|| {
+            limit_file_size()?;
+            crate::process_support::call_answered(libc::SYS_rt_sigtimedwait, libc::EPERM);
+            Ok(())
+        });
+    }
+    let (status, printed, errors) = ran(command, "the entry did not end");
+    let said = format!(
+        "suite-with-selection: cannot open {} for the standard error of {}: its last line cannot be \
+         ended: File too large (os error 27), and the pending SIGXFSZ of that write could not be \
+         taken: Operation not permitted (os error 1)\n",
+        file.display(),
+        maker.display()
+    );
+    assert_eq!(
+        (status.code(), printed.as_str(), errors),
+        (Some(1), "", said),
+        "{status:?}"
+    );
+    assert!(!started.exists(), "the program started");
+    let length = fs::metadata(&file).expect("the file is read").len();
+    assert_eq!(length, FILE_LIMIT);
+}
+
+/// Installs on the thread that calls it a filter of system calls for the case of a write that
+/// fails for another cause than a size limit. The filter answers each `write` of one byte with
+/// `ENOSPC`, the error of a file system that is full, ends the process with SIGSYS at an
+/// `rt_sigtimedwait`, and allows every other call, a write of more bytes among them. It stays
+/// on the program that the process becomes.
+fn refuse_one_byte_writes_and_end_at_a_take() -> io::Result<()> {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf,
+        k,
+    };
+    let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
+    // `seccomp_data` holds the call's number at offset 0 and each argument as 8 bytes from
+    // offset 16. A big-endian target stores an argument's low word 4 bytes further.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let count = 16 + 8 * 2;
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let full = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOSPC).expect("an errno");
+    let mut filter = [
+        statement(load, 0, 0, 0),
+        statement(equal, 7, 0, number(libc::SYS_rt_sigtimedwait)),
+        statement(equal, 0, 5, number(libc::SYS_write)),
+        statement(load, 0, 0, count + low),
+        statement(equal, 0, 3, 1),
+        statement(load, 0, 0, count + 4 - low),
+        statement(equal, 0, 1, 0),
+        statement(libc::BPF_RET, 0, 0, full),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's length fits"),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mode =
+        libc::c_long::try_from(u64::from(libc::SECCOMP_SET_MODE_FILTER)).expect("the mode fits");
+    let read = (&raw const program) as usize as libc::c_long;
+    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
+    // the call, and writes nothing. The filter it installs runs no code of this process: it
+    // answers a call, ends the process or allows the call, and touches no value that Rust code
+    // owns or borrows.
+    let installed =
+        unsafe { crate::process_support::raw(libc::SYS_seccomp, [mode, 0, read, 0, 0, 0]) };
+    if installed != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Behind a write that failed for another cause than the file size limit the entry takes no
+/// pending instance of SIGXFSZ: such a write raised none, and an instance that stands pending
+/// then is another sender's. The stream's file holds an open last line, SIGXFSZ stands
+/// unblocked at its default action, and the started process holds a filter of system calls
+/// that answers the entry's write of its line feed, a write of one byte, with `ENOSPC` and
+/// ends the process with SIGSYS where it asks to take a pending signal. The entry ends 1 behind
+/// the line of that write's error, which is a write of more bytes and passes the filter, and
+/// starts no program; the stream's file holds its bytes. An entry that takes an instance behind
+/// every failed write ends by SIGSYS there, with no line and no status.
+#[test]
+fn an_entry_whose_line_feed_fails_for_another_cause_than_the_limit_takes_no_signal() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "open").expect("the stream's file is made");
+    let [maker, started] = ["maker", "started"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&maker, "#!/bin/sh\n: > \"$1\"\n");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .args([&file, &maker, &started]);
+    // SAFETY: the three helpers make async-signal-safe system calls alone, allocate nothing and
+    // touch no memory the parent shares; the filter runs no code of the started process.
+    unsafe {
+        command.pre_exec(|| {
+            default_sigxfsz()?;
+            unblock(libc::SIGXFSZ)?;
+            refuse_one_byte_writes_and_end_at_a_take()
+        });
+    }
+    let (status, printed, errors) = ran(command, "the entry did not end");
+    let said = format!(
+        "suite-with-selection: cannot open {} for the standard error of {}: its last line cannot be \
+         ended: No space left on device (os error 28)\n",
+        file.display(),
+        maker.display()
+    );
+    assert_eq!(
+        (status.code(), printed.as_str(), errors),
+        (Some(1), "", said),
+        "{status:?}"
+    );
+    assert!(!started.exists(), "the program started");
+    assert_eq!(ending(&file, 5), b"open");
 }
 
 /// Sets the soft limit of open descriptors of the process that calls it to seven and keeps its hard
