@@ -19,7 +19,7 @@ use super::owner_tests::Scratch;
 use super::rules_tests::{SEED, pattern};
 use super::sim::Sim;
 use super::state;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 const LIMIT: Duration = Duration::from_secs(60);
 

@@ -27,8 +27,8 @@ use crate::bind::{
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {

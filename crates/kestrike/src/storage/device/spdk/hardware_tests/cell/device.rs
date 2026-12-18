@@ -22,7 +22,7 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 #[cfg(test)]
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};

@@ -2,8 +2,8 @@
 
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
