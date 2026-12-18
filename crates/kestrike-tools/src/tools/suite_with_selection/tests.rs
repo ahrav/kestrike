@@ -11,9 +11,11 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::Command;
 
-use super::linux::{End, Markers, pieces, read_of};
+use super::linux::{End, Markers, pieces, read_of, send};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 use crate::selector;
@@ -267,6 +269,29 @@ fn a_work_file_that_ends_ahead_of_the_end_a_copy_found_is_a_fault() {
     });
     assert_eq!(fault(copied), said);
     assert_eq!(handed, 1 + PIECE);
+}
+
+/// [`send`] returns the kernel's answer for a signal the tool sends a command. The case starts a
+/// `sleep` and holds it unreaped, as the tool holds a call that runs. A signal number that the
+/// kernel knows none of is refused, and `send` returns that error; SIGKILL is taken, and the
+/// child's wait then reads its end by that signal. A `send` that drops the kernel's answer
+/// returns no error for the first.
+#[test]
+fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
+    const NO_SIGNAL: i32 = 4096;
+    let mut child = Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .expect("sleep starts");
+    let refused = send(&child, NO_SIGNAL);
+    let taken = send(&child, libc::SIGKILL);
+    let status = child.wait().expect("the child is waited for");
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINVAL))
+    );
+    taken.expect("the kernel takes SIGKILL for an unreaped child");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
 /// Whether the judge, which reads the judged text through the selector's reader of an input, reads

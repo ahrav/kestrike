@@ -215,7 +215,9 @@
 //! wait's
 //! next look. Where a look at a command fails, the tool sends that command nothing further
 //! and does not wait for it, since its process id may by then name another process; a signal sent ahead
-//! of that look stays sent.
+//! of that look stays sent. Where the kernel refuses a signal that the tool sends a command, the tool
+//! writes one line on standard error that names the signal, the command and the error, does not
+//! send that signal to the command again, and waits for the command as before.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
 //! past the caller's file size limit is a write that fails, with the end stated below.
 //!
@@ -357,14 +359,28 @@ mod linux {
             .expect("an ended command has a code or a signal")
     }
 
-    /// Sends `signal` to `child`, which this process has not reaped, and to no other process.
-    fn send(child: &Child, signal: i32) {
-        let Ok(pid) = libc::pid_t::try_from(child.id()) else {
-            return;
-        };
+    /// Sends `signal` to `child`, which this process has not reaped, and to no other process, and
+    /// returns the kernel's answer: an error where the kernel took no signal for the child.
+    pub(super) fn send(child: &Child, signal: i32) -> io::Result<()> {
+        let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
         // SAFETY: `pid` is the id of a child that this process started and has not waited for, so the id names
         // that child until the wait; `kill` reads its two arguments by value.
-        unsafe { libc::kill(pid, signal) };
+        match unsafe { libc::kill(pid, signal) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Sends `signal` to `child`, the call of `program` that runs, as [`send`] does, and writes one
+    /// line to standard error where the kernel refuses the send. The caller records the signal as
+    /// sent either way, so a refused send is said once and is not tried again; the tool waits for
+    /// the call as it does behind a send that the kernel took.
+    fn signalled(child: &Child, signal: i32, program: &str) {
+        if let Err(error) = send(child, signal) {
+            say(&format!(
+                "{NAME}: cannot send signal {signal} to {program}: {error}\n"
+            ));
+        }
     }
 
     /// One chain of calls while [`ended`] runs it: the calls still to start, the program of the call
@@ -395,13 +411,14 @@ mod linux {
         /// `None` where it runs or the chain holds no call. A call that has ended, and a call whose
         /// look failed, leaves the chain: the failed look leaves the child's state unknown, and where
         /// the kernel has reaped it, its id may name another process, so nothing is sent to it behind
-        /// that look. A stop signal that this look sent went out ahead of it.
+        /// that look. A stop signal that this look sent went out ahead of it; one that the kernel
+        /// refused is recorded as sent all the same, behind one line, as [`signalled`] states.
         fn look(&mut self, stopped: Option<i32>) -> io::Result<Option<ExitStatus>> {
             let Some((child, sent)) = &mut self.child else {
                 return Ok(None);
             };
             if let (Some(signal), false) = (stopped, *sent) {
-                send(child, signal);
+                signalled(child, signal, &self.program);
                 *sent = true;
             }
             let looked = child.try_wait();
@@ -430,7 +447,9 @@ mod linux {
     /// among them. The
     /// calling process is
     /// each call's one waiter, so a call's id names it at each. A call
-    /// whose look failed is sent nothing further and is not waited for.
+    /// whose look failed is sent nothing further and is not waited for. A send that the kernel
+    /// refuses is said in one line and counts as sent: it is not tried again, and the call is
+    /// waited for as before.
     fn ended(
         chains: &mut [Vec<Command>],
         mut waiting: impl FnMut(&[bool]) -> Result<(), End>,
@@ -448,7 +467,7 @@ mod linux {
         if let Err(End::Fault(_)) = &passed {
             for chain in &running {
                 if let Some((child, _)) = &chain.child {
-                    send(child, libc::SIGTERM);
+                    signalled(child, libc::SIGTERM, &chain.program);
                 }
             }
             while running.iter().any(|chain| chain.child.is_some()) {
@@ -888,7 +907,7 @@ mod linux {
 
     /// What `uname -m` prints, without the space around it. The tool starts `uname` with the null
     /// device as its standard input and a file of the directory `work` as its standard output, and waits
-    /// for it as [`ended`] waits for a call: a stop signal reaches it once, and the tool then ends
+    /// for it as [`ended`] waits for a call: a stop signal is sent to it once, and the tool then ends
     /// with the stop. Output of more than [`ARCH_BYTES`] bytes and output that is no UTF-8 are faults:
     /// the judge is asked for the architecture `uname` printed and for no other.
     fn architecture(work: &Path) -> Result<String, End> {
