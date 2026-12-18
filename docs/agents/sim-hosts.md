@@ -1709,7 +1709,12 @@ df -h /data/fuzz
 `keys`, a `failed_merges` above 0, a `run.json` written since the last
 read whose `ending` is other than `deadline` or whose `merge.adopted` is
 other than true, and a unit that is not running each need a look. The
-newest `runs/N/` of a running unit holds no `run.json` yet. For a merge
+newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
+`fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
+keys its workers failed under, so one read shows every run that ended
+since the last read: a key whose `rerun` is set there is new in that
+run, and a run that reads `"record": "absent"` below the newest was
+killed or ended ahead of its record. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending

@@ -1237,8 +1237,17 @@ coverage counters. A root binds no build: build a new archive to follow
 `main` and run it on the same root, and the corpus carries over. The root
 and archive paths hold only the bytes `A-Za-z0-9/._=,-`, because
 libFuzzer passes them to a shell when it merges. `fuzz-status --root DIR`
-prints `fuzz.json`; it takes no lock and writes nothing, so it reads a
-root while a run holds it.
+prints the members of `fuzz.json` and `runs`; it takes no lock and writes
+nothing, so it reads a root while a run holds it. `runs` holds one entry
+for each kept run directory, oldest first. From the run's `run.json` an
+entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
+`null` for a run with no merge) and `keys`: under each key a worker of
+the run failed with, the run's `failures` and the `rerun` result where
+the run filed that key's first failure, `null` for a key an earlier run
+filed. A run directory with no `run.json` reads `"record": "absent"`: a
+run in flight, a killed run and a run that ended ahead of its record
+leave one. A `run.json` that the command cannot read or decode reads
+`"record": "unread"` with the `reason`.
 
 ### The fuzz root
 

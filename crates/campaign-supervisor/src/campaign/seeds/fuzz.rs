@@ -994,10 +994,10 @@ fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     ))
 }
 
-/// Keeps the [`RUNS_KEPT`] run directories under `runs` with the highest
-/// numbers and removes the other run directories. A run directory is a
-/// subdirectory whose name parses as a run number.
-fn pruned(runs: &Path) -> io::Result<()> {
+/// `numbered` returns the numbers of the run directories under `runs` in
+/// ascending order. A run directory is a subdirectory whose name equals
+/// the decimal text `u64::to_string` writes for the number it parses to.
+fn numbered(runs: &Path) -> io::Result<Vec<u64>> {
     let mut numbers = Vec::new();
     for name in crate::store::subdirectories(runs)? {
         let name = name.to_str().unwrap_or("");
@@ -1006,10 +1006,77 @@ fn pruned(runs: &Path) -> io::Result<()> {
         }
     }
     numbers.sort_unstable();
+    Ok(numbers)
+}
+
+/// `pruned` keeps the [`RUNS_KEPT`] run directories under `runs` with the
+/// highest numbers and removes the other run directories.
+fn pruned(runs: &Path) -> io::Result<()> {
+    let numbers = numbered(runs)?;
     let kept = numbers.len().saturating_sub(RUNS_KEPT);
     numbers[..kept]
         .iter()
         .try_for_each(|number| remove_tree(&runs.join(number.to_string())))
+}
+
+/// `Closed` holds the members of a run's `run.json` that [`summary`]
+/// reads.
+#[derive(Deserialize)]
+struct Closed {
+    ended: u64,
+    ending: String,
+    failed: u64,
+    merge: Option<Adopted>,
+    workers: Vec<Left>,
+}
+
+#[derive(Deserialize)]
+struct Adopted {
+    adopted: bool,
+}
+
+/// `Left` pairs a worker's optional failure key with its optional rerun
+/// result.
+#[derive(Deserialize)]
+struct Left {
+    key: Option<String>,
+    rerun: Option<String>,
+}
+
+fn summary(runs: &Path, number: u64) -> Value {
+    let path = runs.join(number.to_string()).join("run.json");
+    let closed = match crate::store::read_host(&path, RECORD_BOUND) {
+        Ok(None) => return json!({"run": number, "record": "absent"}),
+        Ok(Some(bytes)) => {
+            serde_json::from_slice::<Closed>(&bytes).map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let closed = match closed {
+        Ok(closed) => closed,
+        Err(reason) => return json!({"run": number, "record": "unread", "reason": reason}),
+    };
+    let mut keys: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
+    for left in closed.workers {
+        let Some(key) = left.key else { continue };
+        let (failures, rerun) = keys.entry(key).or_default();
+        *failures = failures.saturating_add(1);
+        if rerun.is_none() {
+            *rerun = left.rerun;
+        }
+    }
+    let keys: serde_json::Map<String, Value> = keys
+        .into_iter()
+        .map(|(key, (failures, rerun))| (key, json!({"failures": failures, "rerun": rerun})))
+        .collect();
+    json!({
+        "run": number,
+        "ended": closed.ended,
+        "ending": closed.ending,
+        "failed": closed.failed,
+        "merge": closed.merge.map(|merge| merge.adopted),
+        "keys": keys,
+    })
 }
 
 /// The record `fuzz.json` holds under `root`, or `None` without the file.
@@ -1989,12 +2056,31 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
 /// The record `fuzz.json` holds for the fuzz root `root`, or `None` for a
 /// root no run has written. The read takes no lock and leaves the root's
 /// files as they are, so it reads a root while a run holds it.
+/// The `runs` member contains one [`summary`] per selected run, up to
+/// [`RUNS_KEPT`] entries.
 ///
 /// # Errors
 ///
-/// As [`read`].
+/// As [`read`]. Listing an existing `runs` directory can fail with
+/// [`Error::Held`].
 pub(in crate::campaign) fn status(root: &Path) -> Result<Option<Value>, Error> {
-    Ok(read(root)?.map(|record| serde_json::to_value(record).expect("the record encodes")))
+    let Some(record) = read(root)? else {
+        return Ok(None);
+    };
+    let runs = root.join("runs");
+    let numbers = match numbered(&runs) {
+        Ok(numbers) => numbers,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(held(error)),
+    };
+    let from = numbers.len().saturating_sub(RUNS_KEPT);
+    let kept: Vec<Value> = numbers[from..]
+        .iter()
+        .map(|number| summary(&runs, *number))
+        .collect();
+    let mut value = serde_json::to_value(record).expect("the record encodes");
+    value["runs"] = kept.into();
+    Ok(Some(value))
 }
 
 #[cfg(test)]

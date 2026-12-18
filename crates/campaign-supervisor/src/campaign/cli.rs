@@ -500,7 +500,7 @@ fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error
     }
 }
 
-/// Runs `campaign fuzz`, or prints the `fuzz.json` of a fuzz root for
+/// Runs `campaign fuzz`, or prints the status of a fuzz root for
 /// `fuzz-status`. The range checks and the root and archive paths' byte
 /// check come before a scope is made, so each refusal is a rejection on a
 /// host that can start no scope too. A `fuzz` with no cgroup root runs
