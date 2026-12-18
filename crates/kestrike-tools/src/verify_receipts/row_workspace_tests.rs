@@ -766,7 +766,11 @@ fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_ta
 /// name. A `lib` judge on a package that holds a binary alone, a word that spells an
 /// underscored target with a dash or a dashed one with an underscore, and a package Cargo
 /// does not list are refused with the package, the target and what the package holds; so is
-/// the library named by its own name, which a run does not tell from `lib`.
+/// the library named by its own name, which a run does not tell from `lib`. A run names a
+/// target by its executable alone and holds the outcomes of two executables of one name as
+/// one target's: a `lib` judge is refused where a binary or an integration test of the
+/// package that Cargo tests bears the library's name, and taken where Cargo's metadata
+/// states that target as not tested, so that no executable of it runs.
 #[test]
 fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
     let listing = crate::json::parse(
@@ -780,6 +784,15 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
                 {"kind": ["test"], "name": "replay_aws"},
                 {"kind": ["test"], "name": "owner-cli"}]},
             {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "twin", "targets": [
+                {"kind": ["lib"], "name": "twin", "test": true},
+                {"kind": ["bin"], "name": "twin", "test": true}]},
+            {"name": "quiet", "targets": [
+                {"kind": ["lib"], "name": "quiet", "test": true},
+                {"kind": ["bin"], "name": "quiet", "test": false}]},
+            {"name": "paired", "targets": [
+                {"kind": ["lib"], "name": "paired_core", "test": true},
+                {"kind": ["test"], "name": "paired-core", "test": true}]},
             {"name": "tool", "targets": [{"kind": ["bin"], "name": "tool"}]}]}"#,
     )
     .expect("the listing is JSON");
@@ -791,6 +804,7 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
         ("replay-aws", "replay_aws", "replay_aws"),
         ("replay-aws", "owner-cli", "owner_cli"),
         ("macros", "lib", "macros"),
+        ("quiet", "lib", "quiet"),
         ("tool", "tool", "tool"),
     ] {
         let named = borne(&listing, package, target);
@@ -799,6 +813,7 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
     }
     let lacks = "the package holds no such target at the judged commit; it holds ";
     let apart = "a run tells no target of the library's own name from the library";
+    let twins = "the package holds more than one tested target whose executable bears the name ";
     for (package, target, why) in [
         ("tool", "lib", format!("{lacks}tool (bin)")),
         (
@@ -810,6 +825,10 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
         ("replay-aws", "owner_cli", lacks.to_owned()),
         ("replay", "replay", apart.to_owned()),
         ("replay-aws", "aws-core", apart.to_owned()),
+        ("twin", "lib", format!("{twins}twin")),
+        ("paired", "lib", format!("{twins}paired_core")),
+        ("paired", "paired-core", apart.to_owned()),
+        ("quiet", "quiet", apart.to_owned()),
         (
             "other",
             "lib",

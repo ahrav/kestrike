@@ -694,8 +694,10 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
     parsed.map(Ok).map_err(|error| unlisted(&error))
 }
 
-/// `targets` is each target of `package` by `listing`, Cargo's metadata of the judged commit's
-/// packages, as its name and its kinds, and `None` for a package the metadata lacks.
+/// `targets` is each target of `package` that Cargo tests, by `listing`, Cargo's metadata of
+/// the judged commit's packages, as its name and its kinds, and `None` for a package the
+/// metadata lacks. A target that the metadata states with `test` as `false` has no test
+/// executable, so a lane's run reports nothing of it, and it is left out.
 fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>> {
     let held = |value: &Value, name: &str| match value {
         Value::Object(members) => members.get(name).cloned(),
@@ -717,7 +719,8 @@ fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>>
         kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
     let targets = listed(held(packages.iter().find(own)?, "targets"));
-    let targets = targets.iter();
+    let tested = |target: &&Value| held(target, "test") != Some(Value::Bool(false));
+    let targets = targets.iter().filter(tested);
     Some(
         targets
             .filter_map(|target| Some((named(target)?, kinds(target))))
@@ -734,9 +737,13 @@ fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>>
 ///
 /// # Errors
 ///
-/// The judged commit's package holds no such target, where the refusal names what it holds;
+/// The judged commit's package holds no such target that Cargo tests, where the refusal names what it holds;
 /// or the judge names, as another target than the library, the library's own name: a run
-/// names a target by its executable alone and does not tell the two apart.
+/// names a target by its executable alone and does not tell the two apart; or the target the
+/// judge names is one of two or more tested targets of the package whose executables bear
+/// one name, a library beside a binary or an integration test of its name among them: the
+/// run holds their outcomes as one target's, so a name that passed in one would credit a
+/// row of the other.
 fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
     let unborne = |why: String| {
         refusal(format!(
@@ -764,6 +771,17 @@ fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> 
             .any(|(name, _)| name == target)
             .then_some(own),
     };
+    let bears = |own: &String| {
+        let same = targets
+            .iter()
+            .filter(|(name, _)| name.replace('-', "_") == *own);
+        same.count() > 1
+    };
+    if let Some(own) = found.as_ref().filter(|own| bears(own)) {
+        return Err(unborne(format!(
+            "the package holds more than one tested target whose executable bears the name {own}, and a run holds their outcomes as one target's; a target that the manifest states with test = false runs no executable and is not counted"
+        )));
+    }
     found.ok_or_else(|| {
         let held = targets.iter();
         let held = held.map(|(name, kinds)| format!("{name} ({})", kinds.join(", ")));
