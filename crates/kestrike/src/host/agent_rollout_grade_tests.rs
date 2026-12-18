@@ -13,10 +13,12 @@
 //! restart, and the restart it admitted next.
 
 use super::*;
+use crate::failover::flip::{designated, transferred};
 use crate::failover::report::VolumeEntry;
 use crate::failover::rollout::tests::{self as gate_tests, Hosted, World};
-use crate::failover::rollout::{Action, Gate, Grade, Reason, State, grade};
-use crate::host::recover_tests::{recovered_on, role_pair, tenure};
+use crate::failover::rollout::{Action, ActionKind, Command, Gate, Grade, Reason, State, grade};
+use crate::failover::takeover::tests::rewrite;
+use crate::host::recover_tests::{reached_over, recovered_on, role_pair, tenure};
 use crate::host::serve::tests::content;
 use crate::net::Status as Wire;
 use crate::net::ownership::session_of;
@@ -169,20 +171,25 @@ struct Ran {
     end_us: u64,
 }
 
-type Linking = (Plan, RecoveryStatus, u32);
+/// A tenure's traffic, the volume's recovery status as the sequence that acquired the tenure left it, the tenure's
+/// host and the incarnation of its process.
+type Linking = (Plan, RecoveryStatus, Host, u32);
 
-/// The production duties of one tenure of A, linked to A's agent as incarnation `incarnation`, with the volume's
-/// recovery status as the sequence that acquired the tenure left it.
+/// The production duties of one tenure, linked to its host's agent.
 fn duties_of<'w>(
     stage: &Stage<'w>,
     link: &'w Link,
-    (plan, recovery, incarnation): Linking,
+    (plan, recovery, serving, incarnation): Linking,
 ) -> Duties<'w, Shared, MemLog, TestPlatform> {
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
+    let records = match serving == a_host() {
+        true => records(),
+        false => crate::host::duties::tests::records_for(serving),
+    };
     let duties = Duties::new(
         (&HostGate::qualified(), StandbyGate::qualified()),
         Lane::inline(client, stage.storage),
-        records(),
+        records,
         None,
         suffix_bounds(),
         periods(),
@@ -203,8 +210,8 @@ fn duties_of<'w>(
     })
 }
 
-/// Runs the tenure of `stage` under `linking`'s plan. A's agent turns at each turn of the duties, at `base_us`
-/// past the tenure's own time, and `sealed` takes each report that holds an entry of the shard. The tenure stops
+/// Runs the tenure of `stage` under `linking`'s plan. The host's agent turns at each turn of the duties, at
+/// `base_us` past the tenure's own time, and `sealed` takes each report that holds an entry of the shard. The tenure stops
 /// two such reports behind its last read, and, where its duties capture, behind the record's first name of a
 /// checkpoint of its own session or [`PATIENCE`] rounds, whichever comes first.
 fn ran<'w>(
@@ -293,13 +300,23 @@ fn ran<'w>(
 type Make = fn() -> Storage<TestPlatform>;
 
 /// One restart of a wave: the storage of the restarted incarnation, its traffic, whether an incarnation ahead of
-/// it runs the cold fallback over the refused load, and the ticks the gate takes behind the tenure's stop.
+/// it runs the cold fallback over the refused load, the saved object whose payload is damaged on the device
+/// ahead of the restart, and the ticks the gate takes behind the tenure's stop.
 #[derive(Clone, Copy)]
 struct Spec {
     make: Make,
     plan: Plan,
     falls_back: bool,
+    damaged: Option<u8>,
     linger: usize,
+}
+
+/// Flips one byte of the body of object `n` where `media` holds it: forty bytes of `n`.
+fn damage(media: &Media, n: u8) {
+    let body = [n; 40];
+    let mut bytes = media.borrow_mut();
+    let at = (bytes.windows(body.len())).position(|window| window == body);
+    bytes[at.expect("the object's body on the device") + 20] ^= 0xff;
 }
 
 /// What the gate read at one report of the restarted tenure.
@@ -410,7 +427,7 @@ fn first() -> Left {
     };
     let mut last = None;
     let first = staged_over(volume, |stage| {
-        let linking = (plan, RecoveryStatus::NO_ATTEMPT, 1);
+        let linking = (plan, RecoveryStatus::NO_ATTEMPT, a_host(), 1);
         ran(stage, (&mut owner, 0), linking, &mut |sealed| {
             last = Some(sealed);
         })
@@ -456,6 +473,9 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     assert_eq!((restart.host, restart.shard.0), (a_host(), shard()));
     assert_eq!((restart.shard.1, restart.shard.2), admitted_at);
 
+    if let Some(n) = spec.damaged {
+        damage(&media, n);
+    }
     let carried = Cell::new(RecoveryStatus::NO_ATTEMPT);
     if spec.falls_back {
         let changed = (spec.make)();
@@ -512,7 +532,7 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
             hosted.digest = Some(target);
             hosted.boot += 1;
             hosted.sequence += 1;
-            let linking = (spec.plan, carried.get(), incarnation);
+            let linking = (spec.plan, carried.get(), a_host(), incarnation);
             ran(stage, (&mut owner, base_us), linking, &mut |sealed| {
                 last_sealed = Some(sealed);
                 world.records.insert(sealed.record.shard, sealed.record);
@@ -556,6 +576,102 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     (waved, left)
 }
 
+/// A transfer of A's shard to C over what `left` holds, and C's tenure under `spec`. The gate admits the transfer
+/// on a `Handoff`. A raw write commits the record [`transferred`] gives, the rollout fixture reports A's exit, and
+/// C restarts through its lineage arm under `spec`'s storage. A second raw write names A standby by the record
+/// [`designated`] gives, and the gate ticks at each report C's agent seals and `spec.linger` times behind C's
+/// stop.
+fn handed(left: Left, spec: Spec) -> Waved {
+    let Left {
+        volume: (store, media),
+        registry,
+        sealed,
+        end_us,
+        ..
+    } = left;
+    let mut world = world_of(&sealed, gate_tests::OLD);
+    let mut gate = gate_tests::gate();
+    world.later(20);
+    let read = sealed.record;
+    let command = Command::Handoff {
+        id: gate_tests::operation(9),
+        shard: read.shard,
+        generation: read.generation,
+        attempts: read.attempts,
+    };
+    let started = gate_tests::tick(&mut gate, &mut world, vec![command]);
+    let [transfer] = started.admitted[..] else {
+        panic!("the handoff admits one transfer: {started:?}");
+    };
+    let target = ActionKind::Transfer { target: c_host() };
+    assert_eq!((transfer.host, transfer.kind), (a_host(), target));
+    rewrite(&store, |stored| {
+        let outgoing = (shard(), Target::of(&stored));
+        transferred(&stored, outgoing, c_host()).expect("the transfer's record")
+    });
+    world.complete(&transfer);
+
+    let mut owner = Owner {
+        agent: agent_of(c_host(), &store),
+        link: Box::leak(Box::default()),
+    };
+    let base_us = end_us + H;
+    let carried = Cell::new(RecoveryStatus::NO_ATTEMPT);
+    let (mut reads, mut pending, mut next) = (Vec::new(), Vec::new(), Vec::new());
+    let recovered = store.clone();
+    let second = staged_by(
+        (registry, c_pair(), false),
+        (store.clone(), media),
+        (spec.make, 0),
+        |disk, arena, fencing_clock, serving| {
+            let mut status = carried.get();
+            let records = (recovered.clone(), reached_over(&recovered));
+            let device = (disk, arena, fencing_clock);
+            let sequence =
+                restarted_over(Identity::standby(), records, device, serving, &mut status);
+            let acquired = tenure(sequence);
+            carried.set(status);
+            acquired
+        },
+        |stage| {
+            rewrite(&store, |stored| {
+                designated(&stored, Target::of(&stored), a_host()).expect("the designation")
+            });
+            resync(&mut owner.agent, &store, base_us);
+            let linking = (spec.plan, carried.get(), c_host(), 3);
+            ran(stage, (&mut owner, base_us), linking, &mut |sealed| {
+                world.records.insert(sealed.record.shard, sealed.record);
+                world.entries.insert(sealed.record.shard, sealed.entry);
+                let outcome = ticked(&mut gate, &mut world, &mut pending, &mut next);
+                let bounds = gate_tests::bounds();
+                let graded = grade(&transfer, &world.observation(), &bounds);
+                reads.push(Read {
+                    served: sealed.entry.served,
+                    read_defects: sealed.entry.read_defects,
+                    load_refused: sealed.entry.load_refusal.is_some(),
+                    grade: graded,
+                    state: outcome.state,
+                    reason: outcome.reason,
+                    unreleased: gate.unreleased().any(|action| action.id == transfer.id),
+                });
+            })
+        },
+    );
+    let mut last = (State::Idle, None);
+    for _ in 0..spec.linger {
+        let outcome = ticked(&mut gate, &mut world, &mut pending, &mut next);
+        last = (outcome.state, outcome.reason);
+    }
+    let fills = usize::from(spec.plan.fills);
+    assert_eq!(second.filled, vec![true; fills], "each FILL published");
+    Waved {
+        second,
+        reads,
+        next,
+        last,
+    }
+}
+
 fn same() -> Storage<TestPlatform> {
     storage(1)
 }
@@ -597,6 +713,7 @@ fn restarted(make: Make, fills: u8, reads: usize) -> Spec {
             captures: true,
         },
         falls_back: false,
+        damaged: None,
         linger: 6,
     }
 }
@@ -778,4 +895,60 @@ fn a_rollback_to_the_first_chunk_length_is_graded_healthy_while_the_other_length
         (last.grade, last.unreleased),
         (Grade::Healthy { full: true }, false)
     );
+}
+
+#[test]
+fn a_restart_that_reads_one_damaged_saved_object_is_released_and_the_wave_goes_on() {
+    let spec = Spec {
+        damaged: Some(WARM[0]),
+        ..restarted(same, 1, 1)
+    };
+    let (waved, _) = wave(first(), spec, FORTH);
+    assert_eq!(waved.second.installed, 10);
+    assert_eq!(saved_reads(&waved, &SAVED), (9, 1, 0));
+    assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
+    for read in &waved.reads {
+        assert!(read.read_defects == Some(1) && !read.unreleased, "{read:?}");
+        assert_eq!(read.grade, Grade::Healthy { full: true });
+    }
+    assert_eq!(last_read(&waved).served, Some(10));
+    assert_eq!(waved.next, [NEXT]);
+    assert_eq!(waved.last, (State::Done, None));
+}
+
+#[test]
+fn a_transfer_onto_a_target_under_the_first_tenure_s_storage_reads_the_saved_set_and_is_released() {
+    let waved = handed(first(), restarted(same, 1, 1));
+    assert_eq!(waved.second.installed, 10);
+    assert_eq!(saved_reads(&waved, &SAVED), (10, 0, 0));
+    assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
+    assert!(waved.reads.iter().all(|read| !read.unreleased));
+    let last = last_read(&waved);
+    assert_eq!((last.served, last.read_defects), (Some(11), Some(0)));
+    assert_eq!(last.grade, Grade::Healthy { full: true });
+}
+
+#[test]
+fn a_transfer_onto_a_target_under_another_chunk_length_is_released_on_one_read_of_a_new_object() {
+    for make in [chunk_4096, chunk_16384] {
+        let waved = handed(first(), restarted(make, 1, 1));
+        assert_eq!(
+            waved.second.installed, 10,
+            "the load installs the saved set"
+        );
+        assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
+        assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
+        for read in &waved.reads {
+            match read.served {
+                Some(0) => assert_eq!((read.grade, read.unreleased), (Grade::Inconclusive, true)),
+                _ => assert!(matches!(read.grade, Grade::Healthy { .. }) && !read.unreleased),
+            }
+        }
+        let last = last_read(&waved);
+        assert_eq!((last.served, last.read_defects), (Some(1), Some(10)));
+        assert_eq!(
+            (last.grade, last.unreleased),
+            (Grade::Healthy { full: true }, false)
+        );
+    }
 }
