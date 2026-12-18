@@ -82,14 +82,17 @@
 //!   following its own host's acknowledged shard-record write.
 //!   KEY-REUSE-EXPOSURE: a process paused between its last tenure check and the preempt can preempt a later tenure
 //!   of the attachment whose key it captured, because an attachment keeps its key across its tenures. A later attach
-//!   of the same host takes its own key (KEY-PER-ATTACH), so such a preempt spares it. The deposed
+//!   of the same host takes its own key (KEY-PER-ATTACH), so such a preempt spares it. Under the takeover fence the
+//!   later tenure is one of another attachment: the fenced predecessor's attach stays ended behind its mark, so the
+//!   predecessor takes no later tenure of the captured key. The deposed
 //!   owner withdraws with no request on the deposing status (STATUS-IS-DEPOSITION) or under the recorded holder, and
 //!   its next restart preempts that holder through its lineage arm; the paused process refuses at Report #2 or as
 //!   `Superseded`, a paused lineage restart as `Lineage::Superseded` at its tenure read before the fence, and the
 //!   volume stays retained. Each tenure read shows the record at that read only.
 //! - HOST-LOSS-KEEPS-VOLUME: no refusal requests a retirement, and step 1 refuses before the CAS unless its volume
-//!   record read records a pair for the predecessor; a detach or end recorded between that read and the CAS keeps
-//!   that pair recorded, so Report #1 still admits its holding. Step 1 reads the shard record before the volume
+//!   record read records a pair for the predecessor behind its mark; a write between that read and a Report's reread
+//!   that moves the mark refuses that reread `Unfenced`, and the mark keeps the pair recorded, so Report #1 admits
+//!   its holding. Step 1 reads the shard record before the volume
 //!   record, so a CAS that commits conditions on a shard version its volume read follows: when a designation of this
 //!   host commits after the end of this host's entry and the drop of its pair, the volume read shows the entry ended
 //!   and step 1 refuses `Local(Ended)` before the CAS and before any device command, so no takeover leaves the shard
