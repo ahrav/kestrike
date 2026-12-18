@@ -877,7 +877,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 )
             });
         let admits = checkpoint_unit
-            && !self.lost
+            && !self.observe_driver_loss()
             && !self.closed
             && !self.readiness().stops_metadata()
             && self.metadata.is_open()

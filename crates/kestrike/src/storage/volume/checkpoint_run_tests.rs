@@ -817,6 +817,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
             "withdrawn",
             "storage withdrawn",
             "lost",
+            "lost at pick",
             "closed",
         ] {
             let storage = storage(JOIN);
@@ -867,6 +868,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                 "closed" => {
                     let _ = dev.volume.close();
                 }
+                "lost at pick" => dev.control.latch_gone_at_pick(),
                 _ => {}
             }
             assert_eq!(
