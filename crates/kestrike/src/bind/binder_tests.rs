@@ -267,11 +267,12 @@ fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_
     }
 }
 
-/// The refusal looks the record's name up and reads neither a record nor
-/// the request: over an entry at that name that no reader takes as a
-/// record, it refuses a request of a volume the host does not list, ahead
-/// of that volume's resolution, and a request that names no device, ahead
-/// of the request's own check. The entry stands as it stood.
+/// The refusal looks the record's name up, reads none of the entry's
+/// content and makes no check of the request: over an entry at that name
+/// that no reader takes as a record, it refuses a request of a volume the
+/// host does not list, ahead of that volume's resolution, and a request
+/// that names no device, ahead of the request's own check. The entry stands
+/// as it stood.
 #[test]
 fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
     let fixture = Fixture::new(4096);
