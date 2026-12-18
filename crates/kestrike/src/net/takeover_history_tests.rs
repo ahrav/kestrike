@@ -1539,9 +1539,15 @@ impl World {
     }
 
     /// The key groups of the whole-history judgment: the objects the world lists, in listed order, `MAX_KEYS` a
-    /// group. [`World::judged_history`] judges one history for each.
+    /// group, and one group of no key for a world that lists no object. [`World::judged_history`] judges one
+    /// history for each. The group of no key gives a world of no object its one history, of the rows that name no
+    /// key: the activations, the drop rows, the damage rows and the cut records. The retention rules that need no
+    /// key are judged there.
     fn key_groups(&self) -> Vec<Vec<u8>> {
         let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
+        if numbers.is_empty() {
+            return vec![Vec::new()];
+        }
         numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
     }
 
@@ -1919,6 +1925,44 @@ fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_grou
         violated(world.judged_history()),
         (Obligation::History, fell)
     );
+}
+
+/// A world that lists no object is judged in one key group of no key, whose history holds the rows that name no
+/// key, so a retention rule that needs no key is judged. The world's seeded cut is recorded and captured nothing.
+/// Its first tenure activates the cut and drops it. Where the second tenure starts cold, the history passes and
+/// the first activation's account reads no member and no dropped entry. Where the second tenure activates the
+/// dropped cut again, the oracle fails the whole history by the activation of a cut no capture recorded, and the
+/// whole-history judgment returns that failure.
+#[test]
+fn a_world_of_no_object_is_judged_in_one_key_group_of_no_key() {
+    let retired = "host loss activated a cut no capture recorded";
+    let dropping = Tenure { g: 3, a: 10 };
+    for again in [Some(CUT), None] {
+        let mut world = World::new(1, false);
+        world.objects.clear();
+        world.events.retain(|event| event.object().is_none());
+        let cut = Some(CUT);
+        let tenure = dropping;
+        world.events.push(Event::Activate { tenure, cut });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        let (tenure, cut) = (Tenure { g: 3, a: 12 }, again);
+        world.events.push(Event::Activate { tenure, cut });
+        let whole = preserved(&world.history(None));
+        let judged = world.judged_history();
+        if again.is_some() {
+            assert_eq!(violated(whole), (Obligation::Restart, retired));
+            assert_eq!(violated(judged), (Obligation::Restart, retired));
+        } else {
+            let kept = account(judged);
+            assert_eq!((kept.tenure, kept.members, kept.dropped), (dropping, 0, 0));
+            assert_eq!(kept, account(whole));
+        }
+        assert_eq!(world.key_groups(), vec![Vec::<u8>::new()]);
+    }
 }
 
 /// A published cut is judged against its tenure's entries at each point its pass can have walked

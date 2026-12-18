@@ -2028,3 +2028,24 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
          200, a capture of object 200"
     );
 }
+
+/// The cycles' judgment reads its key groups from [`World::key_groups`], so it judges a world that lists no
+/// object in the one group of no key. The world's seeded cut is recorded and captured nothing, and one tenure
+/// activates it. The tenure's window is judged and returns the activation's account, of no member; a judgment
+/// over no group would return no account, which a run reads as an activation that named no cut.
+#[test]
+fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
+    let mut world = World::new(1, false);
+    world.objects.clear();
+    world.events.retain(|event| event.object().is_none());
+    let tenure = Tenure { g: 3, a: 10 };
+    let cut = Some(crate::net::takeover_history_tests::CUT);
+    world.events.push(Event::Activate { tenure, cut });
+    let judgment = judged(&world);
+    let accounts = judgment.accounts.iter();
+    let accounts: Vec<(Tenure, u32)> = accounts.map(|a| (a.tenure, a.members)).collect();
+    assert_eq!(accounts, [(tenure, 0)]);
+    let failed = (judgment.other, judgment.retained, judgment.uncaptured);
+    assert_eq!(failed, (None, None, None));
+    assert!(!judgment.inconclusive && !judgment.unjudged);
+}
