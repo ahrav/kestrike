@@ -47,7 +47,7 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -133,7 +133,7 @@ pub(super) struct LocalStore {
     owner: u32,
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
-    settled: BTreeSet<Key>,
+    settled: BTreeMap<Key, (u64, Version)>,
 }
 
 impl LocalStore {
@@ -141,7 +141,7 @@ impl LocalStore {
         Self {
             dir,
             owner,
-            settled: BTreeSet::new(),
+            settled: BTreeMap::new(),
         }
     }
 
@@ -205,12 +205,15 @@ impl LocalStore {
     /// is outside `settled`.
     fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
         let path = self.path(key);
-        if self.settled.contains(key) {
-            let loaded = self.load(&path);
-            if !matches!(loaded, Ok(Some(_))) {
-                self.settled.remove(key);
+        if let Some(kept) = self.settled.remove(key) {
+            let Some(file) = self.open(&path, false)? else {
+                return Ok(None);
+            };
+            let (at, item) = current(&file)?;
+            if (at, item.version) == kept {
+                self.settled.insert(*key, kept);
+                return Ok(Some(item));
             }
-            return loaded;
         }
         let Some(file) = self.open(&path, true)? else {
             return Ok(None);
@@ -227,7 +230,7 @@ impl LocalStore {
             write_slot(&file, &slot(at, &item), at)?;
         }
         sync_slots(&file)?;
-        self.settled.insert(*key);
+        self.settled.insert(*key, (at, item.version));
         Ok(Some(item))
     }
 }
@@ -403,7 +406,7 @@ impl Store for LocalStore {
         // SETTLED-READ: a committed write's own sync put its slot on the device. After `NotCommitted` or `Unknown` the
         // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
         // and sync the slot before returning `Ok(Some(item))`.
-        let settled = self.settled.remove(key);
+        let kept = self.settled.remove(key);
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
@@ -424,7 +427,7 @@ impl Store for LocalStore {
                     version: Version::FIRST,
                     value: value.clone(),
                 };
-                Mappings::write_bytes(&path, &slot(0, &item)).map(|()| item.version)
+                Mappings::write_bytes(&path, &slot(0, &item)).map(|()| (0, item.version))
             }
             (Write::Exact { expect, value }, Some(file), Some((at, held)))
                 if held.version == *expect =>
@@ -448,7 +451,7 @@ impl Store for LocalStore {
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write
                 // overwrites the target slot.
-                let based = settled
+                let based = kept == Some((at, held.version))
                     || write_slot(&file, &slot(at, &held), at)
                         .and_then(|()| sync_slots(&file))
                         .is_ok();
@@ -457,7 +460,7 @@ impl Store for LocalStore {
                 }
                 write_slot(&file, &bytes, target)
                     .and_then(|()| sync_slots(&file))
-                    .map(|()| version)
+                    .map(|()| (target, version))
             }
             (Write::Create(_) | Write::Exact { .. }, ..) => {
                 return Outcome::NotCommitted(Refusal::Condition);
@@ -466,8 +469,8 @@ impl Store for LocalStore {
         // A failed create may leave the new record after its rename, and a failed overwrite its new slot, so a
         // failed write is an unknown outcome.
         match done {
-            Ok(version) => {
-                self.settled.insert(*key);
+            Ok((at, version)) => {
+                self.settled.insert(*key, (at, version));
                 Outcome::Committed(version)
             }
             Err(_) => Outcome::Unknown,
