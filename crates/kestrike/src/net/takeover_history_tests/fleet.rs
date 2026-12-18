@@ -4858,13 +4858,15 @@ impl<'c> Fleet<'c> {
             let Some(serving) = slot.take_if(|serving| serving.withdrawn) else {
                 continue;
             };
-            // The deposed tenure's process is over: its supervisor reads the end at once, under the label of
-            // its exit, where its child is still the one that tenure ran, by the handle its slot keeps.
-            let deposed = crate::host::Exit::Deposed;
-            let exit = serving.duty_exit.as_ref().unwrap_or(&deposed);
-            let child = self.deposed_children.get(&index).copied();
-            self.end_deposed(member, at, child, exit);
-            self.tear_down(at, serving);
+            // The deposed tenure's process is over once its teardown returned the owner's parts: its
+            // supervisor reads the end there, under the label of its exit, where its child is still the one
+            // that tenure ran, by the handle its slot keeps. A kept owner's process runs on and reads no end.
+            let exit = serving.duty_exit.clone();
+            let exit = exit.unwrap_or(crate::host::Exit::Deposed);
+            if self.tear_down(at, serving) {
+                let child = self.deposed_children.get(&index).copied();
+                self.end_deposed(member, at, child, &exit);
+            }
             let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
             let rounds = resumed.map_or(0, |&(_, round)| self.round - round);
             (self.log.withdrawals).push((self.cells[at].placement.shard.get(), rounds));
@@ -5089,11 +5091,15 @@ impl<'c> Fleet<'c> {
                 .is_some()
                 .then(|| self.serving_status(&serving, (at, member), t, flat));
             let tenure = serving.tenure;
-            // The supervisor reads the end of the tenure's process under the label of the exit its turn named:
-            // at once behind a `Deposed` exit, which no next incarnation follows, and behind every other exit
-            // at the process's next start, or below where a `Rerun` exit queues none.
-            self.note_torn(member, at, serving.duty_exit.as_ref());
+            let exit = serving.duty_exit.clone();
             let shut = self.tear_down(at, serving);
+            // The supervisor reads the end of the tenure's process under the label of the exit its turn named,
+            // once the teardown returned the owner's parts: at once behind a `Deposed` exit, which no next
+            // incarnation follows, and behind every other exit at the process's next start, or below where a
+            // `Rerun` exit queues none. A kept owner's process runs on, and nothing is noted for it.
+            if shut {
+                self.note_torn(member, at, exit.as_ref());
+            }
             self.release_watches(at);
             // A kept owner holds its custody: `serve` returns it as `Served::Kept`, and its process neither parks nor
             // reruns. The fleet's device double needs no proven stop, so the kept owner drops here.

@@ -1354,9 +1354,16 @@ impl Fleet<'_> {
         if let Some(serving) = live[at].take() {
             let ended = super::awaits_teardown(&serving);
             if ended && self.stepping(at) {
-                // The supervisor of the replaced tenure's process reads its end under the label of that exit.
-                self.note_torn(self.cells[at].holder, at, serving.duty_exit.as_ref());
-                self.tear_down(at, serving);
+                // The activation is the shard's next process, so the replaced tenure's process is over once its
+                // teardown returned the owner's parts: its supervisor reads the end here, under the label of
+                // that exit, ahead of the retirement that a first activation makes of the cell's supervisors.
+                // A kept owner's process runs on and reads no end.
+                let holder = self.cells[at].holder;
+                let exit = serving.duty_exit.clone();
+                let shut = self.tear_down(at, serving);
+                if let Some(exit) = exit.filter(|_| shut) {
+                    self.end_process(holder, at, &exit);
+                }
             } else {
                 let counted = !self.rising_at(at);
                 self.cells[at].close(&serving, counted);

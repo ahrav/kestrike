@@ -3650,6 +3650,72 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
     }
 }
 
+/// A torn-down tenure ends its process for its supervisor where the teardown returned the owner's parts, and
+/// a kept owner's process reads no end. On the host-loss layout with no fault scripted, s4's boot tenure on
+/// H2 names `Deposed`, in its cell's slot or, withdrawn, in a deposed slot past the cells. Where the teardown
+/// returns the owner's parts, the supervisor reads the boot child's end there, under the label `Deposed` and
+/// with no final status. Where every teardown reads as one whose owner kept its custody
+/// (`Fleet::kept_owner`), the process runs on: the supervision log gains no entry.
+#[test]
+fn a_teardown_that_keeps_its_owner_gives_the_supervisor_no_end_of_its_process() {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    use crate::host::Exit;
+    for (kept, deposed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::DUTY_CELL;
+        let mut read = None;
+        let _ = fleet.play_script_with(draws, |fleet, live, _| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let member = fleet.cells[at].holder;
+            let host = fleet.topology.members[member].host;
+            let before = supervised_on(fleet, at, member);
+            fleet.kept_owner = kept;
+            let serving = live[at].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(Exit::Deposed);
+            if deposed {
+                serving.withdrawn = true;
+                let moved = live[at].take().expect("the boot tenure");
+                live.push(Some(moved));
+                fleet.depose(at, member);
+                fleet.withdraw(live);
+            } else {
+                fleet.tear_down_ended(live);
+            }
+            let torn: Vec<bool> = fleet.torn.iter().map(|&(.., shut)| shut).collect();
+            assert_eq!(torn, [!kept], "one teardown");
+            read = Some((host, before, supervised_on(fleet, at, member)));
+            Ok(())
+        });
+        let (host, before, after) = read.expect("the script ran");
+        let Some(&Supervised::Start {
+            incarnation: first, ..
+        }) = (before.iter().rev()).find(|entry| matches!(entry, Supervised::Start { .. }))
+        else {
+            panic!("the boot child's start: {before:?}");
+        };
+        let end = Supervised::End {
+            host,
+            incarnation: first,
+            label: Some(Ended::Deposed),
+            unpublished: false,
+        };
+        let mut expected = before.clone();
+        if !kept {
+            expected.push(end);
+        }
+        assert_eq!(after, expected, "kept {kept}, in a deposed slot {deposed}");
+    }
+}
+
 /// A tenure that names its exit on a host that then pauses waits for the resume to be torn down, as its rerun
 /// does: a paused host's processes run nothing. s4's tenure names `Rerun(Withdrawn)` and H2 pauses before the round
 /// that would tear it down: the round leaves the tenure in its slot, lists no teardown and queues no rerun. Once H2
