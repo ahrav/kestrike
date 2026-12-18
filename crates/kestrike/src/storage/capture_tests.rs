@@ -180,7 +180,7 @@ fn a_corrupt_member_walked_during_unwinding_poisons_the_gate_and_capture_seriali
     assert_eq!(s.start_capture(4, true, 4).map(|_| 0), poisoned);
     assert_eq!(s.require_suffix().map(|()| 0), poisoned);
     assert_eq!(s.with_suffix(|_| 0), poisoned);
-    assert!(s.pool().capture_membership_lock().is_ok());
+    assert!(s.pool().capture_membership_guard().is_ok());
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
 }
 
@@ -276,7 +276,7 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
-    assert!(s.pool().capture_membership_lock().is_ok());
+    assert!(s.pool().capture_membership_guard().is_ok());
 }
 
 /// A removal with no pass in flight copies no entry and takes no pool hold: the member leaves the membership through `capture_unpublish` under the capture mutex alone, after its mapping ended. A member whose locator names neither an extent nor a sequence panics there, in `capture_held`, and the interrupted membership change leaves capture serialization poisoned, on a thread that is not unwinding and in a removal made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop.
@@ -325,7 +325,7 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
             Some(GateError::Poisoned),
             "unwinding={unwinding}"
         );
-        assert!(s.pool().capture_membership_lock().is_ok());
+        assert!(s.pool().capture_membership_guard().is_ok());
     }
 }
 

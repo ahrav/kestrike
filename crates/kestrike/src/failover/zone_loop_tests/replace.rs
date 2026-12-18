@@ -6840,6 +6840,36 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
     }
 }
 
+#[test]
+fn a_flip_whose_shard_write_commits_and_whose_step_then_unwinds_keeps_its_retirement_queued() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let unwind: Box<dyn FnOnce()> = Box::new(|| panic!("the flip's shard write committed"));
+    *cell.after.borrow_mut() = Some((Key::Shard(shard(1)), unwind));
+    let mut unwound = false;
+    for _ in 0..20 {
+        unwound = catch_unwind(AssertUnwindSafe(|| cell.tick())).is_err();
+        if unwound {
+            break;
+        }
+    }
+    assert!(unwound, "the step unwinds behind the flip's shard write");
+    assert!(flipped(&cell, &lost), "the flip's shard write commits");
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
+    assert!(
+        (cell.zone.displaced).contains_key(&(shard(1), lost.active)),
+        "the unwound step keeps the displaced volume's retirement queued"
+    );
+    cell.after_actuate();
+    for _ in 0..4 {
+        cell.tick();
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(cell.zone.displaced.is_empty(), "the retirement settles");
+    replaced_once(&cell, &lost, false).unwrap();
+}
+
 /// Lists shard 1 in the directory the next survey reads, or omits it.
 fn list_shard_1(cell: &mut Cell, listed: bool) {
     let mut listing = cell.fixture.listing.clone().unwrap();
