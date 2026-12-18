@@ -9287,3 +9287,106 @@ fn a_short_read_of_a_held_piece_reads_torn_and_a_refused_one_leaves_the_reading_
     assert!(why.contains("the piece at byte 12288"), "{why}");
     assert_eq!(printed, (false, UNREAD.to_owned()), "a refused read");
 }
+
+/// A read the report keeps is held to what one read of its piece leaves: a count of at most one read's
+/// bytes, and one digest at each length of an image the record admits for the piece that the count
+/// reached, and at no other. The report's reader takes no read with a count past one read's bytes or
+/// with a digest at no byte or past its count. The check, with the plan at hand, reads `check:reading`
+/// for a read that lacks a digest it reached and for one with a digest at another length. Without the
+/// first rule a settled piece under an unresolved write that the profile does not qualify would count as
+/// read as neither image, and pass, by a read that states no bytes at all. The held unit's reads are
+/// held to the same rules.
+#[test]
+fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
+    let (stood, flying) = (pieces_of(0x10, 3), pieces_of(0x20, 3));
+    let lines = [
+        write(0, 0, &stood),
+        completed(0, true),
+        write(1, 0, &flying),
+    ];
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    let mut third = stood.clone();
+    third[PIECE] ^= 1;
+    let (report, (ok, reason)) = read_back(dir, (0, &third), None);
+    assert_eq!(report.observed.neither, 1, "{report:?}");
+    assert_eq!((ok, reason.as_str()), WHOLE, "a third image, read whole");
+    let judged = |report: &Report| {
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        let (ok, reason) = verdict(&result);
+        (ok, reason.to_owned())
+    };
+    let unread = (false, UNREAD.to_owned());
+    let altered = |at: usize, alter: &dyn Fn(&mut reading::Seen)| {
+        let mut altered = report.clone();
+        alter(&mut altered.observed.seen[at]);
+        altered
+    };
+    // The piece that read as neither image, with its digest left out: the form of a read that reached no
+    // image, over a count that reached one.
+    let silent = altered(1, &|seen| seen.images.clear());
+    assert_eq!(Report::read(&silent.filed()), Some(silent.clone()));
+    assert_eq!(
+        judged(&silent),
+        unread,
+        "no digest at a length the read reached"
+    );
+    let sector = (512, sha256_of(&stood[..512]));
+    let extra = altered(0, &|seen| seen.images.insert(0, sector.clone()));
+    assert_eq!(Report::read(&extra.filed()), Some(extra.clone()));
+    assert_eq!(
+        judged(&extra),
+        unread,
+        "a digest at a length the record does not admit"
+    );
+    let none = (0, sha256_of(b""));
+    let formless: [(&str, &dyn Fn(&mut reading::Seen)); 3] = [
+        ("a count past one read's bytes", &|seen| seen.given += 1),
+        ("a digest past the count", &|seen| seen.given -= 1),
+        ("a digest at no byte", &|seen| {
+            seen.images.insert(0, none.clone())
+        }),
+    ];
+    for (what, alter) in formless {
+        let odd = altered(0, alter);
+        assert_eq!(Report::read(&odd.filed()), None, "{what}");
+        assert_eq!(judged(&odd), unread, "{what}");
+    }
+    // The same rules over the reads of a held unit: a kept piece that no write of the record names.
+    let (at, old, new) = (3 * UNIT, piece(5), piece(7));
+    held_under(dir, HELD, &lines, (at, &old, &new));
+    let image = [&stood[..], &old].concat();
+    let (report, (ok, reason)) = read_back(dir, (0, &image), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "{report:?}");
+    let unit = report.held.clone().expect("the held unit");
+    let restated = |alter: &dyn Fn(&mut reading::Seen), class: &'static str| {
+        let mut seen = unit.seen.clone();
+        alter(&mut seen[0]);
+        Report {
+            held: Some(reading::Unit {
+                seen,
+                pieces: vec![class],
+                whole: class,
+                ..unit.clone()
+            }),
+            ..report.clone()
+        }
+    };
+    let silent = restated(&|seen| seen.images.clear(), "torn");
+    assert_eq!(Report::read(&silent.filed()), Some(silent.clone()));
+    assert_eq!(judged(&silent), unread, "a held read with no digest");
+    let extra = restated(&|seen| seen.images.insert(0, sector.clone()), "old");
+    assert_eq!(Report::read(&extra.filed()), Some(extra.clone()));
+    assert_eq!(judged(&extra), unread, "a held read with a digest more");
+    let long = restated(&|seen| seen.given += 1, "old");
+    assert_eq!(
+        Report::read(&long.filed()),
+        None,
+        "a held read past one read"
+    );
+    assert_eq!(judged(&long), unread, "a held read past one read");
+}

@@ -1253,21 +1253,44 @@ impl Seen {
         (seen.line().trim_end_matches('\n') == line).then_some(seen)
     }
 
-    /// `stated` is the observation that `value` states in the form of [`Seen::value`].
+    /// `stated` is the observation that `value` states in the form of [`Seen::value`]: `None` for a form
+    /// that is not that one, for a count past the bytes of one read ([`PIECE`]), and for a digest at no
+    /// byte or at a length past the count, which no read leaves.
     fn stated(value: &Value) -> Option<Self> {
         let [start, given, images] = value.as_array()?.as_slice() else {
             return None;
         };
-        let image =
-            |(len, sha256): (&String, &Value)| Some((len.parse::<u32>().ok()?, digest(sha256)?));
+        let given = u32::try_from(given.as_u64()?).ok();
+        let given = given.filter(|given| *given as usize <= PIECE)?;
+        let image = |(len, sha256): (&String, &Value)| {
+            let len = len.parse::<u32>().ok();
+            Some((
+                len.filter(|len| (1..=given).contains(len))?,
+                digest(sha256)?,
+            ))
+        };
         let images: Option<Vec<(u32, String)>> = images.as_object()?.iter().map(image).collect();
         let mut images = images?;
         images.sort();
         Some(Self {
             start: start.as_u64()?,
-            given: u32::try_from(given.as_u64()?).ok()?,
+            given,
             images,
         })
+    }
+
+    /// Whether the observation is what a read of `piece` leaves ([`Seen::of`]): a digest at each length
+    /// of an image the record admits for `piece` that the read reached, and at no other length. One that
+    /// lacks such a digest states no bytes for the image to be held to, and would read as a third image
+    /// by saying nothing; one with a digest at another length states what no read of the piece gave.
+    fn reads(&self, piece: &Judged) -> bool {
+        let images = || piece.settled.iter().chain(&piece.later);
+        let kept = |len: u32| self.images.iter().filter(|(kept, _)| *kept == len).count();
+        let admitted = |len: u32| images().any(|image| image.len == len);
+        let known =
+            |(len, _): &(u32, String)| *len <= self.given && admitted(*len) && kept(*len) == 1;
+        let reached = |image: &Settled| image.len > self.given || kept(image.len) == 1;
+        self.images.iter().all(known) && images().all(reached)
     }
 }
 
@@ -1390,7 +1413,8 @@ fn unit(trip: &Trip) -> Vec<Judged> {
 /// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
 /// the image its hold requires: old for a kept write and new for a landed one; a unit whose every piece is
 /// such shows neither, and [`Report::unit`] passes none. `None` where `seen` holds no read, a read of no
-/// piece of the unit, or reads out of the device's order, a second read of one piece among them.
+/// piece of the unit, a read that does not hold the digests a read of its piece leaves
+/// ([`Seen::reads`]), or reads out of the device's order, a second read of one piece among them.
 fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
     let [old, new, torn] = CLASSES;
     let pieces = unit(trip);
@@ -1408,7 +1432,7 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
     let mut read = Vec::with_capacity(seen.len());
     for seen in seen {
         let piece = rest.find(|piece| piece.start == seen.start)?;
-        read.push(class((piece, seen)));
+        read.push(class((piece, seen.reads(piece).then_some(seen)?)));
     }
     let entire = read.len() == pieces.len();
     let all = |class: &&str| entire && read.iter().all(|piece| piece == class);
@@ -1592,17 +1616,23 @@ impl Comparison {
 /// the reading that made those reads found them ([`watched`] steps the same comparison). A reading states
 /// that verdict in its report's line and keeps the reads behind it; the check runs this over the kept reads
 /// and its own replay's plan, so a report's line is held to what its reads show. Reads that are fewer
-/// than the plan's pieces leave the rest unread. A read that is not of the plan's piece at its place, and
-/// a read past the plan's last piece, are none of this plan's and end the comparison with the reason.
+/// than the plan's pieces leave the rest unread. A read that is not of the plan's piece at its place, a
+/// read that does not hold the digests a read of that piece leaves ([`Seen::reads`]), and a read past
+/// the plan's last piece, are none of this plan's and end the comparison with the reason.
 pub(crate) fn compared_with(plan: &[Judged], seen: &[Seen]) -> Observed {
     let mut comparison = Comparison::default();
     for (at, seen) in seen.iter().enumerate() {
         let foreign = match plan.get(at) {
-            Some(piece) if piece.start == seen.start => None,
-            Some(piece) => Some(format!(
+            Some(piece) if piece.start != seen.start => Some(format!(
                 "the read kept at byte {} is none of the piece at byte {}, the plan's next",
                 seen.start, piece.start
             )),
+            Some(piece) if !seen.reads(piece) => Some(format!(
+                "the read kept at byte {} does not hold one digest at each length the record admits \
+                 there that the read reached, and none at another",
+                seen.start
+            )),
+            Some(_) => None,
             None => Some(format!(
                 "a read is kept at byte {}, past the {} pieces of the plan",
                 seen.start,
@@ -1939,7 +1969,7 @@ impl Report {
     /// the record admits, whatever the line states; [`UNREAD`] where the line's counts of the pieces read,
     /// of those read with no image and of those read as neither image, or its failed piece, are not the
     /// comparison's, where the kept reads end as no read of a piece, are not of the plan's pieces in their
-    /// order or go past its last, where the
+    /// order, do not hold the digests a read of their piece leaves or go past its last, where the
     /// line does not state the record as the replay gives it ([`Report::states`]), and for a reading that
     /// left something unread ([`Report::fact`]): kept reads that are fewer than the plan's pieces among
     /// them, since the line's counts are then short of the record's.
