@@ -1428,8 +1428,17 @@ impl World {
     ///
     /// # Panics
     ///
-    /// When a tenure's guard is still armed, and when a noted load lacks what the legs judge it by, with the
-    /// sentence that names the lack ([`report_match::judge`]).
+    /// In the order the checks run:
+    ///
+    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds and groups the history. Its
+    ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and two groups'
+    ///   accounts of one activation that name different tenures.
+    /// - Behind the verdicts of the oracle and of the ownership monitor, when a noted load lacks what the legs
+    ///   judge it by, with the sentence that names the lack ([`report_match::judge`]).
+    /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
+    ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let total = self.judged_history()?;
         self.ownership()?;

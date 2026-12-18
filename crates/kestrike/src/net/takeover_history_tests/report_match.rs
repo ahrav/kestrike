@@ -23,7 +23,8 @@
 //!
 //! The leg counts every damaged unit the load read, whether or not the load's cut captured an entry on it, until
 //! one of two things shows the unit whole behind its last damage row, and it holds `failed_units` to that count
-//! exactly.
+//! exactly. A damage row between the cut record and the unit's first `Captured` row of the cut makes the unit
+//! count like any other, where the oracle accounts a damage row to an entry only behind the entry's capture.
 //!
 //! The first is the oracle's witness for row-unit damage (`oracle::retention`, `damages`), which accounts a
 //! damage row to an entry of the judged cut whose row unit it names, until a restore shows the unit read whole:
@@ -552,7 +553,9 @@ fn note(tenure: Tenure, at: usize) -> Load {
 ///
 /// # Panics
 ///
-/// With the sentence of what the failed-units leg lacks, where it lacks it.
+/// When the world holds no load or more than one; when its load names a cut and the rows hold no `Activate` row
+/// of the load's tenure and cut, or a second one ([`Load::judged`]); and with the sentence of what the
+/// failed-units leg lacks, where it lacks it.
 fn broken(world: &World) -> Vec<&'static str> {
     assert_eq!(world.loads.len(), 1, "the loads of the history");
     let judged = world.loads[0].broken(&world.events);
