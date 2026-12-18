@@ -5,6 +5,7 @@
     "python": "3.9.25",
     "command": "LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\" run_recorded.json",
     "over": {"commit": "0bfaba22bc25f1423b80b7ae1a0d2228402707c0", "paths": ["quint/joins.qnt", "quint/preserve.qnt", "quint/suffix.qnt", "quint/watermark.qnt"], "rows": ["preserve-typecheck", "preserve-safety", "suffix-typecheck", "suffix-safety", "watermark-typecheck", "watermark-safety", "join-typecheck", "join-capture-suffix-safety"], "command": "LC_ALL=C.UTF-8 python3 -I -B recorder.py <overlay tree> texts <rows>", "changed": ["quint/watermark.qnt"]},
+    "again": {"commit": "7ab655522c7e7a3160f81f484bc114a6ea113647", "paths": ["quint/tenure.qnt", "crates/kestrike/src/failover/tenure_replay_fixtures"], "rows": ["tenure-typecheck", "tenure-safety", "tenure-replay", "recipe-pass", "tlc-recipe"], "command": "each row's input digests are those of the input texts that the tool's `quint-check cases` lists for its case at commit, and the report of tenure-replay states the 23 traces and 272 actions of commit; the native run case of commit over each row's stand-in gives each row's end and files"},
     "blobs": {
       "crates/kestrike/src/bind/replay_fixtures/campaign.itf.json": "1740a5652ee007a4d67bd47527a1ea07f5c82ba9",
       "crates/kestrike/src/bind/replay_fixtures/lock_gap_prefix.itf.json": "6276758726d22f5864913764d7a66853dd898e3e",

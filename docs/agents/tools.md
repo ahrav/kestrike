@@ -592,6 +592,21 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+A recording whose header holds `again` took the rows it names over a later tree: each path of
+`again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
+head's `blobs` where `again` holds none, and each path of `again.changed` written from the
+document that holds its text. The fenced tenure model and its
+23 replay traces were laid this way under the 482 tenure rows of `sweep_listing_recorded.json` and
+of `sweep_recorded.json`, the tenure rows of `traces_recorded.json` and `run_recorded.json`,
+every row of `tests/quint_tenure_replay_recorded.json`, the two tenure rows of
+`tests/quint_check_command_recorded.json` and every row of
+`tests/judge_quint_replay_recorded.json`. Each but the last states in `again.command` how the tool
+or the frozen script gave the rows. The judge's `again` names the paths its base lacks under
+`again.added`, and its `command` lays the overlay as steps: `quint/tenure_fixtures.py` is the
+frozen writer with the recipes of the 23 traces, whose lines
+`tests/tenure_fixtures_program_recorded.json` holds, and the registry is the commit's without
+`capture-replay`, the case the frozen runner never listed.
+
 `judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
 programs that recorded their rows, and neither program prints `over`. Each of the two headers
 states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
