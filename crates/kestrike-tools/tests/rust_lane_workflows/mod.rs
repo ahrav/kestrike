@@ -957,6 +957,20 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     ));
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
+    // The join's download takes the shard runs of this run and attempt alone and merges none, so
+    // the pinned action gives each of the two a directory of its name under `shards/`, the
+    // names the Quint judge asks there.
+    let download = before(
+        after(join, "      - name: This attempt's Quint shards\n"),
+        "\n      - ",
+    );
+    assert_eq!(
+        download,
+        "        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131\n        \
+         with:\n          pattern: >-\n            quint-shard-*-${{ github.run_id\n            \
+         }}-${{ github.run_attempt }}\n          \
+         path: ${{ steps.prepare.outputs.path }}/shards\n          merge-multiple: false"
+    );
     // The gate judges the lane a second time from the join's artifact, so the upload lists the
     // join's five saved files and the directory of both raw shard runs. The list is the run of
     // lines at the literal block's indentation behind `path: |`, whichever key stands behind it.
@@ -978,6 +992,12 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         listed,
         carried.map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}")),
         "{upload}"
+    );
+    // The action at this commit roots the listed paths at the directory they share and uploads
+    // files alone, so the artifact holds the five files beside `shards/`.
+    assert_in(
+        "\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n",
+        upload,
     );
 }
 
@@ -1309,6 +1329,17 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         "uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
         gate,
     );
+    // The download merges no artifact, so the pinned action gives each of several matched
+    // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
+    assert!(
+        steps[5].ends_with(
+            "\n        with:\n          pattern: >-\n            \
+             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}\n          path: lanes"
+        ),
+        "{}",
+        steps[5]
+    );
+    assert_in("verify-receipts aggregate --lanes lanes\n", steps[6]);
     assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
 }
 
