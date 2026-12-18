@@ -2332,7 +2332,8 @@ fn names(dir: &Path) -> Vec<String> {
 /// with its staging entry, a retained refusal and a single-reach hold, and it keeps the host key, the
 /// assignment, the mappings, the owner lock's file and an entry it does not know. It seeds nothing: the store
 /// directory stands empty, and the next run over the directory is a first run at session epoch 2. A second
-/// reset removes nothing.
+/// reset removes nothing and still syncs the store directory at its end, which covers a sync that an earlier
+/// reset stopped ahead of.
 #[test]
 fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_nothing() {
     let state = state("reset");
@@ -2354,17 +2355,19 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
     let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock));
     assert_eq!(removed, Ok(7));
+    let syncs_and_removals = |reached: &[(RecordStep, Option<Scripted>)]| -> String {
+        (reached.iter())
+            .filter_map(|(step, _)| match step {
+                RecordStep::Unlink => Some('u'),
+                RecordStep::DirectorySync => Some('s'),
+                _ => None,
+            })
+            .collect()
+    };
     // The removals and the directory syncs in the order they ran: the sync of the store directory's own
     // admission; the first removal and the sync behind it; the second removal; the four local records, each
     // with its sync; and a sync ahead of the last entry's removal and one behind it.
-    let steps: String = (reached.iter())
-        .filter_map(|(step, _)| match step {
-            RecordStep::Unlink => Some('u'),
-            RecordStep::DirectorySync => Some('s'),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(steps, "susuusususussus");
+    assert_eq!(syncs_and_removals(&reached), "susuusususussus");
     assert_eq!(names(&store), [""; 0]);
     let mut stands: Vec<&str> = kept.to_vec();
     stands.extend(["bind.lock", STORE_DIR]);
@@ -2373,7 +2376,11 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     for name in kept {
         assert_eq!(fs::read(state.join(name)).unwrap(), name.as_bytes());
     }
-    assert_eq!(emptied(&mut lock), Ok(0), "a second reset");
+    // A second reset finds an empty store directory: it removes nothing, and behind the sync of its own
+    // admission it syncs the store directory at its end.
+    let (again, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock));
+    assert_eq!(again, Ok(0), "a second reset");
+    assert_eq!(syncs_and_removals(&reached), "ss", "a second reset");
     let first = volume_session(&mut lock, "vol-0a").unwrap();
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
     drop(lock);
@@ -2495,6 +2502,63 @@ fn a_reset_cut_at_any_removal_leaves_a_store_the_open_refuses_until_a_reset_comp
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
+/// The refusals and holds that were retained for an authority record go only behind a look that finds the
+/// record's name linking nothing. An entry that takes the record's name behind the record's removal, as the
+/// look is reached, ends the reset with what was retained and the store's last entry in place, and so does
+/// a look that fails otherwise than by finding nothing; each error says which, and a further reset
+/// completes.
+#[test]
+fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_cannot_be_read() {
+    let state = state("reset-look");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    let retained = ["authority-refused-0a1b", "authority-unconfirmed-0a1b"];
+    for name in retained.iter().chain(&["authority"]) {
+        fs::write(state.join(name), name).unwrap();
+    }
+    let kept = |row: &str| {
+        assert_eq!(names(&store), ["shard-1"], "{row}");
+        for name in retained {
+            assert!(state.join(name).exists(), "{row}: {name}");
+        }
+    };
+    let taken = state.join("authority");
+    let observe = move |step| {
+        if step == RecordStep::Probe {
+            fs::write(&taken, b"an entry behind the record's removal").unwrap();
+        }
+    };
+    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock));
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("an entry still resolves as \"authority\" behind the removal")
+            && ended.contains("the store's last entry \"shard-1\" stands"),
+        "{ended}"
+    );
+    kept("an entry under the record's name");
+    let unread = (RecordStep::Probe, Scripted::Errno(libc::EIO));
+    let (ended, _) = scripted_run(&[unread], |_| {}, || emptied(&mut lock));
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("the name \"authority\" cannot be read behind the removal")
+            && ended.contains("the store's last entry \"shard-1\" stands"),
+        "{ended}"
+    );
+    kept("a look that fails");
+    assert!(
+        !state.join("authority").exists(),
+        "the record went ahead of the look"
+    );
+    assert_eq!(emptied(&mut lock), Ok(3), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    for name in retained {
+        assert!(!state.join(name).exists(), "{name}");
+    }
     drop(lock);
     remove(&state);
 }
