@@ -52,7 +52,8 @@ use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::{self, Activated, Refusals};
 use crate::failover::identity::Exhid;
-use crate::failover::records::{Record, ShardRecord};
+use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+use crate::failover::records::{EventKind, Record, ShardRecord};
 use crate::failover::restart::tests::{self as restart_tests, Plant, Stored};
 use crate::failover::restart::{self, Check, Driver as DriverRefusal, Failed, Lineage, Restarted};
 use crate::failover::retire::Target;
@@ -67,7 +68,7 @@ use crate::storage::device::connect::ConnectError;
 use crate::storage::gate_fixture::{
     Control, arena, bounds_of, cross, deliver, encode_report, limits, registry, reserving_as,
 };
-use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome, Store, Write};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{BUFFER, device_with};
@@ -84,7 +85,7 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 22] = fixtures![
+const FIXTURES: [(&str, &str); 23] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
@@ -93,6 +94,7 @@ const FIXTURES: [(&str, &str); 22] = fixtures![
     "restart_preempt_fails_then_rerun",
     "restart_reaches_fb",
     "restart_ready_fails_then_rerun",
+    "restart_refuses_behind_the_fence",
     "restart_reply_lost_then_rerun",
     "restart_report1_fails",
     "restart_report2_fails",
@@ -110,7 +112,7 @@ const FIXTURES: [(&str, &str); 22] = fixtures![
 ];
 
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 24] = [
+const ACTIONS: [&str; 26] = [
     "start",
     "decideAny",
     "decideOf",
@@ -135,11 +137,13 @@ const ACTIONS: [&str; 24] = [
     "takeoverPreempt",
     "takeoverCrash",
     "nameStandby",
+    "fenceEnd",
+    "fenceMark",
 ];
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 24] = [
+const EVENTS: [&str; 26] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
@@ -164,6 +168,8 @@ const EVENTS: [&str; 24] = [
     "takeoverReport1",
     "takeoverPreempt",
     "takeoverCrash",
+    "fenceEnd",
+    "fenceMark",
 ];
 
 /// Whether the recipe action `action` records the event `act`: both decisions record `decide`, a failed device
@@ -219,7 +225,7 @@ fn named<'a>(entry: &'a str, before: &Value, after: &Value) -> Option<&'a str> {
     let process = |p: &str| p.parse() == Ok(id);
     let host = |h: &str| host_of(h).ok();
     let bound = match (action, arguments.as_slice()) {
-        ("decideAny", arguments) => arguments.is_empty(),
+        ("decideAny" | "fenceEnd" | "fenceMark", arguments) => arguments.is_empty(),
         ("start" | "restartRecords" | "takeoverStart", [h]) => {
             procs(after).ok()?.get(&id).map(|q| q.host) == host(h)
         }
@@ -314,6 +320,36 @@ fn record(st: &Value) -> Result<(usize, u64, Option<usize>), String> {
             .then(|| host_of(standby))
             .transpose()?,
     ))
+}
+
+/// For each host, `fenced` returns the state of its newest `rc` attach entry and a boolean indicating the takeover
+/// fence's mark. An entry the takeover fence detaches keeps its pair and stays `ended` until the owner drops the pair.
+fn fenced(st: &Value) -> Result<Vec<(String, bool)>, String> {
+    let rows = var(st, "rc")["attaches"]["#map"]
+        .as_array()
+        .ok_or("rc.attaches is no map")?;
+    let mut newest = BTreeMap::new();
+    for row in rows {
+        let i = row[0].as_u64().ok_or("an attach entry's number")?;
+        let h = host_of(row[1]["host"].as_str().ok_or("an attach entry's host")?)?;
+        if newest.get(&h).is_none_or(|(j, _)| *j < i) {
+            newest.insert(h, (i, &row[1]));
+        }
+    }
+    (0..3)
+        .map(|h| {
+            let (_, a) = newest
+                .get(&h)
+                .ok_or(format!("host {h} has no attach entry"))?;
+            let text = |field: &str| a[field].as_str().ok_or(format!("host {h}'s entry {field}"));
+            let state = text("state")?;
+            let pair = a["pair"]
+                .as_bool()
+                .ok_or(format!("host {h}'s entry pair"))?;
+            let marked = state == "ended" && pair && text("req")? == "deposed";
+            Ok((state.to_owned(), marked))
+        })
+        .collect()
 }
 
 /// The pairs of hosts 0, 1 and 2: A's is the fresh fixture's on a trace from `init`, whose volume enrolls it at
@@ -562,6 +598,8 @@ enum Driver {
     KeepsServing,
     /// The replay delivers an attempt's own-holder Report ahead of its last check that the authority is closed.
     OpensEarly,
+    /// The replay skips the model's `fenceMark`, so takeover step 1 sees an unmarked fence.
+    SkipsMark,
 }
 
 /// The first word of a restart's result: `fb`, or the model phase its refusal stands for.
@@ -1155,6 +1193,9 @@ impl Replay {
             }
             "freshWrite" | "command" => self.effect(id),
             "observe" => self.observe(id, after),
+            "fenceEnd" => self.fence(false),
+            "fenceMark" if self.driver == Driver::SkipsMark => Ok(()),
+            "fenceMark" => self.fence(true),
             other => Err(format!("the replay maps no Rust call to {other}")),
         }
     }
@@ -1198,6 +1239,48 @@ impl Replay {
         Ok(())
     }
 
+    /// `fence` replays the model's `fenceEnd` and `fenceMark` steps through the reconciler.
+    fn fence(&mut self, mark: bool) -> Result<(), String> {
+        let gate = StandbyGate::qualified();
+        let client = Client::open(AsReconciler(self.store.clone()), MemLog::default())
+            .map_err(|error| format!("the reconciler's client: {error:?}"))?;
+        let mut reconciler = Reconciler::new(client);
+        let record = self.stored()?;
+        let standby = record.standby.ok_or("the stored record names no standby")?;
+        let witness = reconciler
+            .deposition(&gate, shard(), Target::of(&record), standby)
+            .map_err(|error| format!("the fence's witness: {error:?}"))?;
+        let written = if mark {
+            let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+            let timing = Settle {
+                requested: 0,
+                settle: 1,
+            };
+            reconciler.mark_deposed(&gate, &witness, &listings, timing)
+        } else {
+            let lookup = Some(takeover_tests::instance_of(record.owner));
+            reconciler.end_deposed(&gate, &witness, lookup)
+        };
+        written.map_err(|error| format!("the fence's write: {error:?}"))
+    }
+
+    /// Each pair describes a host's latest entry, looking past any fence mark, and whether that mark stands.
+    fn entries(&self) -> Result<Vec<(String, bool)>, String> {
+        let volume = takeover_tests::volume_now(&self.store);
+        (0..3)
+            .map(|h| {
+                let (_, entry) = volume.latest_entry(host(h)).ok_or("a host with no entry")?;
+                let state = match entry.kind {
+                    EventKind::Attach => "live",
+                    EventKind::Ended => "ended",
+                    EventKind::Gone => "gone",
+                    kind => return Err(format!("host {h}'s latest entry is {kind:?}")),
+                };
+                Ok((state.to_owned(), volume.deposed(host(h)).is_some()))
+            })
+            .collect()
+    }
+
     /// Where the model's phase puts an attempt: the stands it admits.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let running = attempt.op.is_some();
@@ -1234,6 +1317,14 @@ impl Replay {
                 "the store holds {stored:?}, the model {:?}",
                 var(st, "rec")
             ));
+        }
+        if !self.fresh {
+            let (written, model) = (self.entries()?, fenced(st)?);
+            if written != model {
+                return Err(format!(
+                    "the volume record's entries are {written:?}, the model's {model:?}"
+                ));
+            }
         }
         let procs = procs(st)?;
         if !procs.keys().eq(self.attempts.keys()) {
@@ -1510,20 +1601,26 @@ fn dropped(name: &str, index: usize) -> Result<Replayed, String> {
 #[test]
 fn negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay() {
     let name = "takeover_reaches_fb";
+    let unmarked = concat!(
+        "takeoverStart at 2: the volume record's entries are ",
+        "[(\"ended\", false), (\"live\", false), (\"live\", false)], ",
+        "the model's [(\"ended\", true), (\"live\", false), (\"live\", false)]",
+    );
+    assert_eq!(dropped(name, 2).unwrap_err(), unmarked);
     assert_eq!(
-        dropped(name, 2).unwrap_err(),
-        "reply at 2: the reply precedes the decision"
+        dropped(name, 4).unwrap_err(),
+        "reply at 4: the reply precedes the decision"
     );
     assert_eq!(
-        dropped(name, 5).unwrap_err(),
-        "restartReport2 at 5: stands at its device's lineage, the step calls report"
+        dropped(name, 7).unwrap_err(),
+        "restartReport2 at 7: stands at its device's lineage, the step calls report"
     );
     assert_eq!(
-        dropped(name, 6).unwrap_err(),
-        "command at 6: attempt 2's effect is refused: no boundary value"
+        dropped(name, 8).unwrap_err(),
+        "command at 8: attempt 2's effect is refused: no boundary value"
     );
     let short = altered(name, |trace| {
-        trace["states"].as_array_mut().unwrap().remove(2);
+        trace["states"].as_array_mut().unwrap().remove(4);
     });
     assert_eq!(short.unwrap_err(), "fixture length");
 }
@@ -1538,101 +1635,116 @@ fn negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay() {
 #[test]
 fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &str); 21] = [
+    let cases: [(&str, Edit, &str); 24] = [
+        (
+            "the fence's end",
+            |t| row(&mut state(t, 1, "rc")["attaches"], 1)["state"] = "live".into(),
+            "fenceEnd at 1: the volume record's entries are [(\"ended\", false), ",
+        ),
+        (
+            "the fence's mark",
+            |t| row(&mut state(t, 2, "rc")["attaches"], 1)["req"] = "landed".into(),
+            "fenceMark at 2: the volume record's entries are [(\"ended\", true), ",
+        ),
+        (
+            "the fence step the recipe names",
+            |t| t["#meta"]["tenure"]["recipe"][0] = "fenceMark".into(),
+            "fenceEnd at 1: the recipe names fenceMark",
+        ),
         (
             "the record",
-            |t| state(t, 3, "rec")["e"] = number(3),
-            "reply at 3: the store holds ",
+            |t| state(t, 5, "rec")["e"] = number(3),
+            "reply at 5: the store holds ",
         ),
         (
             "the decision",
-            |t| *row(state(t, 2, "decided"), 2) = false.into(),
-            "decide at 2: the store's write commits true, the model commits false",
+            |t| *row(state(t, 4, "decided"), 2) = false.into(),
+            "decide at 4: the store's write commits true, the model commits false",
         ),
         (
             "deviceActs",
-            |t| without(state(t, 4, "deviceActs"), 2),
-            "takeoverReport1 at 4: attempt 2's fencer connected: true, and the model differs",
+            |t| without(state(t, 6, "deviceActs"), 2),
+            "takeoverReport1 at 6: attempt 2's fencer connected: true, and the model differs",
         ),
         (
             "fencing",
-            |t| without(state(t, 5, "fencing"), 2),
-            "takeoverPreempt at 5: attempt 2 issued a fencing command the model's fencing lacks",
+            |t| without(state(t, 7, "fencing"), 2),
+            "takeoverPreempt at 7: attempt 2 issued a fencing command the model's fencing lacks",
         ),
         (
             "fb",
             |t| {
-                state(t, 6, "fb")["#map"]
+                state(t, 8, "fb")["#map"]
                     .as_array_mut()
                     .unwrap()
                     .truncate(1)
             },
-            "restartReport2 at 6: the replay maps no stand to Takeover active",
+            "restartReport2 at 8: the replay maps no stand to Takeover active",
         ),
         (
             "a phase at a result",
-            |t| row(state(t, 6, "procs"), 2)["phase"] = "refused".into(),
-            "restartReport2 at 6: attempt 2 stands at fb, the model's refused at [\"refused\"]",
+            |t| row(state(t, 8, "procs"), 2)["phase"] = "refused".into(),
+            "restartReport2 at 8: attempt 2 stands at fb, the model's refused at [\"refused\"]",
         ),
         (
             "a phase at an admission",
-            |t| row(state(t, 7, "procs"), 2)["phase"] = "withdrawn".into(),
-            "command at 7: attempt 2 is admitted, the model has it withdrawn, fb true",
+            |t| row(state(t, 9, "procs"), 2)["phase"] = "withdrawn".into(),
+            "command at 9: attempt 2 is admitted, the model has it withdrawn, fb true",
         ),
         (
             "the table a Report shows",
-            |t| *state(t, 3, "holding") = false.into(),
-            "takeoverReport1 at 4: attempt 2 stands at refused, the model's reported at [\"lineage\"]",
+            |t| *state(t, 5, "holding") = false.into(),
+            "takeoverReport1 at 6: attempt 2 stands at refused, the model's reported at [\"lineage\"]",
         ),
         (
             "the holder the boundary's Report shows",
-            |t| *state(t, 5, "holder") = "h1".into(),
-            "restartReport2 at 6: attempt 2 stands at refused, the model's active at [\"fb\", \"serving\"]",
+            |t| *state(t, 7, "holder") = "h1".into(),
+            "restartReport2 at 8: attempt 2 stands at refused, the model's active at [\"fb\", \"serving\"]",
         ),
         (
             "the action",
-            |t| state(t, 6, "ev")["act"] = "restartReread".into(),
-            "restartReread at 6: attempt 2 stands at report, the model's active at [\"write\"]",
+            |t| state(t, 8, "ev")["act"] = "restartReread".into(),
+            "restartReread at 8: attempt 2 stands at report, the model's active at [\"write\"]",
         ),
         (
             "an action outside the map",
-            |t| state(t, 6, "ev")["act"] = "reportPoll".into(),
-            "reportPoll at 6: the replay maps no Rust call to reportPoll",
+            |t| state(t, 8, "ev")["act"] = "reportPoll".into(),
+            "reportPoll at 8: the replay maps no Rust call to reportPoll",
         ),
         (
             "the process",
-            |t| state(t, 4, "ev")["id"] = number(1),
-            "takeoverReport1 at 4: stands at serving",
+            |t| state(t, 6, "ev")["id"] = number(1),
+            "takeoverReport1 at 6: stands at serving",
         ),
         (
             "the observation's process",
-            |t| state(t, 9, "ev")["id"] = number(2),
-            "observe at 9: the step records no observation",
+            |t| state(t, 11, "ev")["id"] = number(2),
+            "observe at 11: the step records no observation",
         ),
         (
             "the cause",
-            |t| state(t, 9, "observations")["#set"][0]["#tup"][1] = "unknown".into(),
-            "observe at 9: the replay maps no cause to unknown",
+            |t| state(t, 11, "observations")["#set"][0]["#tup"][1] = "unknown".into(),
+            "observe at 11: the replay maps no cause to unknown",
         ),
         (
             "the action the recipe names for a step",
-            |t| t["#meta"]["tenure"]["recipe"][1] = "reply(2)".into(),
-            "decide at 2: the recipe names reply(2)",
+            |t| t["#meta"]["tenure"]["recipe"][3] = "reply(2)".into(),
+            "decide at 4: the recipe names reply(2)",
         ),
         (
             "the process the recipe names for a step",
-            |t| t["#meta"]["tenure"]["recipe"][2] = "reply(1)".into(),
-            "reply at 3: the recipe names reply(1)",
+            |t| t["#meta"]["tenure"]["recipe"][4] = "reply(1)".into(),
+            "reply at 5: the recipe names reply(1)",
         ),
         (
             "the host the recipe names for a started process",
-            |t| t["#meta"]["tenure"]["recipe"][0] = "takeoverStart(\"h3\")".into(),
-            "takeoverStart at 1: the recipe names takeoverStart(\"h3\")",
+            |t| t["#meta"]["tenure"]["recipe"][2] = "takeoverStart(\"h3\")".into(),
+            "takeoverStart at 3: the recipe names takeoverStart(\"h3\")",
         ),
         (
             "the cause the recipe names for an observation",
-            |t| t["#meta"]["tenure"]["recipe"][8] = "observe(1, \"flipped\")".into(),
-            "observe at 9: the recipe names observe(1, \"flipped\")",
+            |t| t["#meta"]["tenure"]["recipe"][10] = "observe(1, \"flipped\")".into(),
+            "observe at 11: the recipe names observe(1, \"flipped\")",
         ),
         (
             "the recipe's length",
@@ -1681,20 +1793,20 @@ fn negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_repla
         row(state(trace, index, "procs"), 3)["registered"] = value.into();
     };
     assert_eq!(
-        altered(listed, |trace| registered(trace, 11, false)).unwrap_err(),
-        "reply at 11: attempt 3 stands at read, the model's bumped at [\"register\"]"
+        altered(listed, |trace| registered(trace, 13, false)).unwrap_err(),
+        "reply at 13: attempt 3 stands at read, the model's bumped at [\"register\"]"
     );
     assert_eq!(
-        altered(unlisted, |trace| registered(trace, 10, true)).unwrap_err(),
-        "reply at 10: attempt 3 stands at register, the model's bumped at [\"read\"]"
+        altered(unlisted, |trace| registered(trace, 12, true)).unwrap_err(),
+        "reply at 12: attempt 3 stands at register, the model's bumped at [\"read\"]"
     );
     assert_eq!(
-        altered(listed, |trace| with(state(trace, 12, "fencing"), 3)).unwrap_err(),
-        "restartRegister at 12: the model's fencing holds attempt 3, which issued no fencing command"
+        altered(listed, |trace| with(state(trace, 14, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 14: the model's fencing holds attempt 3, which issued no fencing command"
     );
     assert_eq!(
-        altered(unlisted, |trace| without(state(trace, 11, "fencing"), 3)).unwrap_err(),
-        "restartRegister at 11: attempt 3 issued a fencing command the model's fencing lacks"
+        altered(unlisted, |trace| without(state(trace, 13, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 13: attempt 3 issued a fencing command the model's fencing lacks"
     );
 }
 
@@ -1709,7 +1821,7 @@ fn negative_control_a_fencer_that_connects_before_its_records_fails_the_tenure_r
     );
     assert_eq!(
         connects("takeover_stale_designation"),
-        "reply at 4: attempt 2's device events are [\"connect\"], the steps name []"
+        "reply at 6: attempt 2's device events are [\"connect\"], the steps name []"
     );
 }
 
@@ -1734,7 +1846,7 @@ fn negative_control_an_arm_that_registers_before_its_bump_fails_the_tenure_repla
     );
     assert_eq!(
         early.unwrap_err(),
-        "restartReport1 at 6: attempt 3 stands at register, the model's reportedHolder at [\"write\"]"
+        "restartReport1 at 8: attempt 3 stands at register, the model's reportedHolder at [\"write\"]"
     );
 }
 
@@ -1754,7 +1866,20 @@ fn negative_control_an_observation_that_withdraws_nothing_fails_at_the_observati
     let serving = replay(fixture("takeover_reaches_fb"), Driver::KeepsServing).unwrap_err();
     assert_eq!(
         serving,
-        "observe at 9: attempt 1 is admitted, the model has it withdrawn, fb true"
+        "observe at 11: attempt 1 is admitted, the model has it withdrawn, fb true"
+    );
+}
+
+#[test]
+fn negative_control_a_fence_with_its_mark_skipped_fails_at_the_mark() {
+    let unmarked = replay(fixture("takeover_reaches_fb"), Driver::SkipsMark).unwrap_err();
+    assert_eq!(
+        unmarked,
+        concat!(
+            "fenceMark at 2: the volume record's entries are ",
+            "[(\"ended\", false), (\"live\", false), (\"live\", false)], ",
+            "the model's [(\"ended\", true), (\"live\", false), (\"live\", false)]",
+        )
     );
 }
 
