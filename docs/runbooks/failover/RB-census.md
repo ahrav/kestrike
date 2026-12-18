@@ -99,8 +99,8 @@
   attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
   The three fields are a sample taken when the entry was built, and the last two can change inside one tenure.
-  So take the entry from a report that advances when the step decides: read the host's report twice then, one
-  sealing period apart (`report_period_us` in the reconciler's configuration), and take the entry from the
+  So take the entry from a report that advances when the step decides: read the host's report twice then, two
+  sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
   second read where it shows a higher `sequence`, or a new `writer.boot`, than the first. Where the owner's
   report does not advance between the two, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not

@@ -80,7 +80,8 @@ hold.
   the README's rule.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
-  the loop admitted that change and the flag read under the lock is still that run's own change. A run
+  the flag read under the lock is still that run's own change; a change that the loop refused and that was
+  restored leaves nothing to return. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
 - **Evidence:** both versions, and the three things the Action records. A run that sets the hold records its
@@ -94,8 +95,9 @@ hold.
 - **Target proof:** the zone's document.
 - **Action:** read every shard row of `status.json` that waits, and under an inherited hold (step 1) read
   `holds.operator` in the same document at each review: the run that set the hold can clear it, and where it
-  reads false while this run still needs the hold, run step 1 again, which then sets the hold as this run's
-  own. A row prints `need` only in state `Enrolling`, and
+  reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
+  `false`, it sets the hold as this run's own, and where another run set the hold meanwhile, it writes nothing
+  and the hold is inherited again. A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose

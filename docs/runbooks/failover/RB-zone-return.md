@@ -70,7 +70,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   this run changes it. A hold that already reads true is an inherited hold, which another run set: this run
   writes nothing, records the hold as inherited with its reason, and goes on under it. The run that set an
   inherited hold can clear it. So under an inherited hold, read `holds.operator` in the document of each
-  repetition of step 2. Where it reads false, run this step again: it then sets the hold as this run's own.
+  repetition of step 2. Where it reads false, run this step again: where its read under the lock still shows
+  false, it sets the hold as this run's own, and where another run set the hold meanwhile, it writes nothing
+  and the hold is inherited again.
   Wait until `holds.operator` reads true, and repeat step 2 before the next
   batch.
 - **Expected invariant:** `holds.operator` reads true.
@@ -379,7 +381,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   volume and tenure: `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal`
   reads null. The three fields are a sample taken when the entry was built, and the last two can change inside
   one tenure. So take the entry from a report that advances when the step decides: read the host's report
-  twice then, one sealing period apart (`report_period_us` in the reconciler's configuration), and take the
+  twice then, two sealing periods apart (`report_period_us` in the reconciler's configuration), and take the
   entry from the second read where it shows a higher `sequence`, or a new `writer.boot`, than the first. A
   report that does not advance between the two is the
   reading of a host that does not report, which this step's Deviation names, even where its entry stands at the
