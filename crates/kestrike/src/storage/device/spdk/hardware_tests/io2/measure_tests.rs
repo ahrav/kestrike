@@ -2870,7 +2870,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let probe = probing(var, &inputs, &held_refused, |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
     let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
@@ -2892,6 +2892,61 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
         ".or_else(|| aliased_input(var, inputs, &binding::held_state(lock))),",
     ];
     let places = steps.map(|step| checks.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+/// The stop mark is read through the owner lock's descriptor ahead of the device's read, whatever stands at the state directory's name. With no mark in the locked directory the device is read. With a stop mark of this boot there the run is refused by the cell's words for that mark and the device is not read, and so it is with another directory at the locked one's name, which holds no mark: a read of the mark by the name would find none there and go on to the device. The other way round, with the mark in the directory at the name and none in the locked one, the device is read: the mark of another directory is not the run's. The read's own order is held by its source: the mark's read through the lock's descriptor, then the device's.
+#[test]
+fn a_stop_mark_in_the_locked_directory_refuses_the_run_with_the_device_unread() {
+    use super::super::cell::measure::{mark_written, marked};
+    use super::measure::unmarked;
+    let (root, state, second, park) = (Dir::new(), Dir::new(), Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let own = host.instance_and_boot().map(|(_, boot)| boot);
+    assert_eq!(own.as_deref(), Some(BOOT), "premise: the host's boot");
+    let inputs = inputs(state.path(), false);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let reads = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let read = |lock: &OwnerLock| unmarked(&host, device)(lock).map(|_| ());
+    assert_eq!(read(&lock), Ok(()), "no mark");
+    assert_eq!(reads.get(), 1, "the device is read");
+
+    let unwritten = || panic!("premise: the mark is written");
+    let mark = |dir: &Path| mark_written(dir, || Some(BOOT.to_owned()), unwritten);
+    mark(state.path());
+    let stated = marked(state.path(), BOOT);
+    assert!(stated.is_err(), "premise: the cell refuses the mark");
+    assert_eq!(read(&lock), stated, "a mark of this boot");
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    pair.swap();
+    assert_eq!(marked(state.path(), BOOT), Ok(()), "premise: the name");
+    assert_eq!(read(&lock), stated, "another directory at the name");
+    drop(pair);
+    assert_eq!(reads.get(), 1, "the device is not read");
+
+    let (third, fourth) = (Dir::new(), Dir::new());
+    mark(fourth.path());
+    let free = OwnerLock::acquire(third.path()).unwrap();
+    let pair = Restored::of(third.path(), fourth.path(), &moved);
+    pair.swap();
+    assert!(marked(third.path(), BOOT).is_err(), "premise: the name");
+    assert_eq!(read(&free), Ok(()), "a mark of another directory");
+    drop(pair);
+    assert_eq!(reads.get(), 2, "the device is read");
+
+    let source = include_str!("measure.rs");
+    let wrapped = source.split("\npub(super) fn unmarked<").nth(1);
+    let wrapped = wrapped.expect("the read").split("\n}\n").next().unwrap();
+    let steps = ["marked(&binding::held_state(lock), &boot)?;", "probe(lock)"];
+    for step in steps {
+        assert_eq!(wrapped.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| wrapped.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
 }
 

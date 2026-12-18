@@ -12,8 +12,8 @@ use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Reads, Standing, Steps,
     Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
     finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
-    parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged,
-    timely,
+    marked, parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed,
+    staged, timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{PHASES, Ran, gated};
@@ -716,6 +716,19 @@ pub(super) fn probing<'p>(
             }
             None => probe(lock),
         }
+    }
+}
+
+/// `unmarked` wraps `probe`, the cell's read of a run's device, in a read of the stop mark through the owner lock's descriptor, ahead of the device's discovery: where the locked directory holds a stop mark that the cell's `marked` refuses, a mark of this boot among them, the run is refused with the cell's words for it and `probe` is not called. The cell's read of the device reads the mark as well: this tree's cell through the lock's descriptor, and the start commit's cell at the path the lock resolved, which can lead to another directory than the locked one once that directory took the name behind the admission's last check of the path, so over that cell this read is the one that holds the mark to the locked directory. Over the start commit's cell the identity claim itself still goes by that name, so it can be made in the directory that took the name, and [`identified`] then refuses a run whose locked directory does not state it. `host` gives the boot's id; where it gives none, `probe` runs and refuses the run by the host's identity.
+pub(super) fn unmarked<'p>(
+    host: &'p Host,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
+) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
+    move |lock| {
+        if let Some((_, boot)) = host.instance_and_boot() {
+            marked(&binding::held_state(lock), &boot)?;
+        }
+        probe(lock)
     }
 }
 
@@ -1515,11 +1528,12 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there.
+    // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there, and the stop mark is read through the lock's descriptor behind them, ahead of the device's discovery.
     let held_refused = std::cell::Cell::new(None);
-    let probe = probing(var, &inputs, &held_refused, |lock| {
+    let read = unmarked(Reads::host(&binder), |lock| {
         device(&inputs.base(), &binder, lock)
     });
+    let probe = probing(var, &inputs, &held_refused, read);
     let entry = entered(&inputs.base(), 0, probe);
     if let Some(name) = held_refused.get() {
         return usage(name);
