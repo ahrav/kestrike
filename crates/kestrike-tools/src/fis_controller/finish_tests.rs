@@ -28,21 +28,13 @@ use crate::text::Text;
 const ROWS: &str = include_str!("finish_receipts.jsonl");
 
 /// `removed` hands `scratch` to the helper's entry of that name, the one removal of its tree,
-/// which consumes the value and returns the removal's error, and then reads the name absent by
-/// the link's own status. A case that removes the tree by name under its live value leaves the
-/// drop to remove by a released name, which another process can take.
+/// which consumes the value, and panics with the path where the entry returns the removal's
+/// error. It looks nothing up behind the call: the name is released by then, and another process
+/// can take it.
 fn removed(scratch: Scratch) {
     let root = scratch.0.clone();
     if let Err(error) = scratch.removed() {
         panic!("{} is not removed: {error}", root.display());
-    }
-    match fs::symlink_metadata(&root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => panic!(
-            "{} does not read behind its removal: {error}",
-            root.display()
-        ),
-        Ok(_) => panic!("{} stands behind the scratch's removal", root.display()),
     }
 }
 
