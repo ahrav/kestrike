@@ -726,3 +726,48 @@ fn the_guide_has_check_run_first_and_the_line_only_behind_its_refusal() {
     assert!(!ordered(&[first, only, &line].join(" ")));
     assert!(!ordered(&[line.as_str(), only, first].join(" ")));
 }
+
+/// The refusal of a text out of the form that nests past the depth the check loads.
+const DEEP: &str = "the catalog nests past 256 levels of lists and maps, the depth `check` loads; \
+                    bring it within that depth by hand, since a build of `jq` writes a marker in \
+                    the place of a deeper value";
+
+/// A record of the id `c-third` whose member `deep` holds, on one line, lists nested around one
+/// text, so that the catalog that holds it nests `levels` deep. Each of its lists holds an item,
+/// where the lists of `nested` end in an empty one.
+fn nested_leaf(levels: usize) -> String {
+    let lists = levels - 3;
+    format!(
+        "    {{\n      \"id\": \"c-third\",\n      \"deep\": {}\"leaf\"{}\n    }}",
+        "[".repeat(lists),
+        "]".repeat(lists)
+    )
+}
+
+/// The depth is that of the text's lists and maps, whatever they hold. A leaf inside lists that
+/// each hold an item keeps the line at the depth the check loads and gets the refusal of the
+/// depth one level deeper.
+#[test]
+fn a_leaf_inside_lists_keeps_the_line_at_the_depth_the_check_loads_and_no_deeper() {
+    let leaf = |levels: usize| refusal(&catalog(&[FIRST, SECOND, &nested_leaf(levels), FOURTH]));
+    let found = leaf(MAX_REGISTRY_DEPTH);
+    assert!(
+        found.starts_with("the catalog's line 19 holds ") && found.ends_with(&cure()),
+        "{found}"
+    );
+    assert_eq!(leaf(MAX_REGISTRY_DEPTH + 1), DEEP);
+}
+
+/// The order's refusal is held to the depth as the layout's is: records out of order keep the
+/// line at the depth the check loads and get the refusal of the depth one level deeper.
+#[test]
+fn records_out_of_order_keep_the_line_at_the_depth_the_check_loads_and_no_deeper() {
+    let unordered = |levels: usize| refusal(&catalog(&[FIRST, &nested(levels), SECOND, FOURTH]));
+    let found = unordered(MAX_REGISTRY_DEPTH);
+    assert!(
+        found.starts_with("the catalog's record 2, 'b-second', stands behind 'c-third', ")
+            && found.ends_with(&cure()),
+        "{found}"
+    );
+    assert_eq!(unordered(MAX_REGISTRY_DEPTH + 1), DEEP);
+}

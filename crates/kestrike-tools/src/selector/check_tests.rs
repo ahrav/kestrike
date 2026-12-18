@@ -283,6 +283,36 @@ fn the_rule_of_the_catalog_s_form_refuses_a_directory_linked_behind_the_load() {
     );
 }
 
+/// The rule holds the text it reads to the depth the check loads, and not only the document of
+/// the load. A file put in the catalog's place behind the load that nests one level deeper is
+/// refused for its depth, with no line.
+#[test]
+fn a_deeper_catalog_put_behind_the_load_is_refused_for_its_depth() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    // The document is the first level, so as many lists as the check loads levels nest one deeper.
+    let lists = crate::selector::registry::MAX_REGISTRY_DEPTH;
+    let deep = format!(
+        "{{\n  \"deep\": {}{},\n",
+        "[".repeat(lists),
+        "]".repeat(lists)
+    );
+    let deeper = formed.replacen("{\n", &deep, 1);
+    assert_ne!(deeper, formed);
+    fs::write(&path, &deeper).expect("the catalog is written");
+    let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
+    assert_eq!(
+        found,
+        [
+            "the catalog nests past 256 levels of lists and maps, the depth `check` loads; bring \
+          it within that depth by hand, since a build of `jq` writes a marker in the place of \
+          a deeper value"
+        ]
+    );
+}
+
 /// A writer whose every write fails.
 struct Failing;
 
