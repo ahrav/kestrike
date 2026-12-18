@@ -1156,19 +1156,21 @@ impl Children for InProcess<'_> {
     }
 }
 
-/// Where a run uploads several evidence artifacts, the gate's download leaves the Quint join's
-/// artifact as one directory of the lane collection, named for the lane, the run and the
-/// attempt: the join's five saved files and, where the join received both shard runs and
+/// Where several evidence artifacts match the attempt, the gate's download leaves the Quint
+/// join's artifact as one directory of the lane collection, named for the lane, the run and
+/// the attempt: the join's five saved files and, where the join received both shard runs and
 /// uploads its `shards` directory, both raw shard runs under `shards/`. The gate credits the
 /// lane from its own second judgment of those runs alone: the saved report and the saved
 /// credit claim a pass in every state, and the stand-in judges agree with the saved report and
 /// refuse no credit, so the four states turn on the shard runs. Without `shards/` the lane is
-/// incomplete under `saved-join-only` and no judge derives a receipt. With one shard run alone
-/// the stand-in judge derives no receipt and returns a crash, its own choice where the Quint
-/// judge derives an exhausted receipt, and with shard runs that derive another receipt than
-/// the saved one the two receipts differ: the lane is incomplete under `unbound-input` in
-/// both. With the shard runs the join judged, the derived receipt is the saved one and the
-/// lane is complete.
+/// incomplete under `saved-join-only` and no judge derives a receipt. The state of one shard
+/// run alone is the join's bundle planted with its second shard directory missing; a join
+/// that received one run alone holds that run's files directly under `shards/`, under no
+/// directory of the run's name. In that state the stand-in judge derives no receipt and
+/// returns a crash, its own choice where the Quint judge derives an exhausted receipt. With
+/// shard runs that derive another receipt than the saved one the two receipts differ. The
+/// lane is incomplete under `unbound-input` in both. With the shard runs the join judged, the
+/// derived receipt is the saved one and the lane is complete.
 #[test]
 fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_derive_the_saved_receipt()
  {
