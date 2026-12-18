@@ -2606,7 +2606,7 @@ fn a_refused_proof_stands_as_the_pass_s_own_early_end_whatever_cuts_the_tenure()
     let release: fn(&Storage<TestPlatform>) = |storage| {
         storage
             .pool()
-            .capture_membership_lock()
+            .capture_membership_guard()
             .unwrap()
             .joined(false);
     };
