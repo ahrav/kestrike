@@ -329,17 +329,14 @@ impl Scratch {
              pass one fragment of a file's name",
             parent.display()
         );
-        let owned = |path: &Path| {
-            owner_only(path)?;
-            foreign(fs::symlink_metadata(path)?.uid(), uid)
-        };
+        let owned = |status: &fs::Metadata| foreign(status.uid(), uid);
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match made_private(&path, owned) {
+            match made_private(&path, owner_only, owned) {
                 Ok(()) => return Ok(Self(path.clone(), Some(path))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -408,21 +405,24 @@ impl Drop for Scratch {
 /// bits that the umask cleared from the mode `mkdir` took. Behind it [`made_private`] reads the
 /// entry and refuses one that is no directory of mode 0700.
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
-    made_private(path, owner_only)
+    made_private(path, owner_only, |_| Ok(()))
 }
 
 /// `made_private` makes the directory `path` and has `restrict` set its mode. A mode step that
-/// reports success proves no mode, so `made_private` then reads the entry's own status, with no
-/// link followed, and has [`narrow`] refuse one that is no directory of mode 0700. If `restrict`,
-/// that read or `narrow` fails, `made_private` attempts cleanup with `fs::remove_dir`, which
-/// removes an empty directory only.
+/// reports success proves no mode, so `made_private` then reads the entry's own status once, with
+/// no link followed, has [`narrow`] refuse one that is no directory of mode 0700, and hands that
+/// same status to `judged`, by which [`Scratch::unchecked`] judges the owner: the mode and the
+/// owner are those of one read. If `restrict`, that read, `narrow` or `judged` fails,
+/// `made_private` attempts cleanup with `fs::remove_dir`, which removes an empty directory only.
 pub(super) fn made_private(
     path: &Path,
     restrict: impl FnOnce(&Path) -> io::Result<()>,
+    judged: impl FnOnce(&fs::Metadata) -> io::Result<()>,
 ) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)?;
     restrict(path)
-        .and_then(|()| narrow(&fs::symlink_metadata(path)?))
+        .and_then(|()| fs::symlink_metadata(path))
+        .and_then(|status| narrow(&status).and_then(|()| judged(&status)))
         .inspect_err(|_| {
             let _ = fs::remove_dir(path);
         })

@@ -1545,10 +1545,14 @@ fn a_making_that_fails_gives_made_the_error_with_its_kind_and_the_path() {
 fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left() {
     let scratch = Scratch::new("paths-private");
     let path = scratch.0.join("made");
-    let refused = made_private(&path, |made| {
-        assert!(made.is_dir(), "the mode step runs behind the mkdir");
-        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
-    });
+    let refused = made_private(
+        &path,
+        |made| {
+            assert!(made.is_dir(), "the mode step runs behind the mkdir");
+            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        },
+        |_| panic!("a failed mode step gets no judgment"),
+    );
     assert_eq!(
         refused.map_err(|error| error.raw_os_error()),
         Err(Some(libc::ENOTSUP))
@@ -1558,7 +1562,8 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
     let mode = fs::metadata(&path).expect("the directory reads").mode();
     assert_eq!(mode & 0o7777, 0o700);
     fs::File::create_new(path.join("kept")).expect("an entry under the taken name");
-    let taken = made_private(&path, |_| panic!("a taken name gets no mode step"));
+    let unmade = |_: &Path| -> io::Result<()> { panic!("a taken name gets no mode step") };
+    let taken = made_private(&path, unmade, |_| Ok(()));
     assert_eq!(
         taken.map_err(|error| error.kind()),
         Err(io::ErrorKind::AlreadyExists)
@@ -1573,7 +1578,9 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
 fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
     let scratch = Scratch::new("paths-foreign");
     let path = scratch.0.join("made");
-    let refused = made_private(&path, |_| foreign(8, 7)).expect_err("another owner is refused");
+    let tight = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o700));
+    let refused = made_private(&path, tight, |_| foreign(8, 7));
+    let refused = refused.expect_err("another owner is refused");
     let sentence = "the directory that was made belongs to the user id 8 and not to this \
                     process's real user id 7, the one a lineage is checked for";
     assert_eq!(refused.to_string(), sentence);
@@ -1583,20 +1590,31 @@ fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
 
 /// A mode step that reports success proves no mode. The making reads the entry behind the step
 /// and refuses one that is no directory of mode 0700, by a sentence that names the mode it read,
-/// and removes it: here the step leaves the mode 0755. The same name is then made by the helper's
-/// own step, which passes.
+/// and removes it: here the step leaves the mode 0755, and the judgment of the owner is not
+/// asked. The same name is then made with a step that sets the mode: the judgment is handed the
+/// status the mode was read from, a directory of mode 0700 with the inode the name reads, so the
+/// mode and the owner are those of one read.
 #[test]
 fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
     let scratch = Scratch::new("paths-mode");
     let path = scratch.0.join("made");
     let loose = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o755));
-    let refused = made_private(&path, loose).expect_err("another mode is refused");
+    let unasked = |_: &fs::Metadata| -> io::Result<()> { panic!("another mode gets no judgment") };
+    let refused = made_private(&path, loose, unasked).expect_err("another mode is refused");
     assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     let sentence = "the entry that was made reads as mode 755 behind its mode step, or as no \
                     directory, and not as a directory of mode 700";
     assert_eq!(refused.to_string(), sentence);
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
-    private_dir(&path).expect("the helper's own step passes");
+    let tight = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o700));
+    let mut judged = None;
+    let seen = |status: &fs::Metadata| {
+        judged = Some((status.is_dir(), status.mode() & 0o7777, status.ino()));
+        Ok(())
+    };
+    made_private(&path, tight, seen).expect("a step that sets the mode passes");
+    let named = fs::symlink_metadata(&path).expect("the directory reads");
+    assert_eq!(judged, Some((true, 0o700, named.ino())));
 }
 
 /// Cases write a scratch's path into a `PATH` value and other text by its display form, which
