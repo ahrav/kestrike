@@ -5,6 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::num::{NonZeroU16, NonZeroU32};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -745,10 +746,10 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
     }
 }
 
-fn example(pk: &str) -> String {
+fn example() -> String {
     let lines: Vec<&str> = HELP
         .lines()
-        .skip_while(|line| *line != "  pk='shard#7'")
+        .skip_while(|line| *line != "  IFS= read -r pk")
         .collect();
     let end = lines.iter().position(|line| *line == "  )").unwrap();
     lines[..=end]
@@ -756,7 +757,6 @@ fn example(pk: &str) -> String {
         .map(|line| line.strip_prefix("  ").unwrap())
         .collect::<Vec<_>>()
         .join("\n")
-        .replacen("pk='shard#7'", &format!("pk='{pk}'"), 1)
         .replace("<profile>", "read")
         .replace("<region>", "r")
         .replace("<table>", "t")
@@ -777,7 +777,7 @@ fn request(pk: &str) -> String {
         "--key",
         &key,
         "--query",
-        "Item.[ver.N, val.B]",
+        "Item.[ver.N, val.B, wid.B]",
         "--output",
         "text",
     ]
@@ -786,28 +786,45 @@ fn request(pk: &str) -> String {
     .collect()
 }
 
-const VALID: &str = "printf '5\\t'; base64 -w0 < \"$RECORD\"; echo";
+const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
+
+const VALID: &str =
+    "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
+
+const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
 
 fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
-    let stand_in = format!(
-        "aws() {{ printf 'arg %s\\n' \"$@\" >&2; \
-         [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99; {reply}; }}"
-    );
+    let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
     let decoder = "kestrike-record() { echo decode >&2; \"$DECODER\" \"$@\"; }";
-    let script = format!("set -C\n{prefix}\n{stand_in}\n{decoder}\n{}", example(pk));
-    Command::new("bash")
+    let script = format!(
+        "set -C\nshopt -s expand_aliases\n{prefix}\n{shadows}\n{decoder}\n{}",
+        example()
+    );
+    let mut child = Command::new("bash")
         .arg("-c")
         .arg(script)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.join("bin").display()),
+        )
+        .env("LANG", "en_US.UTF-8")
         .env("DECODER", env!("CARGO_BIN_EXE_kestrike-record"))
         .env("RECORD", dir.join("record"))
+        .env("REPLY_TEXT", reply)
         .env("TMPDIR", dir.join("tmp"))
         .env("AWS_ENDPOINT_URL_DYNAMODB", "http://127.0.0.1:9")
         .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(format!("{pk}\n").as_bytes()).unwrap();
+    drop(input);
+    child.wait_with_output().unwrap()
 }
 
 #[test]
@@ -816,9 +833,19 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let record = shard_record().encode();
     fs::write(dir.join("record"), &record).unwrap();
     fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    let mut stand_in = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join("aws"))
+        .unwrap();
+    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
+    drop(stand_in);
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
-    let row = |ver: &str| format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; echo");
+    let row = |ver: &str| format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'");
+    let wid = |wid: &str| format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
     let unreadable = |reply: &str| {
         (
             "",
@@ -838,9 +865,16 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         (
             "",
             "shard#7",
-            "printf '5\\tAAAA\\n'".to_owned(),
+            wid("\\t/////////////////////w=="),
+            0,
+            decoded("5"),
+        ),
+        (
+            "",
+            "shard#7",
+            format!("printf '5\\tAAAA{WID}\\n'"),
             1,
-            "ver: 5\n".to_owned(),
+            "ver: 5\nval: AAAA\n".to_owned(),
         ),
         (
             "",
@@ -873,6 +907,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         (
             "",
             "-h",
+            "echo None".to_owned(),
+            2,
+            "key refused\n".to_owned(),
+        ),
+        (
+            "",
+            "shard#7'$(echo pasted >&2)'",
             "echo None".to_owned(),
             2,
             "key refused\n".to_owned(),
@@ -916,21 +957,29 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     for reply in [
         format!("{VALID}; echo"),
         format!("{VALID}; echo 5"),
-        "printf '5\\t\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
-        "printf '\\t5\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
-        "printf '5\\t'; base64 -w0 < \"$RECORD\"".to_owned(),
-        "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '!!'; echo".to_owned(),
-        "printf '5\\tA'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
-        "printf '5\\t\\n'".to_owned(),
-        "printf '5\\tNone\\n'".to_owned(),
-        "printf '0\\tAAAA\\n'".to_owned(),
-        "printf '05\\tAAAA\\n'".to_owned(),
-        "printf '18446744073709551616\\tAAAA\\n'".to_owned(),
-        "printf '100000000000000000000\\tAAAA\\n'".to_owned(),
-        "printf '5\\t!!!!\\n'".to_owned(),
-        "printf 'None\\tAAAA\\n'".to_owned(),
-        "printf 'None\\tNone\\n'".to_owned(),
-        "printf 'x5\\tAAAA\\n'".to_owned(),
+        format!("printf '5\\t\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("printf '\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}'"),
+        format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '!!{WID}\\n'"),
+        format!("printf '5\\tA'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("printf '5\\t{WID}\\n'"),
+        format!("printf '5\\tNone{WID}\\n'"),
+        format!("printf '0\\tAAAA{WID}\\n'"),
+        format!("printf '05\\tAAAA{WID}\\n'"),
+        format!("printf '18446744073709551616\\tAAAA{WID}\\n'"),
+        format!("printf '100000000000000000000\\tAAAA{WID}\\n'"),
+        format!("printf '5\\t!!!!{WID}\\n'"),
+        format!("printf 'None\\tAAAA{WID}\\n'"),
+        "printf 'None\\tNone\\tNone\\n'".to_owned(),
+        format!("printf 'x5\\tAAAA{WID}\\n'"),
+        format!("printf '\u{661}\u{662}\\tAAAA{WID}\\n'"),
+        "printf '5\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
+        wid("\\tNone"),
+        wid("\\t"),
+        wid("\\tAAAAAAAAAAAAAAAAAAAA"),
+        wid("\\tAAAAAAAAAAAAAAAAAAAAAAA="),
+        wid("\\tAAAAAAAAAAAAAAAAAAAAAB=="),
+        wid("\\tAAAAAAAAAAAAAAAAAAAAA=="),
     ] {
         cases.push(unreadable(&reply));
     }
@@ -940,6 +989,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
         assert_eq!(text(&output.stdout), printed, "{case}");
+        assert!(!stderr.contains("pasted"), "{case}: {stderr}");
         let asked: String = stderr
             .lines()
             .filter(|line| line.starts_with("arg "))
