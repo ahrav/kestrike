@@ -879,9 +879,11 @@ type Named = (Shard, Host, Namespace);
 ///    spelling the driver's identity rule alone would take; a kind and serial whose identity row the driver
 ///    refuses for the volume; a namespace ID that names no single namespace; and a sector size and capacity
 ///    no attach accepts.
-/// 3. A mappings record of the locked directory that does not read, or that records another binding than
-///    `nvme`, so the binding judged is the one the lock serializes and a binding of another directory or of
-///    an earlier bind opens no store.
+/// 3. A mappings record of the locked directory that does not read, that records no NVMe binding, or whose
+///    NVMe binding differs from `nvme` in any field, so the binding judged equals the one that record holds
+///    when the call reads it. Equal values do not show which bind or which boot produced `nvme`: the call
+///    checks neither the record's instance nor its boot, so an equal binding of an earlier bind or of
+///    another directory is admitted.
 ///
 /// These three stand ahead of the store directory. Then, each with the soak store's
 /// text: a state directory or a store directory the store's rule refuses; a shard record or a watermark that
