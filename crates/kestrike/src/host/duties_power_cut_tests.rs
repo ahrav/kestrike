@@ -80,6 +80,7 @@ enum Planted {
     Replay(ReplayPlant),
     Restart(crate::failover::restart::tests::Plant),
     Probe(usize),
+    Write,
     DurableBlock,
     Payload,
     Pages,
@@ -140,7 +141,8 @@ fn damage(left: &Left) {
             }
             *left.store.0.borrow_mut() = rebuilt;
         }
-        Some(Planted::Replay(_) | Planted::Restart(_) | Planted::Probe(_)) | None => {}
+        Some(Planted::Replay(_) | Planted::Restart(_) | Planted::Probe(_) | Planted::Write)
+        | None => {}
     }
 }
 
@@ -1334,6 +1336,44 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen>
     taken.take()
 }
 
+fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
+    let volume = (copied_store(&base.0), copied_media(&base.1));
+    let registry = crate::host::recover_tests::own_holds();
+    let ran = crate::sim::unwind::caught(|| {
+        staged_reading_on(volume, registry, TRUSTED, |staged| {
+            let mut stage = staged.map_err(|(exit, outcome)| {
+                format!("the uncut restart ended {exit:?} with {outcome:?}")
+            })?;
+            if PLANTED.get() == Some(Planted::Write) {
+                let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+                let mut filling: Filling<'_> = None;
+                let _ = fill_sized(owner, stage.storage, &mut filling, (12, &sized(12, 0, 40)));
+                owner.poll(stage.rounds.round());
+                if let Some((fill, _)) = filling.take() {
+                    fill.abort();
+                }
+            }
+            Ok(stage.rounds.control.accepted(Operation::Write))
+        })
+    });
+    ran.unwrap_or_else(|panic| Err(format!("the uncut restart panicked at {panic}")))
+}
+
+fn quiet(base: &(Shared, Media), swept: &Swept) -> Result<(), String> {
+    let loud: Vec<&String> = (swept.lines.iter())
+        .filter(|line| !line.contains(" writes 0 waiting [] landed [] "))
+        .collect();
+    if !loud.is_empty() {
+        return Err(format!("a cut found a write of the restart: {loud:#?}"));
+    }
+    match writes_to_live(base)? {
+        0 => Ok(()),
+        writes => Err(format!(
+            "the uncut restart reached Live behind {writes} accepted write commands"
+        )),
+    }
+}
+
 fn sweep_open(name: &str, base: &(Shared, Media), expected: &Held, draws: u64) -> Swept {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
@@ -1945,24 +1985,36 @@ fn a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_l
 fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_that_opens() {
     use crate::host::serve::tests::{inline, warm_volume_with};
     inline(|| {
-        let warm = sweep_open("warm", &warm_volume_certified(0), &warm_objects(), 4);
+        let base = warm_volume_certified(0);
+        let warm = sweep_open("warm", &base, &warm_objects(), 4);
         unmarked("warm restart", &warm);
-        let quiet = |line: &&String| line.contains(" writes 0 waiting [] landed [] ");
-        assert_eq!(
-            warm.lines.iter().filter(quiet).count(),
-            warm.rows.len(),
-            "a warm restart submits no write: {:#?}",
-            warm.lines
-        );
+        assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let (store, media, _) = warm_volume_with(true);
         assert!(matches!(restart(&store, &media), Opened::Short { .. }));
         assert!(fallen(&store, &media).starts_with("Dropped"));
-        let cold = sweep_open("cold", &(store, media), &Held::new(), 4);
+        let base = (store, media);
+        assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
+        let cold = sweep_open("cold", &base, &Held::new(), 4);
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {
             assert!(cold.reached(root, root) > 0, "{root} landed");
             assert!(cold.reached(root, "") > 0, "{root} kept its old bytes");
         }
+    });
+}
+
+#[test]
+fn control_a_write_behind_the_last_round_s_sample_fails_the_quiet_restart() {
+    crate::host::serve::tests::inline(|| {
+        let base = warm_volume_certified(0);
+        let warm = sweep_open("warm", &base, &warm_objects(), 4);
+        assert_eq!(quiet(&base, &warm), Ok(()));
+        let failure = planted(Planted::Write, || quiet(&base, &warm))
+            .expect_err("the planted write fails the quiet restart's judgment");
+        assert!(
+            failure.contains("the uncut restart reached Live behind 1 accepted write commands"),
+            "{failure}"
+        );
     });
 }
 
