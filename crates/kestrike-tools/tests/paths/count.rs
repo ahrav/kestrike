@@ -3,8 +3,10 @@
 //! files that define a type of that name to the checked helper's file and the files of
 //! `EXCEPTIONS`. Each listed file says at each such definition, in one sentence of the comment above
 //! it, why the type stays apart from the helper. The helper's own text alone builds its type, its
-//! entries that the `tools` test executable sees check the parent, and its drop removes the
-//! directory that was made, so the case reads definitions and their sentences and no use of the
+//! entries that the `tools` test executable sees check the parent, and its drop removes by the
+//! path the directory was made at, whatever a holder writes into the first field; it ignores a
+//! failed removal and removes nothing once an entry has taken that path. So the case reads
+//! definitions and their sentences and no use of the
 //! type. The scan reads lines of text: a definition is a line that starts, behind its indentation
 //! and an optional visibility, with `struct`, `enum`, `union` or `type` and the name.
 
@@ -44,21 +46,30 @@ const EXCEPTIONS: &[&str] = &[
 ];
 
 /// `rust_files` adds to `found` each regular file `*.rs` at or below `top/below`, as its path below
-/// `top`. It follows no link.
+/// `top`. It follows no link. It reads an entry's type first and passes over an entry that is
+/// neither a directory nor a regular file `*.rs`, whatever bytes its name holds; a directory or a
+/// Rust file whose name is no UTF-8 text fails the walk, by a text that names the directory and
+/// the name.
 fn rust_files(top: &Path, below: &str, found: &mut Vec<String>) {
     let directory = top.join(below);
     let entries = fs::read_dir(&directory).unwrap_or_else(|error| panic!("{below}: {error}"));
     for entry in entries {
         let entry = entry.unwrap_or_else(|error| panic!("{below}: {error}"));
         let name = entry.file_name();
-        let name = name.to_str().expect("a source path is UTF-8");
-        let path = format!("{below}/{name}");
         let kind = entry
             .file_type()
-            .unwrap_or_else(|error| panic!("{path}: {error}"));
+            .unwrap_or_else(|error| panic!("{below}/{name:?}: {error}"));
+        let rust = kind.is_file() && name.as_encoded_bytes().ends_with(b".rs");
+        if !(kind.is_dir() || rust) {
+            continue;
+        }
+        let Some(name) = name.to_str() else {
+            panic!("{below}: the name {name:?} of a directory or a Rust file is no UTF-8 text");
+        };
+        let path = format!("{below}/{name}");
         if kind.is_dir() {
             rust_files(top, &path, found);
-        } else if kind.is_file() && name.ends_with(".rs") {
+        } else {
             found.push(path);
         }
     }
@@ -91,7 +102,9 @@ fn defines(line: &str) -> bool {
 /// `reason` returns the reason of the exception's sentence in the comment that stands directly
 /// above line `at` of `lines`, attributes passed over, one that wraps over lines included: the
 /// text between `OPENING` and the full stop that ends the sentence. It returns `None` where the
-/// comment holds no such sentence or the reason is empty.
+/// comment holds no such sentence or the reason is empty. A line that ends in `)]` closes a
+/// wrapped attribute only where it is no comment line: a comment line reads as a comment outside
+/// such an attribute, whatever it ends in.
 fn reason(lines: &[&str], at: usize) -> Option<String> {
     let mut comment = Vec::new();
     let mut attribute = false;
@@ -99,12 +112,14 @@ fn reason(lines: &[&str], at: usize) -> Option<String> {
         let line = line.trim();
         if line.starts_with("#[") {
             attribute = false;
-        } else if attribute || line.ends_with(")]") {
-            attribute = true;
-        } else if let Some(text) = line.strip_prefix("//") {
-            comment.push(text.trim_start_matches(['/', '!']).trim());
-        } else {
-            break;
+        } else if !attribute {
+            if let Some(text) = line.strip_prefix("//") {
+                comment.push(text.trim_start_matches(['/', '!']).trim());
+            } else if line.ends_with(")]") {
+                attribute = true;
+            } else {
+                break;
+            }
         }
     }
     comment.reverse();
@@ -230,6 +245,15 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
         "",
     ];
     assert_eq!(reason(&last, 1).as_deref(), Some("it holds buffers"));
+    let closing = [
+        "/// This `Scratch` stays apart from the tools crate's checked helper: it keeps [a list (of)]",
+        "/// names.",
+        "struct Scratch(PathBuf);",
+    ];
+    assert_eq!(
+        reason(&closing, 2).as_deref(),
+        Some("it keeps [a list (of)] names")
+    );
     let opening = "/// This `Scratch` stays apart from the tools crate's checked helper:";
     for (lines, at) in [
         (vec!["/// A directory of one case.".to_owned()], 1),
