@@ -401,27 +401,62 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
-/// Among top-level non-test `cell` modules, `binding.rs` alone assigns `write_join`, calls `checkpoint_run` and
-/// `stage_unit_run`, and names `UnitDone::Written`.
+/// Direct references to the volume's `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written` in
+/// `cell` belong in `head_form!` bodies, the binding forms, or the binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const HEAD_ONLY: [&str; 4] = [
-        ".write_join =",
+    const HEAD_ONLY: [&str; 5] = [
+        "volume.write_join",
+        "volume().write_join",
         ".checkpoint_run()",
         ".stage_unit_run(",
         "UnitDone::Written {",
     ];
+    let outside_head_form = |text: &str| {
+        let opening = concat!("head_form", "! {");
+        let mut kept = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(opening) {
+            kept.push_str(&rest[..at]);
+            let body = &rest[at + opening.len() - 1..];
+            let mut depth = 0_i32;
+            let end = body.char_indices().find(|&(_, c)| {
+                depth += i32::from(c == '{') - i32::from(c == '}');
+                c == '}' && depth == 0
+            });
+            let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
+            rest = &body[end..];
+        }
+        kept.push_str(rest);
+        kept
+    };
+    let held = outside_head_form(concat!(
+        "a();\nsuper::binding::head_form",
+        "! { x.checkpoint_run(); { y(); } }\nb();\n"
+    ));
+    assert_eq!(held, "a();\nsuper::binding::\nb();\n");
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
-    let mut named = Vec::new();
-    for entry in std::fs::read_dir(&cell).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        let form = ["binding.rs", "binding_start.rs"];
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || form.contains(&name.as_str()) {
-            continue;
+    let mut files = Vec::new();
+    for directory in ["", "owner_tests", "measure"] {
+        for entry in std::fs::read_dir(cell.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path
+                .strip_prefix(&cell)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+            if name.ends_with(".rs") && !own.contains(&name.as_str()) {
+                files.push((name, path));
+            }
         }
-        let text = std::fs::read_to_string(&path).unwrap();
+    }
+    assert!(files.len() > 40, "{}", files.len());
+    let mut named = Vec::new();
+    for (name, path) in files {
+        let text = outside_head_form(&std::fs::read_to_string(&path).unwrap());
         let found = HEAD_ONLY.iter().filter(|item| text.contains(*item));
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
