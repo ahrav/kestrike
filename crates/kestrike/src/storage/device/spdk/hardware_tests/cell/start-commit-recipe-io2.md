@@ -180,13 +180,14 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
   it every command that is given that state directory and binds the volume is refused in that boot; a
   command given another state directory, another host the volume is attached to, and the cell's `fill` and
   `check` read no mark, so the operator keeps them off the volume by hand, from ahead of the run until
-  `fio-run` and every fio process it started have exited and no process holds the node. A reboot of the
+  the later of the command's return and the writers' end: `fio-run` and every fio process it started have
+  exited and no process holds the node. A reboot of the
   host lifts the entry. The entry holds a boot's id and no word of its writer: one that a measure run's
   tenure left behind a driver's stop that was not proven is lifted by a reboot alone. The operator removes
   it only where a characterization's `RECORD` offers its removal under `unstopped`, which it does where
-  that run read the entry as the file it lodged, once `fio-run` and every fio process it started have
-  exited and no process holds the node, and where no other command of the cell has run in that state
-  directory since that `RECORD`; where one has, a reboot alone lifts the entry.
+  that run read the entry as the file it lodged, once the command has returned and `fio-run` and every
+  fio process it started have exited and no process holds the node, and where no other command of the
+  cell has run in that state directory since that `RECORD`; where one has, a reboot alone lifts the entry.
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link
