@@ -851,11 +851,14 @@ fn behind_sign(text: &str, at: usize) -> (bool, &str) {
 }
 
 /// The offset of each `#` of the code of `source` that white space, a line feed and a blanked
-/// comment among it, and then `[` with the word `path` follow: a `#[path]` attribute to the
-/// compiler, and none to the walk's pattern, which asks the `[` directly behind the `#`. A
+/// comment among it, and then `[` follow, whatever the list holds: an attribute to the
+/// compiler, and none to the walk's patterns, which ask the `[` directly behind the `#`. Such an
+/// attribute can be a `#[path]` in any spelling, as with a raw name or inside `cfg_attr`, and it
+/// ends the run of attributes that the walk's header takes, so an adjacent `#[path]` above it
+/// is cut from its `mod` line. A
 /// source is masked where its text spells a `#` apart from a `[`: with white space and the `[`
 /// behind it, or with a comment's opening behind it or behind its white space.
-fn apart_paths(source: &str) -> Vec<usize> {
+fn apart_attributes(source: &str) -> Vec<usize> {
     let spelled = source.match_indices('#').any(|(at, _)| {
         let (apart, rest) = behind_sign(source, at);
         rest.starts_with("//") || rest.starts_with("/*") || (apart && rest.starts_with('['))
@@ -866,9 +869,7 @@ fn apart_paths(source: &str) -> Vec<usize> {
     let code = rust_text::code(source);
     let named = |&(at, _): &(usize, &str)| {
         let (apart, rest) = behind_sign(&code, at);
-        let list = rest.strip_prefix('[');
-        let word = list.and_then(|list| list.trim_start_matches(gap).strip_prefix("path"));
-        apart && word.is_some_and(|tail| !tail.starts_with(is_word))
+        apart && rest.starts_with('[')
     };
     let signs = code.match_indices('#').filter(named);
     signs.map(|(at, _)| at).collect()
@@ -911,11 +912,12 @@ fn spliced_root(path: &Path) -> Option<String> {
 /// holds, with the attribute's offset: the walk's pattern can end such a literal ahead of its
 /// end, where the walk follows a shorter path than the compiler's. The line refuses the
 /// attribute in these sources, and the walk still reads a raw literal by its pattern.
-/// A line names each `#[path]` attribute whose `#` white space or a comment parts from its
-/// `[`, with the offset of the `#`: the compiler reads the attribute and the walk's pattern
-/// does not, so the walk opens the module's conventional file where the compiler opens the
-/// named one. The line refuses the attribute in these sources, and the walk's pattern still
-/// does not read it.
+/// A line names each attribute whose `#` white space or a comment parts from its
+/// `[`, with the offset of the `#`: the compiler reads the attribute and the walk's patterns
+/// do not, so where it is a `#[path]` in any spelling, or stands between an adjacent `#[path]`
+/// and its `mod` line, the walk opens the module's conventional file where the compiler opens
+/// the named one. The line refuses the attribute in these sources, and the walk's patterns
+/// still do not read it.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
     let (mut read, mut held) = (0, Vec::new());
@@ -963,9 +965,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                 for at in raw_paths(&text) {
                     held.push(format!("{shown}: #[path] with a raw literal, byte {at}"));
                 }
-                for at in apart_paths(&text) {
+                for at in apart_attributes(&text) {
                     held.push(format!(
-                        "{shown}: #[path] with its # apart from its [, byte {at}"
+                        "{shown}: an attribute with its # apart from its [, byte {at}"
                     ));
                 }
             }
@@ -998,10 +1000,11 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// walk takes the path of a `#[path]` attribute up to the first quote that a `]` follows, and a
 /// raw literal can hold such a quote ahead of its end: the walk still follows that shorter
 /// path, another file than the compiler's, so the case holds that no `#[path]` attribute of
-/// those sources has a raw literal. The walk's pattern asks the `[` of a `#[path]` attribute
+/// those sources has a raw literal. The walk's patterns ask the `[` of an attribute
 /// directly behind its `#`, where the compiler takes white space and comments between the
-/// two: for such an attribute the walk still opens the module's conventional file, another
-/// file than the compiler's, so the case holds that no `#[path]` attribute of those sources
+/// two: for such a `#[path]` attribute, in any spelling of its name, and for an adjacent one
+/// above such an attribute, the walk still opens the module's conventional file, another
+/// file than the compiler's, so the case holds that no attribute of those sources
 /// stands with its `#` apart from its `[`. A
 /// module file that a `#[path]` attribute of an
 /// included sibling of another extension names, and one below an inline module whose own
@@ -1042,7 +1045,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// `#[path]` attribute whose `#` a space parts from its `[`, on a line of its own above its
 /// `mod` line and with an ordinary name, is named with the offset of its `#`, and so is one
 /// whose `#` a block comment alone parts from its `[` and one whose `[` stands on the line
-/// below a line comment that follows the `#`.
+/// below a line comment that follows the `#`. An attribute of another first word whose `#`
+/// stands apart is named as well: one that spells the name raw, and one of another name that
+/// stands between an adjacent `#[path]` and its `mod` line, with its offset in the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -1079,6 +1084,11 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         (
             "lined.rs",
             "#// a note\n[path = \"plain.rs\"]\nmod lined;\n",
+        ),
+        ("rawed.rs", "# [r#path = \"plain.rs\"]\nmod rawed;\n"),
+        (
+            "cut.rs",
+            "#[path = \"plain.rs\"]\n# [allow(dead_code)]\nmod cut;\n",
         ),
     ] {
         fs::write(source.join(name), text).unwrap();
@@ -1122,9 +1132,10 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "j/src/lib.rs: include!(\"qu\\x61lified.rs\")",
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
         "k/src/again.rs: byte 6",
+        "k/src/cut.rs: an attribute with its # apart from its [, byte 21",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
-        "k/src/lined.rs: #[path] with its # apart from its [, byte 0",
+        "k/src/lined.rs: an attribute with its # apart from its [, byte 0",
         "k/src/nested/src/main.rs: an interpreter line",
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
         "k/src/overrides.rs: #[path = \"./../../../far.rs\"]",
@@ -1133,14 +1144,15 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"]c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
-        "k/src/parted.rs: #[path] with its # apart from its [, byte 0",
+        "k/src/parted.rs: an attribute with its # apart from its [, byte 0",
         "k/src/raw.rs: #[path] with a raw literal, byte 0",
-        "k/src/spaced.rs: #[path] with its # apart from its [, byte 0",
+        "k/src/rawed.rs: an attribute with its # apart from its [, byte 0",
+        "k/src/spaced.rs: an attribute with its # apart from its [, byte 0",
         "k/src/tool.rs: an interpreter line",
         "linked: a link to a directory",
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (19, held.map(str::to_owned).to_vec())
+        (21, held.map(str::to_owned).to_vec())
     );
 }
