@@ -544,7 +544,8 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// validation whatever the upload lists. A mapping that names an undeclared case, an empty
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
-/// catalog. A checkout with no declaration is admitted under an upload that lists the
+/// catalog. So is a declaration that stands and holds no JSON text, or a list in an object's
+/// place. A checkout with no declaration is admitted under an upload that lists the
 /// directory and names no record.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
@@ -580,6 +581,15 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
                 Err(fault.to_owned()),
                 "{declared} {paths:?}"
             );
+        }
+    }
+    let unread = [("{", "Crash: unreadable "), ("[]", "AttributeError: ")];
+    for (declared, opening) in unread {
+        fs::write(&declaration, declared).expect("the declaration is written");
+        for paths in lists {
+            fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+            let fault = named(&scratch.0).expect_err("the declaration is a fault");
+            assert!(fault.starts_with(opening), "{declared} {paths:?}: {fault}");
         }
     }
     fs::remove_file(&declaration).expect("the declaration is removed");
