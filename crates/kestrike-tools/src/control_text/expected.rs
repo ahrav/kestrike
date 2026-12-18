@@ -98,7 +98,8 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does. The
 /// reader selects the item in its own mask. Behind an interpreter line the read also gives
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
-/// where the run of attributes ends at code that the reader's mask shows blank: the function
+/// where the run of attributes ends at code that the reader's mask shows blank in a part, from
+/// the last `;`, `{`, `}` or `]` ahead of it on: the function
 /// the compiler reads there is then not known to be the one the reader selected.
 /// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
 /// the body of an inline module opens none, so the compiler discards no line of it.
@@ -112,10 +113,9 @@ pub(super) fn expected_panic(
     // counted in that mask. Behind an interpreter line the second mask can show a line of that
     // run blank, as the end of a comment, and the attributes are read there from the header up.
     let header = item.start + attribute_run(&code[item.clone()]);
-    let behind = (opens_file && interpreted(source)).then(|| {
-        let line = shebang_end(source);
-        " ".repeat(line) + &rust_text::code(&source[line..])
-    });
+    let line = shebang_end(source);
+    let behind = (opens_file && interpreted(source))
+        .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
     let read = behind.as_deref().unwrap_or(code);
     if behind.is_some() && read[header..item.end] != code[header..item.end] {
         return ExpectedPanic::Unreadable;
@@ -127,12 +127,19 @@ pub(super) fn expected_panic(
     // scan starts at the header's first token, so each gap it reads holds its comments whole.
     let token = read.len() - read[header..].trim_start_matches(is_white).len();
     let spans = outer_attributes(source, read, token);
-    // Code that ends the run and that the reader's mask shows blank can be a qualifier of the
-    // header, which the reader then did not take into the item.
+    // Code that ends the run can be a qualifier of the header, which the reader did not take
+    // into the item where its mask shows a part of it blank. A qualifier holds no `;`, `{`, `}`
+    // or `]`, so behind an interpreter line the two masks are compared from the last of those
+    // ahead of the run's end, and at the byte that ends the run, which can be such a `]`.
     let above = spans.last().map_or(token, |span| span.start);
     let ended = read[..above].trim_end_matches(is_white).len();
-    if ended > 0 && read.as_bytes()[ended - 1] != code.as_bytes()[ended - 1] {
-        return ExpectedPanic::Unreadable;
+    if behind.is_some() && ended > 0 {
+        let last = read[line..ended].rfind([';', '{', '}', ']']);
+        let from = last.map_or(line, |at| line + at + 1);
+        let end = ended - 1;
+        if read[from..ended] != code[from..ended] || read.as_bytes()[end] != code.as_bytes()[end] {
+            return ExpectedPanic::Unreadable;
+        }
     }
     let mut said = spans
         .into_iter()

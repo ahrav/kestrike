@@ -318,6 +318,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "below a qualifier whose close alone the comment of the interpreter line leaves to the reader",
+            "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n#[test]\npub(crate // */\n)\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "below a qualifier whose opening alone the comment of the interpreter line hides from the reader",
+            "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n#[test]\npub( // */\ncrate)\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
