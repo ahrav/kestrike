@@ -2263,7 +2263,8 @@ fn a_checked_directory_replaced_by_a_link_before_the_write_takes_no_entry_outsid
     let case_directory = format!("cases/{name}");
     let text = cases_entry(false);
     let link = cases_entry(true);
-    let makes: [(&str, &str, &dyn Fn(&Rooted<'_>)); 3] = [
+    type Make<'m> = &'m dyn Fn(&Rooted<'_>);
+    let makes: [(&str, &str, Make<'_>); 3] = [
         ("out/escape.txt", "out", &|rooted| {
             materialized(rooted, &row_files, &document.fixture);
         }),
