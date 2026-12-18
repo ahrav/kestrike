@@ -18,8 +18,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    FENCE_TICKS, FLIP_TICKS, attach_requests, attached, fail_next_write_to, lost_zone, named,
-    open_with, peer, receipt, record_of, recorded, warning,
+    FENCE_TICKS, attach_requests, attached, fail_next_write_to, lost_zone, named, open_with, peer,
+    receipt, record_of, recorded, warning,
 };
 use super::spend::foreign_instance;
 use super::turns::{replace_marked, replace_of};

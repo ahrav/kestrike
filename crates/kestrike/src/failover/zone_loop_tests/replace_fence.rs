@@ -1,5 +1,4 @@
 use crate::failover::attachments::InstanceId;
-use crate::failover::loss::Phase;
 use crate::failover::reconcile::{Fence, Flip, ReconcileError, Settle, StandbyGate};
 use crate::failover::records::{EventKind, VolumeId, VolumeState};
 use crate::failover::retire::Target;
@@ -673,7 +672,6 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         Ok(Flip::Flipped(_))
     ));
     assert_eq!(cell.shard(1).active, spare);
-    let _ = (Phase::Open, TICK_US);
 }
 
 #[test]
