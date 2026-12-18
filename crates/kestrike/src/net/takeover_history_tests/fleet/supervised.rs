@@ -504,7 +504,9 @@ impl Fleet<'_> {
 
     /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
     /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
-    /// the incarnation is queued. Such a process runs no period of a wait until that turn. The queued
+    /// the incarnation is queued. Such a process runs no period of a wait until that turn, an idle one
+    /// ([`Fleet::standby_waits`], [`Fleet::unnamed_waits`]) or one that carries a witness
+    /// ([`Fleet::take_over`]). The queued
     /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
     /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
     /// and the queued incarnation a second one, behind an end that no exit produced and under no label.

@@ -5772,7 +5772,10 @@ impl<'c> Fleet<'c> {
     /// (`owners::stand_by`) that reads the witness its host received at `received`, and, when that period ends
     /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
     /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
-    /// the shard on `volume` ([`Fleet::addressed`]).
+    /// the shard on `volume` ([`Fleet::addressed`]). A process that ended at a rerun exit and whose next
+    /// incarnation is queued starts none either ([`Fleet::awaits_rerun`]): no period reads the witness, as none
+    /// reads one that a host receives while it does not run, and the agent's next witness reaches the wait that
+    /// the queued incarnation's role read starts.
     ///
     /// A tenure the period or that incarnation acquires fences the tenure it deposes, makes `member` the cell's
     /// holder and rises from the source it carries: warm where the shard record the takeover read names a
@@ -5790,6 +5793,12 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         if self.hosts[member].up != Up::Running || self.cells[at].holder == member {
+            return Ok(());
+        }
+        // The queued incarnation is the ended process's next run and takes the one start behind its exit. A
+        // period ahead of it would take that start, and the incarnation a second one behind an end that no
+        // exit produced.
+        if self.awaits_rerun(member, at) {
             return Ok(());
         }
         let of = self.topology.members[member];
