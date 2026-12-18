@@ -1181,6 +1181,8 @@ struct Row {
     standing: Standing,
     counters: Counters,
     begins: usize,
+    /// The time of the round that took the submit: the request's deadline less its wait.
+    submitted_us: u64,
 }
 
 /// Runs one row. The owner's volume holds key 1; a get and an invalidate ask for it, and a put publishes key 2. The request is submitted under an active session with a deadline 40 ms out; a cancel's deadline stands past the engine's resends of a put's cancel. The row requires exactly one terminal, written in a turn no later than the first at or after the deadline and stamped with that turn's time, `Expired` in that first turn alone; no terminal and no cancel afterwards; a drained driver; and a handle that stays gone while the entry holds a later operation.
@@ -1264,6 +1266,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
             standing,
             counters: scene.driver.counters(),
             begins: scene.begins.len(),
+            submitted_us: deadline_us - wait_us,
         });
     });
     row.expect("the scene ran")
@@ -1314,6 +1317,14 @@ fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
             };
             if let Some(shown) = shown {
                 assert_eq!(row.standing, shown, "{asked:?} under {ending:?}");
+            }
+            if (ending, asked) == (Ending::WithdrawnRoute, Asked::Put) {
+                // The expected deadline above is written from the terminal's own admission, so that time is held by itself.
+                assert_eq!(
+                    terminal.admitted_us,
+                    Some(row.submitted_us),
+                    "the withdrawn put was admitted in the round that took its submit"
+                );
             }
             let admitted = terminal.admitted_us.is_some_and(|admitted| {
                 terminal.attempted_us <= admitted && admitted <= terminal.decided_us
