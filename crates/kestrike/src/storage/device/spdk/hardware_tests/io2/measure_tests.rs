@@ -1968,7 +1968,7 @@ fn a_directory_put_at_the_state_s_name_inside_the_seal_gets_no_lock_and_no_lock_
 struct Swept {
     guard: AdmittedDir,
     line: String,
-    claim: Option<super::measure::Claim>,
+    claim: super::measure::Claim,
     outputs: Option<super::measure::Outputs>,
     retired: bool,
     cut: String,
@@ -1986,7 +1986,7 @@ fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
     let entry = entered(&base, user, |_| Ok(probed(inputs)));
     let (guard, Admission { device, lock, left }) = entry.expect("the admission");
     let line = stated(&base, &device.serial, &device.namespace);
-    let claim = left.claim(&lock);
+    let claim = left.claim(&lock).expect("the claim is read");
     let standing = standing_of(device.step);
     let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
     let outputs = super::measure::Outputs::under(&lock);
@@ -2005,7 +2005,7 @@ fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
 fn sealed_behind(inputs: &Inputs, swept: &Swept, custody: Option<&OwnerLock>) -> (bool, i32) {
     use super::measure::{publishing_as, untouched};
     let pinned = untouched(custody, swept.outputs.as_ref());
-    let publishing = publishing_as(pinned, swept.retired, &swept.line, swept.claim.as_ref());
+    let publishing = publishing_as(pinned, swept.retired, &swept.line, &swept.claim);
     let ended = Ended {
         exit: 1,
         measures: Vec::new(),
@@ -2056,12 +2056,7 @@ fn a_record_published_in_the_lock_gap_behind_a_refused_sweep_keeps_its_inode_and
     assert_eq!(exit, 1);
 
     let lock = resealed_free(state.path(), &swept.guard, false).expect("a lock in custody");
-    let passes = publishing_as(
-        Some(&lock),
-        swept.retired,
-        &swept.line,
-        swept.claim.as_ref(),
-    );
+    let passes = publishing_as(Some(&lock), swept.retired, &swept.line, &swept.claim);
     assert!(passes.is_some(), "premise: the claim and the line pass");
     assert!(untouched(Some(&lock), swept.outputs.as_ref()).is_none());
     let (published, exit) = sealed_behind(&inputs, &swept, Some(&lock));
@@ -2158,7 +2153,7 @@ fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lo
     let pin = "let outputs = Outputs::under(&lock);";
     let consumed = ".and_then(|()| timely(&mut now, limit_us, &device, lock))";
     let reseal = "resealed(&inputs.state, &admitted, (retired, outputs.as_ref()))";
-    let held = "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, claim.as_ref());";
+    let held = "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, &claim);";
     for text in [pin, consumed, reseal, held] {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
     }
@@ -2651,7 +2646,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
     assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
 
-    let claim = left.claim(&lock);
+    let claim = left.claim(&lock).expect("the claim is read");
     let standing = standing_of(device.step);
     let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
     let cut = format!("identity-unsynced: {reason}");
@@ -2670,7 +2665,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
 
     let custody = resealed_free(state.path(), &guard, retired);
     assert!(custody.is_some(), "premise: the lock is taken again");
-    let publishing = publishing_as(custody.as_ref(), retired, &line, claim.as_ref());
+    let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     assert!(publishing.is_none(), "no lock to publish under");
     let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
     let end = End {
@@ -2759,8 +2754,8 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     assert_eq!(identified(&lock, &line), Ok(()), "premise: a later read");
     assert_eq!(inode(), stood, "premise: the entry that stood");
 
-    let pinned = Claim::under(&lock);
-    let claim = left.claim(&lock);
+    let pinned = Claim::under(&lock).expect("premise: the claim is read");
+    let claim = left.claim(&lock).expect("the claim is read");
     let standing = standing_of(device.step);
     assert_eq!(standing, Standing::Unrestored, "premise: the step's own");
     let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
@@ -2780,10 +2775,10 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     let custody = resealed_free(state.path(), &guard, retired);
     assert!(custody.is_some(), "premise: the lock is taken again");
     assert!(
-        publishing_as(custody.as_ref(), retired, &line, pinned.as_ref()).is_some(),
+        publishing_as(custody.as_ref(), retired, &line, &pinned).is_some(),
         "premise: the final reads pass for the claim pinned at the admission"
     );
-    let publishing = publishing_as(custody.as_ref(), retired, &line, claim.as_ref());
+    let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     let locked = publishing.is_some();
     let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
     let end = End {
@@ -2815,7 +2810,10 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     }
     assert_eq!(asked, 0, "no release is asked");
     assert_eq!(kept(), before, "every entry as it stood");
-    assert!(claim.is_none() && !locked, "no claim and no lock");
+    assert!(
+        matches!(claim, Claim::Elsewhere) && !locked,
+        "no claim and no lock"
+    );
     assert_eq!((why, standing), (cut, Standing::Published));
     let stands = "a mappings file of this boot stands".to_owned();
     assert_eq!(released, Err(stands), "the mapping stays");
@@ -2828,7 +2826,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
     for text in [
-        "let claim = left.claim(&lock);",
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
         "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
         "Err((why, standing)) => unbound(why, standing),",
         "released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),",
@@ -3614,8 +3612,8 @@ fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
     let once = [
-        "let claim = left.claim(&lock);",
-        "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, claim.as_ref());",
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
+        "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, &claim);",
         "let copy = match (&ran, publishing) {\n        (Ok(ran), Some(lock)) => {\n            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)\n        }\n        _ => None,\n    };",
         "shed_capture(publishing, captured, &Pinned::of)",
         "let locked = publishing.is_some();",
@@ -3700,13 +3698,13 @@ fn a_run_publishes_only_where_the_locked_directory_still_states_the_run() {
     let named = state.path().join(IDENTITY);
     let unclaimed = claimed();
     assert!(
-        publishing_as(Some(&lock), true, &line, Some(&unclaimed)).is_none(),
+        publishing_as(Some(&lock), true, &line, &unclaimed).is_none(),
         "no record"
     );
     // The claim is read with the run's own record in place, as behind an admission; the record's bytes are then changed in place, so the entry stays the one the claim holds and the line alone refuses.
     std::fs::write(&named, &line).unwrap();
     let claim = claimed();
-    let claim = Some(&claim);
+    let claim = &claim;
     assert!(
         publishing_as(Some(&lock), true, &line, claim).is_some(),
         "the run's own"
@@ -3725,7 +3723,7 @@ fn a_run_publishes_only_where_the_locked_directory_still_states_the_run() {
     assert!(refused, "no file");
 }
 
-/// A run publishes and seals only where the identity claim stands as the run's admission left it: the entry at the identity record's name and what stands at the name of the cell's claim mark. Under the admission's lock the run reads both, and under the lock it ends with the same must stand at each, beside the run's own identity line. With the record the admission left and the mark's name free at both reads, the lock is the one to publish under. A record that was removed and claimed again since, with this run's own line and no mark left, is another entry than the one the admission held: the run publishes under no lock, retired or not, and every entry stays. A mark that stands at the end where none stood at the admission is another command's claim as well; a directory or a link at the name counts as a file does. With a mark left by the run's own admission, as a claim whose end the cell could not prove leaves one, the run publishes while that entry stands; another file at the name with the same bytes, and a mark that went, give it no lock. A claim that was not read at the admission gives none either.
+/// A run publishes and seals only where the identity claim stands as the run's admission left it: the entry at the identity record's name and what stands at the name of the cell's claim mark. Under the admission's lock the run reads both, and under the lock it ends with the same must stand at each, beside the run's own identity line. With the record the admission left and the mark's name free at both reads, the lock is the one to publish under. A record that was removed and claimed again since, with this run's own line and no mark left, is another entry than the one the admission held: the run publishes under no lock, retired or not, and every entry stays. A mark that stands at the end where none stood at the admission is another command's claim as well; a directory or a link at the name counts as a file does. With a mark left by the run's own admission, as a claim whose end the cell could not prove leaves one, the run publishes while that entry stands; another file at the name with the same bytes, and a mark that went, give it no lock. The claim of an admission that left the identity unsynced in a directory that states no record of the run gives none either.
 #[test]
 fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     use super::super::cell::record::{IDENTITY, identity as stated};
@@ -3738,59 +3736,104 @@ fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     let record = state.path().join(IDENTITY);
     std::fs::write(&record, &line).unwrap();
     let named = state.path().join("cell-identity.tmp");
-    let publishes = |claim: Option<&Claim>, retired| {
-        publishing_as(Some(&lock), retired, &line, claim).is_some()
-    };
+    let publishes =
+        |claim: &Claim, retired| publishing_as(Some(&lock), retired, &line, claim).is_some();
     let claimed = || Claim::under(&lock).expect("the claim's names are read");
 
     let free = claimed();
-    assert!(publishes(Some(&free), true), "as the admission left it");
+    assert!(publishes(&free, true), "as the admission left it");
     std::fs::write(&named, &line).unwrap();
     let before = entries(state.path());
     for retired in [true, false] {
-        assert!(!publishes(Some(&free), retired), "a claim since: {retired}");
+        assert!(!publishes(&free, retired), "a claim since: {retired}");
     }
     assert_eq!(entries(state.path()), before, "every entry stays");
     std::fs::remove_file(&named).unwrap();
     std::fs::create_dir(&named).unwrap();
-    assert!(!publishes(Some(&free), true), "a directory at the name");
+    assert!(!publishes(&free, true), "a directory at the name");
     std::fs::remove_dir(&named).unwrap();
     std::os::unix::fs::symlink("nowhere", &named).unwrap();
-    assert!(!publishes(Some(&free), true), "a link at the name");
+    assert!(!publishes(&free, true), "a link at the name");
     std::fs::remove_file(&named).unwrap();
-    assert!(publishes(Some(&free), true), "free again");
+    assert!(publishes(&free, true), "free again");
 
     std::fs::write(&named, &line).unwrap();
     let left = claimed();
     for retired in [true, false] {
-        assert!(
-            publishes(Some(&left), retired),
-            "the entry it left: {retired}"
-        );
+        assert!(publishes(&left, retired), "the entry it left: {retired}");
     }
     std::fs::remove_file(&named).unwrap();
-    assert!(!publishes(Some(&left), true), "a mark that went");
+    assert!(!publishes(&left, true), "a mark that went");
     std::fs::write(&named, &line).unwrap();
-    assert!(!publishes(Some(&left), true), "another file of its bytes");
+    assert!(!publishes(&left, true), "another file of its bytes");
     std::fs::remove_file(&named).unwrap();
-    assert!(!publishes(None, true), "a claim that was not read");
+    assert!(!publishes(&Claim::Elsewhere, true), "a claim of no record");
 
     // The record is removed and claimed again with the run's own line, and the claim's mark is gone again: the directory reads as it did, by its names and its bytes.
-    assert!(
-        publishes(Some(&free), true),
-        "premise: the first claim stands"
-    );
+    assert!(publishes(&free, true), "premise: the first claim stands");
     std::fs::remove_file(&record).unwrap();
     std::fs::write(&record, &line).unwrap();
     let before = entries(state.path());
     for retired in [true, false] {
         assert!(
-            !publishes(Some(&free), retired),
+            !publishes(&free, retired),
             "a record claimed again: {retired}"
         );
     }
     assert_eq!(entries(state.path()), before, "every entry stays");
-    assert!(publishes(Some(&claimed()), true), "a claim read since");
+    assert!(publishes(&claimed(), true), "a claim read since");
+}
+
+/// A claim that cannot be read refuses the run by the state's variable, ahead of the retirement of an earlier run's files and of the bind. The read of the claim's two entries returns every error of an open but a missing entry: a level that is no directory is such an error, and a directory with no entry at either name reads as a claim of nothing at both. The run's step turns an error of that read into the refusal by the state's variable, with the error's kind, for an admission that left nothing unsynced as for one that left its own record unsynced, and with the entries read it goes on. An admission that left the identity unsynced in a directory that states no record of the run reads nothing. An earlier run's record, samples and capture samples stand as they stood behind the refusal. No device-free case can run the driver, so its order is held by its source: the input checks behind the admission, the claim's read with its refusal through `usage`, whose status is 2 as for every refused input, then the retirement, then the bind.
+#[test]
+fn a_claim_that_cannot_be_read_refuses_the_run_ahead_of_the_retirement_and_the_bind() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::{CLAIM_UNREAD, Claim};
+    let state = Dir::new();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let before = entries(state.path());
+    let below = state.path().join(RECORD).join("below-a-file");
+    let unread = Claim::read(&below).err().map(|error| error.kind());
+    assert_eq!(unread, Some(std::io::ErrorKind::NotADirectory));
+    assert!(Claim::read(state.path()).is_ok(), "no entry at either name");
+
+    let unread = |_: &OwnerLock| Claim::read(&below);
+    for left in [Unsynced::Nothing, Unsynced::Own("unsynced".to_owned())] {
+        let refused = left.claim_by(&lock, unread).err();
+        let stated = format!("{CLAIM_UNREAD}: NotADirectory");
+        assert_eq!(refused, Some(stated), "{left:?}");
+        assert!(left.claim(&lock).is_ok(), "a missing entry: {left:?}");
+    }
+    assert!(CLAIM_UNREAD.starts_with("KESTRIKE_CELL_STATE: "));
+    let reads = Cell::new(0u32);
+    let counted = |lock: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Claim::under(lock)
+    };
+    let elsewhere = Unsynced::Elsewhere("left".to_owned()).claim_by(&lock, counted);
+    assert!(matches!(elsewhere, Ok(Claim::Elsewhere)), "no claim");
+    assert_eq!(reads.get(), 0, "nothing is read for it");
+    assert_eq!(entries(state.path()), before, "no earlier file is retired");
+
+    let source = include_str!("measure.rs");
+    let usage = "fn usage(why: &str) -> i32 {\n    said::said(format_args!(\"measure: {why}\\n{USAGE}\\n{NOTE}\"));\n    2\n}";
+    assert_eq!(source.matches(usage).count(), 1, "the refusal's status");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let steps = [
+        "if let Some(name) = retired_input(var, &inputs, &lock, &left) {",
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;",
+    ];
+    for step in steps {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
 }
 
 /// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples' or the capture samples' name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.

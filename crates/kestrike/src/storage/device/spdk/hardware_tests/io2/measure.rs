@@ -52,7 +52,9 @@ checkpoint units no closer than one pace, and behind the saturation it writes th
 The arm none is that text's five phases. The capture tenure's samples file is cell-samples-capture in
 the state directory: an input at or below that name there is refused as one at a name of that text's run is,
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
-no regular file stands at the name. A run cut as identity-unsynced where the state directory's identity record
+no regular file stands at the name. An admitted run whose identity claim cannot be read, the entry at
+cell-identity or at cell-identity.tmp in the state directory, is refused by KESTRIKE_CELL_STATE ahead of that
+removal and of the bind, with exit 2. A run cut as identity-unsynced where the state directory's identity record
 is not read as the run's own removes no file of an earlier run, binds nothing, releases no binding that stands,
 publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
 stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
@@ -738,14 +740,29 @@ pub(super) enum Unsynced {
 }
 
 impl Unsynced {
-    /// [`publishing_as`] checks the final lock against the claim captured under the admission lock. `Elsewhere` preserves the earlier run's record and samples even if the final lock reads this run's identity line.
-    pub(super) fn claim(&self, lock: &OwnerLock) -> Option<Claim> {
+    /// The run's identity claim under the admission's lock `lock`, which [`publishing_as`] holds the final lock to: the claim's two entries read through the lock's descriptor ([`Claim::under`]), or the refusal of a run whose claim cannot be read, by the state's variable. `Elsewhere` reads nothing and gives [`Claim::Elsewhere`], which stands under no lock, so the earlier run's record and samples stay even if the final lock reads this run's identity line.
+    pub(super) fn claim(&self, lock: &OwnerLock) -> Result<Claim, String> {
+        self.claim_by(lock, Claim::under)
+    }
+
+    /// [`claim`](Self::claim) with `read` as the read of the claim's two entries under `lock`. An error of `read` refuses the run with [`CLAIM_UNREAD`] and the error's kind.
+    pub(super) fn claim_by(
+        &self,
+        lock: &OwnerLock,
+        read: impl FnOnce(&OwnerLock) -> std::io::Result<Claim>,
+    ) -> Result<Claim, String> {
         match self {
-            Self::Nothing | Self::Own(_) => Claim::under(lock),
-            Self::Elsewhere(_) => None,
+            Self::Nothing | Self::Own(_) => {
+                read(lock).map_err(|error| format!("{CLAIM_UNREAD}: {:?}", error.kind()))
+            }
+            Self::Elsewhere(_) => Ok(Claim::Elsewhere),
         }
     }
 }
+
+/// The refusal of a run whose identity claim, the entries at the identity record's name and at the claim mark's name in the directory its owner lock holds, cannot be read under the admission's lock.
+pub(crate) const CLAIM_UNREAD: &str =
+    "KESTRIKE_CELL_STATE: the identity claim in the directory the owner lock holds was not read";
 
 /// What [`admitted_held`] admitted: the cell's admission, its device and its owner lock, with what it left unsynced read against the directory that lock holds.
 pub(super) struct Admission {
@@ -756,7 +773,7 @@ pub(super) struct Admission {
 
 /// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds, with three outcomes. Where that directory's identity record is the run's own ([`identified`]), it returns what the cell admitted, with what the admission left unsynced. Where the record is not the run's and the admission left nothing unsynced, it returns the refusal [`IDENTITY_ELSEWHERE`], as it returns the cell's own refusal. Where the record is not the run's and the cell returned the identity as left unsynced, which it does with no record in place behind a claim that failed or was rolled back, it returns the admission as [`Unsynced::Elsewhere`], with the cell's reason ahead of that refusal: the driver cuts such a run as `identity-unsynced`, with exit 1 and a `RECORD`, where a refusal here would end it with exit 2 and drop the admission's reason. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's: for the third outcome the retirement removes nothing ([`retired_earlier`]).
 ///
-/// Admission reads the identity record once. For an unsynced admission, a read error or identity mismatch fixes the outcome as `Elsewhere` for the rest of the run. [`retired_earlier`] preserves the binding and [`Unsynced::claim`] returns `None` even if a later read matches.
+/// Admission reads the identity record once. For an unsynced admission, a read error or identity mismatch fixes the outcome as `Elsewhere` for the rest of the run. [`retired_earlier`] preserves the binding and [`Unsynced::claim`] gives [`Claim::Elsewhere`] even if a later read matches.
 ///
 /// For `Elsewhere`, [`retired_input`] returns `None`, so the `identity-unsynced` cut ends the run with exit 1.
 pub(super) fn admitted_held(
@@ -946,41 +963,53 @@ pub(super) fn publishing(held: Option<&OwnerLock>, retired: bool) -> Option<&Own
     held.filter(|lock| !retired || unpublished(lock))
 }
 
-/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here.
-pub(super) struct Claim {
-    record: Option<std::fs::File>,
-    mark: Option<std::fs::File>,
+/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here. A run carries one from behind its admission to its end: a claim that cannot be read refuses the run ahead of the retirement and the bind ([`Unsynced::claim`]).
+pub(super) enum Claim {
+    /// The two entries as they were read under a lock, each nothing or the entry kept open.
+    Pinned {
+        record: Option<std::fs::File>,
+        mark: Option<std::fs::File>,
+    },
+    /// The claim of a run whose admission left the identity unsynced in a directory that states no record of the run ([`Unsynced::Elsewhere`]): nothing is read for it, and it stands under no lock.
+    Elsewhere,
 }
 
 impl Claim {
-    /// Reads the claim in the directory `lock` holds, through the lock's descriptor. `None` where either name cannot be read: a claim that was not read holds a publication back, as a changed one does.
-    pub(super) fn under(lock: &OwnerLock) -> Option<Self> {
-        let held = binding::held_state(lock);
-        Some(Self {
-            record: entry_at(&held, record::IDENTITY)?,
-            mark: entry_at(&held, &format!("{}.tmp", record::IDENTITY))?,
+    /// Reads the claim in the directory `lock` holds, through the lock's descriptor ([`read`](Self::read)).
+    pub(super) fn under(lock: &OwnerLock) -> std::io::Result<Self> {
+        Self::read(&binding::held_state(lock))
+    }
+
+    /// Reads the claim's two entries in the directory `held`. A name with no entry reads as nothing there; every other error of an open is returned, since a claim that was not read cannot be held to a later one.
+    pub(super) fn read(held: &Path) -> std::io::Result<Self> {
+        Ok(Self::Pinned {
+            record: entry_at(held, record::IDENTITY)?,
+            mark: entry_at(held, &format!("{}.tmp", record::IDENTITY))?,
         })
     }
 
-    /// Whether the claim in the directory `lock` holds is as this value read it: at each of the two names still nothing, or still the entry this value keeps open, by its device and inode numbers.
+    /// Whether the claim in the directory `lock` holds is as this value read it: at each of the two names still nothing, or still the entry this value keeps open, by its device and inode numbers. A claim that cannot be read now does not stand, and [`Elsewhere`](Self::Elsewhere) stands under no lock.
     pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
-        Self::under(lock).is_some_and(|now| {
-            same_entry(&self.record, &now.record) && same_entry(&self.mark, &now.mark)
-        })
+        let (Self::Pinned { record, mark }, Ok(Self::Pinned { record: r, mark: m })) =
+            (self, Self::under(lock))
+        else {
+            return false;
+        };
+        same_entry(record, &r) && same_entry(mark, &m)
     }
 }
 
-/// `Some(Some(file))` pins the device and inode of `held/name` itself, including a final symlink, even after unlinking. `Some(None)` denotes `NotFound`; `None` denotes any other open error.
-fn entry_at(held: &Path, name: &str) -> Option<Option<std::fs::File>> {
+/// `Ok(Some(file))` pins the device and inode of `held/name` itself, including a final symlink, even after unlinking. `Ok(None)` denotes `NotFound`; every other open error is returned.
+fn entry_at(held: &Path, name: &str) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(held.join(name));
     match opened {
-        Ok(entry) => Some(Some(entry)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
-        Err(_) => None,
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1011,7 +1040,7 @@ impl Outputs {
     }
 
     pub(super) fn read(held: &Path) -> Option<Self> {
-        let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name));
+        let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name).ok());
         Some(Self([record?, samples?, capture?]))
     }
 
@@ -1029,16 +1058,16 @@ pub(super) fn untouched<'l>(
     held.filter(|lock| outputs.is_some_and(|outputs| outputs.stands(lock)))
 }
 
-/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]), but for an admission that left the identity unsynced in a directory that states no record of the run ([`Unsynced::Elsewhere`]): that directory does not state the run, and the run is given no lock here. Each lock a run ends with was taken again behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that was not read at the admission, or cannot be read now, gives the run no lock either. A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
+/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]), but for an admission that left the identity unsynced in a directory that states no record of the run ([`Unsynced::Elsewhere`]): that directory does not state the run, and the run is given no lock here. Each lock a run ends with was taken again behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that cannot be read now gives the run no lock either, and neither does the claim of an admission that left the identity unsynced in a directory that states no record of the run ([`Claim::Elsewhere`]); a claim that could not be read at the admission refused the run there ([`Unsynced::claim`]). A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
 pub(super) fn publishing_as<'l>(
     held: Option<&'l OwnerLock>,
     retired: bool,
     line: &str,
-    claim: Option<&Claim>,
+    claim: &Claim,
 ) -> Option<&'l OwnerLock> {
     publishing(held, retired)
         .filter(|lock| identified(lock, line).is_ok())
-        .filter(|lock| claim.is_some_and(|claim| claim.stands(lock)))
+        .filter(|lock| claim.stands(lock))
 }
 
 /// The refusal of a release or a hand-back where the entry at the binder's state path is not read as the directory the run was admitted in: another entry stands there, nothing does, or the admitted directory's numbers were not read.
@@ -1505,8 +1534,11 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     }
     // The run's identity line, which the admission read the locked directory's record against; the final lock is held to it again, so a run whose directory does not state it publishes nothing.
     let line = record::identity(&inputs.base(), &device.serial, &device.namespace);
-    // The identity claim under the admission's lock, the record's entry and what stands at the claim mark's name; the final lock is held to the same.
-    let claim = left.claim(&lock);
+    // The identity claim under the admission's lock, the record's entry and what stands at the claim mark's name; the final lock is held to the same. A claim that cannot be read refuses the run here, ahead of the retirement of an earlier run's files and of the bind.
+    let claim = match left.claim(&lock) {
+        Ok(claim) => claim,
+        Err(reason) => return usage(&reason),
+    };
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
         ..inputs
@@ -1641,7 +1673,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // The lock the run ends with stays with it to its end. The run publishes under it only where the three names stand as pinned, none of the names it retired stands and the directory still states this run: a lock in custody was taken again behind the bind's release, as the lock taken again here was behind the tenure's.
     let sealing = custody;
     let pinned = untouched(sealing.as_ref(), outputs.as_ref());
-    let publishing = publishing_as(pinned, retired, &line, claim.as_ref());
+    let publishing = publishing_as(pinned, retired, &line, &claim);
     // The arm none's samples are published with a sealed copy of the same bytes, which that arm's judge reads and whose digest the record states.
     let copy = match (&ran, publishing) {
         (Ok(ran), Some(lock)) => {
