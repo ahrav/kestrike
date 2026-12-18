@@ -6,7 +6,7 @@ use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, mappi
 use super::super::cell::measure::{Reads, Steps, device};
 use super::admission::{KIND, admitted};
 use super::measure::entered;
-use super::measure_tests::{LOCK_BUSY, inputs};
+use super::measure_tests::{inputs, lock_busy, once_free};
 use super::tenure_tests::Dir;
 
 fn unset(_: &str) -> Option<std::ffi::OsString> {
@@ -15,18 +15,11 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
 
 /// `release`'s answer, asked again for up to ten seconds while it reads the owner lock as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn released_once_free<T>(release: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    let asked = std::time::Instant::now();
-    loop {
-        match release() {
-            Err(held)
-                if held == "release: the owner lock: WouldBlock"
-                    && asked.elapsed() < Duration::from_secs(10) =>
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            answered => return answered,
-        }
-    }
+    let held = |answered: &Result<T, String>| {
+        let busy = "release: the owner lock: WouldBlock";
+        answered.as_ref().is_err_and(|held| held == busy)
+    };
+    once_free(release, held)
 }
 
 /// The kind admits the word `io2` and refuses every other word, the binder's `ebs` among them, by its own reason; a variable that names an ENI is refused ahead of the word. No refusal writes an entry.
@@ -111,15 +104,7 @@ fn a_mark_of_an_unproven_stop_refuses_the_kind_s_measure_at_its_admission() {
     let owner = std::fs::metadata(state.path()).unwrap().uid();
     let entry = || entered(&base, owner, |lock| device(&base, &steps, lock)).map(drop);
     // An attempt that another case's child process holds off for a moment, by its copy of a descriptor of the owner lock, is made again.
-    let asked = std::time::Instant::now();
-    let refused = loop {
-        match entry() {
-            Err(held) if held == LOCK_BUSY && asked.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            answered => break answered.expect_err("the mark refuses the entry"),
-        }
-    };
+    let refused = once_free(entry, lock_busy).expect_err("the mark refuses the entry");
     assert!(
         refused.ends_with(
             "a driver's stop was unproven in this boot: reboot the host before the next bind"

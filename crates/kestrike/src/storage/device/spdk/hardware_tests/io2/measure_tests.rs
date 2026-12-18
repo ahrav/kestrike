@@ -1299,6 +1299,107 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
+/// `asked_within` calls `ask` at least once. It sleeps for 1 ms before each retry and returns the latest answer when `transient` is false or elapsed time reaches `bound`.
+pub(super) fn asked_within<T>(
+    bound: std::time::Duration,
+    mut ask: impl FnMut() -> T,
+    transient: impl Fn(&T) -> bool,
+) -> T {
+    let asked = std::time::Instant::now();
+    loop {
+        let answer = ask();
+        if !transient(&answer) || asked.elapsed() >= bound {
+            return answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+pub(super) fn once_free<T>(ask: impl FnMut() -> T, transient: impl Fn(&T) -> bool) -> T {
+    asked_within(std::time::Duration::from_secs(10), ask, transient)
+}
+
+fn would_block<T>(taken: &std::io::Result<T>) -> bool {
+    taken
+        .as_ref()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// `asked_within` returns the first non-transient answer, and returns a transient answer once `bound` has elapsed. The 1 ms sleep limits a 100 ms bound to 101 asks.
+#[test]
+fn a_transient_answer_is_asked_again_behind_a_pause_until_another_answer_or_the_bound() {
+    use std::time::{Duration, Instant};
+    let asks = Cell::new(0u32);
+    let nth = || {
+        asks.set(asks.get() + 1);
+        asks.get()
+    };
+    let began = Instant::now();
+    let third = asked_within(Duration::from_secs(10), nth, |ask| *ask < 3);
+    let took = began.elapsed();
+    assert_eq!((third, asks.take()), (3, 3), "the first other answer");
+    assert!(took >= Duration::from_millis(2), "two pauses: {took:?}");
+    assert_eq!(asked_within(Duration::from_secs(10), nth, |_| false), 1);
+    assert_eq!(asks.take(), 1, "an answer that is not transient");
+
+    let bound = Duration::from_millis(100);
+    let began = Instant::now();
+    let last = asked_within(bound, nth, |_| true);
+    let took = began.elapsed();
+    assert_eq!(last, asks.take(), "the answer of the last ask");
+    assert!(took >= bound, "{took:?}");
+    assert!((2..=101).contains(&last), "{last} asks in {took:?}");
+    assert_eq!(asked_within(Duration::ZERO, nth, |_| true), 1);
+    assert_eq!(asks.take(), 1, "one ask where the bound has passed");
+}
+
+/// `acquired_once_free` retries only `WouldBlock`. A lock attempt beneath a regular file produces a different error, which `acquired_once_free` returns on the first attempt.
+#[test]
+fn an_owner_lock_s_error_of_another_kind_than_would_block_is_not_asked_again() {
+    let dir = Dir::new();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let began = std::time::Instant::now();
+    let refused = acquired_once_free(&file).map(drop);
+    let took = began.elapsed();
+    let kind = refused.map_err(|error| error.kind());
+    assert!(kind.is_err(), "premise: no lock below a regular file");
+    assert_ne!(kind, Err(std::io::ErrorKind::WouldBlock));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// `once_free` with `lock_busy` retries an admission while another descriptor holds the owner lock, and asks once when the refusal is `GUARDED_ELSEWHERE`.
+#[test]
+fn an_admission_is_asked_again_for_a_held_owner_lock_and_once_for_a_final_refusal() {
+    use super::measure::GUARDED_ELSEWHERE;
+    let (state, other, apart) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let (base, user) = (given.base(), owner(state.path()));
+    let probe = |_: &OwnerLock| Ok(probed(&given));
+    let asks = Cell::new(0u32);
+    let holder = OwnerLock::acquire(state.path()).expect("another holder's owner lock");
+    let holder = Cell::new(Some(holder));
+    let admission = || {
+        asks.set(asks.get() + 1);
+        let entry = admitted_held(&base, user, probe).map(drop);
+        drop(holder.take());
+        entry
+    };
+    let entry = once_free(admission, lock_busy);
+    assert_eq!(entry, Ok(()), "admitted once the holder has ended");
+    assert!(asks.take() >= 2, "asked again behind the held lock");
+
+    let free = inputs(apart.path(), false).base();
+    let elsewhere = || {
+        asks.set(asks.get() + 1);
+        let guard = AdmittedDir::at(other.path()).expect("a guard on another directory");
+        guard.admitting(&free, user, probe).map(drop)
+    };
+    let refused = once_free(elsewhere, lock_busy);
+    assert_eq!(refused, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(asks.take(), 1, "a final refusal is asked once");
+}
+
 /// The cell returns `LOCK_BUSY` when another descriptor holds the state directory's owner lock. Tests retry admission because a child process can retain an inherited lock descriptor until `exec` after the parent closes its copy.
 pub(super) const LOCK_BUSY: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
 
@@ -1348,18 +1449,11 @@ fn probing_once_free(
     refused: &Cell<Option<&'static str>>,
     device: impl Fn(&OwnerLock) -> Result<Device, String> + Copy,
 ) -> Result<Admission, String> {
-    let asked = std::time::Instant::now();
-    loop {
+    let admission = || {
         let probe = probing(&unset, given, refused, device);
-        match admitted_held(&given.base(), owner(&given.state), probe) {
-            Err(held)
-                if held == LOCK_BUSY && asked.elapsed() < std::time::Duration::from_secs(10) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            entry => return entry,
-        }
-    }
+        admitted_held(&given.base(), owner(&given.state), probe)
+    };
+    once_free(admission, lock_busy)
 }
 
 /// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record or another entry that `aliased_input` compares, each also at its `.tmp` name. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, with a hard link at the claim mark's name as with one at the owner file's, preserving the entry and the input's bytes.
@@ -2095,27 +2189,14 @@ fn resealed_pinned(
     admitted: &AdmittedDir,
     (retired, outputs): (bool, Option<&super::measure::Outputs>),
 ) -> Option<OwnerLock> {
-    let asked = std::time::Instant::now();
-    loop {
-        match resealed(state, admitted, (retired, outputs)) {
-            None if asked.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => return taken,
-        }
-    }
+    once_free(
+        || resealed(state, admitted, (retired, outputs)),
+        Option::is_none,
+    )
 }
 
 fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
-    let asked = std::time::Instant::now();
-    loop {
-        match OwnerLock::acquire(held) {
-            Err(_) if asked.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => return taken,
-        }
-    }
+    once_free(|| OwnerLock::acquire(held), would_block)
 }
 
 /// The first tuple element distinguishes skipped acquisition (`None`) from acquisition failure (`Some(Err(kind))`); the second holds the lock [`resealed_by`] returns. The helper retries `WouldBlock` while less than ten seconds have elapsed since the first attempt.
@@ -2126,18 +2207,7 @@ fn resealed_behind(
 ) -> (Option<Result<(), std::io::ErrorKind>>, Option<OwnerLock>) {
     let ended = Cell::new(None);
     let acquire = |held: &Path| {
-        let asked = std::time::Instant::now();
-        let lock = loop {
-            match OwnerLock::acquire(held) {
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && asked.elapsed() < std::time::Duration::from_secs(10) =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                taken => break taken,
-            }
-        };
+        let lock = acquired_once_free(held);
         let ended_as = lock.as_ref().map(|_| ()).map_err(std::io::Error::kind);
         ended.set(Some(ended_as));
         lock
@@ -2164,18 +2234,7 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
 
 fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
-    let asked = std::time::Instant::now();
-    loop {
-        match lifecycle(dir) {
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => return taken,
-        }
-    }
+    once_free(|| lifecycle(dir), would_block)
 }
 
 /// Behind a tenure that released its lock, the run takes the owner lock again through the open descriptor of the directory it was admitted in, and keeps it only where the state directory's name still leads to that directory: another private directory at the name, which a lock by the name would take, gets no lock taken and no entry made in it, and the run is handed no lock. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
@@ -2565,15 +2624,12 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     drop(other);
 
     // A parallel case that forks while the refused entry's descriptors are open can keep a copy of the guard or of the lifecycle lock until its child's `exec`: the entry is asked again for either refusal, inside ten seconds.
-    let asked = std::time::Instant::now();
-    let mut entry = entered(&base, user, probe);
-    while entry
-        .as_ref()
-        .is_err_and(|held| *held == refusal || held.as_str() == HELD_BY_A_RUN)
-        && asked.elapsed() < std::time::Duration::from_secs(10)
-    {
-        entry = entered(&base, user, probe);
-    }
+    let held = |entry: &Result<(AdmittedDir, Admission), String>| {
+        entry
+            .as_ref()
+            .is_err_and(|held| *held == refusal || held.as_str() == HELD_BY_A_RUN)
+    };
+    let entry = once_free(|| entered(&base, user, probe), held);
     let (guard, Admission { lock, .. }) = entry.expect("behind the other command's end");
     assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
     assert_eq!(taken(), busy, "under the admission's owner lock");
@@ -2671,18 +2727,10 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     let second = entered(&base, user, probe).map(|_| ());
     assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
     assert_eq!(probes.get(), 1, "the second run never held the owner lock");
-    let asked = std::time::Instant::now();
-    let within = || asked.elapsed() < std::time::Duration::from_secs(10);
-    let mut next = OwnerLock::acquire(state.path());
-    while next.is_err() && within() {
-        next = OwnerLock::acquire(state.path());
-    }
+    let next = acquired_once_free(state.path());
     assert!(next.is_ok(), "the first run's next attempt at the lock");
     drop((next, guard));
-    let mut again = entered(&base, user, probe);
-    while !free(&again) && within() {
-        again = entered(&base, user, probe);
-    }
+    let again = once_free(|| entered(&base, user, probe), |entry| !free(entry));
     assert!(again.is_ok(), "behind the first run's end");
 }
 
@@ -2718,20 +2766,8 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
         ..inputs.clone()
     };
     let later = later.base();
-    let asked = std::time::Instant::now();
-    let within = || asked.elapsed() < std::time::Duration::from_secs(10);
-    let guarded = || loop {
-        match AdmittedDir::at(state.path()) {
-            Err(held) if held == HELD_BY_A_RUN && within() => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => break taken.expect("the guard"),
-        }
-    };
-    let mut entry = guarded().admitting(&later, user, probe);
-    while lock_busy(&entry) && within() {
-        entry = guarded().admitting(&later, user, probe);
-    }
+    let guarded = || guarded_once_free(state.path()).admitting(&later, user, probe);
+    let entry = once_free(guarded, lock_busy);
     let (guard, admitted) =
         entry.expect("a run of another cycle enters under its directory's guard");
     assert_eq!(probes.get(), 1, "the admitted run's probe");
@@ -3297,12 +3333,7 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
         let probe = probing(&unset, &free, &refused, device);
         admitted_held(&free.base(), user, probe)
     };
-    let asked = std::time::Instant::now();
-    let mut entry = admission();
-    while lock_busy(&entry) && asked.elapsed() < std::time::Duration::from_secs(10) {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        entry = admission();
-    }
+    let entry = once_free(admission, lock_busy);
     assert!(entry.is_ok(), "{:?}", entry.err());
     assert_eq!(
         (refused.get(), read.get()),
@@ -5468,18 +5499,10 @@ fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u6
 
 /// The run's guard on the directory at `state`, asked again for up to ten seconds while its refusal reads that another run holds the directory: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of a guard this case released among them, and the guard reads as held until then.
 fn guarded_once_free(state: &Path) -> AdmittedDir {
-    let asked = std::time::Instant::now();
-    loop {
-        match AdmittedDir::at(state) {
-            Err(held)
-                if held == HELD_BY_A_RUN
-                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => return taken.expect("the guard"),
-        }
-    }
+    let held = |taken: &Result<AdmittedDir, String>| {
+        taken.as_ref().is_err_and(|held| held == HELD_BY_A_RUN)
+    };
+    once_free(|| AdmittedDir::at(state), held).expect("the guard")
 }
 
 /// The device and inode numbers of the directory at `binder`'s state path, which a run admitted in that directory holds.
