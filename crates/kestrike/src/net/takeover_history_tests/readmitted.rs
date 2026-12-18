@@ -21,7 +21,8 @@
 //! - A checkpoint the successor published ends the replay of the interval's blocks. A checkpoint the readmitted
 //!   owner stages in the slot of the successor's named checkpoint refuses the next load `Unloadable(StaleWrite)`.
 //! - A moving clock withdraws the readmitted owner at its first Report, and its serving duties exit `Deposed` at
-//!   their first record view.
+//!   their first record view. Where those duties have run since the owner's start and the platform clock moves, the
+//!   volume's tick writes the owner's open block ahead of that view.
 //! - With the thread's closed-tail switch set, a replay stops a superseded suffix at its certified end and reads no
 //!   block of the interval. The payload and checkpoint rows read as they do without the switch.
 //!
@@ -55,6 +56,11 @@ enum Act {
     Stage,
     /// The owner's serving duties turn until they exit or the rounds end.
     Duties(u64),
+    /// The serving duties the owner has run since its start turn until they exit or the rounds end.
+    Turn(u64),
+    /// The duties of [`Act::Turn`] turn while the platform clock of the owner's storage reads each round's time. The
+    /// volume's tick then seals an open block whose oldest record has waited the flush interval.
+    Clocked(u64),
 }
 
 /// How the unheld interval ends.
@@ -92,6 +98,9 @@ struct Row {
     closed: bool,
     /// The owner clock strategy under the moving bounds; `None` runs the world's frozen clock.
     moving: Option<Strategy>,
+    /// Whether C runs its serving duties from its start. They publish a checkpoint of C's session ahead of C's
+    /// fills and stay for [`Act::Turn`].
+    long_lived: bool,
 }
 
 impl Row {
@@ -105,6 +114,7 @@ impl Row {
             exit: Exit::StandIn,
             closed: false,
             moving: None,
+            long_lived: false,
         }
     }
 }
@@ -264,21 +274,46 @@ fn duties_of<'w>(world: &World, serving: &Serving<'w>, host: Host) -> StageDutie
 type StageDuties<'w> =
     crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
 
-/// Turns D's serving duties until the record names a checkpoint of D's session, and returns them.
-fn published<'w>(world: &mut World, serving: &mut Serving<'w>) -> StageDuties<'w> {
-    let mut duties = duties_of(world, serving, d_host());
+/// Turns `host`'s serving duties until the record names a checkpoint of the tenure's session, and returns them.
+fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> StageDuties<'w> {
+    let mut duties = duties_of(world, serving, host);
     let tenure = serving.tenure;
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
     for _ in 0..4096 {
         let now = serving.step();
         let exit = duties.turn(&mut serving.owner, now);
-        assert_eq!(exit, None, "premise: D's duties keep the tenure serving");
+        assert_eq!(exit, None, "premise: the duties keep the tenure serving");
         if (world.checkpoint_named()).is_some_and(|named| named.session == session) {
             world.note_capture(serving);
             return duties;
         }
     }
-    panic!("premise: D's duties publish a checkpoint of D's session");
+    panic!("premise: the duties publish a checkpoint of the tenure's session");
+}
+
+/// Turns `duties` for at most `rounds` rounds of `serving`. Returns the turns taken and the exit that ended them.
+fn turned<'w>(
+    serving: &mut Serving<'w>,
+    duties: &mut StageDuties<'w>,
+    rounds: u64,
+) -> (u64, Option<crate::host::Exit>) {
+    for turn in 1..=rounds {
+        let now = serving.step();
+        if let Some(exit) = duties.turn(&mut serving.owner, now) {
+            return (turn, Some(exit));
+        }
+    }
+    (rounds, None)
+}
+
+/// The tenure must remain serving for all 600 rounds.
+fn flushed<'w>(world: &mut World, serving: &mut Serving<'w>, duties: &mut StageDuties<'w>) {
+    let named = world.checkpoint_named();
+    let (_, exit) = turned(serving, duties, 600);
+    assert_eq!(exit, None, "premise: the duties keep the tenure serving");
+    if world.checkpoint_named() != named {
+        world.note_capture(serving);
+    }
 }
 
 /// A fill of object `n` at `version` under `label`, streamed through the owner and published. Returns whether it
@@ -432,11 +467,12 @@ fn stage(serving: &mut Serving<'_>, known: Option<NamedCheckpoint>) -> String {
 }
 
 /// One act of the readmitted owner, with what it returned as text.
-fn act_of(
+fn act_of<'w>(
     world: &mut World,
-    c: &mut Serving<'_>,
+    c: &mut Serving<'w>,
     act: Act,
     known: Option<NamedCheckpoint>,
+    own: &mut Option<StageDuties<'w>>,
 ) -> String {
     match act {
         Act::Fill(n) => format!("fill {n}: {}", fill_as(world, c, n, 0, first(n))),
@@ -452,16 +488,28 @@ fn act_of(
         Act::Stage => stage(c, known),
         Act::Duties(rounds) => {
             let mut duties = duties_of(world, c, c_host());
-            let (mut exit, mut turned) = (None, 0);
-            for _ in 0..rounds {
-                let now = c.step();
-                exit = duties.turn(&mut c.owner, now);
-                turned += 1;
-                if exit.is_some() {
-                    break;
-                }
+            let (turns, exit) = turned(c, &mut duties, rounds);
+            format!("duties: {turns} turns, exit {exit:?}")
+        }
+        Act::Turn(rounds) => {
+            let duties = own
+                .as_mut()
+                .expect("premise: the row runs C's duties from its start");
+            let (turns, exit) = turned(c, duties, rounds);
+            format!("turn: {turns} turns, exit {exit:?}")
+        }
+        Act::Clocked(rounds) => {
+            let duties = own
+                .as_mut()
+                .expect("premise: the row runs C's duties from its start");
+            let (mut turns, mut exit) = (0, None);
+            while turns < rounds && exit.is_none() {
+                let ticks = (1 << 30) + c.time() * 1_000;
+                crate::storage::owner_fixture::set_clock(c.storage, &[Some(ticks)]);
+                (_, exit) = turned(c, duties, 1);
+                turns += 1;
             }
-            format!("duties: {turned} turns, exit {exit:?}")
+            format!("clocked: {turns} turns, exit {exit:?}")
         }
     }
 }
@@ -517,7 +565,7 @@ fn successor(
     assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
     let mut duties = None;
     if row.capture {
-        duties = Some(published(world, d));
+        duties = Some(published(world, d, d_host()));
     } else {
         let opened = open_certifying(d, &world.records, &tenured.ends);
         assert!(opened, "premise: D's suffix opens");
@@ -534,19 +582,8 @@ fn successor(
     }
     read_sweep(world, d, &mut tenured);
     match &mut duties {
-        // The duties' own turns flush the suffix records of the fills behind their checkpoint.
-        Some(duties) => {
-            let named = world.checkpoint_named();
-            let turns = if row.fills.is_empty() { 0 } else { 600 };
-            for _ in 0..turns {
-                let now = d.step();
-                let exit = duties.turn(&mut d.owner, now);
-                assert_eq!(exit, None, "premise: D's duties keep the tenure serving");
-            }
-            if world.checkpoint_named() != named {
-                world.note_capture(d);
-            }
-        }
+        Some(duties) if !row.fills.is_empty() => flushed(world, d, duties),
+        Some(_) => {}
         None => {
             d.capture_pass();
             d.run_until_quiet();
@@ -596,13 +633,23 @@ fn run(row: Row) -> Shown {
     let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
         let mut seen = loaded(c, outcome);
-        let opened = open_certifying(c, &world.records, &seen.ends);
-        assert!(opened, "premise: C's suffix opens");
+        let mut own = None;
+        if row.long_lived {
+            own = Some(published(world, c, c_host()));
+        } else {
+            let opened = open_certifying(c, &world.records, &seen.ends);
+            assert!(opened, "premise: C's suffix opens");
+        }
         for n in row.before {
             assert!(c.fill(world, *n), "premise: C publishes fill {n}");
         }
-        c.capture_pass();
-        c.run_until_quiet();
+        match &mut own {
+            Some(duties) => flushed(world, c, duties),
+            None => {
+                c.capture_pass();
+                c.run_until_quiet();
+            }
+        }
         for n in row.before {
             assert!(
                 world.join_fill(c, *n),
@@ -637,9 +684,9 @@ fn run(row: Row) -> Shown {
         c.scripts_conflict = !unheld;
         let mut acts: Vec<String> = Vec::new();
         for act in row.acts {
-            acts.push(act_of(world, c, *act, known));
+            acts.push(act_of(world, c, *act, known, &mut own));
         }
-        if !row.acts.is_empty() {
+        if !row.acts.is_empty() && !row.long_lived {
             acts.push(format!("seal: {}", seal(c)));
         }
         let state = format!("{:?}", c.owner.authority_report().state);
@@ -895,6 +942,15 @@ fn filled(acts: &'static [Act]) -> Row {
 fn covered(n: u8, last: u64, acts: &'static [Act]) -> Row {
     Row {
         invalidate: Some((n, last)),
+        ..Row::of(acts)
+    }
+}
+
+/// A row in which C runs its serving duties from its start, and D's publish a checkpoint when `capture` is set.
+fn lived(capture: bool, acts: &'static [Act]) -> Row {
+    Row {
+        long_lived: true,
+        capture,
         ..Row::of(acts)
     }
 }
@@ -1317,6 +1373,8 @@ fn a_replay_that_ends_a_superseded_suffix_at_its_certified_end_reads_no_block_of
         covered(2, 0, &[Act::Refill(2, 1)]),
         covered(2, 5, &[Act::Refill(2, 6)]),
         covered(5, 0, &[F9]),
+        lived(false, &[F9, Act::Clocked(2_000)]),
+        lived(false, &[Act::Drop(1), Act::Clocked(2_000)]),
     ];
     for row in journal {
         let (name, present) = seen(row);
@@ -1379,4 +1437,77 @@ fn control_with_the_successors_registration_standing_the_same_acts_change_no_uni
             "the conflict withdraws C, the media keeps its bytes and the recovery serves what D served: {name}"
         );
     }
+}
+
+#[test]
+fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit() {
+    const TURNS: u64 = 2_000;
+    let (name, sibling) = seen(lived(false, &[]));
+    assert_eq!(
+        (moved(&name, &sibling), &sibling.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "with C stopped the recovery serves what D served: {name}"
+    );
+    let (name, shown) = seen(lived(false, &[F9, Act::Clocked(TURNS)]));
+    assert_eq!(
+        (
+            shown.acts[1].as_str(),
+            shown.state.as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (
+            "clocked: 112 turns, exit Some(Deposed)",
+            "Withdrawn",
+            (0, 1, 1),
+            (firsts(&[9]), Vec::new()),
+            &Err(RESTORED.to_string())
+        ),
+        "the tick writes the fill's block and the duties' next record view ends C: {name}"
+    );
+    let (name, shown) = seen(lived(false, &[Act::Drop(1), Act::Clocked(TURNS)]));
+    assert_eq!(
+        (
+            shown.acts[1].as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (
+            "clocked: 4 turns, exit Some(Deposed)",
+            (0, 1, 0),
+            (Vec::new(), firsts(&[1])),
+            &Err(LOST.to_string())
+        ),
+        "the tick writes the removal's block ahead of the refused coverage write: {name}"
+    );
+    let (name, shown) = seen(lived(false, &[F9, Act::Turn(TURNS)]));
+    assert_eq!(
+        (
+            shown.acts[1].as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (
+            "turn: 112 turns, exit Some(Deposed)",
+            (0, 0, 1),
+            (Vec::new(), Vec::new()),
+            &Ok(4)
+        ),
+        "under the stage's standing platform clock the fill's payload unit is C's one write: {name}"
+    );
+    let (name, shown) = seen(lived(false, &[Act::Clocked(TURNS)]));
+    assert_eq!(
+        (shown.acts[0].as_str(), shown.writes),
+        ("clocked: 113 turns, exit Some(Deposed)", 0),
+        "the duties start no pass and write nothing ahead of their record view: {name}"
+    );
+    let (name, shown) = seen(lived(true, &[F9, Act::Clocked(TURNS)]));
+    assert_eq!(
+        (shown.changed, moved(&name, &shown), &shown.history),
+        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
+        "behind D's checkpoint the load leaves C's block unread: {name}"
+    );
 }
