@@ -71,6 +71,8 @@ const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// its children run without them, so the check that the checkout holds no tracked change
 /// reads the files and the index of the checkout that the command judges.
 const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
+/// The lock file from which the Cargo of a scratch copy resolves its build.
+const LOCK: &str = "Cargo.lock";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
@@ -702,9 +704,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
-/// exact tests for an arm that judges records alone; a file of the row, a project file or one
+/// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
-/// and the lane's script) that
+/// and the lane's script) or the lock file that
 /// the commit lacks as a regular file; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
@@ -766,8 +768,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // The declared inputs are read by their paths in the checkout, which the run holds to the
     // judged commit's entries and to nothing the commit does not name: each is a regular file
     // of that commit, so none is a file that no commit holds or a link that a read or a child
-    // of the lane would follow.
-    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT] {
+    // of the lane would follow. So is the lock file: a link there compares equal by its text,
+    // and the Cargo of a copy follows it.
+    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK] {
         filed(declared)?;
     }
     let checkout = Checkout::read(top)?;

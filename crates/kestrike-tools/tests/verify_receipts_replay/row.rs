@@ -334,14 +334,17 @@ exec "$git" "$@"
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file or the path of a lock file in its environment, it
-/// leaves a file in the receipts' directory that says which.
+/// leaves a file in the receipts' directory that says which, and so it does where
+/// `ROW_STANDIN=linked-lock`, under which no Cargo may start.
 const CARGO: &str = r#"#!/bin/sh
 case "$PWD" in
   */tmp/verify-receipts-row-*/tree)
     [ -z "${BASH_ENV-}${ENV-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
     [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
-      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file"
+    [ "${ROW_STANDIN-}" != linked-lock ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-ran-over-a-linked-lock-file" ;;
 esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
@@ -506,8 +509,8 @@ struct Case {
     /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
     /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index. Two change
-    /// the judged commit, by [`built`]: `untracked-catalog` and `linked-lane`. Under
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. Three change
+    /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
@@ -606,6 +609,10 @@ fn built(
     );
     write(LEDGER, &ledger(case.mutant));
     write(STATEMENT, "unit one holds\n");
+    write(
+        "Cargo.lock",
+        "# The lock file of the fixture's workspace.\nversion = 4\n",
+    );
     for (path, text) in PROJECTS {
         write(path, text);
     }
@@ -629,27 +636,27 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    // Two values of the stand-in leave the judged commit without one of its declared inputs as
+    // Three values of the stand-in leave the judged commit without one of its declared inputs as
     // a regular file: the catalog, which stays in the checkout as a file that no commit holds,
-    // and the lane's script, which the commit then holds as a link to the script's text.
+    // and the lane's script and the lock file, each of which the commit then holds as a link
+    // to the file's text.
     if case.standin == "untracked-catalog" {
         run(&["rm", "-q", "--cached", "verification/obligations.json"]);
         run(&["commit", "-q", "-m", "a commit without the catalog"]);
     }
-    if case.standin == "linked-lane" {
-        let (named, moved) = (
-            beneath(top, script, true),
-            beneath(top, "scripts/lane.sh", true),
-        );
-        fs::rename(&named, moved).expect("the lane's script is moved");
-        std::os::unix::fs::symlink("lane.sh", named).expect("the link is made");
-        run(&["add", "-A"]);
-        run(&[
-            "commit",
-            "-q",
-            "-m",
-            "a commit with the lane's script as a link",
-        ]);
+    for (standin, path, aside) in [
+        ("linked-lane", script, "scripts/lane.sh"),
+        ("linked-lock", "Cargo.lock", "Cargo.lock.aside"),
+    ] {
+        if case.standin == standin {
+            let (named, moved) = (beneath(top, path, true), beneath(top, aside, true));
+            let target = moved.file_name().expect("the moved file's name").to_owned();
+            fs::rename(&named, moved).expect("the file is moved");
+            std::os::unix::fs::symlink(target, named).expect("the link is made");
+            run(&["add", "-A"]);
+            let told = "a commit with a declared input as a link";
+            run(&["commit", "-q", "-m", told]);
+        }
     }
     write(LATER, "unit one holds\n");
     run(&["rev-parse", "HEAD"])
@@ -1593,6 +1600,9 @@ const SCRATCH: &[Case] = &[
         shows: "one full commit: the lane's script is a regular file of the judged commit, and a link there is followed by no run; exit 2 ahead of the lane's start",
         stored: false, standin: "linked-lane",
         said: "scripts/rust-lane.sh is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a lock file that the judged commit holds as a link",
+        shows: "one full commit: Cargo resolves a copy's build from the lock file it finds there, and a link compares equal by its text while Cargo follows it; the lock file is a regular file of the judged commit, or the run ends at exit 2 ahead of any Cargo child",
+        standin: "linked-lock", said: "Cargo.lock is no regular file of the judged commit", ..UNJUDGED },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "RW4: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
