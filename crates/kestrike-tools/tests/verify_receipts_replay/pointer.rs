@@ -768,6 +768,16 @@ const NAMED_BASE: &[Edit] = &[
     Set(E, "rows/1/status", CREDITED),
 ];
 const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
+/// The flow-form list of a project file, which the rule reads as no list, and the refusal of a
+/// ledger a row of which names [`NAMED`] with that list.
+const FLOW_LIST: &[Edit] = &[Write(NAMED, "frozen_paths: []\n")];
+const FLOW_REFUSED: &[(&str, &str, &str)] = &[(
+    "ledger-project",
+    E,
+    "verification/e/named.yaml: its line \"frozen_paths: []\" holds text behind the key or spells it otherwise, which the list's two readers read differently$",
+)];
+/// A third row of the fixture's ledger that reads open under a judge that names [`NAMED`].
+const ROW_NAMED_OPEN: &str = r#"{"id": "e-named-open", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-open --job workspace --record unit-one"}"#;
 /// A third row of the fixture's ledger that reads credited under a judge that names [`NAMED`].
 const ROW_NAMED_TOO: &str = r#"{"id": "e-named-too", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-too --job workspace --record unit-one"}"#;
 /// The judge of that row with the project file beside the fixture's other verification ledger
@@ -863,7 +873,8 @@ const CASES: &[Case] = &[
     Case { name: "a row's judge names a project file the tree lacks",
         falsifier: "PT1: a judge passes that names a project file which is no file",
         head: &[&[Set(E, JUDGE, J_PROJECT_GONE)]],
-        refused: &[("ledger-link", ROW, "its judge names the project file verification/e/other.yaml, which is no file of the tree")], ..ON_E },
+        refused: &[("ledger-link", ROW, "its judge names the project file verification/e/other.yaml, which is no file of the tree"),
+            ("ledger-project", E, "verification/e/other.yaml: the tree holds no such file$")], ..ON_E },
     Case { name: "a property names a record the catalog lacks",
         falsifier: "PT2: a lane-backed property passes with a missing record",
         head: &[&[Set(F, REF, r#""verification/obligations.json, record binder-no-such-model""#)]],
@@ -2214,6 +2225,24 @@ const CASES: &[Case] = &[
     Case { name: "a credited row's judge names a project file with a list both readers give alike, with no base",
         falsifier: "a head judged alone refuses a credited row over a named project file whose list the rule reads",
         head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED], ..ON_E },
+    Case { name: "an open row's judge names a project file whose list reads empty in a flow form, with no base",
+        falsifier: "a head judged alone passes an open row whose judge names a project file with no list the rule reads, on which the command row gives no verdict in any mode",
+        head: &[FLOW_LIST, &[Set(E, JUDGE, J_NAMED)]],
+        refused: FLOW_REFUSED, ..ON_E },
+    Case { name: "an open row's judge names a project file whose list reads empty in a flow form, against a base",
+        falsifier: "a head judged against a base passes an open row whose judge names a project file with no list the rule reads, on which the command row gives no verdict in any mode",
+        head: &[FLOW_LIST, &[Set(E, JUDGE, J_NAMED)]],
+        refused: FLOW_REFUSED, ..BASE_E },
+    Case { name: "two open rows' judges name one project file whose list the rule cannot read",
+        falsifier: "the head's rule passes a project file that open rows alone name, or refuses it once for each row that names it",
+        head: &[&[Write(NAMED, "frozen_paths:\n"), Set(E, JUDGE, J_NAMED), Set(E, "rows/2", ROW_NAMED_OPEN)]],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its list frozen_paths reads empty or holds over 512 items$")], ..ON_E },
+    Case { name: "an open row's judge names a project file with a list both readers give alike",
+        falsifier: "the head's rule refuses an open row over a named project file whose list the rule reads",
+        head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, JUDGE, J_NAMED)]], ..ON_E },
+    Case { name: "an open row's judge names a project file the base lacks, beside a credited row",
+        falsifier: "PT4: the comparison with the base holds a project file that no credited row's judge names to the base's list, and refuses a head whose open row comes to name a new one",
+        base: &[ROW_CREDITED], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, "rows/2", ROW_NAMED_OPEN)]], ..BASE_E },
 ];
 
 #[test]

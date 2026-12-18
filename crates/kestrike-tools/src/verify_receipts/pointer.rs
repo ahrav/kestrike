@@ -552,10 +552,11 @@ fn property_gap<'a>(
 
 /// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
 /// refused where the project file beside it gives no `frozen_paths` that a later comparison
-/// against this head could read, and where a project file that the judge of a `credited` row
-/// names, by [`standing::named_projects`], gives none: the command `row` gives no verdict on
-/// such a row, so no credit stands over a list the rule cannot read. Each such file is one
-/// refusal, and the list is held to no earlier commit here.
+/// against this head could read, and where a project file that the judge of a row names, by
+/// [`standing::named_projects`], gives none, whatever the row's status: the command `row` reads
+/// that list for every run and gives no verdict on a row whose project file gives none, so the
+/// rule passes no row that the command cannot judge and no credit stands over a list the rule
+/// cannot read. Each such file is one refusal, and the list is held to no earlier commit here.
 fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> Result<(), Fault> {
     let mut left = Vec::new();
     for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
