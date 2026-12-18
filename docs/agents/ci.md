@@ -610,8 +610,8 @@ refusal for a marker that stood glued to standard output's bytes in one
 command's text, and a credit where a line end of standard output made the
 marker a line of its own there. A line of more bytes than that reader takes of an input is a
 fault of the tool, which ends 1; the tool counts a line between two line
-breaks of one byte, so across the three longer line breaks that the reader
-also knows. The runner is no shell,
+breaks that the reader knows, the three of more bytes than one among them,
+behind which the runner's entry writes no line feed. The runner is no shell,
 because a host's shell hands the program it starts another environment.
 rustdoc starts each doc test itself and captures both of its streams, so a
 `--doc` call carries no word. The tool prints a stream's standard-error file

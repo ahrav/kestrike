@@ -424,16 +424,19 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
 }
 
 /// The bound counts a line as the judge's reader cuts one: a carriage return and each other line
-/// break of one byte end a line, as a line feed does. With a bound of 8 bytes, two markers that
+/// break of one byte end a line, as a line feed does, and so do U+0085, U+2028 and U+2029 in
+/// their whole UTF-8 forms. With a bound of 8 bytes, two markers that
 /// each end in a carriage return are taken and found, and so are two that a form feed and a file
 /// separator end, where a reader that counts between line feeds alone holds 14 bytes as one line
-/// and returns the fault. A line of 9 bytes with no break is the fault. A line break of more than
-/// one byte ends no line for the bound: two markers around U+2028 are the fault under 8 bytes, and
-/// under a bound that holds both the reader cuts them and both are found. The byte `0x85` inside a
-/// character, as the second byte of U+00C5, ends no line either: a marker's line that holds that
+/// and returns the fault. A line of 9 bytes with no break is the fault. Two markers around each
+/// of the three longer line breaks are taken and found under 8 bytes, where a reader that counts
+/// between line breaks of one byte alone holds them as one line and returns the fault. The byte
+/// `0x85` with no lead byte ahead of it ends no line: two markers around it are one line of 13
+/// bytes, the fault under 8. Inside a
+/// character, as the second byte of U+00C5, that byte ends no line either: a marker's line that holds that
 /// character is found whole, where a reader that cuts at the byte finds the line's rest alone.
 #[test]
-fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
+fn the_bound_counts_a_line_up_to_each_line_break_of_the_judge_s_reader() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
     for written in [&b"Killed\rKilled\r"[..], b"Killed\x0cKilled\x1c"] {
         let mut returned = Markers::within(8);
@@ -442,15 +445,114 @@ fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
     }
     let mut long = Markers::within(8);
     assert_eq!(fault(long.take(b"Killed\r123456789\r")), said);
-    let wide = "Killed\u{2028}Killed\n".as_bytes();
-    assert_eq!(fault(Markers::within(8).take(wide)), said);
-    let mut both = Markers::within(32);
-    both.take(wide).unwrap();
-    assert_eq!(both.found(), ["Killed", "Killed"]);
+    for wide in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        let written = format!("Killed{wide}Killed\n");
+        let mut both = Markers::within(8);
+        both.take(written.as_bytes()).unwrap();
+        assert_eq!(both.found(), ["Killed", "Killed"], "{wide:?}");
+    }
+    assert_eq!(fault(Markers::within(8).take(b"Killed\x85Killed\n")), said);
     let inside = "a worker of \u{c5} exited (signal: 9, SIGKILL)\n";
     let mut whole = Markers::within(64);
     whole.take(inside.as_bytes()).unwrap();
     assert_eq!(whole.found(), [inside.trim_end()]);
+}
+
+/// What two test programs write to one standard-error file is two lines for the bound where the
+/// first ends at a line break of more bytes than one. The runner's entry writes no line feed
+/// behind such an end, which the case reads from [`ends_line`], so the two outputs meet with no
+/// byte between them. The first is a line of 10 bytes and U+2028, the second the marker
+/// `Terminated` and its line feed, and the bound is 10 bytes: each line is within it, and the
+/// two outputs together hold 24 bytes. The reader takes them as one piece and as two pieces cut
+/// at each place, those inside the three bytes of the line break among them, and finds the
+/// marker each time. A reader that ends a counted line at a line break of one byte alone holds
+/// the two outputs as one line and returns the fault.
+#[test]
+fn two_outputs_that_meet_at_a_line_break_of_more_bytes_are_two_lines_for_the_bound() {
+    let (first, second) = ("a warning.\u{2028}", "Terminated\n");
+    assert!(
+        ends_line(first.as_bytes()),
+        "the entry writes a line feed behind the first output"
+    );
+    let joined = [first.as_bytes(), second.as_bytes()].concat();
+    for at in 0..=joined.len() {
+        let mut markers = Markers::within(10);
+        markers.take(&joined[..at]).unwrap();
+        markers.take(&joined[at..]).unwrap();
+        markers.close().unwrap();
+        assert_eq!(markers.found(), ["Terminated"], "two pieces cut at {at}");
+    }
+}
+
+/// The last bytes of a piece that open a character of more bytes than one stand apart from the
+/// line until the bytes behind them show what they are, and are held to the bound then. With a
+/// bound of 8 bytes, a piece of 7 bytes and the first two bytes of U+2028 is taken; where the
+/// file ends there, those two are bytes of the line, 9 in all, and the file's end is the fault.
+/// Where a piece follows that makes no line break of them, they are bytes of the line as well,
+/// and that piece is the fault. Where the next piece holds the line break's last byte, the line
+/// of 7 bytes ends ahead of the three, and the marker behind them is found. A lone lead byte at
+/// a file's end is a byte of its line: under a bound that holds the line as it reads once
+/// decoded, a marker's line that ends in such a byte is no marker.
+#[test]
+fn bytes_that_open_a_character_at_a_piece_s_end_are_held_to_the_bound_once_they_end_no_line() {
+    let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
+    let opened = || {
+        let mut markers = Markers::within(8);
+        markers.take(b"1234567\xe2\x80").unwrap();
+        markers
+    };
+    assert_eq!(fault(opened().close()), said);
+    assert_eq!(fault(opened().take(b"8")), said);
+    let mut ended = opened();
+    ended.take(b"\xa8Killed").unwrap();
+    ended.close().unwrap();
+    assert_eq!(ended.found(), ["Killed"]);
+    let mut lone = Markers::within(16);
+    lone.take(b"Killed\xe2").unwrap();
+    lone.close().unwrap();
+    assert!(lone.found().is_empty(), "{:?}", lone.found());
+}
+
+/// The reader finds the markers of the judge's reader however its file is cut into two pieces.
+/// Each text is three parts in a row, a part being the marker `Killed`, a line feed, U+0085 or
+/// U+2028 in its whole UTF-8 form, one byte of such a form alone, or nothing, and the reader takes
+/// the text as two pieces cut at each place. It finds as many markers as the whole text holds
+/// lines that are `Killed`, once the text's bytes that are no UTF-8 text read as the replacement
+/// character and it is cut at each line break that the crate's `text::is_line_break` names,
+/// which are the lines of the judge's reader. A reader that takes a part of a line break's form
+/// for a line's end, that misses a line break which two pieces hold between them, or that drops
+/// a byte it held apart finds another count.
+#[test]
+fn the_reader_finds_in_two_pieces_the_markers_of_the_whole_text() {
+    let parts: [&[u8]; 10] = [
+        b"Killed",
+        b"\n",
+        "\u{85}".as_bytes(),
+        "\u{2028}".as_bytes(),
+        b"\x85",
+        b"\xc2",
+        b"\xe2",
+        b"\x80",
+        b"\xa8",
+        b"",
+    ];
+    let ends = |code: char| crate::text::is_line_break(u32::from(code));
+    for first in parts {
+        for second in parts {
+            for third in parts {
+                let text = [first, second, third].concat();
+                let whole = String::from_utf8_lossy(&text);
+                let expected = whole.split(ends).filter(|line| *line == "Killed").count();
+                for at in 0..=text.len() {
+                    let mut markers = Markers::within(selector::READ_BYTES);
+                    markers.take(&text[..at]).unwrap();
+                    markers.take(&text[at..]).unwrap();
+                    markers.close().unwrap();
+                    assert_eq!(markers.found().len(), expected, "{text:?} cut at {at}");
+                }
+            }
+        }
+    }
 }
 
 /// A line that is no UTF-8 text is held to the bound as it reads once decoded, and the tool counts

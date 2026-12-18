@@ -44,7 +44,9 @@
 //! of the start, so each program's standard error starts at a line's start: the judge's markers
 //! are whole lines, and a marker that a program writes first would else stand glued to the open last
 //! line of the program before it, where under one command a line of libtest's or of Cargo's stands
-//! between the two. The entry reads FILE's last bytes once: a process that an earlier program left running
+//! between the two. The tool's reader of the markers ends a line at the same line breaks, so
+//! behind each of them, as behind the entry's line feed, the next program's first line is a line
+//! of its own for that reader's bound on a line. The entry reads FILE's last bytes once: a process that an earlier program left running
 //! can write to FILE behind that read. The read is an open of its own, through the crate's
 //! `verify_receipts::reopened`: a start over a FILE that holds a byte takes one descriptor more
 //! than a start over an empty FILE, and where that open is made for file offsets of 32 bits, as
@@ -247,13 +249,17 @@ pub(super) fn appended_within(
     Ok(again)
 }
 
-/// Whether `tail`, the last bytes of a file, ends a line for the judge's reader: its last one, two
+/// Whether `tail`, the last bytes of a file or of a part of one, ends a line for the judge's
+/// reader: its last one, two
 /// or three bytes are the whole UTF-8 form of one character that the crate's
 /// `text::is_line_break` names. Those are the line breaks of one byte, a line feed and a carriage
 /// return among them, and U+0085, U+2028 and U+2029. A last byte of such a form that no lead byte
 /// precedes, as a lone `0x85`, is no character and ends no line. The tool's reader of the
 /// markers, which reads the file, reads such a byte as the replacement character. The judge's
-/// reader decodes no byte that is no UTF-8 text: it refuses a text that holds one.
+/// reader decodes no byte that is no UTF-8 text: it refuses a text that holds one. The entry asks
+/// this of its file's last bytes. The tool's reader of the markers asks it of each two or three
+/// bytes of the file that could be the form of a longer line break, and takes a line break of
+/// one byte from the same `text::is_line_break`, so the two end a line at the same line breaks.
 pub(super) fn ends_line(tail: &[u8]) -> bool {
     (1..=tail.len().min(3)).any(|bytes| {
         std::str::from_utf8(&tail[tail.len() - bytes..]).is_ok_and(|end| {

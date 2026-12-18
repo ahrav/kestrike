@@ -193,8 +193,9 @@
 //! program runs. A stop or a fault ends the tool with what it had printed: the text of a stream it had
 //! not reached, and each standard-error section it had not written, go with the work directory. The
 //! tool copies each file to its streams 65,536 bytes at a time, so the copy's memory does not grow with
-//! what the suite prints; for the markers it holds one line of a standard-error file at a time, with
-//! what the cut of that line at the reader's line breaks and the selector's parser make of it, and
+//! what the suite prints; for the markers it holds one line of a standard-error file at a time, a
+//! line being what stands between two line breaks of the selector's reader, with what that reader
+//! and the selector's parser make of it, and
 //! each marker it has found, and it gives no bound on their sum. The
 //! judge, in this process, then reads the joined text and the two listings
 //! whole, each within the selector's bound on a file it reads.
@@ -323,7 +324,8 @@
 //! tools binary whose path the system does not name, a tools binary, a top level or a work directory
 //! whose path is no UTF-8 text, a line of a standard-error file of more bytes than the selector's
 //! reader takes of an input, which the tool does not read as a line with no marker, a line there
-//! being what stands between two line breaks of one byte, across U+0085, U+2028 and U+2029, and
+//! being what stands between two line breaks that the reader knows, U+0085, U+2028 and U+2029
+//! in their whole UTF-8 forms among them, and
 //! held to the bound also as it reads once decoded, and a `uname`
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
@@ -361,6 +363,7 @@ mod linux {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, Read, Seek, Write};
+    use std::ops::Range;
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
@@ -768,14 +771,23 @@ mod linux {
     /// [`read_bytes`](crate::selector::read_bytes), as the run's text does ahead of the judge's parser:
     /// a carriage return reads as a line end and each control sequence of the form that reader
     /// takes out, the form of Cargo's colors, is taken out. That
-    /// text, cut again at each line break the judge's reader
-    /// knows, with the space around it taken off, is a marker where the selector's reader of a run
-    /// refuses that line alone as a cancel or timeout marker. The tool cuts at each line break of
-    /// one byte ahead of that reader, a line feed and a carriage return among them, where the
-    /// judge's input goes through it whole, and finds the same lines: a control sequence holds no
-    /// line break, so none stands across a cut. The three line breaks of more than one byte,
-    /// U+0085, U+2028 and U+2029, are the reader's alone to cut at, so the bound on a line counts
-    /// across them.
+    /// text, with the space around it taken off, is a marker where the selector's reader of a run
+    /// refuses that line alone as a cancel or timeout marker. The tool cuts ahead of that reader,
+    /// at each line break the judge's reader knows: those of one byte, a line feed and a carriage
+    /// return among them, and U+0085, U+2028 and U+2029 in their whole UTF-8 forms, as the
+    /// runner's entry reads the end of its file's last line, by [`runner::ends_line`]. The judge's
+    /// input goes through the reader whole, and the tool finds the same lines: a control sequence
+    /// holds no line break, so none stands across a cut. The bound on a line so counts the bytes
+    /// between two line breaks of that reader. The entry writes no line feed behind a file that
+    /// ends at one of them, and what two test programs write on the two sides of it is two
+    /// lines for the bound, as it is on the two sides of a line feed.
+    ///
+    /// A piece of a file can end inside the form of a line break of more bytes than one. The last
+    /// one or two bytes taken, where they open a character of more bytes than one and do not end
+    /// it, are held apart from the line and count for no bound until the next piece or the file's
+    /// end: with the bytes that follow they are a line break, which ends the line ahead of them,
+    /// or they are bytes of the line and are held to the bound then. The piece that follows them
+    /// is read as one run of bytes with them, in a copy of that piece.
     ///
     /// The judge reads the carried line through that reader a second time, in the judged text. The
     /// reader takes the control sequences out in one pass, which can leave an escape character that
@@ -790,19 +802,20 @@ mod linux {
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
     /// for this, and each marker it has found, and a line holds no more bytes than the selector's
     /// reader takes of an input. What the tool holds for a line is more than a small multiple of the
-    /// line's bytes in three cases, and the tool gives no bound on their sum: the line is cut into
-    /// one piece for each of the reader's line breaks before the first piece is read, so a line of
-    /// such breaks alone gives an entry for every two or three bytes; the selector's parser builds
-    /// the text of its refusal for a piece it refuses as a summary; and a kept marker holds three
-    /// bytes in the place of each escape character the pass left. A line of more
+    /// line's bytes in two cases, and the tool gives no bound on their sum: the selector's parser
+    /// builds the text of its refusal for a line it refuses as a summary; and a kept marker holds
+    /// three bytes in the place of each escape character the pass left. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
     /// grow with a file that holds no line end. A line that passes the bound once it is decoded
     /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
     /// no marker, since the
     /// judge refuses a run's text of that size from one command.
     pub(super) struct Markers {
-        /// The bytes behind the last line end of the pieces taken so far.
+        /// The bytes behind the last line end of the pieces taken so far, less those held apart.
         open: Vec<u8>,
+        /// The last bytes taken, where they open a character of more bytes than one and do not
+        /// end it: two at most, which stand in no line yet.
+        apart: Vec<u8>,
         /// The markers found, each without the space around it and without a line end.
         found: Vec<String>,
         /// The most bytes of one line that `open` holds.
@@ -820,6 +833,7 @@ mod linux {
         pub(super) fn within(bound: u64) -> Self {
             Self {
                 open: Vec::new(),
+                apart: Vec::new(),
                 found: Vec::new(),
                 bound,
             }
@@ -831,20 +845,39 @@ mod linux {
         }
 
         /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
-        /// passes the bound or that the selector's reader refuses. A line ends at each byte below
-        /// 0x80 that the crate's [`is_line_break`](crate::text::is_line_break) names: such a byte is
-        /// a character of its own in UTF-8 text and in bytes that are none. The byte 0x85, which
-        /// that rule names as U+0085, is a part of a longer character in UTF-8 text and ends no
-        /// line here.
+        /// passes the bound or that the selector's reader refuses. A line ends at each line break
+        /// that [`line_break`] finds: a byte below 0x80 that the crate's
+        /// [`is_line_break`](crate::text::is_line_break) names, and the whole UTF-8 form of
+        /// U+0085, U+2028 or U+2029. The last byte of such a form with no lead byte ahead of it,
+        /// as a lone 0x85, and such a byte inside another character, as the second byte of
+        /// U+00C5, end no line. The bytes held apart from the piece before stand ahead of this
+        /// piece's first byte, so a line break that the two pieces hold between them ends a line
+        /// as one inside a piece does.
         pub(super) fn take(&mut self, piece: &[u8]) -> Result<(), End> {
-            let ends = |&byte: &u8| byte.is_ascii() && crate::text::is_line_break(u32::from(byte));
-            let mut rest = piece;
-            while let Some(end) = rest.iter().position(ends) {
-                self.hold(&rest[..end])?;
-                self.close()?;
-                rest = &rest[end + 1..];
+            if self.apart.is_empty() {
+                return self.cut(piece);
             }
-            self.hold(rest)
+            let mut joined = std::mem::take(&mut self.apart);
+            joined.extend_from_slice(piece);
+            self.cut(&joined)
+        }
+
+        /// Cuts `run` into lines: bytes of the file from a place where no character that an
+        /// earlier byte opened is still open. Each line that a line break of `run` ends is held
+        /// and read, without the line break. Of the bytes behind the last line break, those that
+        /// [`opened`] counts are held apart, and the others are held as the start of the next
+        /// line.
+        fn cut(&mut self, run: &[u8]) -> Result<(), End> {
+            let mut rest = run;
+            while let Some(broken) = line_break(rest) {
+                self.hold(&rest[..broken.start])?;
+                self.close()?;
+                rest = &rest[broken.end..];
+            }
+            let (line, apart) = rest.split_at(rest.len() - opened(rest));
+            self.hold(line)?;
+            self.apart.extend_from_slice(apart);
+            Ok(())
         }
 
         /// Adds `fragment` to the bytes behind the last line end, or returns the fault of a line
@@ -863,7 +896,9 @@ mod linux {
         }
 
         /// Reads the bytes behind the last line end as a line, at a line end and at a file's end, and
-        /// holds them no longer. A line that is UTF-8 text goes to the selector's reader as the
+        /// holds them no longer. Bytes that stand apart are bytes of that line by then, held to
+        /// the bound as every other: at a file's end no byte follows that could make a line break
+        /// of them. A line that is UTF-8 text goes to the selector's reader as the
         /// buffer that held it, with no copy. A line that is none is decoded with the replacement
         /// character in the place of each byte sequence that is no UTF-8 text, which can make a line
         /// within the bound longer than the bound: the tool counts the decoded line's bytes ahead of
@@ -872,6 +907,8 @@ mod linux {
         /// [`READ_BYTES`](crate::selector::READ_BYTES), nor bytes that are no UTF-8 text; a refusal
         /// of it is a fault all the same.
         pub(super) fn close(&mut self) -> Result<(), End> {
+            let apart = std::mem::take(&mut self.apart);
+            self.hold(&apart)?;
             let decoded = match String::from_utf8(std::mem::take(&mut self.open)) {
                 Ok(text) => text,
                 Err(undecoded) => {
@@ -917,6 +954,56 @@ mod linux {
             }
             Ok(())
         }
+    }
+
+    /// Where the first line break of `bytes` stands, from its first byte to behind its last, as
+    /// the judge's reader knows a line break: a byte below 0x80 that the crate's
+    /// [`is_line_break`](crate::text::is_line_break) names, which is a character of its own in
+    /// UTF-8 text and in bytes that are none, or the whole UTF-8 form of a longer one, U+0085,
+    /// U+2028 or U+2029, of two or three bytes. The longer ones are read by the rule of the
+    /// runner's entry, [`runner::ends_line`], over the bytes of a form. A form of more bytes than
+    /// one ends at a continuation byte, `0x80` to `0xbf`, and starts at a lead byte: one of
+    /// `0xc0` to `0xdf` just ahead of that byte opens a form of two bytes, and one of `0xe0` to
+    /// `0xef` with one continuation byte between the two opens a form of three. A continuation
+    /// byte that no such lead byte precedes ends no form, and no line.
+    fn line_break(bytes: &[u8]) -> Option<Range<usize>> {
+        let ends = |&byte: &u8| {
+            if byte.is_ascii() {
+                crate::text::is_line_break(u32::from(byte))
+            } else {
+                byte & 0xc0 == 0x80
+            }
+        };
+        let mut from = 0;
+        loop {
+            let last = from + bytes[from..].iter().position(ends)?;
+            if bytes[last].is_ascii() {
+                return Some(last..last + 1);
+            }
+            let width = match bytes[..last] {
+                [.., lead] if lead & 0xe0 == 0xc0 => Some(2),
+                [.., lead, middle] if lead & 0xf0 == 0xe0 && middle & 0xc0 == 0x80 => Some(3),
+                _ => None,
+            };
+            if let Some(width) = width {
+                let form = last + 1 - width..last + 1;
+                if runner::ends_line(&bytes[form.clone()]) {
+                    return Some(form);
+                }
+            }
+            from = last + 1;
+        }
+    }
+
+    /// How many of the last bytes of `bytes`, two at most, open a character of more bytes than
+    /// one and do not end it. With the bytes that follow them they can be a line break of more
+    /// bytes than one, the longest of which holds three; a longer start of a character cannot.
+    fn opened(bytes: &[u8]) -> usize {
+        let opens = |&count: &usize| {
+            std::str::from_utf8(&bytes[bytes.len() - count..])
+                .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+        };
+        (1..=bytes.len().min(2)).find(opens).unwrap_or(0)
     }
 
     /// Writes to standard output what the test programs of the stream `name` wrote to standard error,
