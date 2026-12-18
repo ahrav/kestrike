@@ -9415,6 +9415,18 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
     );
 }
 
+/// The ID of the mount `directory` stands on, as procfs reports it for a descriptor opened on the directory.
+fn mount_of(directory: &Path) -> u64 {
+    let held = File::open(directory).unwrap();
+    let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
+    let info = fs::read_to_string(info).unwrap();
+    (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap()
+}
+
 /// Outside a fixture the record that answers for a base with none at its name is the one that carries the ID of the
 /// mount whose root `statx` reports the base as spelled to be. The running host's `/sys` is the root of its `sysfs`
 /// mount, so a host with that base and a stand-in table shows an entry below it where the table names that mount
@@ -9427,16 +9439,6 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
 #[test]
 fn a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root() {
     let fixture = Fixture::new(4096);
-    let mount_of = |directory: &Path| -> u64 {
-        let held = File::open(directory).unwrap();
-        let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
-        let info = fs::read_to_string(info).unwrap();
-        (info.lines())
-            .find_map(|line| line.strip_prefix("mnt_id:\t"))
-            .expect("premise: procfs reports the descriptor's mount ID")
-            .parse()
-            .unwrap()
-    };
     let checked = |host: &Host, rows: &str| {
         fixture.file("proc/thread-self/mountinfo", rows);
         let text = host.mount_table().unwrap();
@@ -9520,6 +9522,80 @@ fn a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_
             "a plain directory, the mount that holds it named as a whole proc {layout}"
         );
     }
+}
+
+/// The rule walks an entry from the directory its table first resolved the base to and keeps that name for the
+/// table's life, and the read starts at the base as spelled. A verdict answers for the read only where the two are
+/// one directory, by mount ID and inode. A base link that names the whole `sysfs` for one call and a directory
+/// inside that mount for the next stands on the same mount under both, so the mount's ID ties nothing: the second
+/// call on the same table counts its entry as covered, as the same call does on a table read afresh, where the
+/// base is no mount's root. The entry exists at both, so the refusal is the rule's and no absent file's. The
+/// control makes both calls with the link unchanged. The host has the running host's root and no fixture seam, so
+/// each mount ID and each inode is the kernel's.
+#[test]
+fn a_base_link_that_leaves_the_directory_its_table_walks_from_is_covered() {
+    let fixture = Fixture::new(4096);
+    let link = fixture.root.join("base");
+    let live = Host {
+        root: PathBuf::from("/"),
+        sys: link.clone(),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let on = mount_of(Path::new("/sys"));
+    let running = fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let rooted = super::identity::records(&running).flatten().any(|mount| {
+        mount.id == on && mount.at == "/sys" && mount.kind == "sysfs" && mount.root == "/"
+    });
+    assert!(
+        rooted,
+        "premise: the running host's table names the mount of /sys, {on}, as a whole sysfs at /sys"
+    );
+    let rows = format!("{on} {} 0:25 / /sys rw - sysfs sysfs rw\n", on + 2);
+    let table =
+        || super::identity::Mounts::of(&rows, &live).expect("premise: the table's check passes");
+    let names = |target: &str| {
+        if fs::symlink_metadata(&link).is_ok() {
+            fs::remove_file(&link).unwrap();
+        }
+        symlink(target, &link).unwrap();
+    };
+    let refused = |shown: io::Result<&Path>| {
+        shown.is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+    };
+    let (first, kept, moved) = (
+        link.join("devices"),
+        link.join("kernel/mm"),
+        link.join("mm"),
+    );
+    names("/sys");
+    let mounts = table();
+    assert!(
+        live.shown(&mounts, &first).is_ok(),
+        "premise: the first call, the link on the whole sysfs"
+    );
+    assert!(
+        live.shown(&mounts, &kept).is_ok(),
+        "control: the second call on the same table, the link unchanged"
+    );
+    let mounts = table();
+    assert!(
+        live.shown(&mounts, &first).is_ok(),
+        "premise: the first call, the link on the whole sysfs"
+    );
+    names("/sys/kernel");
+    assert!(
+        fs::symlink_metadata(&moved).is_ok(),
+        "premise: the entry exists below the directory the link now names"
+    );
+    assert!(
+        refused(live.shown(&mounts, &moved)),
+        "the second call on the same table, the link on a directory inside the mount"
+    );
+    assert!(
+        refused(live.shown(&table(), &moved)),
+        "the same call on a table read afresh"
+    );
 }
 
 /// The mount-root attribute counts only where the kernel reports it. A `statx` record whose attribute mask lacks

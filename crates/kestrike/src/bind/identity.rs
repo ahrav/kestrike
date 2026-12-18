@@ -32,6 +32,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
+use super::held_directory::Place;
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::tool::{Word, raw};
@@ -2314,6 +2315,16 @@ impl Host {
     /// candidates are chosen by the canonical name of `base`, and the read
     /// starts on the mount that `base` as spelled reaches.
     ///
+    /// The canonical name of `base` is resolved once for a table and the
+    /// entry's lookups are walked from it, while the read starts at `base`
+    /// as spelled. Either judgment therefore answers only where `base` as
+    /// spelled and that name are one directory when the entry is judged:
+    /// [one `statx`](Self::base_mount) on each gives the same [`Place`],
+    /// whose mount ID and inode the kernel must report. A base that names
+    /// another directory, as a link does once it leads elsewhere, and a
+    /// directory whose mount ID or inode the kernel does not report count
+    /// as covered.
+    ///
     /// The canonical name of `base` and the place the table prints for a
     /// mount are two texts, so a table with no record at or below that name
     /// on the entry's lookup is no evidence that no mount stands there: it
@@ -2327,7 +2338,12 @@ impl Host {
     /// by the rules above. That place is the origin of the second
     /// judgment, and it is the place of `base` only where `base` is the
     /// mount's root: for a plain directory inside the mount the table
-    /// gives no origin.
+    /// gives no origin. The mount is read from the `statx` record that
+    /// held `base` to its canonical name, so the origin is that of the
+    /// directory the lookups were walked from. The second judgment counts
+    /// the places looked up below the canonical name of `base`, and no
+    /// name looked up at a place spelled through the place the table
+    /// prints.
     ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
@@ -2363,6 +2379,17 @@ impl Host {
         if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
             return true;
         }
+        // `real` is a name the table keeps for its life and the walk below
+        // starts there, while the read starts at `base` as spelled. A
+        // judgment answers for the read only where the two are one
+        // directory now. A base that names another directory, and an
+        // identity the kernel does not report, count as covered.
+        let Some((spelled, rooted)) = self.base_mount(base) else {
+            return true;
+        };
+        if place_of(&real) != Some(spelled) {
+            return true;
+        }
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
@@ -2387,8 +2414,10 @@ impl Host {
             return false;
         }
         // One second pass at the most: an entry it does not pass stays
-        // covered.
-        (self.mounted_at(mounts, base, own)).is_none_or(|place| judge(&place).unwrap_or(true))
+        // covered. Its origin is the mount whose root the directory held to
+        // `real` above is, by the same `statx` record.
+        (rooted.and_then(|id| Self::mounted_from(mounts, id, own)))
+            .is_none_or(|place| judge(&place).unwrap_or(true))
     }
 
     /// [`covered`](Self::covered) with the table's places held against
@@ -2501,7 +2530,14 @@ impl Host {
     /// reads. The comparison therefore assumes that no mount was released
     /// and another placed at its ID in between.
     fn mounted_at(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<PathBuf> {
-        let id = self.base_mount(base)?;
+        let (_, rooted) = self.base_mount(base)?;
+        Self::mounted_from(mounts, rooted?, own)
+    }
+
+    /// [`mounted_at`](Self::mounted_at) for the mount whose ID is `id`: the
+    /// place of the one record of the table that carries `id`, where that
+    /// record is a mount of `own` with root `/`.
+    fn mounted_from(mounts: &Mounts<'_>, id: u64, own: &str) -> Option<PathBuf> {
         let mut carrying = mounts.table.iter().filter(|mount| mount.id == id);
         let (Some(mount), None) = (carrying.next(), carrying.next()) else {
             return None;
@@ -2510,22 +2546,27 @@ impl Host {
         Some(at.strip_prefix("/").unwrap_or(&at).to_owned())
     }
 
-    /// The ID of the mount whose root `base` as spelled is, the mount a
-    /// read through `base` starts on: one `statx` on that spelling, which
-    /// gives the mount ID [`stands_on`](Self::stands_on) holds a record's
-    /// ID against and the [mount-root attribute](mount_root). `None` where
-    /// the call fails or reports no mount ID, where it does not report the
-    /// attribute, and where `base` is a plain directory inside its mount.
-    fn base_mount(&self, base: &Path) -> Option<u64> {
+    /// What one `statx` on `base` as spelled tells of the directory a read
+    /// through `base` starts at: its [`Place`], and the ID of the mount
+    /// whose root it is, the mount ID [`stands_on`](Self::stands_on) holds
+    /// a record's ID against, by the [mount-root attribute](mount_root).
+    /// Both come from one record, so the mount is the one the directory of
+    /// that place is the root of. `None` where the call fails or reports no
+    /// mount ID or no inode. The ID is `None` where the call does not
+    /// report the attribute, and where `base` is a plain directory inside
+    /// its mount.
+    fn base_mount(&self, base: &Path) -> Option<(Place, Option<u64>)> {
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        let found = mount_id(libc::AT_FDCWD, &spelled, 0)?;
+        let place = Place::read(&found).ok()?;
         // A fixture makes no mount, so a case's plant at a base states
         // both: the ID of a mount, and that the base is its root.
         #[cfg(test)]
         if self.file_nodes || self.root != Path::new("/") {
-            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok()?;
-            return planted.trim_end().parse().ok();
+            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok();
+            return Some((place, planted.and_then(|id| id.trim_end().parse().ok())));
         }
-        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
-        mount_id(libc::AT_FDCWD, &spelled, 0).and_then(|found| mount_root(&found))
+        Some((place, mount_root(&found)))
     }
 
     /// Whether this is a test host over a fixture whose case planted no
@@ -3199,6 +3240,9 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(opened) })
 }
 
+/// The `statx` record of `path`, taken from `at`, where the kernel reports
+/// the file's mount ID. The call asks for the inode beside it, which a
+/// [`Place`] read from the record needs.
 fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     let mut found = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one
@@ -3208,7 +3252,7 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
             at,
             path.as_ptr(),
             flags,
-            libc::STATX_MNT_ID,
+            libc::STATX_MNT_ID | libc::STATX_INO,
             found.as_mut_ptr(),
         )
     };
@@ -3219,6 +3263,14 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     // initialized to zero ahead of the call.
     let found = unsafe { found.assume_init() };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
+}
+
+/// The [`Place`] of the directory `path` names, links followed: its mount
+/// ID and its inode, by one `statx`. `None` where the call fails or the
+/// kernel reports no mount ID or no inode.
+fn place_of(path: &Path) -> Option<Place> {
+    let spelled = CString::new(path.as_os_str().as_bytes()).ok()?;
+    Place::read(&mount_id(libc::AT_FDCWD, &spelled, 0)?).ok()
 }
 
 /// The ID of the mount whose root the file of `found` is: the record's
