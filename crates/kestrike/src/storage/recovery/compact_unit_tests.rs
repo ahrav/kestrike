@@ -697,6 +697,14 @@ fn compact_units_that_contradict_each_other_or_unit_0_load_the_slot_cold() {
         fed[0] = None;
         let past = dense.read(&fed);
         cases.push(("rows past the charge", past, content(3), vec![0]));
+        fed[3] = None;
+        let past = dense.read(&fed);
+        cases.push((
+            "rows past the charge beside an unread last unit",
+            past,
+            content(2),
+            vec![0, 3],
+        ));
         let mut compact = present.clone();
         compact[1] = slot.units[1].clone();
         cases.push((
@@ -841,18 +849,13 @@ fn a_whole_sector_mix_of_two_compact_units_reads_unit_chunk() {
 
 #[test]
 fn a_form_0_slot_names_form_0_in_each_unit_and_loads_warm_at_both_strides() {
-    let start = layout().1.header_bytes();
     for write in BOTH {
         let entries = varied(100);
         let units = twin(write, &entries);
         for (at, unit) in units.iter().enumerate() {
-            let mut logical = unit.clone();
-            if write == BlockWrite::Sealed {
-                super::sector::gather(&mut logical);
-            }
             let written = crate::storage::CHECKPOINT_WRITTEN_FORM.to_le_bytes();
             let form = if at == 0 { 20..24 } else { 4..8 };
-            assert_eq!(logical[start..][form], written, "{write:?}, unit {at}");
+            assert_eq!(logical(write, unit)[form], written, "{write:?}, unit {at}");
         }
         let load = whole(twin_load(write, &entries, &units));
         assert_eq!(load, GuardedLoad::Warm(canonical(entries)), "{write:?}");
@@ -1204,4 +1207,23 @@ fn a_one_unit_checkpoint_charges_one_held_window_s_rows_and_a_spare_its_bytes() 
         spare(2 * UNIT_LEN) - spare(UNIT_LEN),
         super::checkpoint::SPARES * UNIT_LEN
     );
+}
+
+#[test]
+fn a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_cold() {
+    for write in BOTH {
+        let entries = one_tenure(200, sized);
+        let plan = fixed(write, entries.len(), SHAPE);
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 2 {
+                payload[4] = 0;
+            }
+        });
+        let load = slot.load();
+        assert_eq!(load.cause, Some(super::LoadCause::Saved), "{write:?}");
+        let (damage, load) = damaged(load);
+        assert_eq!(damage.first, UnitDamage::Content { unit: 2 }, "{write:?}");
+        assert_eq!((damage.failed, damage.unread), (vec![2], vec![]), "{write:?}");
+        assert!(cold(&load), "{write:?}: {load:?}");
+    }
 }

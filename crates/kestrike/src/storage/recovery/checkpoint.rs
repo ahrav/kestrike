@@ -2246,8 +2246,9 @@ impl SlotDecode {
 
     /// The estimated peak bytes a decode of `units` units in a slot of `slot_units` units under `limits` over
     /// `destinations` holds with at most
-    /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each
-    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with its routing
+    /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each spare
+    /// contributing its byte capacity. Each held window contributes its buffer, and the windows the slot's units touch
+    /// also count [`MOST`] rows per unit. Per row of [`rows_bound`]: its entry with its routing
     /// fingerprint, its one extent's word in its window's run, its drop bit in a mask of up to two bits a row, and
     /// three words of its guard's buffers, its key fingerprint word, that word's doubling slack and its sort scratch;
     /// per destination, its guard's slot and unit bitmaps and four key words; and per window of the slot and
