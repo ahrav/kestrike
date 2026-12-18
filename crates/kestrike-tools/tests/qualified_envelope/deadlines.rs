@@ -30,14 +30,7 @@ fn line<'a>(content: &'a str, prefix: &str) -> &'a str {
 }
 
 fn lineage(record: &str) -> String {
-    let names = [
-        "Source",
-        "Patches",
-        "Build inputs",
-        "Compilers",
-        "Configure",
-        "Archive",
-    ];
+    let names = ["Source", "Patches"];
     if record
         .split(['\r', '\n'])
         .filter_map(|s| s.split_once(": "))

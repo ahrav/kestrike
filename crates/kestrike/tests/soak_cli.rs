@@ -919,7 +919,7 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// Cargo builds the crate's three binaries without `cfg(test)`, so none
+    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
     /// compiles the chaos points' catalog, decisions or armed state, or the
     /// simulated worlds whose scenario lookup every control run passes, and
     /// none holds the bytes of the catalog's mark or the worlds' control mark.
@@ -939,6 +939,7 @@ mod chaos {
         );
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
+            env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];

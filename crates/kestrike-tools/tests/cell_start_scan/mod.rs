@@ -137,7 +137,7 @@ const CREDITED: [&str; 28] = [
     "binding/held_log_tests.rs a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_both_threads run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
-    "binding_tests.rs a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write spawn_under crate::exact_child",
+    "binding_tests.rs in_namespaces spawn_under crate::exact_child",
     "commands_tests.rs stalled_by .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",

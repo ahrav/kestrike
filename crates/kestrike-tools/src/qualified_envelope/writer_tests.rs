@@ -19,7 +19,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
 use crate::qualified_envelope::records::{
-    Unread, checkout_path, exhausted, pure, read_closed, read_json, sha256,
+    LINEAGE_LINE, Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
     ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
@@ -612,7 +612,7 @@ const LONG: &str = concat!(
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-const OTHERWISE: [(&str, &str, Expected); 35] = [
+const OTHERWISE: [(&str, &str, Expected); 49] = [
     (
         "an inventory member nested past 1000 levels",
         "RecursionError: ",
@@ -852,6 +852,104 @@ const OTHERWISE: [(&str, &str, Expected); 35] = [
         "{",
         Expected::Fault(
             "the inventory's qemu entry.namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Patches names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Patches refuses unrecorded",
+        "the lineage unrecorded is not e3bc43df06000e62b5fe651a73de5e7d0f86d36ce3a2b7e1e824ad0f0222766c,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a committed record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds 0 lines that start with Patches; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Build inputs names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Build inputs, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Build inputs refuses unrecorded",
+        "the lineage unrecorded is not 3688bfcc88f37474f3ff9d25abc79fa24a950e024f2445b52f7c1f9da765d9e0,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Build inputs, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Compilers names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Compilers refuses unrecorded",
+        "the lineage unrecorded is not 3d2d76f3d8441f704944c6345c78a6c791e0617c935fbec5f36c9c6cb768696a,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Configure names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Configure refuses unrecorded",
+        "the lineage unrecorded is not 8441e4e1dcbe6b15e6e63a6258ab81ae190bc8135cf2b09076e79ff60203f861,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Archive names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Archive refuses unrecorded",
+        "the lineage unrecorded is not 0e3fe7c2c3369d4db4a69e52445a6bae29362e36e4e824d0a86b3f1e3c4823ec,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage refuses unrecorded",
+        "the lineage unrecorded is not 3e8cd0cf80ed529ec7038340e4dc4904bd6aad0d307643f5ec5228d6a08040d0,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage and lone carriage returns names the digest of its bytes",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
         ),
     ),
 ];
@@ -1575,19 +1673,122 @@ fn the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refuse
             "{name}"
         );
     }
-    let mut record = planted("<case>/installs/x86_64-unknown-linux-gnu-native-asan");
-    record.extend_from_slice(
-        format!(
-            "Source: SPDK a DPDK b\nArchive: {}  librte_eal.a\n",
-            "a".repeat(64)
-        )
-        .as_bytes(),
+    for name in [
+        "a record with lineage names its digest",
+        "a record with lineage refuses unrecorded",
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds a line that starts with Archive, which measures one build";
+        assert!(refused.contains(reason), "{name}: {refused}");
+    }
+    let lines = group("lineage lines");
+    let row = |name: &str| named(&lines, name).expect("the row locks nothing");
+    for name in [
+        "a record whose one lineage line is Patches names its digest",
+        "a record whose one lineage line is Patches refuses unrecorded",
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds 0 lines that start with Source; a record's lineage holds Source and \
+                      Patches once each";
+        assert!(refused.ends_with(reason), "{name}: {refused}");
+    }
+}
+
+#[test]
+fn a_lineage_holds_source_and_patches_once_each_with_a_value() {
+    let scratch = Owned::new("lineage-lines");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let head = "Target: t\nHeader digest: h\nOutput: o\n";
+    let judged = |lines: &str| {
+        let text = format!("{head}{lines}");
+        fs::write(&record, &text).expect("the record is written");
+        let digest = hexdigest(text.as_bytes());
+        let named = lineage(&path, &Text::from(digest.as_str()));
+        (named, lineage(&path, &Text::from("unrecorded")), digest)
+    };
+    for whole in [
+        "Source: SPDK a DPDK b\nPatches: p\n",
+        "Patches: p\rSource: SPDK a DPDK b\r\n",
+    ] {
+        let (named, unrecorded, digest) = judged(whole);
+        assert_eq!(named, Ok(Text::from(digest.as_str())), "{whole:?}");
+        let stale = format!(
+            "the lineage unrecorded is not {digest}, the identity of {}; the record is stale",
+            record.display()
+        );
+        assert_eq!(
+            unrecorded,
+            Err(Refusal::Sentence(Text::from(stale))),
+            "{whole:?}"
+        );
+    }
+    for (lines, held) in [
+        ("Patches: p\n", "0 lines that start with Source"),
+        ("Source: SPDK a DPDK b\n", "0 lines that start with Patches"),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\nPatches: p\n",
+            "2 lines that start with Patches",
+        ),
+        (
+            "Source: SPDK a DPDK b\rSource: SPDK a DPDK b\nPatches: p\n",
+            "2 lines that start with Source",
+        ),
+        (
+            "Source: \nPatches: p\n",
+            "a Source line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: unrecorded\n",
+            "a Patches line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: stale\n",
+            "a Patches line that names no value",
+        ),
+    ] {
+        let refusal = Refusal::Sentence(Text::from(format!(
+            "{} holds {held}; a record's lineage holds Source and Patches once each",
+            record.display()
+        )));
+        let (named, unrecorded, _) = judged(lines);
+        assert_eq!(named, Err(refusal.clone()), "{lines:?}");
+        assert_eq!(unrecorded, Err(refusal), "{lines:?}");
+    }
+}
+
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let scratch = Owned::new("lineage-repeated");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let text = format!(
+        "Target: t\nHeader digest: h\nOutput: o\n{}",
+        "Source: x\n".repeat(LINES)
     );
-    let digest = hexdigest(&record);
-    let lineaged = written(row("a record with lineage names its digest"));
-    assert_eq!(member(&lineaged, &["native", "lineage"]), &string(&digest));
-    let stale = sentence(row("a record with lineage refuses unrecorded"));
-    assert!(stale.contains(&format!("is not {digest}")), "{stale}");
+    fs::write(&record, text).expect("the record is written");
+    let (matched, pass) = heap::asked(|| {
+        let read = read_closed(&record, close).expect("the record is read");
+        let read = str::from_utf8(&read).expect("the record is UTF-8");
+        LINEAGE_LINE
+            .captures_iter(read)
+            .filter(|found| &found[1] == "Source")
+            .count()
+    });
+    assert_eq!(matched, LINES);
+    let (refused, counted) = heap::asked(|| lineage(&path, &Text::from("unrecorded")));
+    let held = format!(
+        "{} holds {LINES} lines that start with Source; a record's lineage holds Source and \
+         Patches once each",
+        record.display()
+    );
+    assert_eq!(refused, Err(Refusal::Sentence(Text::from(held))));
+    assert!(
+        counted < pass + LINES * size_of::<&str>(),
+        "the refusal requested {counted} bytes and one pass over the record {pass}"
+    );
 }
 
 #[test]

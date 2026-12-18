@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 //! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
 //! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
+//! One row is the tool's own: the capture family declares its replay case, `capture-replay`, which
+//! the script never listed, and the positions of the join cases behind it count that row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -121,7 +123,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         panic!("the listing is an array");
     };
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2721);
+    assert_eq!(recorded.len(), 2722);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;

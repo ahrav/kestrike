@@ -4,10 +4,12 @@
 //! The traces are written by `bash scripts/tool.sh marklog_fixtures --quint QUINT --output DIR`: directed
 //! recipes and seeded runs of the model's `step`, each naming the model's sha256 and its `steps`, and each
 //! state after the first names the action taken and its arguments. A trace with a mismatched model sha256 or
-//! a state count unequal to `steps + 1` fails before any state replays. The simulated store holds a shard
-//! with three coverage pages, the model's pages 1 to 3 at version 1.
-//! The host records the empty watermark in a log file of its own directory, and each client process opens a
-//! [`FileLog`] on that file.
+//! a state count unequal to `steps + 1` fails before any state replays. The replay requires `init` at the first
+//! state and at no other, and of every state a call that names its event's action, which the first state alone may
+//! lack; the batch of a `read` or a `crash` holds one page or more, and each page a call names is one of the model's
+//! pages 1 to 3. The simulated store holds a shard with three coverage pages, the model's pages 1 to 3 at version 1.
+//! The host records the empty watermark in a log file of its own directory, which only its owner can enter, and
+//! each client process opens a [`FileLog`] on that file.
 //!
 //! - `read` is the client's `read_all` of the batch's pages in page order. The replay tells from the file how the
 //!   log recorded the raised marks: a new inode is a whole replacement, changed bytes under the same inode an
@@ -18,9 +20,10 @@
 //! - `write` is another host's client replacing a page, which advances its version. `restart` drops the client
 //!   and opens the next one on the file.
 //!
-//! After every action the replay compares the file's slots, each a free slot or a page with its version, with the
-//! model's, requires every slot past the model's to be free, and requires the client's watermark to equal the one
-//! the file loads. The committed traces take `init` and every choice of `step` with each way the log records.
+//! After every action the replay compares the file's slots, each a free slot or a page of the replay's shard with
+//! its version, with the model's, requires every slot past the model's to be free, and requires the client's
+//! watermark to equal the one the file loads. The committed traces take `init` and every choice of `step` with each
+//! way the log records.
 //! A `write` preserves the file's bytes, so each replay state compares the store's page versions with the model's `store`.
 
 use std::cell::RefCell;
@@ -35,7 +38,7 @@ use sha2::{Digest, Sha256};
 use crate::failover::records::{CoveragePage, ShardRecord};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client, FileLog, Key, Watermark, WatermarkLog};
-use crate::storage::store_tests::{client, record, shard};
+use crate::storage::store_tests::{client, fresh_directory, record, seeded, shard};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/marklog.qnt");
 
@@ -124,15 +127,20 @@ fn parse(name: &str, text: &str) -> Value {
 }
 
 /// The file's slots as the model states them: `(0, 0)` for a free slot, and a page's model key with its version.
+/// Panics on a page slot of another shard than the replay's and on a slot that is neither free nor a page.
 fn slots(bytes: &[u8]) -> Vec<(u64, u64)> {
     bytes[SLOT..]
         .chunks(SLOT)
         .map(|slot| match slot[0] {
             0xFF => (0, 0),
-            1 => (
-                u64::from(u16::from_be_bytes([slot[5], slot[6]])) + 1,
-                u64::from_be_bytes(slot[7..15].try_into().unwrap()),
-            ),
+            1 => {
+                let held = u32::from_be_bytes(slot[1..5].try_into().unwrap());
+                assert_eq!(held, shard().get(), "a slot of another shard");
+                (
+                    u64::from(u16::from_be_bytes([slot[5], slot[6]])) + 1,
+                    u64::from_be_bytes(slot[7..15].try_into().unwrap()),
+                )
+            }
             kind => panic!("a slot of kind {kind}"),
         })
         .collect()
@@ -145,12 +153,17 @@ fn modelled(state: &Value) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// The pages of a call's argument as keys, in page order.
-fn pages(argument: &Value) -> Vec<Key> {
+/// The key of a page a call names, one of the model's pages 1 to 3, or `None` for any other value.
+fn page(named: &Value) -> Option<Key> {
+    let page = named.as_u64().filter(|page| (1..=3).contains(page))?;
+    Some(Key::Page(shard(), page as u16 - 1))
+}
+
+/// The pages of a call's argument as keys, in the argument's order, or `None` where a member is no page of the
+/// model's. Panics on an argument that is no list.
+fn pages(argument: &Value) -> Option<Vec<Key>> {
     let listed = argument.as_array().expect("a list of pages").iter();
-    listed
-        .map(|page| Key::Page(shard(), page.as_u64().unwrap() as u16 - 1))
-        .collect()
+    listed.map(page).collect()
 }
 
 thread_local! {
@@ -165,15 +178,15 @@ fn directory() -> PathBuf {
         .expect("a replay ran on this thread")
 }
 
-/// `Scratch::new` creates a directory of its own under the temporary directory and records it as the calling
-/// thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory, including
-/// during panic unwinding, and ignores removal errors. This `Scratch` stays apart from the tools crate's checked
-/// helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
+/// `Scratch::new` creates a directory of its own under the temporary directory, with mode `0o700`, and records it
+/// as the calling thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory,
+/// including during panic unwinding, and ignores removal errors. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "marklog-replay", 0o777);
+        let directory = fresh_directory("marklog-replay");
         NEWEST.set(Some(directory.clone()));
         Self(directory)
     }
@@ -194,6 +207,8 @@ fn open(store: &Shared, path: &Path) -> Client<Shared, FileLog> {
 fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
     let states = trace["states"].as_array().expect("states");
     let scratch = Scratch::new();
+    let mode = std::fs::metadata(&scratch.0).unwrap().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{name}: the scratch directory's mode");
     let path = scratch.0.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -216,14 +231,20 @@ fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
         );
         events.push(format!("{act} {how}"));
         let call = &state["call"];
+        assert_eq!(act == "init", at == 0, "{name}: init at {at}");
+        let uncalled = at == 0 && call.is_null();
+        assert!(uncalled || call[0] == act, "{name}: call at {at}");
+        let outside = format!("{name}: a page outside the model's at {at}");
         match act {
             "init" => {}
             "read" | "crash" => {
+                let batch = pages(&call[1]).expect(&outside);
+                assert!(!batch.is_empty(), "{name}: an empty batch at {at}");
                 let (previous, inode) = (
                     std::fs::read(&path).unwrap(),
                     std::fs::metadata(&path).unwrap().ino(),
                 );
-                for result in owner.read_all::<CoveragePage>(&pages(&call[1])) {
+                for result in owner.read_all::<CoveragePage>(&batch) {
                     result.unwrap();
                 }
                 let next = std::fs::read(&path).unwrap();
@@ -238,7 +259,7 @@ fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
                 if act == "read" {
                     returned = previous;
                 } else {
-                    let landed = pages(&call[2]);
+                    let landed = pages(&call[2]).expect(&outside);
                     let torn = if how == "whole" {
                         if landed.is_empty() { previous } else { next }
                     } else {
@@ -258,7 +279,7 @@ fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
                 }
             }
             "write" => {
-                let key = Key::Page(shard(), call[1].as_u64().unwrap() as u16 - 1);
+                let key = page(&call[1]).expect(&outside);
                 let mut other = client(&store);
                 let read = other.read::<CoveragePage>(key).unwrap();
                 other.replace(&read, read.value().clone()).unwrap();
@@ -320,8 +341,9 @@ fn committed_marklog_traces_replay() {
 }
 
 /// The message of the panic `run` ends in.
-fn failure(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
-    let panic = std::panic::catch_unwind(run).expect_err("the replay accepted the run");
+#[track_caller]
+pub(super) fn failure(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let panic = std::panic::catch_unwind(run).expect_err("the run ended without a panic");
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -347,16 +369,21 @@ fn a_marklog_that_loses_a_returned_raise_fails_at_the_restart() {
     );
 }
 
-/// A trace with one recorded value changed fails at the changed state.
+/// A trace with one recorded value changed, or with a call that names another action than `init` given to its first
+/// state, fails at the changed state.
 #[test]
 fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
     let (name, trace) = trace("partly_landed");
-    let perturbed = |at: usize, variable: &str, change: fn(&mut Value)| {
+    let perturbed = |at: usize, member: &str, change: fn(&mut Value)| {
         let mut trace = trace.clone();
-        change(&mut trace["states"][at][format!("marklogCase::marklog::{variable}")]);
+        let member = match member {
+            "call" => member.to_owned(),
+            variable => format!("marklogCase::marklog::{variable}"),
+        };
+        change(&mut trace["states"][at][member]);
         failure(move || drop(replay(name, &trace, Plant::None)))
     };
-    let cases: [Perturbation; 4] = [
+    let cases: [Perturbation; 14] = [
         (1, "ev", |ev| ev["how"] = "whole".into(), "record at 1"),
         (5, "file", |file| file[0]["ver"] = 2.into(), "file at 5"),
         (2, "file", |file| file[1]["key"] = 3.into(), "file at 2"),
@@ -367,9 +394,50 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
             |store| store["#map"][1][1] = 1.into(),
             "store at 4",
         ),
+        // State 0 records no call under the event `init`, state 1 the call `read(Set(1))` under the event `read`,
+        // and state 2 the call `read(Set(2))`.
+        (1, "call", |call| call[0] = "crash".into(), "call at 1"),
+        (2, "call", |call| *call = Value::Null, "call at 2"),
+        (0, "call", |call| *call = vec!["write"].into(), "call at 0"),
+        (0, "ev", |ev| ev["act"] = "restart".into(), "init at 0"),
+        (2, "ev", |ev| ev["act"] = "init".into(), "init at 2"),
+        // State 6 records the call `read(Set(1, 2))` and state 5 the call `crash(Set(1, 2), Set(2))`; the batch is
+        // each call's second member.
+        (
+            6,
+            "call",
+            |call| call[1] = Vec::<u64>::new().into(),
+            "an empty batch at 6",
+        ),
+        (
+            5,
+            "call",
+            |call| call[1] = Vec::<u64>::new().into(),
+            "an empty batch at 5",
+        ),
+        // Narrowed to a `u16`, page 65,537 is page 1. State 5 is a crash, whose third member lists the landed
+        // pages, and state 3 a write, whose second member is its page.
+        (
+            1,
+            "call",
+            |call| call[1][0] = 65_537.into(),
+            "a page outside the model's at 1",
+        ),
+        (
+            5,
+            "call",
+            |call| call[2][0] = 4.into(),
+            "a page outside the model's at 5",
+        ),
+        (
+            3,
+            "call",
+            |call| call[1] = 0.into(),
+            "a page outside the model's at 3",
+        ),
     ];
-    for (at, variable, change, expected) in cases {
-        let message = perturbed(at, variable, change);
+    for (at, member, change, expected) in cases {
+        let message = perturbed(at, member, change);
         assert!(
             message.contains(&format!("{name}: {expected}")),
             "{message}"
@@ -378,6 +446,29 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
             !directory().exists(),
             "the failed replay kept its directory"
         );
+    }
+}
+
+/// A page slot of another shard than the replay's fails the reading of a file's slots. The file is the watermark of
+/// a client that read two pages, as the log writes it whole, with one byte of one page slot's shard changed and no
+/// other byte; each of the four bytes of the shard is changed in turn, in the first page slot and in the second.
+#[test]
+fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
+    let mut reader = client(&seeded());
+    for page in 0..2 {
+        reader
+            .read::<CoveragePage>(Key::Page(shard(), page))
+            .unwrap();
+    }
+    let file = reader.watermark().encode();
+    assert_eq!(slots(&file)[..3], [(1, 1), (2, 1), (0, 0)]);
+    for slot in [SLOT, 2 * SLOT] {
+        for byte in slot + 1..slot + 5 {
+            let mut file = file.clone();
+            file[byte] ^= 0xFF;
+            let message = failure(move || drop(slots(&file)));
+            assert!(message.contains("a slot of another shard"), "{message}");
+        }
     }
 }
 
@@ -398,5 +489,6 @@ fn a_marklog_trace_short_of_its_steps_is_refused() {
     }
 }
 
-/// A state, one of its variables, a change to the recorded value and the comparison that fails on it.
+/// A state, its `call` or one of its model variables, a change to what the state records there and the comparison
+/// that fails on it.
 type Perturbation = (usize, &'static str, fn(&mut Value), &'static str);
