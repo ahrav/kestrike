@@ -16,10 +16,6 @@
 //! unmapped account reads as the overflow id. Where that id is this user's, 0 or the one
 //! [`root_id`] returns, as it is where the namespace leaves the initial root unmapped, the check
 //! does not tell such an account from a trusted one.
-//! [`shared_above`] reads the same lineage in the same order by the stricter rule of the library's
-//! `shared_directories`, for a suite that holds its scratch root to that rule. That rule is
-//! stricter about the write bits. It reads owner ids the same way and trusts this user's and 0,
-//! so it does not show that two owner ids name two accounts.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable includes it from
@@ -65,22 +61,33 @@ pub(super) fn root_id() -> u32 {
     fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
 }
 
-/// `judged` returns the first member of `parent`'s lineage, from the root down to `parent`, that
-/// `refused` holds for. It takes a resolved path and reads each member's own status, following no
-/// link and passing over no member: it reads a member only behind every member above it, and it
-/// reads nothing below the member it returns or panics at. What it returns holds while the owners
-/// that `refused` passes rename no member of the lineage and relax no mode; the walk shows no
-/// more. A member above `parent` that is absent or no directory stands in a resolved path only
-/// where the lineage changed behind the resolution, and the account that changed it can put a
-/// directory of its own there next.
+/// `exposes` holds for a directory of `status` that an account other than `uid`, `root` and 0
+/// owns, or that group or others can write with no sticky bit. In a sticky directory of a trusted
+/// owner, group and others rename their own entries alone. The rule reads the ids as this process
+/// sees them and reads no uid map: it trusts 0 as the user namespace's root, even where 0 does not
+/// denote the initial root, and it does not tell an unmapped account from a trusted one where the
+/// overflow id is one of the three.
+pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
+    let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
+    ![uid, root, 0].contains(&status.uid()) || open
+}
+
+/// `exposed` returns the first member of `parent`'s lineage, from the root down to `parent`, that
+/// [`exposes`] holds for with `uid` and `root`. It takes a resolved path and reads each member's
+/// own status, following no link and passing over no member: it reads a member only behind every
+/// member above it, and it reads nothing below the member it returns or panics at. What it returns
+/// holds while the owners that [`exposes`] passes rename no member of the lineage and relax no
+/// mode; the walk shows no more. A member above `parent` that is absent or no directory stands in
+/// a resolved path only where the lineage changed behind the resolution, and the account that
+/// changed it can put a directory of its own there next.
 ///
 /// # Panics
 ///
-/// `judged` panics, naming the member, at the first member from the root whose status does not
+/// `exposed` panics, naming the member, at the first member from the root whose status does not
 /// read or that is no directory.
-fn judged(parent: &Path, refused: impl Fn(&fs::Metadata) -> bool) -> Option<&Path> {
+pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
     let lineage: Vec<&Path> = parent.ancestors().collect();
-    lineage.into_iter().rev().find(|member| {
+    let first = lineage.into_iter().rev().find(|member| {
         let status = fs::symlink_metadata(member)
             .unwrap_or_else(|error| panic!("{}: {error}", member.display()));
         let cause = if *member == parent {
@@ -93,55 +100,9 @@ fn judged(parent: &Path, refused: impl Fn(&fs::Metadata) -> bool) -> Option<&Pat
             "{} is no directory{cause}",
             member.display()
         );
-        refused(&status)
-    })
-}
-
-/// `exposes` holds for a directory of `status` that an account other than `uid`, `root` and 0
-/// owns, or that group or others can write with no sticky bit. In a sticky directory of a trusted
-/// owner, group and others rename their own entries alone. The rule reads the ids as this process
-/// sees them and reads no uid map: it trusts 0 as the user namespace's root, even where 0 does not
-/// denote the initial root, and it does not tell an unmapped account from a trusted one where the
-/// overflow id is one of the three.
-pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
-    let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
-    ![uid, root, 0].contains(&status.uid()) || open
-}
-
-/// `shares` holds for a directory of `status` that a user other than `user` and 0 owns or that
-/// group or others can write, sticky or not: the rule of the library's `shared_directories`. It is
-/// stricter than [`exposes`] about the write bits. It reads the owner's id as [`exposes`] does,
-/// with the same limits: 0 is the user namespace's root, and an unmapped account whose overflow id
-/// is `user` or 0 reads as trusted.
-pub(super) fn shares(status: &fs::Metadata, user: u32) -> bool {
-    ![user, 0].contains(&status.uid()) || status.mode() & SHARED != 0
-}
-
-/// `exposed` returns the first member of `parent`'s lineage, from the root down to `parent`, that
-/// [`exposes`] holds for with `uid` and `root`. It reads the lineage by [`judged`], down to the
-/// member it returns.
-///
-/// # Panics
-///
-/// `exposed` panics as [`judged`] does.
-pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    judged(parent, |status| exposes(status, uid, root)).map(Path::to_path_buf)
-}
-
-/// `shared_above` returns the first member of `parent`'s lineage, from the root down to `parent`,
-/// that [`shares`] holds for with this user, with the limits that rule's doc states for an owner's
-/// id. The library's `shared_directories` reads the lineage from `parent` up, judges a link by its
-/// target and passes over an absent member; `shared_above` reads it by [`judged`], down to the
-/// member it returns. The list holds one member at the most: it is a list because the suites that
-/// call it assert it empty and print it.
-///
-/// # Panics
-///
-/// `shared_above` panics as [`judged`] does.
-pub(crate) fn shared_above(parent: &Path) -> Vec<PathBuf> {
-    let user = real_uid();
-    let first = judged(parent, |status| shares(status, user));
-    first.map(Path::to_path_buf).into_iter().collect()
+        exposes(&status, uid, root)
+    });
+    first.map(Path::to_path_buf)
 }
 
 impl Scratch {
