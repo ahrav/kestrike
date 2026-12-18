@@ -795,16 +795,17 @@ fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
 /// is invalid as a decimal `u8`. `results` uses `u8::MAX` for an unreadable or malformed `exit`
 /// and an empty byte sequence for each unreadable stream.
 fn results(place: &Path, faults: &mut Vec<String>) -> Outcome {
-    let mut read = |name: &str| {
-        let read = regular(&place.join(name), CAPTURED);
-        let fault = |error| format!("start: the row's process left no {name}: {error}");
-        read.map_err(|error| faults.push(fault(error))).ok()
+    let mut taken = |name: &str| {
+        let fault =
+            |error: &std::io::Error| format!("start: the row's process left no {name}: {error}");
+        let bytes = regular(&place.join(name), CAPTURED);
+        bytes.inspect_err(|error| faults.push(fault(error))).ok()
     };
-    let (exit, stdout, stderr) = (read("exit"), read("stdout"), read("stderr"));
-    let exit = exit.map_or(u8::MAX, |exit| {
-        let exit = String::from_utf8_lossy(&exit);
-        exit.parse::<u8>().unwrap_or_else(|_| {
-            faults.push(format!("start: the row's process left the exit {exit:?}"));
+    let (exit, stdout, stderr) = (taken("exit"), taken("stdout"), taken("stderr"));
+    let exit = exit.map_or(u8::MAX, |bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text.parse::<u8>().unwrap_or_else(|_| {
+            faults.push(format!("start: the row's process left the exit {text:?}"));
             u8::MAX
         })
     });
@@ -1355,41 +1356,62 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
 fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wait() {
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
     let place = fresh(&parent, "chaos-recorded-place-");
-    let made = |name: &str, bytes: &[u8]| {
-        let mut file = File::create_new(place.join(name)).expect("a file of the case is made");
+    let (first, second) = (place.join("first"), place.join("second"));
+    for directory in [&first, &second, &second.join("stdout")] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    let made = |path: &Path, bytes: &[u8]| {
+        let mut file = File::create_new(path).expect("a file of the case is made");
         std::io::Write::write_all(&mut file, bytes).expect("a file of the case is written");
     };
-    made("held", b"err\n");
-    made(
-        "exit",
-        &vec![b'0'; usize::try_from(CAPTURED + 1).expect("the cap fits")],
-    );
-    std::os::unix::fs::symlink("held", place.join("stderr")).expect("the link is made");
-    let fifo = CString::new(place.join("stdout").as_os_str().as_bytes()).expect("no NUL");
-    // SAFETY: `mkfifo` reads the NUL-terminated `fifo`, which outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let flood = vec![b'0'; usize::try_from(CAPTURED + 1).expect("the cap fits")];
+    made(&first.join("held"), b"err\n");
+    made(&first.join("exit"), &flood);
+    made(&second.join("stderr"), &flood);
+    made(&place.join("bounded"), b"abc");
+    std::os::unix::fs::symlink("held", first.join("stderr")).expect("the link is made");
+    let fifo = first.join("stdout");
+    let named = CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
     let (told, answer) = std::sync::mpsc::channel();
-    let read = place.clone();
     let worker = std::thread::spawn(move || {
-        let mut faults = Vec::new();
-        let outcome = results(&read, &mut faults);
-        told.send((outcome.exit, outcome.stdout, outcome.stderr, faults))
+        let read = |at: &Path| {
+            let mut faults = Vec::new();
+            let outcome = results(at, &mut faults);
+            (outcome.exit, outcome.stdout, outcome.stderr, faults)
+        };
+        let _ = told.send([read(&first), read(&second)]);
     });
     let answered = answer.recv_timeout(Duration::from_secs(10));
-    if answered.is_ok() {
-        let _ = worker.join();
-    }
+    let released = File::options().read(true).write(true).open(&fifo);
+    drop(released.expect("the FIFO opens"));
+    worker.join().expect("the reader ends");
+    let bounded = place.join("bounded");
+    let at = regular(&bounded, 3).map_err(|error| error.to_string());
+    let over = regular(&bounded, 2).map_err(|error| error.to_string());
     fs::remove_dir_all(&place).expect("the scratch directory is removed");
-    let (exit, stdout, stderr, faults) = answered.expect("the reads answer with no FIFO writer");
-    assert_eq!((exit, stdout, stderr), (u8::MAX, Vec::new(), Vec::new()));
+    let [flooded, emptied] = answered.expect("the reads answer with no FIFO writer");
     let lead = "start: the row's process left no";
     let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
-    let owed = [
-        format!("{lead} exit: the file holds more than {CAPTURED} bytes"),
-        format!("{lead} stdout: the entry is no regular file"),
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let kind = "the entry is no regular file";
+    let long = format!("the file holds more than {CAPTURED} bytes");
+    let refused = |faults: [String; 3]| (u8::MAX, Vec::new(), Vec::new(), faults.to_vec());
+    let in_first = [
+        format!("{lead} exit: {long}"),
+        format!("{lead} stdout: {kind}"),
         format!("{lead} stderr: {looped}"),
     ];
-    assert_eq!(faults, owed);
+    let in_second = [
+        format!("{lead} exit: {absent}"),
+        format!("{lead} stdout: {kind}"),
+        format!("{lead} stderr: {long}"),
+    ];
+    assert_eq!(flooded, refused(in_first));
+    assert_eq!(emptied, refused(in_second));
+    let bound = Err("the file holds more than 2 bytes".to_owned());
+    assert_eq!((at, over), (Ok(b"abc".to_vec()), bound));
 }
 
 #[test]

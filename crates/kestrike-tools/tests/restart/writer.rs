@@ -11,6 +11,7 @@ mod cases {
 
     use super::super::beside::{install_beside_with, stopped_at_its_open};
     use super::super::{Holder, Start, bounded, install_beside, started_again};
+    use crate::process_support::report;
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
@@ -156,6 +157,11 @@ mod cases {
             ended.to_string(),
             format!("the writer ended ahead of its stop: code {exited}, status 7")
         );
+        let (killed, signal) = (libc::CLD_KILLED, libc::SIGKILL);
+        assert_eq!(
+            refused("kill -KILL $$", LIMIT).to_string(),
+            format!("the writer ended ahead of its stop: code {killed}, status {signal}")
+        );
         let elsewhere = "the stopped writer's standard output is ";
         let rows = [
             ("kill -STOP $$", "/dev/null"),
@@ -217,6 +223,27 @@ mod cases {
         assert_eq!(lost.raw_os_error(), Some(libc::ECHILD), "{lost}");
         assert!(childless());
         assert!(absent(&file), "a lost writer publishes no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut left = None;
+        let exits = install_with(&file, b"", 0o755, "exit 7", LIMIT, |child| {
+            let refused = stopped_at_its_open(child, LIMIT);
+            left = Some(
+                report(child.id(), libc::WEXITED | libc::WNOWAIT)
+                    .ok()
+                    .flatten(),
+            );
+            refused
+        })
+        .expect_err("a writer that exits is refused");
+        assert_eq!(
+            left,
+            Some(Some((exited, 7))),
+            "the look keeps the exit waitable"
+        );
+        assert_eq!(exits.to_string(), ended.to_string());
+        assert!(childless());
+        assert!(absent(&file), "a writer that exits publishes no file");
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
     }
 

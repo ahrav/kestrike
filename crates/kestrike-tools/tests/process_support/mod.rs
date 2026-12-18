@@ -137,6 +137,7 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
 
 /// `report` polls the child `id` once for the state changes `options` selects and returns the
 /// report's code and status, or `None` while the child has none of them to report.
+/// With `WNOWAIT` in `options` the child stays waitable, and without it a reported exit reaps it.
 ///
 /// # Errors
 ///

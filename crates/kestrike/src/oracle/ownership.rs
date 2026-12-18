@@ -51,10 +51,10 @@
 //!   ([`LoadCause::counts`]). A counted drop adds its cut to the retired cuts
 //!   and clears the inherited cut. An uncounted drop keeps the inherited cut
 //!   if present; otherwise, the monitor inherits the cut the latest fence
-//!   expected. A fence expects its durable cut, or the inherited cut where the
-//!   fence reads no durable cut, and a fence that reads a durable cut no
-//!   counted drop retired clears the inherited cut. A `Recovered` step that
-//!   names a cut passes where that cut is its fence's durable cut and no
+//!   expected, if any. A fence expects its durable cut, or the inherited cut
+//!   where the fence reads no durable cut, and a fence that reads a durable
+//!   cut no counted drop retired clears the inherited cut. A `Recovered` step
+//!   that names a cut passes where that cut is its fence's durable cut and no
 //!   counted drop retired that cut, and one that names no cut passes where
 //!   its fence expects none: a recovery that names a retired cut fails O3,
 //!   and so does one that names no cut under a fence that expects a cut. A

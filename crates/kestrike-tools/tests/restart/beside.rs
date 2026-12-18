@@ -70,18 +70,15 @@ pub(super) fn install_beside_with(
 /// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
 /// produces an error.
 pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
-    let asked = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT;
+    let (id, asked) = (writer.id(), libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT);
     let begun = Instant::now();
     loop {
-        match report(writer.id(), asked)? {
+        match report(id, asked)? {
             Some((libc::CLD_STOPPED, _)) => break,
             Some((code, status)) => {
                 let ended = matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED);
-                let status = if ended {
-                    format!(", status {status}")
-                } else {
-                    String::new()
-                };
+                let status = ended.then(|| format!(", status {status}"));
+                let status = status.unwrap_or_default();
                 return Err(io::Error::other(format!(
                     "the writer ended ahead of its stop: code {code}{status}"
                 )));
@@ -95,7 +92,6 @@ pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result
             None => std::thread::sleep(PAUSE),
         }
     }
-    let id = writer.id();
     let output = fs::read_link(format!("/proc/{id}/fd/1"))?;
     let status = fs::read_to_string(format!("/proc/{id}/fdinfo/1"))?;
     let flags = status
