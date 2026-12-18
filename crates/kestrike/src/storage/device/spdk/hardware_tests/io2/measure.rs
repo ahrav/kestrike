@@ -56,8 +56,10 @@ no regular file stands at the name. An admitted run whose identity claim cannot 
 cell-identity or at cell-identity.tmp in the state directory, is refused by KESTRIKE_CELL_STATE ahead of that
 removal and of the bind, with exit 2. An admitted run that cannot read the entries at its three output names
 behind that removal, cell-record, cell-samples and cell-samples-capture, is cut ahead of the bind: it binds
-nothing, runs no arm, hands back what stands and ends with exit 1 and a RECORD whose cut names
-KESTRIKE_CELL_STATE. A run cut as identity-unsynced where the state directory's identity record
+nothing, runs no arm, hands back what stands and ends with exit 1 and a RECORD whose cut states
+KESTRIKE_CELL_STATE, that the entries at the run's output names were not read, and the kind of the read's
+error, as NotADirectory; a name with no entry is read as absent and cuts no run. A run cut as
+identity-unsynced where the state directory's identity record
 is not read as the run's own removes no file of an earlier run, binds nothing, releases no binding that stands,
 publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
 stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
