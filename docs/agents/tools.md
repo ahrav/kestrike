@@ -3303,22 +3303,26 @@ and at most one line feed. It prints the implementer (bits 31:24) and the part (
 compares that line with its pin `NEOVERSE_V3` and appends `NEOVERSE_V3_PLATFORM` to `DPDKBUILD_FLAGS`
 where the two are equal. Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
 FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
-passes its make variables as pinned. That is a limit of `build` on an Arm host whose sysfs names no
-`MIDR_EL1` entry, a Neoverse V3 host included: `build` appends no platform flag there, as on x86-64,
-and the pinned SPDK and DPDK choose the platform. At the pins `SPDK_COMMIT` and `DPDK_COMMIT` of
-`crates/spdk-sys/native/install.sh`, SPDK's `dpdkbuild/Makefile` passes `-Dplatform=generic` where
-`uname -p` prints `unknown`. On every other such host DPDK's default platform (`meson_options.txt`),
-`native`, runs `config/arm/armv8_machine.py` from `config/arm/meson.build`; that script opens the
-same sysfs path, and `meson setup` stops behind the clone with
-`Error when getting Arm Implementer ID and part number.`
-`arm-part` gives every other FILE one of two refusals, each at exit 1 with one line, and `build`
-stops before its clone:
+passes its make variables as pinned. `arm-part` gives every other FILE one of two refusals, each at
+exit 1 with a diagnostic on standard error, and `build` stops before its clone:
 
 - `native-install: reading FILE failed: <error>` for a failed lookup, open or read, among them a link
   whose target is missing, a link loop and a file the user cannot open, and for an entry that is no
   regular file. The open returns at once on a FIFO.
 - ``native-install: FILE reads `<bytes>`, not `0x` followed by 1 to 16 hexadecimal digits`` for a text of
   another form, with the bytes read, 20 at most, escaped.
+
+An Arm host whose sysfs names no `MIDR_EL1` entry, a Neoverse V3 host included, is a limit of `build`:
+`build` appends no platform flag there, and where SPDK builds its bundled DPDK, the pinned SPDK and
+DPDK choose the platform. At SPDK commit `44b23be7c35469bc0aba4b942c08c935125e2315` and DPDK commit
+`cf36799c473a686fa14fde9af97f917a2125d3d5`, the pins `SPDK_COMMIT` and `DPDK_COMMIT` of
+`crates/spdk-sys/native/install.sh`, SPDK's `dpdkbuild/Makefile` passes `-Dplatform=generic` where
+`uname -p` prints `unknown`. That platform's flags name `-march=armv8-a+crc`, a core that no install
+record of this checkout holds, so where that build reaches `record`, `record` stops with the install
+already under PREFIX, and a second `build` needs a PREFIX that is absent or empty. On every other such
+host DPDK's default platform (`meson_options.txt`), `native`, runs `config/arm/armv8_machine.py` from
+`config/arm/meson.build`; that script opens the same sysfs path, and `meson setup` stops behind the
+clone with `Error when getting Arm Implementer ID and part number.`
 
 `prefix PREFIX` prints two lines at exit 0 and exits 1 with one line for a PREFIX outside the rule
 below. The first line is the resolved path of the directory the build installs into. The second is
