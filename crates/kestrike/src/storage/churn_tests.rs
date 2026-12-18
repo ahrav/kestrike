@@ -3453,6 +3453,20 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
     }
 }
 
+/// The control of the round that ends one held write: a second held write
+/// is released ahead of it, so the round's tick executes both and its poll
+/// delivers two terminals where one is owed beside a write still held. The
+/// helper fails by its text: a terminal of a sibling that was not held
+/// does not pass for the terminal the next custody reading stands behind.
+#[test]
+#[should_panic(expected = "one write terminal arrives beside the held writes")]
+fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
+    let (mut churn, _id, mut held) = failed_beside_held_writes();
+    let token = held.pop().unwrap();
+    churn.dev.control.release(held[0]);
+    churn.end_held_write(token, held.len());
+}
+
 /// A fresh churn with one fill whose one write failed at the device and
 /// whose completion posted with no volume poll behind it: the device
 /// holds it as a posted completion, and the fill still counts it
@@ -3648,6 +3662,35 @@ fn a_last_write_that_reaches_no_terminal_fails_the_end_of_the_last_writes() {
     assert_eq!(held.len(), 2, "two writes stay held");
     churn.dev.control.fault(held[0], Fault::DropCompletion);
     churn.end_last_writes(held, false);
+}
+
+/// The idle round's own control: one of the two held writes is released
+/// ahead of the round, so the device still holds the two commands at the
+/// round's entry and the round's tick and poll deliver that write's
+/// terminal. The round fails by its text: it is taken, and a write that
+/// ends in it does not pass for a round that delivered nothing.
+#[test]
+#[should_panic(expected = "a round beside the held writes ended no write")]
+fn a_write_that_ends_in_the_idle_round_fails_the_round() {
+    let (mut churn, _id, held) = failed_beside_held_writes();
+    churn.dev.control.release(held[0]);
+    idle_round(&mut churn, held.len());
+}
+
+/// The control of the idle round's entry: a pending write of another fill
+/// stands at the device beside the two held writes, so a terminal the
+/// round delivered could be that write's, and the round fails at its
+/// entry by the entry's text.
+#[test]
+#[should_panic(expected = "the device holds the held writes alone ahead of the round")]
+fn a_command_beside_the_held_writes_fails_the_idle_round_at_its_entry() {
+    let (mut churn, _id, held) = failed_beside_held_writes();
+    let mut other = super::writable_tests::reserve(churn.storage, &key_of(2), 0, SMALL.1).unwrap();
+    let small = super::writable_tests::bytes(SMALL.1, 2);
+    other
+        .receive(&mut churn.dev.volume, &small, &mut ample_io())
+        .unwrap();
+    idle_round(&mut churn, held.len());
 }
 
 /// The control of the write right across a failed terminal: one write of
