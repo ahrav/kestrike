@@ -106,8 +106,9 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
 /// the command stays quarantined, the record keeps the one operation slot,
 /// and later ticks deliver nothing. The late terminal frees the buffer and
 /// the record silently. A read cancelled before its deadline ends
-/// `Cancelled` only, however late its deadline passes; the cancel itself
-/// quarantines its command, ahead of the step that delivers the `Done`,
+/// `Cancelled` only, however late its deadline passes; ahead of the cancel
+/// its command is held by the device and not quarantined, the cancel itself
+/// quarantines it, ahead of the step that delivers the `Done`,
 /// and the command stays quarantined, with its record and buffer held,
 /// until that command's terminal.
 #[test]
@@ -190,6 +191,15 @@ fn timed_out_read(released_early: bool) {
         .expect("the record is free again");
     let token = last_submitted(&control);
     control.hold(token);
+    assert_eq!(
+        custody(&volume, &arena),
+        Custody {
+            abandoned: 0,
+            quarantined: 0,
+            ..held
+        },
+        "ahead of the cancel: the read's record is held, and its command is neither abandoned nor its buffer quarantined"
+    );
     volume.cancel_read(cancelled).expect("live");
     let cancel_held = Custody {
         quarantines: 2,
