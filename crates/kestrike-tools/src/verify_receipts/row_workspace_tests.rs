@@ -271,10 +271,9 @@ fn no_child_inherits_a_step_file_or_a_shell_s_start_up_file() {
     assert_eq!(kept, ["PATH", "HOME", "ENVIRONMENT"]);
 }
 
-/// No child of the arm resolves its dependencies from a lock file outside its copy: what a
+/// No variable of the caller's gives a child of the arm a lock file outside its copy: what a
 /// child inherits holds no `CARGO_RESOLVER_LOCKFILE_PATH`, the name the tool's plant runner
-/// takes out of its builds' environment, so a child's Cargo reads the lock file of the copy it
-/// runs in. Cargo's other variables stay the caller's.
+/// takes out of its builds' environment. Cargo's other variables stay the caller's.
 #[test]
 fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     assert_eq!(LOCKFILE_PATH, "CARGO_RESOLVER_LOCKFILE_PATH");

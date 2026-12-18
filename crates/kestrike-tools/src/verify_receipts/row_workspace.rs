@@ -553,12 +553,14 @@ fn stored(
 }
 
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
-/// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], by which a
-/// caller gives Cargo a lock file outside the copy: a child's Cargo resolves under `--locked`
-/// from the lock file of the copy it runs in, the judged commit's own, as the tool's plant
-/// runner has its builds resolve from their tree's; and without the caller's directory of a
+/// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], the variable
+/// by which a caller gives Cargo a lock file outside the copy, which the tool's plant
+/// runner takes out of its builds' environment alike; and without the caller's directory of a
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
-/// Cargo would compile the copy, and start its test executables, outside the copy. A home of
+/// Cargo would compile the copy, and start its test executables, outside the copy. The
+/// function takes those variables out and reads no Cargo configuration file: a
+/// `resolver.lockfile-path` or a `build.build-dir` that a configuration file of the caller's
+/// states stays in force for a child whose environment names no directory or path over it. A home of
 /// [`HOMES`] that the caller names by a relative path is joined behind the directory this
 /// process runs in, the caller's: a child starts in its copy's worktree, where the path as
 /// written would name a place inside the copy and not the caller's install.
