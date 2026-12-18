@@ -492,7 +492,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Rollback or roll-forward:** none; the step changes nothing.
 - **Evidence:** each read's output, exit status and time. For a line by name, also each read the Deviation
   asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the path: the command
-  as run, its output, its exit status and the line it was made for, kept in `{evidence_store}` ahead of a
+  as run, its output, its exit status where it returned, or the time it was given up where it did not
+  return within `{bind_wait}`, and the line it was made for, kept in `{evidence_store}` ahead of a
   stop or an escalation.
 
 ```sh
