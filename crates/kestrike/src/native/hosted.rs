@@ -88,8 +88,7 @@
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`.
-//!   A
-//!   reader takes only a record the writer can have made: a regular file
+//!   A reader takes only a record the writer can have made: a regular file
 //!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended
 //!   by the writer's line feed, the last among them, and a verdict
