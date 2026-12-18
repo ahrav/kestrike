@@ -271,7 +271,8 @@ fn a_cold_start_behind_the_activating_tenures_drop_passes_with_an_empty_retained
 /// What stands around `T1`'s activation of `CUT` in [`captured_by_the_cut`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
-    /// `T1` drops the cut for the cause, a cold start follows and every lookup misses.
+    /// `T1` drops the cut for the cause, which is one the rule counts a drop for; a cold start follows and every
+    /// lookup misses.
     Dropped(LoadCause),
     /// [`Then::Dropped`] behind an eviction of `(K, A)` by the earlier tenure, which stands between the entry's
     /// capture and the activation.
@@ -295,11 +296,19 @@ enum Then {
 ///
 /// # Panics
 ///
-/// When `then` cannot script `captured` entries: the histories of an eviction or of a capture around the
-/// activation hold one captured entry, and a drop row behind the tenure's uses needs a use.
+/// When `captured` is more than 2, the number of entries the builder scripts. When `then` cannot script
+/// `captured` entries: a history of an eviction ahead of the activation holds one captured entry, the history of
+/// a capture behind the activation holds one entry captured ahead of the activation and a second captured
+/// behind it, and a drop row behind the tenure's uses needs a use. When [`Then::Dropped`] names a cause the rule
+/// counts no drop for (`LoadCause::counts`): the rule reads such a row as no drop, and with no captured entry
+/// the account would read like that of a counted drop.
 fn captured_by_the_cut(captured: usize, then: Then) -> History {
     match then {
-        Then::Dropped(_) | Then::Served => {}
+        Then::Dropped(cause) => assert!(
+            cause.counts(),
+            "{then:?} names a cause the rule counts no drop for"
+        ),
+        Then::Served => {}
         Then::ServedThenDropped => {
             assert!(captured > 0, "{then:?} needs a use ahead of its drop row")
         }
@@ -518,6 +527,15 @@ fn an_empty_cut_counts_no_dropped_entry() {
             "{then:?}"
         );
     }
+}
+
+/// The builder of the count's histories scripts [`Then::Dropped`] for a cause the rule counts alone. The rule
+/// reads a drop row for `LoadCause::Clock` as no drop, and with no captured entry such a history would read 0
+/// members and 0 dropped like the counted drop of an empty cut.
+#[test]
+#[should_panic(expected = "names a cause the rule counts no drop for")]
+fn captured_by_the_cut_refuses_a_drop_for_a_cause_the_rule_does_not_count() {
+    captured_by_the_cut(0, Then::Dropped(LoadCause::Clock));
 }
 
 /// The control of the dropped count: a cut without a counted drop reads 0 dropped. In the histories that restore
