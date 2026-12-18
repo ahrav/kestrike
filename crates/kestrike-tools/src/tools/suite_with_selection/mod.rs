@@ -993,23 +993,33 @@ mod linux {
     /// device as its standard input and a file of the directory `work` as its standard output, and waits
     /// for it as [`ended`] waits for a call: a stop signal is sent to it once, and the tool then ends
     /// with the stop. Output of more than [`ARCH_BYTES`] bytes and output that is no UTF-8 are faults:
-    /// the judge is asked for the architecture `uname` printed and for no other.
+    /// the judge is asked for the architecture `uname` printed and for no other. The tool looks at
+    /// the file's length every [`TICK`] while `uname` runs, and a length above the bound is the
+    /// fault then: `uname` gets SIGTERM and is waited for, so a `uname` that prints on is not
+    /// waited for to its own end. The look bounds no write: the file can hold what `uname` wrote
+    /// between two looks and up to its end.
     fn architecture(work: &Path) -> Result<String, End> {
         let path = work.join("arch.txt");
         let sink = made(&path)?;
         let printed = read_of(&sink, &path)?;
+        let unread =
+            |error: io::Error| End::Fault(format!("cannot read {}: {error}", path.display()));
+        let long = || End::Fault(format!("uname printed more than {ARCH_BYTES} bytes"));
         let mut call = Command::new("uname");
         call.arg("-m").stdin(Stdio::null()).stdout(sink);
-        ended(&mut [vec![call]], |_| Ok(()))?;
+        ended(&mut [vec![call]], |_| {
+            if printed.metadata().map_err(unread)?.len() > ARCH_BYTES {
+                return Err(long());
+            }
+            Ok(())
+        })?;
         let mut bytes = Vec::new();
-        printed
+        (&printed)
             .take(ARCH_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))?;
+            .map_err(unread)?;
         if u64::try_from(bytes.len()).is_ok_and(|read| read > ARCH_BYTES) {
-            return Err(End::Fault(format!(
-                "uname printed more than {ARCH_BYTES} bytes"
-            )));
+            return Err(long());
         }
         let text = String::from_utf8(bytes)
             .map_err(|error| End::Fault(format!("uname printed no UTF-8 text: {error}")))?;

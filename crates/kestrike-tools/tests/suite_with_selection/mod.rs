@@ -2886,6 +2886,47 @@ fn uname_output_of_more_than_256_bytes_ends_the_tool_1_and_starts_no_judge() {
     assert_eq!(ended.out, planned.printed());
 }
 
+/// The stand-in `uname` of the case below: it prints 300 digits and a line end, and then runs on
+/// for ten seconds unless a SIGTERM ends it, which it records in the file that `UNAME_SIGNALS`
+/// names. The path is data of the script, read from the variable inside double quotes.
+const UNAME_PRINTS_ON: &str = "#!/bin/bash\n\
+    trap 'printf \"TERM\\n\" >> \"$UNAME_SIGNALS\"; exit 0' TERM\n\
+    printf '%0300d\\n' 0\n\
+    end=$((SECONDS + 10))\n\
+    while [ \"$SECONDS\" -lt \"$end\" ]; do sleep 0.05; done\n";
+
+/// A `uname` that has printed more than the tool takes of it is not waited for to its own end. The
+/// tool looks at the length of `uname`'s output while `uname` runs, and a length above 256 bytes is
+/// the fault then: the tool sends `uname` SIGTERM, waits for it, and ends 1 behind the one line,
+/// with no judge started and its directory removed. The stand-in here prints 301 bytes and runs
+/// on; it recorded the SIGTERM, so the tool did not wait for the stand-in's own end. A tool that
+/// reads the output behind `uname`'s end alone sends it nothing, and the record holds no line.
+#[test]
+fn uname_that_prints_more_than_256_bytes_and_runs_on_gets_sigterm_and_ends_the_tool_1() {
+    let case = Case::new();
+    let signals = case.dir.join("uname-signals");
+    case.stand_in("uname", UNAME_PRINTS_ON);
+    let planned = passing();
+    let mut command = case.command(&tree(), &planned, &[]);
+    command
+        .env("UNAME_SIGNALS", &signals)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        "suite-with-selection: uname printed more than 256 bytes\n"
+    );
+    assert_eq!(ended.out, planned.printed());
+    assert_eq!(
+        fs::read_to_string(&signals).ok().as_deref(),
+        Some("TERM\n"),
+        "the tool sent uname SIGTERM while it ran"
+    );
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
 /// A required control that the build ignores is in both listings and the run reports it ignored, so the
 /// suite ends 0 and only the judge refuses: the tool ends with the judge's status, 1 for an inventory
 /// mismatch, its report says so behind the suite's text, and standard error holds the judge's line and
