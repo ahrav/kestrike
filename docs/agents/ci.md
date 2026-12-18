@@ -43,7 +43,7 @@ Pull requests and pushes to `main` run, in dependency order:
    lane fails when the
    library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
    `failover_unit-<hash>` or `storage_unit-<hash>`, which run the library's
-   unit tests of `net`, of `failover` and of `storage`, peaked above
+   unit tests of `net`, of `failover` and `host`, and of `storage`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), or when the record holds no row of one of the four, and the
    message names that process's figure; credit refuses the same records.
@@ -124,7 +124,9 @@ Pull requests and pushes to `main` run, in dependency order:
    their own; and `failover_unit`, which holds the tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
-   which those lanes run in the library's target by name; and
+   which those lanes run in the library's target by name, and the tests of
+   `host`, whose `mod.rs` hands them to that target with no module that
+   defines its own; and
    `storage_unit`, which holds the tests of `storage` but those of the 34
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs and
@@ -136,7 +138,13 @@ Pull requests and pushes to `main` run, in dependency order:
    that list, `STORAGE_LIBRARY` of
    `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
    those lanes and records, the `id` of each case of
-   `scripts/hardware-profiles.json` among them.
+   `scripts/hardware-profiles.json` among them. It holds `host` to
+   `failover_unit` by the rule it holds `failover` to it, with no keeper:
+   `crates/kestrike/src/host/mod.rs` hands its tests to that target by one
+   `unit_test!` ahead of its module declarations, no file of `host` defines
+   one of its own, and a test of `host` that a lane, a registry row, a
+   hardware profile or the inventory places in the library's target is
+   refused.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -145,7 +153,7 @@ Pull requests and pushes to `main` run, in dependency order:
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
    `kestrike::net::`, a test of `failover_unit` reads
-   `failover_unit::failover::` and a test of `storage_unit` reads
+   `failover_unit::failover::` or `failover_unit::host::` and a test of `storage_unit` reads
    `storage_unit::storage::`, so a search of a log for a frame of such a
    test takes `net_unit::`, `failover_unit::` or `storage_unit::`. Those four
    and the simulation worker's target each compile the whole tree, so the

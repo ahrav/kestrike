@@ -57,7 +57,7 @@ pub(super) struct Loaded<'a> {
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
 
-pub(super) const RULES: [Rule; 17] = [
+pub(super) const RULES: [Rule; 18] = [
     registry_causes,
     miri_classes,
     put_census,
@@ -71,6 +71,7 @@ pub(super) const RULES: [Rule; 17] = [
     native_chain_judges,
     net_unit_cited,
     failover_unit_cited,
+    host_unit_cited,
     storage_unit_cited,
     plant_targets,
     super::samples::sampled_rows,
@@ -2287,6 +2288,15 @@ const FAILOVER: Split = Split {
     loom: &[],
 };
 
+/// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
+/// `host` to that target, and no module of `host` keeps its tests in the library's target.
+const HOST: Split = Split {
+    module: "host",
+    target: "failover_unit",
+    library: &[],
+    loom: &[],
+};
+
 const STORAGE_LOOM: [&str; 14] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
@@ -2845,6 +2855,17 @@ fn path_mounted(
 }
 
 impl Split {
+    /// `held` names the tests of the split's module in its target: the target alone where the
+    /// module gives the target its name, as `failover` gives `failover_unit` its name, and the
+    /// module with the target for a further tree of that target.
+    fn held(&self) -> String {
+        if self.target.strip_suffix("_unit") == Some(self.module) {
+            self.target.to_owned()
+        } else {
+            format!("{} in {}", self.module, self.target)
+        }
+    }
+
     fn counted(&self, file: &str) -> Build {
         if self.loom.contains(&file) {
             Build::Loom
@@ -3055,7 +3076,7 @@ impl Split {
         if moved.is_empty() {
             problems.push(text!(
                 "no test of ",
-                target,
+                self.held(),
                 " is cited by a record of the workspace job"
             ));
         }
@@ -3077,6 +3098,58 @@ impl Split {
 }
 
 const NET: &str = "crates/kestrike/src/net/";
+
+/// `calls_below` returns a problem for each macro call that stands as an item of `text`'s top level
+/// below `definition`: its expansion can declare a module this check does not read.
+fn calls_below(shown: &str, text: &str, tokens: &Tokens, definition: &UnitTest) -> Vec<Text> {
+    let top = siblings(tokens, None);
+    let mut problems = Vec::new();
+    for place in 0..top.len() {
+        let name = top[place].1;
+        if name.range().start > definition.start && calls_macro(text, &top, place) {
+            problems.push(text!(
+                shown,
+                " calls the macro ",
+                word(text, name),
+                MACRO_CALL
+            ));
+        }
+    }
+    problems
+}
+
+/// `sides` returns the `mod` items of the top level of the file at `path`, those above `definition`
+/// and those below it.
+fn sides(
+    path: &Path,
+    text: &str,
+    tokens: &Tokens,
+    definition: &UnitTest,
+) -> Result<(Vec<Line>, Vec<Line>), Error> {
+    let all = lines(tokens, text, None);
+    plain_names(path, text, &all)?;
+    Ok(all
+        .into_iter()
+        .partition(|line| line.start < definition.start))
+}
+
+/// `read_line` is true where this check reads `line`, a `mod` item of a file in `directory`, as one
+/// that declares its module in the ordinary build: the item carries no attribute or one of
+/// `ORDINARY_LINES`, an inline module's body holds no inner `cfg`, and neither does the file of a
+/// file module.
+fn read_line(directory: &Path, line: &Line) -> Result<bool, Error> {
+    let read = !line.inner_gate
+        && match &line.attributes[..] {
+            [] => true,
+            [one] => ORDINARY_LINES.contains(&one.as_str()),
+            _ => false,
+        };
+    if read && line.file {
+        let file = parent_file(directory, unraw(&line.name))?;
+        return Ok(!gated_file(&directory.join(file))?);
+    }
+    Ok(read)
+}
 
 /// `net_library` produces a `NetLibrary` only when `root_marker` accepts the `unit_test!` of
 /// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target,
@@ -3106,35 +3179,11 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     };
     let mut problems = root_refusals(&shown_root, definition, "net_unit_test", true);
     let tokens = tokens_of(&root, &text)?;
-    let top = siblings(&tokens, None);
-    for place in 0..top.len() {
-        let name = top[place].1;
-        if name.range().start > definition.start && calls_macro(&text, &top, place) {
-            problems.push(text!(
-                shown_root,
-                " calls the macro ",
-                word(&text, name),
-                MACRO_CALL
-            ));
-        }
-    }
+    problems.extend(calls_below(&shown_root, &text, &tokens, definition));
     let mut kept = BTreeSet::new();
-    let root_lines = lines(&tokens, &text, None);
-    plain_names(&root, &text, &root_lines)?;
-    let (above, below): (Vec<Line>, Vec<Line>) = root_lines
-        .into_iter()
-        .partition(|line| line.start < definition.start);
+    let (above, below) = sides(&root, &text, &tokens, definition)?;
     for line in &above {
-        let mut read = !line.inner_gate
-            && match &line.attributes[..] {
-                [] => true,
-                [one] => ORDINARY_LINES.contains(&one.as_str()),
-                _ => false,
-            };
-        if read && line.file {
-            let file = parent_file(&directory, unraw(&line.name))?;
-            read = !gated_file(&directory.join(file))?;
-        }
+        let read = read_line(&directory, line)?;
         let module = text!(shown_root, " declares the module ", line.name);
         if !read {
             problems.push(text!(module, " above its unit_test!", UNREAD_LINE));
@@ -3310,9 +3359,10 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
+    let host = text!(HOST.module, "::");
     let mut problems = Vec::new();
     for test in &routing.declared {
-        if !routing.builds(test) {
+        if !routing.builds(test) && !test.starts_with(&host) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json name ",
                 test,
@@ -3327,6 +3377,25 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
     }
     Ok([routing.problems, problems].concat())
+}
+
+/// [`Split::routing`] holds `host`, the second tree of `failover_unit`, to that target as it holds
+/// `failover` to it, with no keeper: `host/mod.rs` hands its tests to `failover_unit_test!` by one
+/// `unit_test!` ahead of its module declarations, no file of `host` defines a `unit_test!` of its
+/// own, and `failover_unit`'s entry of the committed inventory lists each test of `host` that a
+/// record of the workspace job cites. The rule refuses a test of `host` among the names of
+/// [`library_placed`], in a registry row that binds it to the library's target and in the
+/// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two
+/// trees.
+fn host_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let (named, _) = library_placed(loaded, &mut |_| Ok(None))?;
+    let routing = match HOST.routing(loaded, &named, &loom_named(loaded))? {
+        Ok(routing) => routing,
+        Err(problem) => return Ok(vec![problem]),
+    };
+    let bound = bound_rows(loaded, &routing, HOST.target);
+    let listed = library_lists(loaded, &routing, HOST.target);
+    Ok([routing.problems, bound, listed].concat())
 }
 
 const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
@@ -3626,11 +3695,17 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
 
 const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"];
 
-/// [`Split::routing`] checks `storage` routing for every library test named by a lane, record, or
-/// hardware profile. The rule also requires each library-target registry row, `storage_unit`'s
-/// inventory entry and the library's entry to name only tests their own target builds, and
-/// `storage_unit`'s entry to hold a test beyond the cited ones.
-fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+/// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
+/// library's test target: the names of [`library_named`], the tests of the inventory's `loom`
+/// entries, of `miri` with its controls and of `miri_sweep`, the cases of the hardware profiles,
+/// the callers of the barrier scan's record, the tests of the orderings record and the names of
+/// the lane script and the keyops driver. Beside them it returns the problem of each record whose
+/// shape it does not read and, for each caller of the barrier scan's record, the problem `caller`
+/// returns for it.
+fn library_placed(
+    loaded: &Loaded,
+    caller: &mut dyn FnMut(&Text) -> Result<Option<Text>, Error>,
+) -> Result<(BTreeSet<Text>, Vec<Text>), Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
@@ -3671,15 +3746,8 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     shapes.extend(misshaped);
     match texts(at(&document(&loaded.top.join(BARRIERS))?, &["callers"])) {
         Some(callers) => {
-            for caller in &callers {
-                if !keeper_test(loaded.top, caller)? {
-                    shapes.push(text!(
-                        BARRIERS,
-                        " names the caller ",
-                        caller.repr(),
-                        ", which is no test of a module that keeps its tests in the library's target"
-                    ));
-                }
+            for name in &callers {
+                shapes.extend(caller(name)?);
             }
             named.extend(callers);
         }
@@ -3693,10 +3761,12 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         )),
     }
     named.extend(script_names(loaded.top)?);
-    let routing = match STORAGE.routing(loaded, &named, &loom_named(loaded))? {
-        Ok(routing) => routing,
-        Err(problem) => return Ok(vec![problem]),
-    };
+    Ok((named, shapes))
+}
+
+/// `bound_rows` returns a problem for each registry row outside `ordinary` that binds to the
+/// library's target a test `target` builds by `routing`.
+fn bound_rows(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> {
     let mut problems = Vec::new();
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
         if key.cfg != "ordinary" && key.target == "kestrike" && routing.builds(&key.id) {
@@ -3705,10 +3775,83 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 key.cfg,
                 " row of ",
                 key.id,
-                " binds a test of storage_unit to the library's target"
+                " binds a test of ",
+                target,
+                " to the library's target"
             ));
         }
     }
+    problems
+}
+
+/// `library_lists` returns a problem for each name of the library's `tests` and `modules` in the
+/// committed inventory, and of the library's `tests` in the declared `asan` entry, that `target`
+/// builds by `routing`.
+fn library_lists(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> {
+    let library = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's modules",
+            &["ordinary", "kestrike", "required", "kestrike", "modules"],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (list, path) in library {
+        let holder = if path[0] == "asan" {
+            &loaded.declared
+        } else {
+            &loaded.committed
+        };
+        for name in text_list(at(holder, path)) {
+            let moved = if path.last() == Some(&"modules") {
+                routing.library_lacks(&name)
+            } else {
+                routing.builds(&text!(name, "::"))
+            };
+            if moved {
+                problems.push(text!(
+                    list,
+                    " in scripts/test-inventory.json name ",
+                    name,
+                    ", which ",
+                    target,
+                    " builds"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// [`Split::routing`] checks `storage` routing for every library test named by a lane, record, or
+/// hardware profile. The rule also requires each library-target registry row, `storage_unit`'s
+/// inventory entry and the library's entry to name only tests their own target builds, and
+/// `storage_unit`'s entry to hold a test beyond the cited ones.
+fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let inventory = &loaded.committed;
+    let mut keeper = |caller: &Text| -> Result<Option<Text>, Error> {
+        Ok((!keeper_test(loaded.top, caller)?).then(|| {
+            text!(
+                BARRIERS,
+                " names the caller ",
+                caller.repr(),
+                ", which is no test of a module that keeps its tests in the library's target"
+            )
+        }))
+    };
+    let (named, shapes) = library_placed(loaded, &mut keeper)?;
+    let routing = match STORAGE.routing(loaded, &named, &loom_named(loaded))? {
+        Ok(routing) => routing,
+        Err(problem) => return Ok(vec![problem]),
+    };
+    let mut problems = bound_rows(loaded, &routing, STORAGE.target);
     let entry = [
         "ordinary",
         "kestrike",
@@ -3741,42 +3884,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites",
         ));
     }
-    let library = [
-        (
-            "the library's tests",
-            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
-        ),
-        (
-            "the library's modules",
-            &["ordinary", "kestrike", "required", "kestrike", "modules"],
-        ),
-        (
-            "the library's asan tests",
-            &["asan", "required", "kestrike", "tests"],
-        ),
-    ];
-    for (list, path) in library {
-        let holder = if path[0] == "asan" {
-            &loaded.declared
-        } else {
-            inventory
-        };
-        for name in text_list(at(holder, path)) {
-            let moved = if path.last() == Some(&"modules") {
-                routing.library_lacks(&name)
-            } else {
-                routing.builds(&text!(name, "::"))
-            };
-            if moved {
-                problems.push(text!(
-                    list,
-                    " in scripts/test-inventory.json name ",
-                    name,
-                    ", which storage_unit builds"
-                ));
-            }
-        }
-    }
+    problems.extend(library_lists(loaded, &routing, STORAGE.target));
     Ok([routing.problems, shapes, problems].concat())
 }
 
@@ -3801,7 +3909,7 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
         match proof.split("::").next() {
             Some("net") => Some("net_unit"),
-            Some("failover") => Some("failover_unit"),
+            Some("failover" | "host") => Some("failover_unit"),
             Some("storage") => Some("storage_unit"),
             _ => None,
         }

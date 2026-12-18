@@ -610,7 +610,8 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `kestrike` than the library's takes that target's name in the place of
 `lib`, and the plant's record holds it as `target`: the unit tests of
 `failover` build in `failover_unit`, but for those of the modules that define
-their own `unit_test!`, those of `storage` in `storage_unit`, but for those of
+their own `unit_test!`, those of `host` in `failover_unit` too, with no such
+module, those of `storage` in `storage_unit`, but for those of
 the 34 modules a lane names in the library's target, which define their own,
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
