@@ -249,32 +249,41 @@ fn a_search_of_the_bound_s_depth_keeps_its_counts_and_depth_behind_a_quoted_summ
 /// The last line that opens as a state-count summary, with a first word and ` states generated` behind any
 /// spaces or tabs, is the search's summary whether or not it reads. Where a count of it is no number, the
 /// line is cut short or it is indented, the judge refuses the log and reads no earlier summary in its place,
-/// the whole one of a search of the bound's depth included. Such a line ahead of the last summary is not
-/// the search's, and the log passes.
+/// the whole one of a search of the bound's depth included, whichever depth the line behind the damaged
+/// summary states. Such a line ahead of the last summary is not the search's, and the log passes.
 #[test]
 fn a_final_summary_with_an_unreadable_count_refuses_the_log_as_does_a_cut_or_an_indented_one() {
     let cases = listed();
     let safety = case_named(&cases, "starting-safety");
     let lines = [
-        "9 states generated, seven distinct states found, 0 states left on queue.",
-        "9,000 states generated, 7 distinct states found, 0 states left on queue.",
-        "9 states generated, 7 distinct sta",
-        "  9 states generated, 7 distinct states found, 0 states left on queue.",
+        (
+            "9 states generated, x distinct states found, 0 states left on queue.",
+            "5",
+        ),
+        (
+            "9,000 states generated, 7 distinct states found, 0 states left on queue.",
+            "17",
+        ),
+        ("9 states generated, 7 distinct sta", "17"),
+        (
+            "  9 states generated, 7 distinct states found, 0 states left on queue.",
+            "17",
+        ),
     ];
-    let last = |line| format!("{}{line}\n{}", searched(17), depth_line("17"));
-    let refused = |line| {
+    let last = |(line, depth)| format!("{}{line}\n{}", searched(17), depth_line(depth));
+    let refused = |(line, _)| {
         Err(Refused::Mismatch(format!(
             "starting-safety: the log's last state-count summary is '{line}', not one of the form '<count> \
              states generated, <count> distinct states found, <count> states left on queue'"
         )))
     };
     assert_eq!(
-        lines.map(|line| judged(safety, &last(line), 0)),
+        lines.map(|damaged| judged(safety, &last(damaged), 0)),
         lines.map(refused)
     );
     let own = judged(safety, &searched(17), 0);
     assert!(own.is_ok(), "{own:?}");
-    for line in lines {
+    for (line, _) in lines {
         let first = format!("{line}\n{}", searched(17));
         assert_eq!(judged(safety, &first, 0), own, "{line}");
     }
