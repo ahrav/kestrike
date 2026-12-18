@@ -8898,3 +8898,127 @@ fn a_trip_record_put_at_its_name_between_the_two_roads_is_none_the_second_road_r
         assert!(kernel.line().contains(&found), "{}", kernel.line());
     }
 }
+
+/// A cycle held at `activation-write` in a state directory that holds no entry of an earlier cycle, over
+/// the device as an earlier cycle left it: that cycle activated the volume, formatted the head and was
+/// held in its fill. A wipe clears the state directory and writes nothing to the device, and every cycle
+/// behind it runs under the same session. With `other`, unit 8 holds zeros ahead of the later cycle. It
+/// returns the later cycle's trip record, and what its second start's reading states of the held unit
+/// with the reading's failing fact.
+fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
+    use crate::failover::records::ACTIVATION_UNIT;
+    let earlier = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = hung(&earlier, &mut rig, Instant::SegmentWrite, true);
+    assert_eq!(first.tenured.open, Opened::Cold, "{:?}", first.tenured);
+    let wiped = owner_setup();
+    let again = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &again);
+    if other {
+        let at = (ACTIVATION_UNIT * UNIT) as usize;
+        rig.media.borrow_mut()[at..at + PIECE].fill(0);
+    }
+    let held = hung(&wiped, &mut rig, Instant::ActivationWrite, true);
+    let trip = held.at_park.and_then(|park| park.trip);
+    let trip = trip.expect("the hold's trip record");
+    let dir = wiped.state.clone();
+    std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+    restarted(&dir);
+    let (scratch, medium) = (Scratch::new(), rig.media.borrow().clone());
+    let host = hosted(&scratch);
+    let node = prebind(&host, &medium, Fault::None);
+    bound(&wiped, &scratch, &host, Some(node));
+    let report = standing(&dir).unwrap().expect("the start's report");
+    let fact = fact_of(&dir, &report);
+    (trip, report.held.expect("the held unit"), fact)
+}
+
+/// The activation record states the volume and the session and nothing of a cycle, so over a unit 8 that
+/// an earlier cycle activated, a cycle of `activation-write` holds a write of the bytes the unit already
+/// holds. The trip record's two images are one, the reading's unit says so in `same`, and the reading
+/// fails as `check:held-unit`: such a unit shows neither a kept write nor a landed one.
+#[test]
+fn a_cycle_at_activation_write_over_the_record_an_earlier_cycle_left_holds_one_image_and_fails() {
+    let (trip, unit, fact) = activated_again(false);
+    assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
+    assert_eq!(
+        trip.old, trip.new,
+        "the unit holds the record this cycle writes"
+    );
+    assert_eq!((unit.whole, unit.same), ("old", true));
+    assert_eq!(fact, Some("check:held-unit"));
+}
+
+/// Over a unit 8 that holds other bytes ahead of the cycle, here zeros, the same cycle holds two images:
+/// the unit reads as the kept write's hold requires, `same` is false and the reading states no failing
+/// fact. The activation admits the unit whatever it holds: it writes the record and reads its own bytes
+/// back.
+#[test]
+fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requires() {
+    let (trip, unit, fact) = activated_again(true);
+    assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
+    assert_ne!(
+        trip.old, trip.new,
+        "the unit held other bytes than the record"
+    );
+    assert_eq!((unit.whole, unit.same), ("old", false));
+    assert_eq!(fact, None);
+}
+
+/// What a cycle's first start finds over a head that an earlier cycle formatted, in a state directory of
+/// no earlier entry and so under the earlier cycle's session. The open behind the activation probes both
+/// root slots and refuses a valid root at or above its session: over the roots an earlier cycle left the
+/// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
+/// bytes. Over a root area of zeros the start formats anew: the first root slot's write is held with two
+/// images, a cycle of a fill's state opens cold, and the suffix block it holds is not the block the
+/// earlier cycle left at the same place.
+#[test]
+fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
+    let stale = "MetadataOutcome::StaleSession";
+    let rows = [
+        (Instant::SegmentWrite, Instant::RootSlotWrite, 0..0, true),
+        (Instant::SegmentWrite, Instant::RootSlotWrite, 8..9, true),
+        (Instant::SegmentWrite, Instant::RootSlotWrite, 0..8, false),
+        (Instant::SuffixLanded, Instant::SuffixWrite, 0..8, false),
+    ];
+    for (ahead, instant, zeros, refused) in rows {
+        let row = format!("{} over units {zeros:?} of zeros", instant.name());
+        let earlier = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let first = hung(&earlier, &mut rig, ahead, true);
+        assert_eq!(
+            first.tenured.open,
+            Opened::Cold,
+            "{row}: {:?}",
+            first.tenured
+        );
+        let left = first.at_park.and_then(|park| park.trip);
+        let wiped = owner_setup();
+        let again = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &again);
+        let (from, to) = ((zeros.start * UNIT) as usize, (zeros.end * UNIT) as usize);
+        rig.media.borrow_mut()[from..to].fill(0);
+        let held = hung(&wiped, &mut rig, instant, true);
+        let trip = held.at_park.and_then(|park| park.trip);
+        if refused {
+            let ended = (held.tenured.open, held.tenured.code.as_str());
+            assert_eq!(ended, (Opened::Refused, stale), "{row}");
+            assert_eq!(trip, None, "{row}: no write of the state's");
+            continue;
+        }
+        let trip = trip.expect("the hold's trip record");
+        assert_ne!(trip.old, trip.new, "{row}: two images");
+        if !instant.opens() {
+            assert_eq!(held.tenured.open, Opened::Cold, "{row}");
+            // The earlier cycle's landed block stands where this cycle's is held, with other bytes.
+            let left = left.expect("the earlier cycle's trip record");
+            assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
+            assert_eq!(
+                left.new, trip.old,
+                "{row}: the earlier cycle's block stands"
+            );
+        }
+    }
+}

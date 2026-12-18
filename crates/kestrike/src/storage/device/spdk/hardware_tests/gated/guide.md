@@ -355,10 +355,52 @@ ahead of the activation write and releases it on activation, so an interruption 
 the next start refuses at its local-record step (the rule RetainedRefusal at the head of
 `crates/kestrike/src/failover/fresh.rs`). The open record of that start states the code; the reason stands in
 the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, so on a cell
-a cycle of `activation-write` is cut at its second `start`. By the exercise's definition such a cycle ends at
-that refusal and counts by it: the second `start` is refused with `local` and `Retained`, the held unit's
-reading ahead of the bind is judged as in every other cycle, and no other rule of the verdict fails. The
+a cycle of `activation-write` is cut at its second `start`. By the definition of the exercise
+`power-interruption` at its version 2, such a cycle ends at that refusal and counts by it: the second `start`
+is refused with `local` and `Retained`, the held unit's reading ahead of the bind is judged as in every
+other cycle, and no other rule of the verdict fails. At this tree no command prints that count: the check
+behind the refused start prints the cell's failed rule, `check:open`, whatever the held unit read as, and
+the unit's reading stands in the report `cell-reading` alone. The commands' stated end for that cycle comes
+with the change on top of this one. The
 retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
+
+### What the device must hold ahead of a cycle
+
+`wipe` clears the state directory and writes nothing to the device, and every cycle behind it runs under one
+session: the owner seeds the shard record at generation 1 (`records` in `gated/owner.rs`), and the fresh
+sequence's own bump activates the first epoch. So a cycle meets on the device what an earlier cycle of the
+same session left there. Three things follow from the code, and the cell's recipe supplies the first two as
+a step of its own ahead of the cycle's first `start`:
+
+- **Unit 8 holds known other bytes ahead of a cycle of `activation-write`.** Unit 8 is the 4,096 bytes from
+  byte 32,768 to byte 36,863 of the device: the activation record's unit is the first past the root area of
+  eight units (`ROOT_UNITS` and `ACTIVATION_UNIT` in `crates/kestrike/src/failover/records.rs`), a unit is
+  4,096 bytes, and the record is one unit (`RECORD_LEN` in `crates/kestrike/src/storage/volume/activation.rs`).
+  The record states the magic, the version, the volume's name, the generation, the epoch, the session and a
+  crc32c (`Activation::encode`), and nothing of a cycle: under one session every cycle writes the same bytes.
+  Over a unit 8 that an earlier cycle activated, the hold's two images are one; the reading's unit states
+  `same` true and the check reads `check:held-unit`, since such a unit shows neither a kept write nor a landed
+  one. The member `same` tells such a cycle from one whose unit is torn. The activation admits the unit
+  whatever it holds: the fresh sequence issues no read of the device ahead of the record's write, and the
+  step writes the unit, reads it back and holds the read-back to the bytes it wrote (`Fresh::activate` in
+  `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros over unit 8 alone are admitted.
+- **The root area holds no root of an earlier cycle ahead of a cycle of any other state.** The open behind
+  the activation probes both root slots and refuses a valid root at or above the tenure's session with
+  `StaleSession`, writing nothing (`decide` in `crates/kestrike/src/storage/recovery/root.rs`). Under one
+  session an earlier cycle's roots are such roots, so over a head that an earlier cycle formatted the start
+  of a cycle that goes past its activation is refused, whether or not unit 8 was given other bytes. Over a
+  root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
+  `activation-write` ends at its hold ahead of that probe and needs unit 8 alone.
+- **A root slot's write and a suffix block are not the bytes an earlier cycle left.** Both are metadata
+  blocks, and each carries the format ID that is drawn once when the volume is formatted
+  (`FormatId` in `crates/kestrike/src/storage/recovery/block.rs`). Over a root area of zeros the first root
+  slot's write is held with two images, and the first suffix block of a fill is held over the block an
+  earlier cycle landed at the same place with two images too. Whether a segment's or a header's write can
+  meet its own bytes in the payload is the fill's matter: what a fill writes for a seed is not read here.
+
+Three cases over the simulated disk hold these: a cycle of `activation-write` over the record an earlier
+cycle left, the same cycle over a unit of zeros, and the starts of `root-slot-write` and `suffix-write` over
+an earlier cycle's roots and over a root area of zeros.
 
 ## The reading
 
