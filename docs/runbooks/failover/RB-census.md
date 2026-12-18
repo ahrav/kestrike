@@ -111,12 +111,13 @@
   serve.
   One host's report can hold an entry of an earlier
   tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
-  row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. Where the
+  row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. A
+  report whose entry for the shard stands above the tenure of the record read before it shows no missing
+  entry: read the record again, and judge the entry only where its tenure equals the tenure that read names.
+  An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry stays
+  below, the report holds no entry at the record's tenure. Where the
   report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
-  not serving. A report whose entry for the shard stands above the tenure of the record read before it shows
-  no missing entry: read the record again, and judge the entry only where its tenure equals the tenure that
-  read names. An entry below the record's tenure is of an earlier tenure: read a later report, and where the
-  entry stays below, the report holds no entry at the record's tenure. Where that entry reads `serving` with `entries.withheld` true, or with a label in
+  not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
   again, and the record of the active volume that it names then, and take the row's need from the two again,
@@ -124,12 +125,14 @@
   by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
   another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
-  serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each pending shard, one further pair of reads of its owner's report
+  serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each
+  pending shard, one further pair of reads of its owner's report
   in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
   advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
   verification stays open for that shard, and a later pass starts again at this step's reads.
   `entries.withheld` reads true while the owner's
-  serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded cause, or reads `admission`
+  serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded
+  cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate refused reads when the entry was built. The
   check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no

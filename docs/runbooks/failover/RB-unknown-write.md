@@ -89,11 +89,13 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   `entries.recovery.store`. Where the transfer was seen in a report entry with no alarm, keep that entry and
   its `entries.exit.operation` as they were seen: an entry read behind the record whose exit names another
   operation, or that holds no exit, is another observation. Record it apart; it is no evidence of the write
-  that was seen, and the step goes on with the entry as first seen and the record. Behind the entry's read, read the record again, strongly consistent, and save that
+  that was seen, and the step goes on with the entry as first seen and the record. Behind the entry's read,
+  read the record again, strongly consistent, and save that
   item as well, whatever time the report states: that time is its writer's best-effort wall clock and does not
   order against the time of the operator's read, so only a record read issued behind the entry's read is known
   to follow the unknown reply that the entry shows. A record read issued before the unknown reply is no
-  evidence. Step 2 decodes each saved item, and the item saved last decides the tenure. Where a later item's `ver` is below an earlier saved item's
+  evidence. Step 2 decodes each saved item, and the item saved last decides the tenure. Where a later item's
+  `ver` is below an earlier saved item's
   `ver`, or equals it over other bytes of `val`, or where step 2's decode of a later item names a lower
   generation, or a lower attempt count at the same generation, than an earlier item's decode, the table went
   back: keep every item, decide no tenure from

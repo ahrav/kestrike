@@ -300,7 +300,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `TBD - BLOCKS EXECUTION` (the instance start and the host supervisor are outside this repository, and the owner
   has not set the batch size). Wait for step 4 on each batch before the next. Right before each start, of a
   batch, of a host within a batch or of the hosts of a cycle, read `holds.operator` in the current document
-  and record it as read: where it reads false, start nothing, and step 1's Action applies. Within a batch, start a shard's
+  and record it as read: where it reads false, start nothing, and step 1's Action applies. Within a batch,
+  start a shard's
   owner first and verify it by step 4 before any other host of the batch that holds a live attach of that shard's
   volume (the volume records of step 2 list the attaches): the loop can designate such a host through its attach
   while the owner is still down, and it then takes the shard over. Hosts whose attaches form a cycle have no such
