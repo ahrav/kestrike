@@ -3790,11 +3790,16 @@ const BARRIERS: &str = "verification/barriers/expected.json";
 
 const ORDERINGS: &str = "verification/orderings/expected.json";
 
-/// Group 1 of `PLACED_TEST` captures paths whose first segment is `storage` or `host`, the trees
-/// whose rules read the names of [`script_names`].
+/// Group 1 of `PLACED_TEST` captures a path whose first segment is `storage` or `host`, the trees
+/// whose rules read the names of [`script_names`]. A path of `storage` holds two segments or more
+/// behind that one: a broader filter of `storage` selects tests that the library's target builds.
+/// The library's target builds no test of `host`, so a path of `host` is captured at every depth:
+/// the root filter `host::`, a module, a module filter that ends in `::`, a test directly under
+/// `host` and every longer name.
 static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
+    let segment = format!("(?:r#)?{WORD}+");
     compiled(&format!(
-        r"(?:^|[^:\p{{L}}\p{{N}}_])((?:storage|host)::(?:r#)?{WORD}+(?:::(?:r#)?{WORD}+)+)"
+        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::{segment}(?:::{segment})+|host::(?:{segment}(?:::{segment})*(?:::)?)?)"
     ))
 });
 
@@ -3925,6 +3930,41 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
             .any(|attribute| test_path(&text, attribute)))
 }
 
+/// `shell_code` returns the part of `line`, one line of a shell script, ahead of its comment: the
+/// text up to the first `#` that starts a shell word outside quotes, or the whole line. A `#`
+/// starts a word at the line's start and behind a blank or one of `;`, `&`, `|`, `(`, `)`, `<` and
+/// `>`; a `#` inside a word, as in `r#type` or `$#`, and inside single or double quotes starts no
+/// comment. A backslash outside single quotes takes the character behind it as text. The reader
+/// judges each line alone: it follows no quote that an earlier line opened, no here-document and
+/// no backslash escape inside the quotes of `$'`.
+fn shell_code(line: &str) -> &str {
+    let (mut quote, mut escaped, mut word_start) = (None, false, true);
+    for (at, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            word_start = false;
+            continue;
+        }
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '#') if word_start => return &line[..at],
+            _ => {}
+        }
+        word_start = quote.is_none()
+            && !escaped
+            && matches!(
+                character,
+                ' ' | '\t' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
+            );
+    }
+    line
+}
+
+/// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
+/// comment of each line by [`shell_code`], and in the string literals of the keyops driver.
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     let found = |text: &str| -> Vec<Text> {
         PLACED_TEST
@@ -3934,9 +3974,7 @@ fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     };
     let mut names = Vec::new();
     for line in source(&top.join(LANE_SCRIPT))?.lines() {
-        if !line.trim_start().starts_with('#') {
-            names.extend(found(line));
-        }
+        names.extend(found(shell_code(line)));
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
