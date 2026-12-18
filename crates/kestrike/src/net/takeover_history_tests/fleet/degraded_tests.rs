@@ -333,9 +333,14 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
     assert!(healed - plane.fired >= FAULT_ROUNDS);
     let close = plane.at_close.as_ref().expect("the heal's reading");
     assert_eq!(plane.at_fire.taken, 0);
+    assert_eq!(
+        close.taken, 0,
+        "no takeover returned its session inside the outage"
+    );
+    let end = plane.at_end.as_ref().expect("the run's final reading");
     assert!(
-        close.taken >= 1,
-        "a takeover returned its session inside the outage"
+        end.taken > close.taken,
+        "a takeover returned its session after the heal"
     );
     assert!(
         taken(&report)
@@ -1043,8 +1048,8 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
     assert_eq!(judged(&unticked), None);
     assert_eq!(unrun(&unticked), Some(oracles::PLANE_TICKED));
     let mut idle = plane.clone();
-    let close = idle.degraded.planes[0].at_close.as_mut();
-    close.expect("the heal's reading").taken = 0;
+    let end = idle.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken = 0;
     assert_eq!(unrun(&idle), Some(oracles::PLANE_TAKEOVER));
     let mut unnamed = plane.clone();
     unnamed.recon.runs.clear();
@@ -1889,13 +1894,14 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     };
     assert!(took(&plane));
     let mut more = plane.clone();
-    let close = more.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").taken += 1;
+    let end = more.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken += 1;
     assert!(!took(&more));
     let mut unmoved = plane.clone();
-    let owners = unmoved.degraded.planes[0].at_fire.owners.clone();
-    let close = unmoved.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").owners = owners;
+    let close = unmoved.degraded.planes[0].at_close.as_ref();
+    let owners = close.expect("the heal's reading").owners.clone();
+    let end = unmoved.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").owners = owners;
     assert!(!took(&unmoved));
 
     // The stuck enrollment's window is its script's outage over the stuck host, and its release is planned on a

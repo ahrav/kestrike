@@ -1287,7 +1287,9 @@ fn a_generation_rise_onto_a_host_other_than_the_spares_fails_the_named_successor
     let spare = versions[rise].spare.expect("a flip reads a spare").1;
     assert_eq!(versions[rise + 1].owner, spare);
     let other = [H3, H5].map(|n| Host::new(n).unwrap());
-    let other = (other.into_iter()).find(|&host| host != spare).unwrap();
+    let before = versions[rise].owner;
+    let other = (other.into_iter()).find(|&host| host != spare && host != before);
+    let other = other.unwrap();
     // Every version from the flip on names `other` owner, so the rise is the one owner change the edit makes.
     let elsewhere = |r: &mut Report| {
         let versions = &mut r.evidence.histories[FAULTED].1;

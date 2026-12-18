@@ -721,6 +721,75 @@ fn designate(world: &World, host: Host) {
     }
 }
 
+/// ATTACH-AFTER-GONE: `readmit` records the fenced entry of `host` gone before it records and enrolls a new attach
+/// for `host`. The replacement local record carries the EXHID of the host's previous record.
+fn readmit(world: &mut World, host: Host) {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
+    use crate::failover::records::ERA;
+    use crate::failover::takeover::tests::{instance_of, successor_record};
+    let (_, local) = world.host(host);
+    let local = local.0.expect("the returning host's local record");
+    let exhid = local.pair().exhid.bytes()[0];
+    rewrite_volume(world, |record| {
+        record.pairs.retain(|recorded| recorded.host != host);
+    });
+    let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
+    let tenure = record_now(world);
+    let mut reconciler = Reconciling::new(store_client(&world.records));
+    let witness = reconciler.detachable(&tenure, volume_id, host);
+    let witness = witness.expect("the fenced entry's detach witness");
+    let held = volume_now(world);
+    let listed: Vec<String> = (held.live_hosts())
+        .map(|live| instance_of(live).as_str().to_owned())
+        .collect();
+    let settled = [SETTLE_US, 2 * SETTLE_US].map(|at| Listing {
+        at,
+        instances: &listed,
+    });
+    let window = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled, window);
+    released.expect("the fenced entry is recorded gone");
+    let unbound: Vec<Peer> = (held.live_hosts())
+        .filter(|live| {
+            (held.live(*live).and_then(|seq| held.event(seq))).is_some_and(|e| e.instance.is_none())
+        })
+        .map(|live| Peer {
+            host: live,
+            instance: instance_of(live),
+        })
+        .collect();
+    let binding = Binding {
+        instance: instance_of(host),
+        unbound: &unbound,
+        listing: Some(&listed),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let recorded =
+        reconciler.record_standby(&gate, shard(), volume_id, host, ERA, &bounds, &binding);
+    recorded.expect("the returning host's attach");
+    let mut persisted = None;
+    let enrolled = enroll_standby(
+        &gate,
+        shard(),
+        &holder_of(host),
+        &bounds,
+        &mut store_client(&world.records),
+        |key| {
+            Ok(persisted
+                .insert(successor_record(host, key.encode(), exhid))
+                .clone())
+        },
+    );
+    enrolled.expect("the returning host's enrollment");
+    let record = persisted.expect("the returning host's local record");
+    world.generated.retain(|(known, _)| *known != host);
+    world.generated.push((host, record));
+}
+
 /// `Err` identifies the failed `reserve` or `designate` call, or reports `record.standby` when it differs from
 /// `Some(host)`.
 fn designated_as(world: &World, host: Host) -> Result<(), String> {
@@ -973,6 +1042,9 @@ impl Run<'_> {
         let hosts = [a_host(), c_host(), d_host()];
         let host = hosts.into_iter().find(|host| !excluded.contains(host));
         let host = host.expect("three attached hosts");
+        if volume_now(world).deposed(host).is_some() {
+            readmit(world, host);
+        }
         designate(world, host);
         host
     }
