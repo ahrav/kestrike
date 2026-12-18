@@ -1280,9 +1280,9 @@ fn a_start_returned_as_another_request_s_is_refused() {
     );
 }
 
-/// The debt alone refuses a start that is back or published. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start and a return behind its publication carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start.
+/// The debt alone refuses a start that is back or published, and a second publication. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start, a return behind its publication and a second terminal carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start, or no terminal.
 #[test]
-fn a_start_that_is_back_or_published_does_not_return_again() {
+fn the_debt_alone_refuses_a_second_return_and_a_second_publication() {
     let empty = Limits {
         metadata_cap: 0,
         body_cap: 0,
@@ -1300,9 +1300,11 @@ fn a_start_that_is_back_or_published_does_not_return_again() {
     let (again, terminal) = start(&mut table, 21, Outcome::Complete);
     assert_eq!(again, started);
     assert_eq!(table.publish(again, terminal, 22), Ok(true));
+    let twin = (table.unstarted(again, twin)).expect_err("the start was answered");
+    let second = Terminal::of(twin, Outcome::Complete, 23);
     assert!(
-        table.unstarted(again, twin).is_err(),
-        "the start was answered"
+        table.publish(again, second, 23).is_err(),
+        "the request's one terminal was published"
     );
     assert_eq!(table.counters(), counters(1, 0, 0));
 }
@@ -1409,7 +1411,7 @@ fn a_returned_start_ends_at_the_next_terminal_writer() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// A report under the key of an earlier request of an entry reaches no later request of that entry. With A retired and B started in the same entry, A's admission stamps nothing of B, A's terminal comes back refused, and A's retirement frees nothing: B's own expiry carries no admission, and its entry stays in use until B's own retirement.
+/// A report under the key of an earlier request of an entry reaches no later request of that entry. With A retired and B started in the same entry, A's admission stamps nothing of B, B's own result comes back refused under A's key, and A's retirement frees nothing: B's own expiry carries no admission, and its entry stays in use until B's own retirement.
 #[test]
 fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
     let mut table = Table::new(1, LIMITS);
@@ -1424,6 +1426,13 @@ fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
     let (b, result) = start(&mut table, 21, Outcome::Complete);
     assert_eq!((b.entry, b.generation), (a.entry, a.generation + 1));
     table.admitted(a, 22);
+    // The entry, its debt and the buffer are B's, as the publication under B's key below shows: the generation alone tells A's key from B's.
+    let result = (table.publish(a, result, 23)).expect_err("B's result under A's key");
+    assert!(
+        matches!(table.take(second, 24), Taken::Pending { .. }),
+        "the refused publication wrote no terminal"
+    );
+    assert_eq!(table.counters(), counters(1, 0, 0));
     let expired = done(table.take(second, 50));
     assert_eq!(
         stamps(&expired),
