@@ -132,7 +132,8 @@ what the rules on the warm load, on the volume and the published checkpoint, and
 What the other rules give holds beside every list it applies to and is written in no cell:
 GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, and the crash
 column's premises for an outgoing owner's restart. DEPLOYED-COMPOSITION, which the head of this record gives to
-every guarantee, holds beside every list as well.
+every guarantee, holds beside every list as well. So does ONE-UNIT-CAPACITY beside the list of every cell whose
+recovery loads entries.
 
 - Every recovery reads the medium behind the fence gate, so it rests on GATE-BEFORE-MEDIUM
   (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES:
@@ -147,6 +148,11 @@ every guarantee, holds beside every list as well.
   volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
   that the repository does not check, and the converted deadline is bounded only until the host's first
   suspend.
+- A cell whose recovery loads entries rests on ONE-UNIT-CAPACITY as well, which no cell's list names: a load
+  refuses a set whose units pass its own pool's unit capacity, and the unit bound of a tenure that inherits holds
+  a recorded fill to that tenure's capacity (`crates/kestrike/src/storage/recovery/suffix.rs`, ONE-UNIT-CAPACITY:
+  "tenure that can write or read a volume's retained history runs one unit capacity, the payload units of its pool"
+  "less its reserve. No code enforces it.").
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
   cell rests on SAME-VOLUME. A cell whose recovery loads a published checkpoint, alone or under a suffix chain,
@@ -275,6 +281,28 @@ such as `suffix-tail`, names a row of the corruption table that stands in
 rows by label and does not copy them. A refusal ahead of an acknowledgment is no loss:
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
+
+A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, refuses one
+fill more under that rule: a fill that would take a later load of its record past the unit capacity, a pool's
+payload units less its reserve, by the entries its own warm load omitted. The same place states the bound
+("A tenure that inherits also keeps a unit bound for a recorded fill publication": the fill is refused where the
+units of the membership it leaves and the units of the omitted entries "together pass"
+"the unit capacity, a pool's payload units less its reserve, or overflow."), its ground
+("The load's conversion freed the omitted"
+"entries' units while the stored record still names the entries, and a later load of that record counts their"
+"units again ahead of its own conversion and refuses `Units` past the capacity.") and its reach
+("The unit bound reaches a recorded fill publication alone: no"
+"removal and no invalidation is refused under it, a tenure whose load omitted nothing is refused nothing, and a"
+"tenure that inherits can refuse a fill that its allocator could place."). The refused fill is no loss: it was
+never acknowledged, nothing of it is recorded or published, and its claims return. The omitted units stay charged
+until a store step of the tenure reads a record that names a checkpoint and suffixes of that tenure alone, so a
+tenure that publishes no checkpoint of its own keeps the bound until it ends. The bound rests on
+ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure of a volume runs one unit capacity. It charges
+the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
+as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
+a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
+Class: `simulation result`, the histories of the unit capacity in
+`crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs`, each one scripted run on the simulated device.
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
