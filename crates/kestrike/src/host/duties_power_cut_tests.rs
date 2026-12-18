@@ -81,6 +81,7 @@ enum Planted {
     Restart(crate::failover::restart::tests::Plant),
     Probe(usize),
     Write,
+    Table,
     DurableBlock,
     Payload,
     Pages,
@@ -141,7 +142,13 @@ fn damage(left: &Left) {
             }
             *left.store.0.borrow_mut() = rebuilt;
         }
-        Some(Planted::Replay(_) | Planted::Restart(_) | Planted::Probe(_) | Planted::Write)
+        Some(
+            Planted::Replay(_)
+            | Planted::Restart(_)
+            | Planted::Probe(_)
+            | Planted::Write
+            | Planted::Table,
+        )
         | None => {}
     }
 }
@@ -812,9 +819,8 @@ fn path_mark(warm: bool, named: bool) -> Option<String> {
     })
 }
 
-fn reservations(registry: &Control) -> (Vec<Registrant>, u8, usize) {
-    let registry = registry.borrow();
-    (registry.entries.clone(), registry.rtype, registry.log.len())
+fn reservations(registry: &Control) -> ((Vec<Registrant>, u8), usize) {
+    (table_of(registry), registry.borrow().log.len())
 }
 
 fn commits(store: &Shared) -> usize {
@@ -835,7 +841,7 @@ fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
     })
     .unwrap_or_else(Opened::Panicked);
     let before = (commits(store), media.borrow().clone());
-    let table = reservations(&registry);
+    let (table, commands) = reservations(&registry);
     let returning = || {
         crate::sim::unwind::caught(|| {
             staged_restart_as(Identity::owner(), (volume(), registry.clone()), read_keys)
@@ -873,8 +879,17 @@ fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
     if *media.borrow() != before.1 {
         marks.push("WROTE: the displaced owner's restart changed the media".to_owned());
     }
-    if reservations(&registry) != table {
-        marks.push("WROTE: the displaced owner's restart issued a reservation command".to_owned());
+    if PLANTED.get() == Some(Planted::Table) {
+        registry.borrow_mut().rtype ^= 1;
+    }
+    let (table_behind, commands_behind) = reservations(&registry);
+    if commands_behind != commands {
+        marks.push(format!(
+            "WROTE: the displaced owner's restart issued a reservation command: {commands} commands, then {commands_behind}"
+        ));
+    }
+    if table_behind != table {
+        marks.push("WROTE: the displaced owner's restart changed the reservation table".to_owned());
     }
     let second = crate::sim::unwind::caught(|| {
         replaying(|| {
@@ -2249,18 +2264,24 @@ fn control_a_restart_that_accepts_another_owner_s_record_fails_the_displaced_own
         "{failure}"
     );
     assert_eq!(swept.marked("RETURNED"), swept.rows.len());
-    let wrote = |text: &str| {
-        let named = |row: &&Row| row.marks.iter().any(|mark| mark.starts_with(text));
-        swept.rows.iter().filter(named).count()
-    };
-    assert_eq!(
-        wrote("WROTE: the displaced owner's restart committed"),
-        swept.rows.len()
-    );
-    assert_eq!(
-        wrote("WROTE: the displaced owner's restart issued"),
-        swept.rows.len()
-    );
+    for wrote in [
+        "WROTE: the displaced owner's restart committed store writes",
+        "WROTE: the displaced owner's restart issued a reservation command",
+        "WROTE: the displaced owner's restart changed the reservation table",
+    ] {
+        assert_eq!(swept.marked(wrote), swept.rows.len(), "{wrote}");
+    }
+}
+
+#[test]
+fn control_a_reservation_table_changed_with_no_command_is_marked_as_the_table_s_change() {
+    let swept = planted(Planted::Table, || displaced(1, 0));
+    let table = "WROTE: the displaced owner's restart changed the reservation table";
+    let failure = failure_of("returned", &swept);
+    assert!(failure.contains(table), "{failure}");
+    assert_eq!(swept.marked(table), swept.rows.len());
+    let command = "WROTE: the displaced owner's restart issued a reservation command";
+    assert_eq!(swept.marked(command), 0, "{failure}");
 }
 
 #[test]
