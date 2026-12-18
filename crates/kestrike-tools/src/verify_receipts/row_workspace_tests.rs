@@ -12,8 +12,8 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne, built,
-    child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne,
+    built, child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -349,6 +349,17 @@ fn a_child_inherits_a_relative_home_as_a_path_from_the_caller_s_directory() {
     );
 }
 
+/// `searched` is the search for the row's text `expect` in a new reading of the one attempt
+/// under `artifacts`: [`stored`] over what [`Attempt::read`] reads there.
+fn searched(
+    artifacts: &Path,
+    tree: &Path,
+    test: &str,
+    expect: &str,
+) -> Result<Option<String>, super::Fault> {
+    Attempt::read(artifacts).and_then(|read| stored(&read, tree, test, expect))
+}
+
 /// `failure` is the output of the test harness for `test`, failed with `message`.
 fn failure(test: &str, message: &str) -> String {
     format!(
@@ -387,7 +398,9 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
     let line = "the counter moved by 2, the statement has 1";
     let attempt = |output: &str| {
         fs::write(&stdout, output).expect("the standard output is written");
-        failed(&artifacts, test).map_err(|refused| refused.reason().to_string())
+        let read = Attempt::read(&artifacts);
+        let judged = read.and_then(|read| failed(&read, test));
+        judged.map_err(|refused| refused.reason().to_string())
     };
     assert_eq!(attempt(&failure(test, line)), Ok(()));
     assert_eq!(attempt(&harness(other, test, line)), Ok(()));
@@ -396,7 +409,7 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
         refused,
         "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed: the selected test is not the one test that failed, so the failure is not shown to be its own"
     );
-    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
     assert_eq!(
         found.as_deref(),
         Some(line),
@@ -445,6 +458,38 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
     );
 }
 
+/// RW3: the identity of a failed attempt and the search for the row's text are two checks of
+/// one attempt, so they judge one read of its standard output. An output that changes between
+/// the two, as a plant rewrites it here, is judged as it was read: the selected test alone
+/// failed in it, with another text than the row's, so the search finds no rejection, whatever
+/// the file holds by then. A read behind the plant is refused by the first check, since the
+/// output then reports another test as the one that failed.
+#[test]
+fn a_failed_attempt_is_judged_and_searched_on_one_read_of_its_output() {
+    let scratch = Directory::new("row-one-read");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, expect) = ("unit::one", "moved by 2");
+    let own = failure(test, "the counter stood still");
+    fs::write(&stdout, own).expect("the standard output is written");
+    let read = Attempt::read(&artifacts).expect("the attempt reads");
+    let planted = failure("unit::other", "the counter moved by 2, the statement has 1");
+    fs::write(&stdout, planted).expect("the plant rewrites the standard output");
+    failed(&read, test).expect("the selected test alone failed in the output that was read");
+    let found = stored(&read, &tree, test, expect).expect("the standard error reads");
+    assert_eq!(
+        found, None,
+        "the search reads the output whose one failure the first check judged"
+    );
+    let again = Attempt::read(&artifacts).expect("the attempt reads again");
+    let refused = failed(&again, test).expect_err("another test failed in the planted output");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("reports unit::other as failed"), "{reason}");
+}
+
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names
 /// below the artifacts directory with no link followed. A line of the test's output that holds
 /// the row's text is found; a stream past the bound is refused unread; and a link in a
@@ -469,11 +514,11 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let rejection = failure(test, "the counter moved by 2, the statement has 1");
     fs::write(&stdout, &rejection).expect("the standard output is written");
     fs::write(&stderr, "").expect("the standard error is written");
-    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
     let line = "the counter moved by 2, the statement has 1";
     assert_eq!(found.as_deref(), Some(line));
     fs::write(&stdout, vec![b'x'; past]).expect("a long standard output is written");
-    let refused = stored(&artifacts, &tree, test, expect).expect_err("a stream past the bound");
+    let refused = searched(&artifacts, &tree, test, expect).expect_err("a stream past the bound");
     let reason = refused.reason().to_string();
     assert!(reason.contains("it holds more than "), "{reason}");
     let planted = scratch.0.join("planted.txt");
@@ -481,11 +526,12 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     fs::write(&stdout, "").expect("the standard output is emptied");
     fs::remove_file(&stderr).expect("the standard error is removed");
     std::os::unix::fs::symlink(&planted, &stderr).expect("a link takes its place");
-    let refused = stored(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
+    let refused =
+        searched(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
     let reason = refused.reason().to_string();
     assert!(reason.contains("is a symbolic link"), "{reason}");
     let refusal = |what: &str| {
-        let refused = stored(&artifacts, &tree, test, expect).expect_err(what);
+        let refused = searched(&artifacts, &tree, test, expect).expect_err(what);
         refused.reason().to_string()
     };
     fs::remove_file(&stderr).expect("the link is removed");
@@ -547,14 +593,14 @@ fn a_text_spelled_across_the_cut_of_the_copy_s_path_is_no_rejection() {
     let (test, expect) = ("unit::one", "tree");
     let across = format!("tr{}/ee", tree.display());
     fs::write(&stdout, failure(test, &across)).expect("the standard output is written");
-    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
     assert_eq!(
         found, None,
         "the text stands in the cut path and across the cut alone"
     );
     let beside = format!("the tree at {}/src moved", tree.display());
     fs::write(&stdout, failure(test, &beside)).expect("the standard output is written");
-    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
     assert_eq!(found.as_deref(), Some("the tree at src moved"));
 }
 
