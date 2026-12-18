@@ -1739,6 +1739,32 @@ impl VolumeRecord {
         Some((event.seq, event))
     }
 
+    /// `latest_entry` selects `host`'s latest event unless that event is a takeover-fence mark: a detach with no
+    /// instance that immediately follows an `Ended` or `Gone` event with an instance in `host`'s event sequence. In
+    /// that case, `latest_entry` selects the preceding `Ended` or `Gone` event.
+    pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
+        let mut own = self.events.iter().rev().filter(|event| event.host == host);
+        let latest = own.next()?;
+        let behind = own.next().filter(|entry| {
+            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
+            closed && entry.instance.is_some()
+        });
+        let entry = match behind {
+            Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
+            _ => latest,
+        };
+        Some((entry.seq, entry))
+    }
+
+    /// TAKEOVER-FENCE: `deposed` returns `(seq, instance)` for `host`'s `Ended` entry when `host`'s latest event is
+    /// the takeover-fence mark immediately following the entry and `pinned(host, seq)` returns `Some`.
+    pub(crate) fn deposed(&self, host: Host) -> Option<(u32, InstanceId)> {
+        let (latest, _) = self.latest(host)?;
+        let (seq, entry) = self.latest_entry(host)?;
+        let marked = seq != latest && entry.kind == EventKind::Ended;
+        (marked && self.pinned(host, seq).is_some()).then_some((seq, entry.instance?))
+    }
+
     /// `has_attach_event` returns true while the record retains an event of `host` whose kind satisfies
     /// `attachment()`, so it stays true after a detach or force-detach.
     pub fn has_attach_event(&self, host: Host) -> bool {
@@ -4751,6 +4777,99 @@ mod tests {
         assert_eq!(verdict(bound, attach, Some(second)), refused);
         assert_eq!(verdict(bound, ended, Some(second)), refused);
         assert_eq!(verdict(bound, ended, None), refused);
+    }
+
+    /// Fencing binds or preserves the owner's instance when its live `Attach` becomes `Ended`.
+    /// The `Detach` mark follows in the same write or a later one, and the owner's pair stays recorded.
+    #[test]
+    fn the_fence_mark_ends_the_owners_attach_and_appends_its_detach_with_the_pair_kept() {
+        let (owner, standby) = (host(11), host(12));
+        let (owner_instance, standby_instance) = (instance(21), instance(22));
+        let entry = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
+            seq,
+            kind,
+            host,
+            era: ERA,
+            instance,
+        };
+        let live = |instance| VolumeRecord {
+            next: 2,
+            forced: false,
+            fence: session(10),
+            pairs: vec![
+                RecordedPair {
+                    host: owner,
+                    pair: pair(0xE1, 1, 1),
+                    attach: 0,
+                },
+                RecordedPair {
+                    host: standby,
+                    pair: pair(0xE2, 1, 2),
+                    attach: 1,
+                },
+            ],
+            events: vec![
+                entry(0, EventKind::Attach, owner, instance),
+                entry(1, EventKind::Attach, standby, Some(standby_instance)),
+            ],
+            shard: Some(Shard::new(7).unwrap()),
+            ..volume()
+        };
+        let ended = |prior: &VolumeRecord| {
+            let mut next = prior.clone();
+            (next.events[0].kind, next.events[0].instance) =
+                (EventKind::Ended, Some(owner_instance));
+            next
+        };
+        let marked = |prior: &VolumeRecord| {
+            let mut next = ended(prior);
+            next.push(EventKind::Detach, owner, ERA).unwrap();
+            next
+        };
+        let decoded = |record: &VolumeRecord| VolumeRecord::decode(&record.encode());
+        for (what, prior) in [
+            (
+                "an owner's attach that binds its instance",
+                live(Some(owner_instance)),
+            ),
+            ("an owner's attach that binds none", live(None)),
+        ] {
+            let first = ended(&prior);
+            for (write, from, to) in [
+                (
+                    "the end and the detach in one write",
+                    &prior,
+                    marked(&prior),
+                ),
+                ("the detach behind the end", &first, marked(&first)),
+            ] {
+                assert_eq!(to.succeeds(from), Ok(()), "{what}: {write}");
+                assert_eq!(decoded(&to).as_ref(), Ok(&to), "{what}: {write}");
+                let (seq, latest) = to.latest(owner).unwrap();
+                assert_eq!(
+                    (seq, latest.kind, latest.instance),
+                    (2, EventKind::Detach, None)
+                );
+                let end = to.event(0).unwrap();
+                assert_eq!(
+                    (end.kind, end.instance),
+                    (EventKind::Ended, Some(owner_instance))
+                );
+                assert_eq!(
+                    to.pinned(owner, 0),
+                    Some(pair(0xE1, 1, 1)),
+                    "{what}: {write}"
+                );
+                assert_eq!(to.live(owner), None, "{what}: {write}");
+                assert_eq!(to.live(standby), Some(1), "{what}: {write}");
+            }
+            assert_eq!(first.succeeds(&prior), Ok(()), "{what}: the end alone");
+            assert_eq!(
+                decoded(&first).as_ref(),
+                Ok(&first),
+                "{what}: the end alone"
+            );
+        }
     }
 
     /// No write gives an entry an instance that another attach or ended entry of the successor binds. Each move

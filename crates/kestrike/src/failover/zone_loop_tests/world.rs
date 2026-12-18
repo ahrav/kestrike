@@ -328,7 +328,7 @@ impl World {
                 });
                 held.events.iter().any(|event| {
                     let latest = held
-                        .latest(event.host)
+                        .latest_entry(event.host)
                         .is_some_and(|(seq, _)| seq == event.seq);
                     let ended = event.kind == EventKind::Ended
                         && held.pinned(event.host, event.seq).is_none();
@@ -392,13 +392,52 @@ impl World {
         self.detach_reply(volume, instance)
     }
 
-    /// A `Displaced` witness marks a detach at a loss flip's fence.
+    /// A `Displaced` witness marks a detach at a loss flip's fence, and a `Deposed` one a detach at a takeover's.
     pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
         match witness {
             Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
+            Witness::Deposed(_) => self.check_deposed(witness.volume(), witness.instance()),
             Witness::Ended(_) | Witness::Relisted(_) => {
                 self.check_dropped(witness.volume(), witness.instance());
             }
+        }
+    }
+
+    /// With a store configured, `check_deposed` records a break if the stored state violates the takeover fence
+    /// invariant: some shard record names `volume` as active, names a standby, and names an owner whose latest event
+    /// on `volume`'s record is an `Ended` entry for `instance`. The record must hold a pin for that owner and the
+    /// entry's sequence number (END-RECORDED-FIRST).
+    pub(crate) fn check_deposed(&mut self, volume: VolumeId, instance: InstanceId) {
+        use crate::failover::records::ShardRecord;
+        let Some(store) = &self.store else {
+            return;
+        };
+        let held = store.0.borrow();
+        let current = |key: &Key| held.current(key).map(|item| item.value.clone());
+        let record = current(&Key::Volume(volume)).and_then(|v| VolumeRecord::decode(&v).ok());
+        let shards = (held.keys()).filter_map(|key| match key {
+            Key::Shard(shard) => Some(*shard),
+            _ => None,
+        });
+        let deposed = shards.into_iter().any(|shard| {
+            let named = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
+            let (Some(named), Some(record)) = (named, &record) else {
+                return false;
+            };
+            let latest = record.latest(named.owner);
+            let ended = latest.is_some_and(|(seq, entry)| {
+                entry.kind == EventKind::Ended
+                    && entry.instance == Some(instance)
+                    && record.pinned(named.owner, seq).is_some()
+            });
+            named.active == volume && named.standby.is_some() && ended
+        });
+        drop(held);
+        if !deposed {
+            self.breaks.push(format!(
+                "fence detach of {} from {volume:?} outside a takeover's fence",
+                instance.as_str()
+            ));
         }
     }
 

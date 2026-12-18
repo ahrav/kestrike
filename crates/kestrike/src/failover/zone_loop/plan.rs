@@ -289,7 +289,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{self, end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -454,6 +454,9 @@ pub struct Context<'a> {
     pub warming: bool,
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
+    /// The shards whose owner has reported a takeover fence's hold (`fence_hold`) at one tenure for `HOLD_GRACE_US`
+    /// or more.
+    pub held: &'a BTreeSet<Shard>,
     pub stuck: &'a BTreeSet<(VolumeId, u32)>,
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
@@ -646,6 +649,17 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
+/// The span an owner's hold stands on the loop's clock before the takeover fence starts on it, the host agent's
+/// restart grace.
+pub(crate) const HOLD_GRACE_US: u64 = crate::host::agent::RESTART_GRACE_US;
+
+/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump or a
+/// device-failure hold. A lost or impaired active volume takes the replacement's path.
+fn fence_hold(records: &ShardRecords) -> bool {
+    let hold = owner_side(records, Zone::owner_entry(records));
+    matches!(hold, Some(Blocker::RestartHeld | Blocker::DeviceFailureHold))
+}
+
 fn serving(entry: &VolumeEntry) -> bool {
     entry.phase == Some(OwnerPhase::Serving)
         || (entry.phase.is_none()
@@ -805,6 +819,7 @@ struct Zone<'a> {
     now_us: u64,
     /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
     unrecalled: bool,
+    held: &'a BTreeSet<Shard>,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
@@ -874,6 +889,7 @@ impl<'a> Zone<'a> {
             debts: context.debts,
             now_us: context.now_us,
             unrecalled: context.debts.unread(),
+            held: context.held,
             stuck: context.stuck,
             overdue: context.overdue,
             units: context.units,
@@ -1723,6 +1739,42 @@ impl<'a> Zone<'a> {
         open.then_some(host)
     }
 
+    /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
+    /// `record.active`.
+    fn fences(&mut self, records: &ShardRecords) -> Option<Step> {
+        let record = &records.record;
+        let volume = &records.active;
+        let (shard, owner) = (record.shard, record.owner);
+        let standby = record.standby?;
+        let enrolled = volume
+            .live(standby)
+            .and_then(|seq| volume.pinned(standby, seq));
+        let shared = record.reach == Reach::Shared && volume.volume == record.active;
+        if record.attempts == 0 || !shared || enrolled.is_none() {
+            return None;
+        }
+        let (seq, event) = volume.latest(owner)?;
+        let deposes = (self.lost(owner) || self.held.contains(&shard)) && !self.lost(standby);
+        let listed = || self.view.directory.host(owner);
+        let binds = event.instance.is_some()
+            || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
+        match event.kind {
+            EventKind::Attach if deposes && binds => Some(Step::End { shard, host: owner }),
+            EventKind::Attach if deposes => {
+                self.refused.push(Step::End { shard, host: owner });
+                None
+            }
+            EventKind::Ended if volume.pinned(owner, seq).is_some() => {
+                let host = owner;
+                match self.shows(records, event.instance?)? {
+                    true => Some(Step::Detach { shard, host }),
+                    false => Some(Step::ReleaseAttach { shard, host }),
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// For each host outside the record's owner and standby roles whose latest entry has ended and whose pair is gone,
     /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it.
     fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
@@ -1738,7 +1790,7 @@ impl<'a> Zone<'a> {
                 }
                 continue;
             }
-            let Some((seq, event)) = volume.latest(host) else {
+            let Some((seq, event)) = volume.latest_entry(host) else {
                 continue;
             };
             if event.kind != EventKind::Ended || volume.pinned(host, seq).is_some() {
@@ -2690,6 +2742,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     reclaims.push(Step::End { shard, host });
                 }
                 reclaims.extend(zone.unwinds(records));
+                reclaims.extend(zone.fences(records));
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
                 }
@@ -2847,6 +2900,9 @@ pub(crate) struct Memory {
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
+    /// The first survey time of each owner hold `fence_hold` reads, by shard and `(g, owner, E)`, while every survey
+    /// since reads it.
+    holds: BTreeMap<(Shard, u64, u64, u32), u64>,
     pub(super) exposure: Exposure,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
@@ -3084,6 +3140,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let read = |volume: &VolumeId| memory.debts.holds(*volume);
         let unread = memory.due.is_none() || !memory.unread.iter().all(read);
         memory.debts.unread = recent && unread;
+        if let Ok(view) = &observation.zone {
+            let read = view.shards.iter().filter_map(|held| held.records.as_ref().ok()?.as_ref());
+            let tenure = |record: &ShardRecord| {
+                (record.shard, record.generation.get(), record.owner.get(), record.attempts)
+            };
+            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read.filter(|records| fence_hold(records)))
+                .map(|records| tenure(&records.record))
+                .collect();
+            memory.holds.retain(|key, _| holding.contains(key));
+            for key in holding {
+                memory.holds.entry(key).or_insert(now_us);
+            }
+        }
+        let past = |since: &u64| now_us.saturating_sub(*since) >= HOLD_GRACE_US;
+        let held: BTreeSet<Shard> = (memory.holds.iter())
+            .filter(|(_, since)| past(since))
+            .map(|((shard, ..), _)| *shard)
+            .collect();
         let context = Context {
             bounds: &self.bounds,
             now_us,
@@ -3091,6 +3165,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             warming,
             starts: &memory.starts,
             exposure: &memory.exposure,
+            held: &held,
             stuck: &stuck,
             overdue: &overdue,
             units: &memory.units,
