@@ -175,9 +175,16 @@ block device.
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. An exact test is held to an `ok`
   outcome in the lane's receipt and under the judge's own target in the
-  lane's run, the library's for `lib`: a name that passed in another target
-  credits no row, and a target that `scripts/test-inventory.json` does not
-  list for the package, or lists for another as well, is exit 2. The mutant
+  lane's run, which the command reads of the judged commit from Cargo's
+  metadata: `lib` is the package's library, whatever its name, and every
+  other word the package's target of that literal name. A name that passed
+  in another target credits no row, and a target that the judged commit's
+  package does not hold, or whose test executable's name a second tested
+  target of the package bears, or that `scripts/test-inventory.json` does
+  not list for the package, or lists for another as well, is exit 2. A run
+  of exact tests, stored or live, reads those targets in a scratch copy of
+  `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
+  from a clean tree does. The mutant
   run takes a test by its package and target, the library as `lib` or an
   integration test of the package: a target of another kind, a binary's
   among them, is exit 2 ahead of the lane's judgment. A run removes its
