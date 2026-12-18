@@ -3413,22 +3413,6 @@ fn custody_passes_unplanted(churn: &Churn, slot: usize) {
     );
 }
 
-/// The text by which `judge` panics, or `None` where it returns: what a
-/// control compares with a reading's own text, so that a plant the reading
-/// passes, or refuses by another text, fails the control. The payload of a
-/// caught panic is a `String` or a `&str`; the helper panics on any other.
-fn refusal_of(judge: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
-    catch_unwind(judge).err().map(|payload| {
-        let text = payload.downcast_ref::<String>().cloned();
-        text.or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("the reading's panic carries a text")
-    })
-}
-
 /// The history the controls plant into, with no plant: one write of an
 /// aborted fill fails beside its two held siblings, one sibling then ends
 /// alone, and the custody reading passes behind each of the two terminals
@@ -3769,11 +3753,9 @@ fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_w
         };
         ended_in_scripted_status(&before, &after, ENDED, fails);
     };
-    // The text by which the comparison refuses a rise, or `None` where it
-    // passes the rise.
-    let refusal = |rise, fails| refusal_of(move || judge(rise, fails));
+    let passes = |rise, fails| catch_unwind(AssertUnwindSafe(|| judge(rise, fails))).is_ok();
     assert!(
-        refusal((ENDED, 0), false).is_none() && refusal((0, ENDED), true).is_none(),
+        passes((ENDED, 0), false) && passes((0, ENDED), true),
         "each scripted rise must pass the comparison ahead of every plant"
     );
     let planted = [
@@ -3785,11 +3767,13 @@ fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_w
         ((1, ENDED), true),
     ];
     for (rise, fails) in planted {
-        let refused = refusal(rise, fails);
         assert!(
-            refused.is_some_and(
-                |text| text.contains("the fill's last terminal ended in its scripted status")
-            ),
+            !passes(rise, fails),
+            "the comparison passed a planted rise: {rise:?}, fails {fails}"
+        );
+        let refused = super::attempt_tests::refusal(|| judge(rise, fails));
+        assert!(
+            refused.contains("the fill's last terminal ended in its scripted status"),
             "the comparison did not refuse a rise by its own text: {rise:?}, fails {fails}"
         );
     }
@@ -4125,11 +4109,10 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
         park_covered: SLOTS,
         ..ServiceReport::default()
     };
-    // The text by which the reading refuses a report, or `None` where it
-    // passes the report.
-    let refusal = |report| refusal_of(move || covered_every_slot(Ok(report), SLOTS));
+    let reads = move |report| covered_every_slot(Ok(report), SLOTS);
+    let passes = |report| catch_unwind(AssertUnwindSafe(|| reads(report))).is_ok();
     assert!(
-        refusal(full).is_none(),
+        passes(full),
         "the full report must pass the reading ahead of every plant"
     );
     let short = [
@@ -4148,9 +4131,13 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
         },
     ];
     for report in short {
-        let refused = refusal(report);
         assert!(
-            refused.is_some_and(|text| text.contains("slot service stopped short of a slot")),
+            !passes(report),
+            "the reading passed a report short of full coverage: {report:?}"
+        );
+        let refused = super::attempt_tests::refusal(|| reads(report));
+        assert!(
+            refused.contains("slot service stopped short of a slot"),
             "the reading did not refuse a report short of full coverage by its own text: {report:?}"
         );
     }
