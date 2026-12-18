@@ -48,11 +48,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
     states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure. A run that row refuses behind its reading of the receipt's place leaves no file\n\
-    there, and a place that row refuses is left as it stood. Words that the tool's reader\n\
-    refuses ahead of row (an option of another command, an unknown option, an ambiguous\n\
-    prefix) touch no file, so a receipt of an earlier run stays. A run removes its scratch\n\
-    copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n";
+    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
+    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
+    ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
+    behind its reading of the receipt's place leaves no file there, and a place that row\n\
+    refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\
+    of another command, an unknown option, an ambiguous prefix) touch no file, so a receipt of\n\
+    an earlier run stays. A run removes its scratch copies; one that the system kills leaves\n\
+    verify-receipts-row-* under TMPDIR.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

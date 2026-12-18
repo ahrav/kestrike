@@ -2,8 +2,10 @@
 //! outside the tree, its comparison with the entries the commit names, the one-line change of a
 //! row's mutant, and the removal.
 //!
-//! Invariants: a copy stands only where its `HEAD` is the judged commit and its files are the
-//! commit's. Its removal leaves neither the scratch directory nor an entry of the tree's
+//! Invariants: at its making, and at each comparison that a run makes of it, a copy stands
+//! only where its `HEAD` is the judged commit and its files are the commit's, but for the one
+//! line of a mutant. Between two comparisons the copy is its children's to write, and the
+//! limits below say what a comparison does not show. Its removal leaves neither the scratch directory nor an entry of the tree's
 //! worktree list behind, and a run that could not remove its copy ends as a refusal:
 //! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work, but
 //! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
@@ -22,10 +24,29 @@
 //! supervisor and can outlive the copy. So is a process in another group of the child's own
 //! session: the run does not stop it, so it can outlive the session's leader and write in
 //! the copy while the copy is removed. A member of the child's own group that this process
-//! lacks the permission to signal, one that runs under another user's id among them, is not
-//! stopped by the group's signal, as the supervisor states of its own stop: it can outlive
-//! the leader, and a copy removed behind a leader that was seen to stop proves nothing of
-//! such a member, which can still write where the copy stood.
+//! may not signal is a third such process. The group's signal succeeds where the leader takes
+//! it, so the stop reports no fault and the arm reads the child as ended: the copy is not
+//! kept. Such a member can outlive the leader, run beside the run's later children, and write
+//! in the copy and in the lane's evidence beside it while the copy is compared and while it is
+//! removed. The supervisor asks that its caller may signal every member of the group, and
+//! that a caller whose child can change its user id arranges the stop of such members; the
+//! arm arranges none, and the copy's removal shows nothing of such a member. By the kernel's
+//! rule, a sender without the capability to signal any process reaches a process whose real
+//! user id or saved set-user-ID is the sender's real or effective user id: a member is out
+//! of reach once both of those ids are another user's, and a program that takes only an
+//! effective user id from its file keeps its caller's real user id and stays in reach.
+//!
+//! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
+//! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
+//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. A
+//! clean-tree run's copy is compared at its making and behind the lane's two steps, not
+//! between them and not inside them. A change of a tracked file or of `HEAD` that stands at
+//! that end is refused. A child of the lane (its script, a test of the suite, a process they
+//! start) that changes tracked bytes or `HEAD` and restores them ahead of that comparison,
+//! itself or through a later child, is not detected: the first step is one child that runs
+//! the whole suite and the lane's later scripts, which the suite may write. A later child of
+//! the lane can so have built or run on bytes other than the commit's, the evidence that the
+//! receipt step reads can rest on such bytes, and the receipt is written all the same.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};

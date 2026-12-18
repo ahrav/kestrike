@@ -153,8 +153,10 @@ enum Ended {
 /// What the arm makes of the supervisor's outcome for a child.
 #[derive(Debug, PartialEq, Eq)]
 enum Held {
-    /// The child ran and is gone: it exited, or a signal stopped it and its leader was seen to
-    /// be gone behind the stop.
+    /// The child's leader ran and is gone: it exited, or a signal stopped it and it was seen
+    /// to be gone behind the stop. The arm reads the leader's end alone: this says nothing of
+    /// another member of the leader's group, one that the stop's signal did not reach among
+    /// them.
     Ended(Ended),
     /// No child ran: the spawn failed, or the supervisor refused the run ahead of it.
     Unstarted(String),
@@ -983,13 +985,16 @@ fn step(
 /// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
-/// reproducer's watchdog.
+/// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
+/// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
+/// rerun said. A rerun's child that changes tracked bytes or `HEAD` and restores them inside
+/// its own run is not detected.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
-/// judged commit in another file than the target, or its `HEAD` names another commit, before
-/// or after the rerun; the children's environment is refused, by [`children`]; the reproducer
+/// judged commit in another file than the target, or its `HEAD` names another commit, ahead
+/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -1139,6 +1144,16 @@ impl Arm for Workspace {
     /// behind the lane's steps, behind a step that a signal stopped as behind the last: an
     /// interrupted run over a copy that departs from the commit is refused, and gives no
     /// incomplete verdict.
+    ///
+    /// Limit: the copy is compared at its making and behind the lane's two steps, not between
+    /// them and not inside them. A change of a tracked file or of `HEAD` that stands at that
+    /// end is refused. A child of the lane (its script, a test of the suite, a process they
+    /// start) that changes tracked bytes or `HEAD` and restores them ahead of that
+    /// comparison, itself or through a later child, is not detected: the first step is one
+    /// child that runs the whole suite and the lane's later scripts, which the suite may
+    /// write. A later child of the lane can so have built or run on bytes other than the
+    /// commit's, the evidence that the receipt step reads can rest on such bytes, and the
+    /// receipt is written all the same.
     ///
     /// # Errors
     ///
