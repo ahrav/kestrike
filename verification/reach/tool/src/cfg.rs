@@ -110,7 +110,8 @@ fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
             TokenTree::Literal(literal),
         ] if name == "feature"
             && equals.as_char() == '='
-            && literal.to_string() == "\"measure\"" =>
+            && syn::parse_str::<syn::LitStr>(&literal.to_string())
+                .is_ok_and(|value| value.value() == "measure") =>
         {
             Some(false)
         }

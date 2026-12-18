@@ -264,6 +264,85 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
     bytes.len()
 }
 
+/// `token` must be a subslice of `source`. After `token`, `string_value` expects `=` followed by a
+/// string literal, past white space and comments, and decodes a plain literal with its escapes or a
+/// raw literal. `string_value` returns `None` if either expected lexeme is missing or decoding fails.
+pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
+    let start = token.as_ptr().addr().checked_sub(source.as_ptr().addr())?;
+    let mut at = start.checked_add(token.len())?;
+    let mut next = || {
+        while at < source.len() {
+            let (kind, end) = lexeme(source, at);
+            let text = &source[at..end];
+            at = end;
+            if !matches!(kind, Lexeme::Space | Lexeme::Comment) {
+                return Some((kind, text));
+            }
+        }
+        None
+    };
+    match next()? {
+        (Lexeme::Punct, "=") => {}
+        _ => return None,
+    }
+    match next()? {
+        (Lexeme::Str, literal) => decoded(literal),
+        _ => None,
+    }
+}
+
+fn decoded(literal: &str) -> Option<String> {
+    if let Some(raw) = literal.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let body = raw.get(hashes..)?.strip_prefix('"')?;
+        let body = body.strip_suffix("#".repeat(hashes).as_str())?;
+        return body.strip_suffix('"').map(str::to_owned);
+    }
+    let body = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '0' => out.push('\0'),
+            quoted @ ('\\' | '\'' | '"') => out.push(quoted),
+            'x' => {
+                let digits: String = chars.by_ref().take(2).collect();
+                let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                out.push(char::from(value));
+            }
+            'u' => {
+                (chars.next()? == '{').then_some(())?;
+                let mut digits = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        '_' => {}
+                        digit => digits.push(digit),
+                    }
+                }
+                (1..=6).contains(&digits.len()).then_some(())?;
+                out.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+            }
+            '\r' if chars.next_if_eq(&'\n').is_none() => return None,
+            '\n' | '\r' => {
+                while chars
+                    .next_if(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                    .is_some()
+                {}
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// Splits `source` into identifier, `::` and single-character tokens,
 /// dropping whitespace and comments. Each closed string or char literal,
 /// including its suffix, yields one token: `""` for strings and `''` for

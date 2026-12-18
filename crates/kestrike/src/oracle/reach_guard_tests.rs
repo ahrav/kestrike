@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::guard_tests::{ends_in_name, tokens};
+use super::guard_tests::{ends_in_name, string_value, tokens};
 
 const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -53,7 +53,7 @@ fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
     let mut at = 0;
     while at < tokens.len() {
         if let ["feature", "=", "\"\"", ..] = tokens[at..]
-            && literal_after(text, tokens[at]).as_deref() == Some("measure")
+            && string_value(text, tokens[at]).as_deref() == Some("measure")
         {
             read.push(MEASURE);
             at += 3;

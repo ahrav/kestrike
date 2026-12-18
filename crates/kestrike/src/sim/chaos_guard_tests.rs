@@ -23,7 +23,9 @@ use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
 use crate::clients_closed_tests::string_fields;
-use crate::oracle::guard_tests::{UNTERMINATED, attribute_names_path, sources, tokens};
+use crate::oracle::guard_tests::{
+    UNTERMINATED, attribute_names_path, sources, string_value, tokens,
+};
 
 /// The chaos module's file, exempt from the import rules because it
 /// defines the macro and the fire function.
@@ -430,7 +432,7 @@ fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
     match predicate {
         ["test"] => true,
         [feature, "=", "\"\""] if *feature == "feature" => {
-            literal_after(source, feature) == Some("measure")
+            string_value(source, feature).as_deref() == Some("measure")
         }
         ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(each),
         ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(each),
@@ -1151,6 +1153,14 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "feature = \"measure\"",
         "any(test, feature = \"measure\")",
         "all(unix, feature = \"measure\")",
+        "feature = r\"measure\"",
+        "feature = r#\"measure\"#",
+        "feature = \"meas\\x75re\"",
+        "feature = \"\\u{6d}easure\"",
+        "feature /* a */ = /* b */ \"measure\"",
+        "any(test, feature = r\"measure\")",
+        "any(test, feature = \"meas\\x75re\")",
+        "any(test, feature /* a */ = \"measure\")",
     ] {
         assert_eq!(skipped(predicate), 1, "{predicate}");
     }
@@ -1158,6 +1168,8 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "feature = \"other\"",
         "any(test, feature = \"other\")",
         "any(test, feature = \"measured\")",
+        "feature = r\"measured\"",
+        "feature = \"\\u{000006d}easure\"",
         "not(feature = \"measure\")",
         "unix",
     ] {
