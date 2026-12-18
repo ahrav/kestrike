@@ -156,7 +156,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a number the trace records outside its step count and its pin rows is missing or is not an integer, an event's reader lies outside `0..=1`, a pass visits a third record, or, under overflow checks, a recorded era is negative.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the trace records outside its step count and its pin rows is missing or is not an integer; if an event's reader lies outside `0..=1` or a pass visits a third record; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)

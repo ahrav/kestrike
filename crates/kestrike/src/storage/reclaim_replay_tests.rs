@@ -219,7 +219,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a number the trace records outside its step count and its pin rows is missing or is not an integer, an event's reader lies outside `0..=1`, or a step asks for a call the storage's own handles rule out: a lease with none held, a retirement with no resident.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the trace records outside its step count and its pin rows is missing or is not an integer; if an event's reader lies outside `0..=1`; under overflow checks, if a state records -1 rights beside an anchor; or if a step asks for a call the storage's own handles rule out: a lease with none held, a retirement with no resident.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
