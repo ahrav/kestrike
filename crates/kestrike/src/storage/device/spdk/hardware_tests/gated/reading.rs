@@ -92,8 +92,11 @@
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
 //!   reading does not judge.
-//! - HELD-UNIT: The unit a hold left is read behind the record's pieces, by the same road and the same
-//!   function, and the report states what the read of each of its pieces gave and the class the piece read
+//! - HELD-UNIT: The unit a hold left is read with the record's pieces, by the same road and the same
+//!   function, each piece once: a piece of the unit that the record's plan names too is read at its place
+//!   in the plan, and the plan's comparison and the unit's class are both taken from that one read
+//!   ([`Asked`]). The report states what the read of each of the unit's pieces gave and the class the
+//!   piece read
 //!   as: as it stood at the hold, as the held write's, or as neither ([`classes`]). A kept unit must read
 //!   whole as it stood and a landed one whole as its write's ([`Report::unit`]): a torn unit, a mix of the
 //!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. The trip
@@ -208,6 +211,10 @@ pub(crate) struct Judged {
     /// completed write of a part of a piece that an unqualified write failed over holds only its own bytes
     /// to a digest, and the device still owes the bytes behind them.
     pub(crate) named: u32,
+    /// The length of the piece of a held unit that lies at this piece, where a reading asks its road for
+    /// the two with one read ([`Asked`]): the read then keeps the digest of its bytes at that length
+    /// beside those of the piece's own images. `None` in a replay's plan.
+    pub(crate) held: Option<u32>,
 }
 
 impl Judged {
@@ -769,6 +776,7 @@ fn settled(writes: &[Stated]) -> Result<Pieces, Unsettled> {
                 unqualified,
                 due: None,
                 named,
+                held: None,
             });
             continue;
         }
@@ -784,6 +792,7 @@ fn settled(writes: &[Stated]) -> Result<Pieces, Unsettled> {
             unqualified: false,
             due: Some(named),
             named,
+            held: None,
         });
     }
     let compared = judged.len();
@@ -1180,10 +1189,12 @@ pub(crate) struct Seen {
 
 impl Seen {
     /// What a read of `piece` that gave the first `given` bytes of `unit` leaves: a digest at each length
-    /// of an image the record admits for the piece, as far as the read went.
+    /// of an image the record admits for the piece, as far as the read went, and at the length of the
+    /// held unit's piece that the read stands for too ([`Judged::held`]).
     fn of(piece: &Judged, unit: &[u8; PIECE], given: usize) -> Self {
         let admitted = piece.settled.iter().chain(&piece.later);
-        let lengths: BTreeSet<u32> = admitted.map(|image| image.len).collect();
+        let lengths = admitted.map(|image| image.len).chain(piece.held);
+        let lengths: BTreeSet<u32> = lengths.collect();
         let reached = lengths.into_iter().filter(|len| *len as usize <= given);
         Self {
             start: piece.start,
@@ -1198,6 +1209,25 @@ impl Seen {
     fn holds(&self, stated: &Settled) -> bool {
         let held = self.images.iter().find(|(len, _)| *len == stated.len);
         stated.len <= self.given && held.is_some_and(|(_, sha256)| *sha256 == stated.sha256)
+    }
+
+    /// `narrow` leaves the read as a read of `piece` alone keeps it: with the digests at the lengths of
+    /// the images that `piece` admits, and no other. One read that stands for a piece of the plan and for
+    /// a piece of the held unit keeps a digest at each one's lengths, and each of the report's two lists
+    /// keeps the read with its own.
+    fn narrow(&mut self, piece: &Judged) {
+        let images = || piece.settled.iter().chain(&piece.later);
+        (self.images).retain(|(len, _)| images().any(|image| image.len == *len));
+    }
+
+    /// Whether this read and `other` can be one read of a piece: they state the same count of bytes, and
+    /// the same digest at each length both keep.
+    fn agrees(&self, other: &Self) -> bool {
+        let same = |(len, sha256): &(u32, String)| {
+            let kept = other.images.iter().find(|(length, _)| length == len);
+            kept.is_none_or(|(_, digest)| digest == sha256)
+        };
+        self.given == other.given && self.images.iter().all(same)
     }
 
     /// The observation as one line behind a report's line: the start, the bytes given, and each digest by
@@ -1326,6 +1356,7 @@ fn unit(trip: &Trip) -> Vec<Judged> {
             unqualified: true,
             due: None,
             named: len,
+            held: None,
         }
     };
     images.map(piece).collect()
@@ -1937,7 +1968,9 @@ impl Report {
     /// where the report states a unit and no trip record stands or the reverse, and where
     /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
     /// classes than its kept reads give against the record's digests ([`Unit::read`]): the line's word is
-    /// taken for no class. Then [`UNHELD`] for a kept unit that did not read whole as it stood, for a
+    /// taken for no class. [`UNREAD`] as well where the report keeps, for a piece that the plan and the
+    /// unit both name, another read for the unit than for the plan ([`Report::shares`]). Then [`UNHELD`]
+    /// for a kept unit that did not read whole as it stood, for a
     /// landed one that did not read whole as its write's, a torn unit being neither, and for a unit whose
     /// two images are one in every piece, which can show neither a kept write nor a landed one.
     pub(crate) fn unit(&self, dir: &Path, replay: &Replay) -> (Option<&'static str>, Range<u64>) {
@@ -1948,6 +1981,7 @@ impl Report {
         };
         let held = trip.start..trip.start + u64::from(trip.len);
         let stated = Unit::read(&trip, unit.seen.clone()).as_ref() == Some(unit);
+        let stated = stated && self.shares(unit);
         let [old, new, _] = CLASSES;
         let read = unit.whole == if trip.kept { old } else { new };
         let fact = match stated {
@@ -1956,6 +1990,20 @@ impl Report {
         };
         // A unit that read as its hold requires claims no failed piece of the completed writes as its own.
         (fact, if read { 0..0 } else { held })
+    }
+
+    /// Whether the reads this report keeps of the plan's pieces and those it keeps of `unit` are one read
+    /// wherever both keep a read of one piece ([`Seen::agrees`]). A reading asks its road for such a
+    /// piece once ([`Asked`]), so two reads of it that differ are none of a reading's: each list would
+    /// pass by a read of its own. The unit's reads are in the device's order, as [`Unit::read`] holds
+    /// them.
+    fn shares(&self, unit: &Unit) -> bool {
+        let of = |start: u64| {
+            let read = unit.seen.binary_search_by_key(&start, |seen| seen.start);
+            Some(&unit.seen[read.ok()?])
+        };
+        let one = |seen: &Seen| of(seen.start).is_none_or(|held| seen.agrees(held));
+        self.observed.seen.iter().all(one)
     }
 }
 
@@ -2093,6 +2141,70 @@ impl Replay {
     /// The pieces a reading reads and judges by nothing, in the device's order: the rest of the plan.
     pub(crate) fn touched(&self) -> &[Judged] {
         &self.plan[self.compared..]
+    }
+
+    /// The place in the plan of the piece at `start`, or `None` where the plan names none there. Each of
+    /// the plan's two parts is in the device's order and names a start once.
+    fn place(&self, start: u64) -> Option<usize> {
+        let at = |part: &[Judged]| part.binary_search_by_key(&start, |piece| piece.start).ok();
+        let behind = || Some(at(self.touched())? + self.compared);
+        at(self.judged()).or_else(behind)
+    }
+}
+
+/// The pieces a reading asks its road for: the record's plan, with the unit a hold left. A piece of the
+/// unit that the plan names too is asked once, at its place in the plan, and its one read is kept for
+/// both: a second read of it could give other bytes, and the plan's comparison and the unit's class would
+/// each pass by a read of its own. The unit's other pieces stand behind the plan's, in the device's order.
+struct Asked {
+    /// The count of the plan's pieces, which stand first among the asked ones.
+    planned: usize,
+    /// The pieces of the unit, in the device's order, each with its place among the asked pieces.
+    unit: Vec<(usize, Judged)>,
+}
+
+impl Asked {
+    /// `of` makes the plan of `replay` the pieces a reading of it and of `unit` asks for: a piece of the
+    /// plan that a piece of the unit lies at states that piece's length ([`Judged::held`]), and the
+    /// pieces of the unit that the plan does not name stand at its end.
+    fn of(replay: &mut Replay, unit: Vec<Judged>) -> Self {
+        let planned = replay.plan.len();
+        let places: Vec<Option<usize>> = (unit.iter())
+            .map(|piece| replay.place(piece.start))
+            .collect();
+        let placed = |(piece, place): (Judged, Option<usize>)| {
+            let at = place.unwrap_or(replay.plan.len());
+            match place {
+                Some(shared) => replay.plan[shared].held = Some(piece.named),
+                None => replay.plan.push(piece.clone()),
+            }
+            (at, piece)
+        };
+        let unit = unit.into_iter().zip(places).map(placed).collect();
+        Self { planned, unit }
+    }
+
+    /// `parted` takes the plan of `replay` back to the record's and parts `seen`, the reads a road gave
+    /// of the asked pieces from the first on: the reads of the plan's pieces, in the plan's order, and
+    /// the reads of the unit's pieces, in the device's order, each with the digests of its own piece
+    /// alone ([`Seen::narrow`]).
+    fn parted(self, replay: &mut Replay, mut seen: Vec<Seen>) -> (Vec<Seen>, Vec<Seen>) {
+        replay.plan.truncate(self.planned);
+        let read = |(at, piece): &(usize, Judged)| {
+            let mut read = seen.get(*at)?.clone();
+            read.narrow(piece);
+            Some(read)
+        };
+        let unit: Vec<Seen> = self.unit.iter().filter_map(read).collect();
+        seen.truncate(self.planned);
+        for (at, _) in self.unit.iter().filter(|(at, _)| *at < self.planned) {
+            let shared = &mut replay.plan[*at];
+            shared.held = None;
+            if let Some(read) = seen.get_mut(*at) {
+                read.narrow(shared);
+            }
+        }
+        (seen, unit)
     }
 }
 
@@ -2254,7 +2366,8 @@ pub(crate) struct Under<'u> {
 
 /// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
 /// with each write's and each read's line held to the road's cap ([`record`]), has `read` read the
-/// pieces the record has it read and, behind them, the pieces of the unit a hold left ([`tripped`]), and
+/// pieces the record has it read and, with them, the pieces of the unit a hold left ([`tripped`]), each
+/// piece once ([`Asked`]), and
 /// replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
 /// for nothing, and one that does not replay leaves a report that states why. The report's counts and its
@@ -2290,37 +2403,42 @@ pub(crate) fn taken(
     });
     let (stated, counts, ((whole, by_piece), same), profiles, held, observed) = match replayed {
         Ok(mut replay) => {
-            // The unit a hold left is read behind the record's pieces, by the same road and the same
-            // function: its pieces stand at the plan's end for the reads and are taken off again.
+            // The unit a hold left is read by the same road and the same function as the record's
+            // pieces, and each piece once: for the reads the plan holds the unit's pieces too, and is
+            // the record's again behind them ([`Asked`]).
             let trip = tripped(dir, &replay);
-            let planned = replay.plan.len();
-            replay.plan.extend(trip.iter().flatten().flat_map(unit));
+            let pieces = trip.iter().flatten().flat_map(unit).collect();
+            let asked = Asked::of(&mut replay, pieces);
             // Every piece the record names under a write the device took or may have taken is read: those
             // the reading compares, and those it judges by nothing.
             let observed = match replay.plan.is_empty() {
                 true => Observed::default(),
                 false => read(&replay.plan),
             };
-            replay.plan.truncate(planned);
             // The report's counts and its failed piece are the comparison of the plan with the reads the
             // road kept, the one the check runs again over the same reads; the road's own word is taken
             // only for why its reads ended where the comparison ends them for no reason of its own.
             let ended = observed.unread;
-            let mut kept = observed.seen;
-            let beyond = kept.split_off(kept.len().min(planned));
+            let (kept, beyond) = asked.parted(&mut replay, observed.seen);
             let mut observed = compared_with(&replay.plan, &kept);
             observed.seen = kept;
             observed.unread = observed.unread.or(ended);
             // A trip record the reading does not take, and a unit whose pieces the road did not all
             // read, leave the reading unmade.
             let held = match trip {
-                Ok(trip) => trip.map(|trip| Unit::read(&trip, beyond).ok_or(UNSEEN.to_owned())),
-                Err(why) => Some(Err(why)),
+                Ok(Some(trip)) => {
+                    let read = Unit::read(&trip, beyond);
+                    if read.is_none() {
+                        observed.unread.get_or_insert(UNSEEN.to_owned());
+                    }
+                    read
+                }
+                Ok(None) => None,
+                Err(why) => {
+                    observed.unread.get_or_insert(why);
+                    None
+                }
             };
-            let held = held.transpose().unwrap_or_else(|why| {
-                observed.unread.get_or_insert(why);
-                None
-            });
             let count = replay.compared as u64;
             let ruled = (compared(replay.judged()), alike(replay.judged()));
             let unjudged = replay.unjudged + observed.neither;

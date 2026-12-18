@@ -326,6 +326,7 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
         unqualified: false,
         due: None,
         named: bytes.len() as u32,
+        held: None,
     }
 }
 
@@ -9059,4 +9060,138 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         assert_eq!(verdict(&result), printed, "{what}: {why:?}");
         assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
     }
+}
+
+/// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`
+/// at the first read of the unit at `at` and the bytes it holds at each later read of it, and keeps the
+/// start of each read it was asked for.
+struct Turned {
+    stored: Stored,
+    at: u64,
+    first: Option<Vec<u8>>,
+    asked: Vec<u64>,
+}
+
+impl Medium for Turned {
+    fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
+        self.asked.push(start);
+        let given = self.stored.read(start, into)?;
+        if let Some(first) = self.first.take_if(|_| start == self.at) {
+            into.copy_from_slice(&first);
+        }
+        Ok(given)
+    }
+}
+
+/// The record of the start 1 under `instant`, with `lines` behind its attach's line and the hold of the
+/// `len` bytes at `start` as its last line, and the trip record of that hold with `old` and `new` as its
+/// two images, both published in `dir`.
+fn held_under(
+    dir: &Path,
+    instant: Instant,
+    lines: &[Value],
+    (start, old, new): (u64, &[u8], &[u8]),
+) -> Trip {
+    let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
+    let text = String::from_utf8(record(lines)).unwrap();
+    std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
+    let trip = Trip {
+        old: digests(old),
+        new: digests(new),
+        ..held_beside(dir, instant.keeps(), (start, new.len() as u32))
+    };
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    trip
+}
+
+/// A piece that the record's plan and the held unit both name is asked of the road once, and the plan's
+/// comparison and the unit's class are both taken from that one read. Read twice, a piece that gave one
+/// image at the first read and another at the second would pass both, each by a read of its own: a landed
+/// write's piece that read as it stood for the plan and as the write's for the unit, over fresh space and
+/// over a settled piece, and a kept write's piece over a piece the record holds no image of that read as
+/// neither image for the plan and as it stood for the unit. Each reads `check:held-unit` by its one read.
+/// A landed write of four pieces takes four reads, and passes where they give the write's bytes. A report
+/// whose two lists state other reads of one piece is none of a reading's, and reads `check:reading`.
+#[test]
+fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read() {
+    let (at, old, new) = (2 * UNIT, piece(5), piece(7));
+    let (landed, kept) = (Instant::SegmentLanded, Instant::SegmentWrite);
+    let fresh = vec![write(1, at, &new)];
+    let over = vec![write(1, at, &old), completed(1, true), write(2, at, &new)];
+    let open = vec![write(1, at, &piece(9))];
+    let rows = [
+        ("a landed write to fresh space", landed, fresh, &new, &old),
+        (
+            "a landed write over a settled piece",
+            landed,
+            over.clone(),
+            &new,
+            &old,
+        ),
+        (
+            "a kept write over a piece of no image",
+            kept,
+            open,
+            &old,
+            &piece(0x11),
+        ),
+    ];
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let settled = [write(0, 0, &piece(3)), completed(0, true)];
+    for (what, instant, behind, holds, first) in rows {
+        let lines = [&settled[..], &behind].concat();
+        held_under(dir, instant, &lines, (at, &old, &new));
+        let image = [piece(3), piece(0xee), holds.clone()].concat();
+        let mut medium = Turned {
+            stored: Stored::of(&image),
+            at,
+            first: Some(first.clone()),
+            asked: Vec::new(),
+        };
+        let turned = |settled: &[Judged]| observed(&mut medium, settled);
+        let report = taken(dir, &start(2), Road::Kernel, turned).unwrap();
+        let (result, _) = checked_at(dir, instant, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNHELD), "{what}");
+        let unit = report.held.expect("the held unit");
+        let class = if instant.keeps() { "torn" } else { "old" };
+        assert_eq!(unit.whole, class, "{what}");
+        let asked = medium.asked.iter().filter(|start| **start == at);
+        assert_eq!(asked.count(), 1, "{what}: {:?}", medium.asked);
+    }
+    // Four pieces of a landed write: four reads, and the settled piece's.
+    let (far, four) = (4 * UNIT, pieces_of(0x20, 4));
+    let lines = [&settled[..], &[write(1, far, &four)]].concat();
+    held_under(dir, landed, &lines, (far, &pieces_of(0x30, 4), &four));
+    let image = [&piece(3)[..], &vec![0xee; 3 * PIECE], &four].concat();
+    let mut medium = Turned {
+        stored: Stored::of(&image),
+        at: far,
+        first: None,
+        asked: Vec::new(),
+    };
+    let turned = |settled: &[Judged]| observed(&mut medium, settled);
+    let report = taken(dir, &start(2), Road::Kernel, turned).unwrap();
+    let (result, _) = checked_at(dir, landed, &passing_cell());
+    assert_eq!(verdict(&result), (true, "Warm"), "{report:?}");
+    let starts = [0, far, far + UNIT, far + 2 * UNIT, far + 3 * UNIT];
+    assert_eq!(medium.asked, starts, "one read a piece");
+    // A report that keeps, for the plan, a read of a piece with other bytes than its read of that piece
+    // for the unit: each list passes by itself.
+    let lines = [&settled[..], &over].concat();
+    held_under(dir, landed, &lines, (at, &old, &new));
+    let image = [piece(3), piece(0xee), new.clone()].concat();
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let (result, _) = checked_at(dir, landed, &passing_cell());
+    assert_eq!(verdict(&result), (true, "Warm"), "{report:?}");
+    let mut restated = report.clone();
+    let shared = (restated.observed.seen.iter_mut()).find(|seen| seen.start == at);
+    shared.expect("the plan's read of the piece").images = vec![(PIECE as u32, sha256_of(&old))];
+    assert_eq!(Report::read(&restated.filed()), Some(restated.clone()));
+    state::publish(dir, READING, restated.filed().as_bytes()).unwrap();
+    let (result, _) = checked_at(dir, landed, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD), "two reads of one piece");
 }
