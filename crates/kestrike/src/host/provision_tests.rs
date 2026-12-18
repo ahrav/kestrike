@@ -480,6 +480,37 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     let mut lock = rig.lock();
     let reset = |lock: &mut OwnerLock| provision.reset(lock);
 
+    // The two files are held by a descriptor each, with the numbers the descriptor reads, which are their
+    // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
+    // behind it is another file, and the held one reads as it did.
+    let numbers = |path: &Path| identity(path).unwrap();
+    let held = provision.kept().unwrap();
+    let named: Vec<_> = (held.iter())
+        .map(|(_, numbers, what)| (*numbers, *what))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (numbers(&config), "the configuration"),
+            (numbers(&keys), "the principal key file")
+        ]
+    );
+    let aside = rig.files.path("aside");
+    fs::rename(&keys, &aside).unwrap();
+    fs::write(&keys, b"another file").unwrap();
+    let through = held[1].0.metadata().unwrap();
+    let through = (through.dev(), through.ino());
+    assert_eq!(
+        (
+            through == held[1].1,
+            through == numbers(&aside),
+            through == numbers(&keys)
+        ),
+        (true, true, false)
+    );
+    fs::rename(&aside, &keys).unwrap();
+    drop(held);
+
     // A local record's name that links the key file's own file.
     let record = rig.state.path("authority-refused-0a1b");
     fs::hard_link(&keys, &record).unwrap();
@@ -515,6 +546,10 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::write(store.join("watermark"), b"a record").unwrap();
     assert_eq!(reset(&mut lock), Ok(1));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+    // A key file that does not stand is not compared, and the reset goes on.
+    fs::remove_file(&keys).unwrap();
+    assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
+    assert_eq!(reset(&mut lock), Ok(0));
 }
 
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner

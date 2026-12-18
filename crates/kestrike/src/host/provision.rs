@@ -753,22 +753,35 @@ impl Provision {
         }
     }
 
-    /// The files a reset keeps, each by its device and inode numbers as its path reads them now, with the
-    /// words a refusal names it by: the configuration and the key file, each where it stands. A key file that
-    /// does not stand has no numbers to compare an entry with.
+    /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
+    /// descriptor reads them and the words a refusal names it by: the configuration and the key file, each
+    /// where it stands, opened by its path with links followed, as a path the loader reads. The descriptor
+    /// names the file and reads none of it. It is held, and not only read, because a file system may give an
+    /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
+    /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
+    /// keeps the answer. A key file that does not stand has no numbers to compare an entry with.
     ///
     /// # Errors
     ///
-    /// As a line for the operator: a file whose path cannot be read, other than as absent.
-    fn kept(&self) -> Result<Vec<(Identity, &'static str)>, String> {
+    /// As a line for the operator: a file that cannot be opened or read, other than as absent.
+    fn kept(&self) -> Result<Vec<(std::fs::File, Identity, &'static str)>, String> {
+        use std::os::unix::fs::OpenOptionsExt;
         let files = [
             (&self.config, "the configuration"),
             (&self.keys, "the principal key file"),
         ];
         let mut kept = Vec::new();
         for (path, what) in files {
-            match identity(path) {
-                Ok(file) => kept.push((file, what)),
+            let named = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH)
+                .open(path);
+            let held = named.and_then(|file| {
+                let numbers = file.metadata()?;
+                Ok((file, (numbers.dev(), numbers.ino()), what))
+            });
+            match held {
+                Ok(held) => kept.push(held),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
@@ -783,7 +796,9 @@ impl Provision {
     /// A reset under `lock`: the two comparisons, of the lock's directory ([`locked`](Self::locked)) and of
     /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied`],
     /// which holds each entry it is about to remove against the configuration and the key file
-    /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name.
+    /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name. The two
+    /// files' descriptors are held until the last removal has returned, so the numbers the entries are
+    /// compared with are those files' for the whole reset.
     /// Returns the count of entries removed.
     ///
     /// # Errors
@@ -793,7 +808,13 @@ impl Provision {
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
-        emptied(lock, &self.kept()?)
+        let held = self.kept()?;
+        let kept: Vec<(Identity, &str)> = (held.iter())
+            .map(|(_, numbers, what)| (*numbers, *what))
+            .collect();
+        let ended = emptied(lock, &kept);
+        drop(held);
+        ended
     }
 
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
