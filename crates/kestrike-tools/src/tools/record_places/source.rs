@@ -152,7 +152,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
         _ => Err(error),
     };
     let root = CString::new(top.as_os_str().as_bytes())?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | WALKED;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | WALKED;
     // SAFETY: `root` is a NUL-terminated string that outlives the call.
     let fd = unsafe { libc::openat(libc::AT_FDCWD, root.as_ptr(), flags) };
     if fd < 0 {

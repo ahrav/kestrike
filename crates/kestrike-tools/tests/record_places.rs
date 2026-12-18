@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::tools::record_places::{NAME, RECORDS};
 
@@ -574,6 +575,24 @@ fn moved_runs_with_sigchld_ignored_and_pinned_refuses_it() {
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     assert!(stderr.starts_with(&format!("{NAME}: ")), "{stderr}");
     assert!(stderr.contains("SIGCHLD"), "{stderr}");
+}
+
+#[test]
+fn a_fifo_named_as_the_top_has_no_verdict_at_once() {
+    let fixture = fixture("record-places-fifo-top");
+    let top = fixture.repo.temp.join("top");
+    let name = CString::new(top.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let sentence = format!("{NAME}: {}: Not a directory (os error 20)\n", RECORDS[0]);
+    for reading in ["moved", "pinned"] {
+        let begun = Instant::now();
+        let run = fixture.run_at(&top, reading, &[]);
+        let taken = begun.elapsed();
+        let refused = (Some(2), String::new(), sentence.clone());
+        assert_eq!(run, refused, "{reading}");
+        assert!(taken < Duration::from_secs(1), "{reading}: {taken:?}");
+    }
 }
 
 #[test]
