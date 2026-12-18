@@ -277,6 +277,9 @@ statements, and what does not:
   for a task that had ended, whose `readlink` printed nothing, `ls -d` of its directory printed an error
   that ends `No such file or directory`, and for a task that stood it printed the directory. No run has
   read a task that stands and whose `ns/mnt` the kernel refused. The read of a wrapped line from a file of the step's output ran 0 times.
+  The read of `/run`'s owner and mode ahead of it, `LC_ALL=C stat -c '%u %a' /run`, ran once on an
+  aarch64 host (Linux 6.12), as an unprivileged user in a user namespace of that user's session, where
+  it printed `65534 755`. It ran 0 times as root.
 - The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
   the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
   as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
