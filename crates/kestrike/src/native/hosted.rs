@@ -88,8 +88,7 @@
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`.
-//!   Under its locks a start sweeps `ready.tmp` and `end.tmp` with the proof `Record::pairs`,
-//!   and refuses with a line naming each entry the sweep keeps. A
+//!   A
 //!   reader takes only a record the writer can have made: a regular file
 //!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended

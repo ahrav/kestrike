@@ -249,6 +249,10 @@ impl OwnerLock {
     /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
+    ///
+    /// Once every check has passed, `acquire` sweeps the held directory's staging names of `OWNER_RECORDS` and
+    /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
+    /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None)
     }
