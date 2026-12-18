@@ -51,8 +51,10 @@
 //!   of its error's drop, of the reading behind it or of the duties' build.
 //! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
-//!   `opened`, and no other code of the crate writes one. A role that waits opens nothing and is offered no
-//!   line.
+//!   `opened`, and no other code of the crate writes one. An incarnation that returns [`Incarnated::Waits`]
+//!   opened nothing, and its writer was offered no line. A role that waits returns that result, except where
+//!   its uncalled vetting step unwinds as the driver drops it: the incarnation then ends [`Incarnated::Ended`]
+//!   on a refused open and offers that open's line, as [`incarnate`] states.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
