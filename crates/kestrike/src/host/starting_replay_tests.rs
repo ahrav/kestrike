@@ -444,7 +444,12 @@ impl World {
         self.output = None;
         match act {
             "tick" => {
-                self.now_us += n(ev, "dt")?;
+                // The model's step ticks by 0 or 1, and every recipe does.
+                let now_us = match n(ev, "dt")? {
+                    dt @ 0..=1 => self.now_us.checked_add(dt),
+                    dt => return Err(format!("fixture tick of {dt}")),
+                };
+                self.now_us = now_us.ok_or("fixture clock")?;
                 let now_us = self.now_us;
                 Ok(word(self.step(Event::Tick { now_us })))
             }
@@ -651,6 +656,10 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
             "    any {tick(dt), announce, serve, take, kill, leave(ok), handOver(ok), stop}\n"
         ),
         "the model's step chooses among other actions than the replay drives"
+    );
+    assert!(
+        model.contains("    nondet dt = Set(0, 1).oneOf()\n"),
+        "the model's step ticks by other amounts than the replay takes"
     );
     let reached: Vec<(&str, &str)> = reached
         .iter()
@@ -939,8 +948,10 @@ fn empty<'a>(trace: &'a mut Value, holder: &str) -> &'a mut Value {
 /// phase the model does not name, a `behind` that is absent, null or another word than the model's three, a
 /// status of no incarnation that holds a phase or lacks its empty one, a `#bigint` beside another member or
 /// of no number, and the choice of a `leave` or a `handOver` in a seeded trace, which no recipe holds. A
-/// trace whose step count is the largest number fails on its length, and one whose running incarnation's
-/// `announced` differs fails at that state.
+/// tick of a seeded trace by another amount than the model's 0 or 1 fails with that amount: a tick of 2
+/// under a stopped supervisor, with the clock of every later state moved to it, and a tick the clock could
+/// not take. A trace whose step count is the largest number fails on its length, and one whose running
+/// incarnation's `announced` differs fails at that state.
 #[test]
 fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name() {
     let broken = |name: &str, edit: &dyn Fn(&mut Value)| {
@@ -1018,6 +1029,30 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
             "{bigint}"
         );
     }
+    let ticked = |at: usize, dt: u64| {
+        move |trace: &mut Value| {
+            let big = |value: u64| serde_json::json!({"#bigint": value.to_string()});
+            let states = trace["states"].as_array_mut().unwrap();
+            let ev = &mut states[at][STATE]["ev"];
+            assert_eq!(ev["act"], "tick");
+            assert_eq!(ev["dt"], big(1));
+            ev["dt"] = big(dt);
+            for state in &mut states[at..] {
+                let model = &mut state[STATE];
+                assert_eq!(model["sup"], "Stopped");
+                let now: u64 = model["now"]["#bigint"].as_str().unwrap().parse().unwrap();
+                model["now"] = big(now.wrapping_add(dt - 1));
+            }
+        }
+    };
+    assert_eq!(
+        broken("step_a", &ticked(14, 2)),
+        "tick at 14: fixture tick of 2"
+    );
+    assert_eq!(
+        broken("step_a", &ticked(14, u64::MAX)),
+        format!("tick at 14: fixture tick of {}", u64::MAX)
+    );
     assert_eq!(
         broken("kill_restart", &|trace| {
             trace["#meta"]["starting"]["steps"] = u64::MAX.into();
