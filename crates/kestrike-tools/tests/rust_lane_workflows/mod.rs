@@ -967,9 +967,10 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     assert_in("retention-days: 90\n", step);
     // The join's download takes the shard runs of this run and attempt alone and merges none, so
     // the pinned action gives each of the two a directory of its name under `shards/`, the
-    // names the Quint judge asks there.
+    // names the Quint judge asks there. The step stands ahead of the judge, which reads those
+    // directories.
     let download = before(
-        after(join, "      - name: This attempt's Quint shards\n"),
+        after(before_judge, "      - name: This attempt's Quint shards\n"),
         "\n      - ",
     );
     assert_eq!(
@@ -980,8 +981,10 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
          path: ${{ steps.prepare.outputs.path }}/shards\n          merge-multiple: false"
     );
     // The gate judges the lane a second time from the join's artifact, so the upload lists the
-    // join's five saved files and the directory of both raw shard runs.
-    let upload = before(after(join, "      - name: Evidence\n"), "\n      - ");
+    // join's five saved files and the directory of both raw shard runs. The step stands behind
+    // the judge and the credit step, which write those files.
+    let credited = after(judge, "      - name: Obligation receipt and credit\n");
+    let upload = before(after(credited, "      - name: Evidence\n"), "\n      - ");
     let carried = [
         "report.json",
         "receipt.json",
@@ -1355,8 +1358,8 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         gate,
     );
     assert_in(
-        "uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
-        gate,
+        "\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131\n",
+        steps[5],
     );
     // The download merges no artifact, so the pinned action gives each of several matched
     // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
