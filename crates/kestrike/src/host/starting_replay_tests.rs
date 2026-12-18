@@ -20,14 +20,16 @@
 //!   incarnation of the [`Child`] it takes from the running ones. Each end consumes the running [`Child`]
 //!   handle, so each start receives at most one end.
 //! - KEEPER-PUBLISHES: a publish try carries the status [`Unpublished::status`] hands out for the incarnation
-//!   the core's last [`Output::Publish`] named.
+//!   the core's last [`Output::Publish`] named, and [`World::hand_over`] requires it to be the final status
+//!   that incarnation returned unpublished, on a refused try as on an accepted one.
 //! - PROJECTED-STATE: [`World::check`] compares with the model's state: the core's state with the fields the
 //!   model holds for it (`child` and `served` while it runs, `child` while it stops, `handing`, `triesLeft`
 //!   and `until` in a hand-over, `until` in a backoff), its last incarnation, its exit label against
-//!   `behind` read as `leave` or not, the clock, the count of incarnations that run, the running
-//!   incarnation's number and whether it published `Starting`, the publish try with the caller against
-//!   `handing`, the cell's untaken status, the agent's row of the volume, the three history flags and the
-//!   two history incarnations (`handed`, `covered`). It reads no `turn`, tells no `kill` from `none` in
+//!   `behind`, which is `none`, `kill` or `leave` and gives the label for `leave` alone, the clock, the
+//!   count of incarnations that run, the running incarnation's number and whether it published `Starting`,
+//!   the publish try with the caller against `handing`, the cell's untaken status and the agent's row of
+//!   the volume, where a status that names no incarnation holds the empty phase, the three history flags and
+//!   the two history incarnations (`handed`, `covered`). It reads no `turn`, tells no `kill` from `none` in
 //!   `behind`, and reads no `served`, `triesLeft` or `until` outside the states named. `early` and `late` are
 //!   the replay's own bookkeeping of what its stand-ins published and of what the agent's turn kept.
 
@@ -83,8 +85,9 @@ enum Driver {
     /// the start that [`Incarnation::next`] numbers and leaves the core unstepped. This plants an answer of
     /// the driver's; the core takes no transition.
     StartsAheadOfHandOver,
-    /// Every event reaches the core, and the driver hands one kind of answer to the caller with a changed
-    /// payload. The core's state is the faithful one.
+    /// Every event reaches the core, and the driver changes one payload on its way: an answer's on its way to
+    /// the caller, or a returned final status's on its way to the keeper. The core's state is the faithful
+    /// one.
     Mishands(Payload),
 }
 
@@ -97,6 +100,8 @@ enum Payload {
     Label,
     /// A publish try names the incarnation one above the core's.
     Try,
+    /// The final status a child returns unpublished reaches the keeper as that child's `Starting` status.
+    Kept,
 }
 
 impl Driver {
@@ -134,6 +139,14 @@ impl Driver {
             },
             (_, output) => output,
         })
+    }
+
+    /// The final status `last` that a child returned unpublished, as the keeper gets it.
+    fn returned(self, last: Status) -> Status {
+        match self {
+            Self::Mishands(Payload::Kept) => status(last.incarnation, Phase::Starting, None),
+            _ => last,
+        }
     }
 }
 
@@ -248,13 +261,35 @@ fn flag(v: &Value, key: &str) -> Result<bool, String> {
         .ok_or_else(|| format!("fixture flag {key}"))
 }
 
+/// The status the model's `cell` or `agent` holds: none where its incarnation is 0, which the model writes
+/// with the empty phase.
+///
+/// # Errors
+///
+/// `held` refuses a status whose `phase` is absent or no text, an incarnation's status whose phase the
+/// model does not name, and a status of no incarnation that holds another phase than the empty one.
 fn held(model: &Value) -> Result<Option<(u64, Phase)>, String> {
     let incarnation = n(model, "inc")?;
-    if incarnation == 0 {
-        return Ok(None);
+    let name = model["phase"].as_str().ok_or("fixture phase")?;
+    match (incarnation, phase(name)) {
+        (0, None) if name.is_empty() => Ok(None),
+        (1.., Some(phase)) => Ok(Some((incarnation, phase))),
+        _ => Err("fixture phase".into()),
     }
-    let phase = model["phase"].as_str().and_then(phase);
-    Ok(Some((incarnation, phase.ok_or("fixture phase")?)))
+}
+
+/// The exit label the model's `behind` gives the next start: `Stopped` behind a `leave`, and none behind a
+/// `kill` and behind no end.
+///
+/// # Errors
+///
+/// `behind` refuses a `behind` that is absent or holds another value than the model's three.
+fn behind(model: &Value) -> Result<Option<Ended>, String> {
+    match model["behind"].as_str() {
+        Some("leave") => Ok(Some(Ended::Stopped)),
+        Some("none" | "kill") => Ok(None),
+        _ => Err("fixture behind".into()),
+    }
 }
 
 fn recorded_action(act: &str, ev: &Value) -> String {
@@ -375,7 +410,7 @@ impl World {
             }
             None
         } else {
-            Some(Box::new(last))
+            Some(Box::new(self.driver.returned(last)))
         };
         self.end(Some(Ended::Stopped), unpublished).map(word)
     }
@@ -384,6 +419,11 @@ impl World {
         let incarnation = self.publish.ok_or("no publish try is with the caller")?;
         let kept = self.keeper.status(incarnation);
         let status = *kept.ok_or("the keeper holds no status for the publish try")?;
+        if status != parked(incarnation) {
+            return Err(
+                "the keeper handed out another status than the incarnation's final one".into(),
+            );
+        }
         let published = if accepted {
             let untaken = self.cell.hold().map(|untaken| untaken.incarnation);
             self.replaced |= untaken.is_some_and(|untaken| untaken > status.incarnation);
@@ -421,7 +461,12 @@ impl World {
         self.output = None;
         match act {
             "tick" => {
-                self.now_us += n(ev, "dt")?;
+                // The model's step ticks by 0 or 1, and every recipe does.
+                let now_us = match n(ev, "dt")? {
+                    dt @ 0..=1 => self.now_us.checked_add(dt),
+                    dt => return Err(format!("fixture tick of {dt}")),
+                };
+                self.now_us = now_us.ok_or("fixture clock")?;
                 let now_us = self.now_us;
                 Ok(word(self.step(Event::Tick { now_us })))
             }
@@ -476,7 +521,7 @@ impl World {
         if self.core.last() != incarnation("last")? {
             return Err(format!("last incarnation {:?}", self.core.last()));
         }
-        let label = (model["behind"] == "leave").then_some(Ended::Stopped);
+        let label = behind(model)?;
         if self.core.ended() != label {
             return Err(format!("exit label {:?}", self.core.ended()));
         }
@@ -629,6 +674,10 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
         ),
         "the model's step chooses among other actions than the replay drives"
     );
+    assert!(
+        model.contains("    nondet dt = Set(0, 1).oneOf()\n"),
+        "the model's step ticks by other amounts than the replay takes"
+    );
     let reached: Vec<(&str, &str)> = reached
         .iter()
         .map(|(act, res)| (act.as_str(), res.as_str()))
@@ -675,10 +724,12 @@ fn control_a_core_that_starts_ahead_of_the_hand_over_diverges_at_the_step_of_its
     );
 }
 
-/// Each planted driver leaves the core's state as it is and changes one payload on its way to the caller, so
-/// the comparison of that payload alone can fail: a wake one microsecond late at the kill of `kill_restart`,
-/// an exit label on the first start of that trace, and a publish try that names incarnation 2 at the
-/// unpublished leave of `hand_over_then_start`.
+/// Each planted driver leaves the core's state as it is and changes one payload on its way, so the
+/// comparison of that payload alone can fail: a wake one microsecond late at the kill of `kill_restart`, an
+/// exit label on the first start of that trace, a publish try that names incarnation 2 at the unpublished
+/// leave of `hand_over_then_start`, and a `Starting` status in the keeper for the final one of incarnation 1
+/// in `abandoned_hand_over`, whose two tries are both refused, so the cell never holds what the keeper
+/// handed out.
 #[test]
 fn control_an_answer_with_a_changed_payload_diverges_at_the_step_that_gives_it() {
     for (name, payload, error) in [
@@ -692,6 +743,11 @@ fn control_an_answer_with_a_changed_payload_diverges_at_the_step_that_gives_it()
             "hand_over_then_start",
             Payload::Try,
             "publish try with the caller Some(2) at 4",
+        ),
+        (
+            "abandoned_hand_over",
+            Payload::Kept,
+            "handOver at 5: the keeper handed out another status than the incarnation's final one",
         ),
     ] {
         let planted = replay(fixture(name), Driver::Mishands(payload));
@@ -903,11 +959,23 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     assert_eq!(off(&cut), "fixture recipe length");
 }
 
+/// The status of state 0 that `holder`, the model's `cell` or `agent`, holds in `trace`: one of no
+/// incarnation.
+fn empty<'a>(trace: &'a mut Value, holder: &str) -> &'a mut Value {
+    let status = &mut trace["states"][0][STATE][holder];
+    assert_eq!(status["inc"]["#bigint"], "0", "{holder}");
+    status
+}
+
 /// A trace that lacks a field the replay reads, or holds it under another type, fails with that field's name
 /// at its state, and reads as no agreement: a history flag that is absent or null, a number that is absent, a
-/// phase the model does not name, a `#bigint` beside another member or of no number, and the choice of a
-/// `leave` or a `handOver` in a seeded trace, which no recipe holds. A trace whose step count is the largest
-/// number fails on its length, and one whose running incarnation's `announced` differs fails at that state.
+/// phase the model does not name, a `behind` that is absent, null or another word than the model's three, a
+/// status of no incarnation that holds a phase or lacks its empty one, a `#bigint` beside another member or
+/// of no number, and the choice of a `leave` or a `handOver` in a seeded trace, which no recipe holds. A
+/// tick of a seeded trace by another amount than the model's 0 or 1 fails with that amount: a tick of 2
+/// under a stopped supervisor, with the clock of every later state moved to it, and a tick the clock could
+/// not take. A trace whose step count is the largest number fails on its length, and one whose running
+/// incarnation's `announced` differs fails at that state.
 #[test]
 fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name() {
     let broken = |name: &str, edit: &dyn Fn(&mut Value)| {
@@ -946,6 +1014,34 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
         }),
         "fixture phase at 2"
     );
+    assert_eq!(
+        broken("kill_restart", &without(0, "behind")),
+        "fixture behind at 0"
+    );
+    for (at, word) in [(0, Value::Null), (5, "Kill".into()), (5, "".into())] {
+        assert_eq!(
+            broken("kill_restart", &with(at, "behind", word.clone())),
+            format!("fixture behind at {at}"),
+            "{word}"
+        );
+    }
+    for holder in ["cell", "agent"] {
+        assert_eq!(
+            broken("kill_restart", &|trace| {
+                empty(trace, holder)["phase"] = "Parked".into();
+            }),
+            "fixture phase at 0",
+            "{holder}"
+        );
+        assert_eq!(
+            broken("kill_restart", &|trace| {
+                let status = empty(trace, holder).as_object_mut().unwrap();
+                assert!(status.remove("phase").is_some());
+            }),
+            "fixture phase at 0",
+            "{holder}"
+        );
+    }
     for bigint in [
         serde_json::json!({"#bigint": "1", "extra": true}),
         serde_json::json!({"#bigint": "one"}),
@@ -957,6 +1053,30 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
             "{bigint}"
         );
     }
+    let ticked = |at: usize, dt: u64| {
+        move |trace: &mut Value| {
+            let big = |value: u64| serde_json::json!({"#bigint": value.to_string()});
+            let states = trace["states"].as_array_mut().unwrap();
+            let ev = &mut states[at][STATE]["ev"];
+            assert_eq!(ev["act"], "tick");
+            assert_eq!(ev["dt"], big(1));
+            ev["dt"] = big(dt);
+            for state in &mut states[at..] {
+                let model = &mut state[STATE];
+                assert_eq!(model["sup"], "Stopped");
+                let now: u64 = model["now"]["#bigint"].as_str().unwrap().parse().unwrap();
+                model["now"] = big(now.wrapping_add(dt - 1));
+            }
+        }
+    };
+    assert_eq!(
+        broken("step_a", &ticked(14, 2)),
+        "tick at 14: fixture tick of 2"
+    );
+    assert_eq!(
+        broken("step_a", &ticked(14, u64::MAX)),
+        format!("tick at 14: fixture tick of {}", u64::MAX)
+    );
     assert_eq!(
         broken("kill_restart", &|trace| {
             trace["#meta"]["starting"]["steps"] = u64::MAX.into();

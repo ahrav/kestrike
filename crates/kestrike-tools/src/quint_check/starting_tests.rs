@@ -113,7 +113,11 @@ fn the_checked_runs_are_the_writer_s_first_recipes_under_their_names() {
 
 /// The judge credits a completed safety search at the depth of `BOUND` steps and a witness trace of two
 /// states to `BOUND + 1`, and refuses a completed search of another depth and a trace of more states, each
-/// with the counts and the end lines of a run it would credit.
+/// with the counts and the end lines of a run it would credit. The depth is the one the line directly behind
+/// the last state-count summary states whole: the bound's depth behind an earlier summary, in a later line
+/// that quotes the sentence, and ahead of a fraction is no depth of the search. A trace's states are its
+/// headers of the form `State <label>: `: a trace one state past the bound whose last header holds a tab
+/// behind its colon, or ends at the colon, is refused by that header and not counted as one state shorter.
 #[test]
 fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_off_the_bound() {
     let cases = listed();
@@ -144,6 +148,27 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
         sentence(judged(safety, &searched(5), 0)),
         "starting-safety: the search reached depth 5, not 17"
     );
+    let summary = "9 states generated, 7 distinct states found, 0 states left on queue.\n";
+    let depth = |depth: &str| format!("The depth of the complete state graph search is {depth}.\n");
+    let end = "Model checking completed. No error has been found.\n[ok] No violation found\n";
+    let bound = (deep + 1).to_string();
+    for (log, shown) in [
+        (format!("{summary}{}{summary}{end}", depth(&bound)), "None"),
+        (
+            format!("{summary}{}note: {}{end}", depth("5"), depth(&bound)),
+            "5",
+        ),
+        (
+            format!("{summary}{}{end}", depth(&format!("{bound}.5"))),
+            "None",
+        ),
+    ] {
+        assert_eq!(
+            sentence(judged(safety, &log, 0)),
+            format!("starting-safety: the search reached depth {shown}, not 17"),
+            "{log}"
+        );
+    }
     let traced = |states: usize| {
         let states: String = (1..=states)
             .map(|at| format!("State {at}: made\n"))
@@ -160,5 +185,55 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
         }
         let past = sentence(judged(reach, &traced(deep + 2), 1));
         assert!(past.ends_with(" with 1 < N <= 17"), "{past}");
+        for (last, shown) in [
+            ("State 18:\tmade\n", r"'State 18:\t'"),
+            ("State 18:\n", "'State 18:'"),
+        ] {
+            let log = format!("{}{last}", traced(deep + 1));
+            assert_eq!(
+                sentence(judged(reach, &log, 1)),
+                format!(
+                    "starting-reach-{witness}: the violation's trace holds the state header {shown}, not \
+                     one of the form 'State <label>: '"
+                )
+            );
+        }
     }
+}
+
+/// The bounds follow the cases' names. A listing in another order gives each case the bound it has in the
+/// family's own order: the safety case the depth of `BOUND` steps, each witness's reach case a trace past
+/// its first state, and no other case either. A listing that lacks a reach case or holds the safety case
+/// twice is refused.
+#[test]
+fn the_bounds_stand_on_the_safety_case_and_each_reach_case_by_name_in_any_order() {
+    let listed = forms::checked(FAMILY_NAME, WITNESSES, &RUNS).unwrap();
+    let own = bounded(listed.clone()).unwrap();
+    for case in &own {
+        let fields = case.fields();
+        let safety = fields.name == "starting-safety";
+        let reach = fields.name.starts_with("starting-reach-");
+        let depth = fields.depth.as_ref().map(Depth::as_str);
+        assert_eq!(depth, safety.then_some("17"), "{}", fields.name);
+        let after = reach.then(|| Integer::from(1u64));
+        assert_eq!(fields.after, after, "{}", fields.name);
+    }
+    let mut turned = listed.clone();
+    turned.reverse();
+    let mut turned = bounded(turned).unwrap();
+    turned.reverse();
+    assert_eq!(turned, own);
+    let mut short = listed.clone();
+    short.retain(|case| case.fields().name != "starting-reach-witnessWake");
+    assert_eq!(
+        bounded(short).unwrap_err().to_string(),
+        "starting: 21 cases take a bound, not the safety case and the reach case of each of the 21 \
+         witnesses"
+    );
+    let mut twice = listed.clone();
+    twice.push(listed[1].clone());
+    assert_eq!(
+        bounded(twice).unwrap_err().to_string(),
+        "starting-safety: the case is listed twice"
+    );
 }

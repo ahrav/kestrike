@@ -135,8 +135,9 @@ patterns! {
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
-    DEPTH = r"The depth of the complete state graph search is (\d+)";
+    DEPTH = r"\A\.?\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
+    HEADING = r"(?m)^State[ \t]+[^\s:]+[ \t]*:.?";
 }
 
 macro_rules! refuse {
@@ -205,6 +206,19 @@ fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
     Ok(states)
 }
 
+/// `stray_header` returns the first line of `log` that opens as a state header does, with `State`, spaces
+/// or tabs, a label, spaces or tabs and a colon, in another form than `State <label>: `: a header whose
+/// colon no space follows, or whose label stands behind a tab or a second space or ahead of either. It
+/// returns the line through the character behind the colon. Neither [`blocks`] nor the labels of
+/// [`violated`] count such a line, so a trace that holds one would be read as shorter than it is.
+fn stray_header(log: &str) -> Option<&str> {
+    let label = |at: usize| LABEL.find_at(log, at);
+    let canonical = |at: usize| label(at).is_some_and(|label| label.start() == at);
+    let mut headings = HEADING.find_iter(log);
+    let stray = headings.find(|heading| !canonical(heading.start()));
+    stray.map(|heading| heading.as_str())
+}
+
 /// `events` collects the event of each consecutive state number from `from` while `within` holds. The
 /// walk ends where the next number passes the integer limit, since no block's number exceeds it.
 fn events<'l>(
@@ -270,17 +284,22 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 
 /// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
 /// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
-/// case its state counts, its depth (null where the log names none), a violation's trace length and the
-/// broken variant's loop. A passing typecheck returns an empty object. Only the TLC arm reads the
-/// case's `expected`; a typecheck, a replay or a simulation passes on status 0 and its log checks.
-/// `session` comes from the load that lists `case`.
+/// case its state counts, its depth, a violation's trace length and the broken variant's loop. The
+/// counts are the log's last state-count summary, and the depth is the one the line directly behind
+/// that summary states as a whole line, null where that line states none: a depth sentence behind an
+/// earlier summary, inside another line or with more than a number names no depth of the search. A
+/// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
+/// a replay or a simulation passes on status 0 and its log checks. `session` comes from the load that
+/// lists `case`.
 ///
 /// # Errors
 ///
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
 /// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
 /// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
-/// follow; only the lasso's walk over the trace's states returns [`Refused::Key`].
+/// follow. Among them, a violation's log is refused as a mismatch where a line opens as a state header
+/// in another form than `State <label>: `, ahead of the count of the trace's states. Only the lasso's
+/// walk over the trace's states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -490,7 +509,6 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let depth = DEPTH.captures_iter(log).last();
     let Some(states) = STATES.captures_iter(log).last() else {
         refuse! { Mismatch, name, "TLC reports no explored state" }
     };
@@ -499,6 +517,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     }
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
+    let depth = DEPTH.captures(&log[states.get_match().end()..]);
     let depth = depth.map(|found| number(&found[1])).transpose()?;
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
@@ -515,6 +534,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
     if !ok {
+        if let Some(header) = stray_header(log) {
+            let header = python::repr(&Value::String(header.into()));
+            refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
+        }
         let trace = blocks(log)?.len();
         facts.insert("trace", Value::Integer(Integer::from(trace)));
         violated(case, log, trace, bound)?;

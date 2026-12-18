@@ -9,7 +9,9 @@
 //!   violation, and `startingFirst` has one for each action that records its history: `serve` and `leave`.
 //! - BOUND-HELD: the free safety case declares the depth of a complete search of `BOUND` steps, and each free
 //!   witness a trace of two states to `BOUND + 1`, so the judge refuses a completed log of another depth and a
-//!   witness trace past the bound.
+//!   witness trace past the bound. Each case takes its bound by its name, wherever the listing holds it.
+
+use std::collections::BTreeSet;
 
 use super::dispatch::Module;
 use super::{Case, Depth, Family, Refusal, Traces, forms};
@@ -90,19 +92,50 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
     ),
 ];
 
-fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+/// `bounded` gives the family's free cases their bounds, each by its name: the safety case the depth of a
+/// complete search of `BOUND` steps, and the reach case of each witness a trace past its first state. Every
+/// other case of `cases` stays as it is, wherever it stands.
+///
+/// # Errors
+///
+/// `bounded` returns a `Refusal` where `cases` holds the safety case or a witness's reach case twice or
+/// lacks one, and the refusal of a case the bound does not fit.
+fn bounded(mut cases: Vec<Case>) -> Result<Vec<Case>, Refusal> {
     let bound: u64 = BOUND.parse().expect("BOUND is a decimal literal");
-    let mut cases = forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?;
-    let free = cases.iter_mut().skip(1).take(1 + WITNESSES.len());
-    for (at, case) in free.enumerate() {
+    let safety = format!("{FAMILY_NAME}-safety");
+    let reach = format!("{FAMILY_NAME}-reach-");
+    let mut given = BTreeSet::new();
+    for case in &mut cases {
         let mut fields = case.fields().clone();
-        if at == 0 {
+        let witness = fields.name.strip_prefix(&reach);
+        if fields.name == safety {
             fields.depth = Some(Depth::after(&Integer::from(bound)));
-        } else {
+        } else if witness.is_some_and(|witness| WITNESSES.contains(&witness)) {
             fields.after = Some(Integer::from(1u64));
+        } else {
+            continue;
+        }
+        if !given.insert(fields.name.clone()) {
+            return Err(Refusal(format!(
+                "{}: the case is listed twice",
+                fields.name
+            )));
         }
         *case = Case::try_from(fields)?;
     }
+    if given.len() != 1 + WITNESSES.len() {
+        return Err(Refusal(format!(
+            "{FAMILY_NAME}: {} cases take a bound, not the safety case and the reach case of each of the \
+             {} witnesses",
+            given.len(),
+            WITNESSES.len()
+        )));
+    }
+    Ok(cases)
+}
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = bounded(forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?)?;
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(forms::mutant(
             FAMILY_NAME,
