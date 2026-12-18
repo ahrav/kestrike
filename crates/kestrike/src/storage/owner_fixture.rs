@@ -96,12 +96,7 @@ pub(crate) fn sequence_storage_shaped(metadata_cap: usize, shape: Shape) -> Stor
 /// body spans several extents is placed as a sequence. Its watermarks are
 /// [`floor_marks`] of the largest such object.
 pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Storage<TestPlatform> {
-    let mut config = sequence_config(64, shape);
-    config.body_cap = body_cap;
-    config.volume.maintenance = None;
-    let largest = largest_charge(&config);
-    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
-    indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
+    sequence_storage_for_puts(body_cap, shape, (4, PUTS, PUTS as usize))
 }
 
 /// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT.

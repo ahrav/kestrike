@@ -503,19 +503,27 @@ fn fills_share_the_write_share_and_a_read_keeps_its_own() {
         Err(ReceiveError::TableFull),
         "the writes' room is full"
     );
+    let [first, mut second] = fills;
+    first.abort();
+    assert_eq!(
+        (
+            dev.volume.write_room(),
+            dev.volume.table_report().free_slots
+        ),
+        (0, 1),
+        "an aborted fill's held writes keep their slots, the kept read slot stays free"
+    );
+    assert_eq!(
+        next_piece(&mut dev, &mut second, &payloads[1], taken[1]),
+        Err(ReceiveError::TableFull),
+        "the volume's room refuses the other fill beside a free table slot"
+    );
     let reads = dev.volume.report().reads_submitted;
     let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
     assert_eq!(
         dev.volume.report().reads_submitted,
         reads + 1,
-        "the read submits"
-    );
-    let [first, mut second] = fills;
-    first.abort();
-    assert_eq!(
-        next_piece(&mut dev, &mut second, &payloads[1], taken[1]),
-        Err(ReceiveError::TableFull),
-        "an aborted fill's held writes keep their slots"
+        "the read submits into the kept read slot"
     );
     for token in held {
         dev.control.release(token);

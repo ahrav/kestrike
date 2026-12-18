@@ -1848,8 +1848,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
-    pub(crate) fn volume_write_room(&self) -> u32 {
-        self.volume.write_room()
+    pub(crate) fn volume_write_room(&self) -> usize {
+        self.volume.write_room() as usize
     }
 
     #[cfg(test)]

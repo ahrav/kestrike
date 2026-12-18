@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
-//! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write holds a reserved slot only while no cell claims it, and a staged command waits for such writes and for the writes in lent read slots to end (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
+//! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write submits into a reserved slot only while no cell claims it, and a staged command submits once the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares, so it waits for enough of the writes in claimed slots and in lent read slots to reach their terminals (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, for every `metadata_retries` up to `u32::MAX`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
 //!   `stage_delta` restages the bytes when the log's `tenure()` is `None` or `Some(self.tenure_pair())` and its `layout()` is `None` or a layout `Volume::admits_layout` admits.
@@ -214,7 +214,7 @@ pub(super) struct Command<'a> {
 }
 
 impl<'a> Command<'a> {
-    fn outstanding(&self) -> bool {
+    pub(super) fn outstanding(&self) -> bool {
         self.buffer.is_none()
     }
 
@@ -681,12 +681,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return 0;
         }
         let bootstrap = self.metadata.running();
+        let shares = self.write_and_metadata_shares();
         let metadata = &mut self.metadata;
         let outstanding = metadata
             .commands
             .iter()
             .flatten()
-            .filter(|command| command.buffer.is_none())
+            .filter(|command| command.outstanding())
             .count();
         let Some(command) = metadata.commands[cell].as_mut() else {
             return 0;
@@ -696,9 +697,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // WRITE-ROOM: a write that took this command's slot while no cell claimed it holds the slot until its terminal.
         // Writes above `write_commands + metadata_commands` hold lent read slots, and this command waits for those writes' terminals too.
-        if self.write_held + outstanding as u32
-            >= self.write_commands + self.storage.metadata_commands
-        {
+        if self.write_held + outstanding as u32 >= shares {
             return 0;
         }
         // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.

@@ -3704,6 +3704,7 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
     assert!(rig.stepped.iter().any(within));
 }
 
+/// Each build form pins a separate SHA-256 digest for its ungated run's samples.
 #[test]
 fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
     let (ran, _) = ran(&plan(), &Scratch::new());

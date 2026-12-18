@@ -485,6 +485,37 @@ pub(super) fn write<'a>(
     Ok((volume.write_progress(set).expect("live").submitted_units - before) * IO_UNIT as u32)
 }
 
+/// Index `i` follows submission order: `reservations[i]` keeps the extent for `sets[i]` reserved, and `tokens[i]` identifies its write command.
+pub(super) struct OneUnitWrites<'s> {
+    pub(super) reservations: Vec<ExtentReservation<'s, TestPlatform>>,
+    pub(super) sets: Vec<WriteSet>,
+    pub(super) tokens: Vec<CommandToken>,
+}
+
+pub(super) fn one_unit_writes<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut TestVolume<'s, 'a>,
+    arena: &'a BufferArena<TestPlatform>,
+    control: &SimControl,
+    count: u32,
+) -> OneUnitWrites<'s> {
+    let mut writes = OneUnitWrites {
+        reservations: Vec::new(),
+        sets: Vec::new(),
+        tokens: Vec::new(),
+    };
+    for _ in 0..count {
+        let (reservation, set) = write_set(storage, volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let written = write(volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
+        writes.reservations.push(reservation);
+        writes.sets.push(set);
+        writes.tokens.push(last_submitted(control));
+    }
+    writes
+}
+
 pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
     control
         .events()
@@ -2561,14 +2592,13 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         let written = write(&mut volume, set, buffer, offset * 4).map_err(|(_, refusal)| refusal);
         assert_eq!(written, Ok(BUFFER), "a free table slot");
     }
-    let mut others = Vec::new();
-    for _ in 3..DEPTH - 1 {
-        let (reservation, other) = write_set(&storage, &mut volume, 1);
-        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
-        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
-        others.push(reservation);
-    }
+    let _others = one_unit_writes(
+        &storage,
+        &mut volume,
+        &arena,
+        &control,
+        u32::from(DEPTH) - 1 - 3,
+    );
     let before = volume.write_progress(set).expect("live");
     assert_eq!(
         before.outstanding_units, 12,

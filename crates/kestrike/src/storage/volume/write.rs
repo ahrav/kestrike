@@ -2,7 +2,7 @@
 //!
 //! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
-//! WRITE-ROOM: A write can submit while the writes' slot count is below the write share plus unclaimed metadata slots plus lendable read slots. When `reads.live() == 0` and `claimed == 0`, writes can borrow up to `read_free - 1` slots; otherwise the lending limit is zero. The idle write limit, `depth - report_commands - 1`, preserves the reservation share and one slot for an arriving read. Staging a metadata command ends read-slot lending and claims a metadata slot against later writes. The command can submit when writes and outstanding metadata commands together hold fewer slots than the combined write and metadata shares. `attach::share_full` counts borrowed slots against the read share.
+//! WRITE-ROOM: a write may submit while `write_held` is below the write share plus the unclaimed metadata slots. Each metadata cell claims its slot from staging through its command's end. While no read is live and no metadata cell is claimed, the limit also includes every free read slot but one. On an idle volume the writes can hold at most `depth - report_commands - 1` slots, leaving the reservation share and one read slot free for an arriving read. Admitting a read or staging metadata lowers the limit for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts the read slots the writes hold against the read share.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -137,8 +137,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_commands
     }
 
-    /// A metadata cell claims its slot from staging to its command's end, so the room falls as soon as a command is staged.
-    /// When no read operation is live and no metadata cell is claimed, writes may borrow free read slots beyond the first, preserving one for an arriving read.
+    /// Write commands the volume admits now (WRITE-ROOM): the write share, the unclaimed metadata slots and, while no read is live and no metadata cell is claimed, every free read slot but one, less `write_held`.
+    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
@@ -151,22 +151,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Read slots the writes hold: the writes above the write and metadata shares.
-    /// Metadata submission requires `write_held + outstanding` to stay below `write_commands + metadata_commands`, so borrowing read slots requires an outstanding metadata count of zero.
+    /// A metadata command can submit only when `write_held` plus the outstanding metadata count is below the combined write and metadata shares, so writes hold read slots only while the outstanding metadata count is zero.
     pub(super) fn borrowed_read_slots(&self) -> u32 {
-        let borrowed =
-            (self.write_held).saturating_sub(self.write_commands + self.storage.metadata_commands);
+        let shares = self.write_and_metadata_shares();
+        let borrowed = self.write_held.saturating_sub(shares);
         debug_assert!(
-            borrowed <= self.read_free
-                && (borrowed == 0
-                    || self
-                        .metadata
-                        .commands
-                        .iter()
-                        .flatten()
-                        .all(|c| c.buffer.is_some())),
-            "borrowed read slots stand beside a free read slot count and no outstanding metadata command"
+            borrowed <= self.read_free,
+            "{borrowed} borrowed read slots above {} free ones: {} writes held over shares of {shares}",
+            self.read_free,
+            self.write_held
+        );
+        debug_assert!(
+            borrowed < self.read_commands,
+            "{borrowed} borrowed read slots of {} read commands: {} writes held over shares of {shares}",
+            self.read_commands,
+            self.write_held
+        );
+        debug_assert!(
+            borrowed == 0 || !(self.metadata.commands.iter().flatten()).any(|c| c.outstanding()),
+            "{borrowed} borrowed read slots beside an outstanding metadata command: {} writes held over shares of {shares}",
+            self.write_held
         );
         borrowed
+    }
+
+    /// The metadata gate admits a command only when `write_held` plus the outstanding metadata count is below this sum.
+    pub(super) fn write_and_metadata_shares(&self) -> u32 {
+        self.write_commands + self.storage.metadata_commands
     }
 
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.

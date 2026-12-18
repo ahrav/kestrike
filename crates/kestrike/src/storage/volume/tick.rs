@@ -198,7 +198,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Each call that applies terminals runs this before it takes them from the table, so a command a terminal frees from a full share finds every waiting read marked, and a first submit, a grant or a scan submit that follows waits behind them.
     #[inline]
     fn mark_waiting_at_full_share(&mut self) {
-        if self.share_full() {
+        if self.waiting.any() && self.share_full() {
             self.waiting.share_all();
         }
     }
