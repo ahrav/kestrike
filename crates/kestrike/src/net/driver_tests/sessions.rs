@@ -2478,6 +2478,10 @@ struct Held {
     refused: u64,
     /// HELLOs that left since the first session.
     hellos: usize,
+    /// The next-open time of the backoff the record read behind the train's failure, in generation one with the engine's state `Failed`; `None` where no round read both.
+    backoff_us: Option<u64>,
+    /// The time of the round that read the READY to the train's last CONFIRM.
+    read_us: u64,
 }
 
 /// The bound of a late READY to a spent train's last CONFIRM, in a scene whose client resends a bootstrap frame [`CONFIRM_REPEATS`] times. The link holds every READY `opening_times` of that client's opening times behind the first session and delivers every other datagram as sent. The policy is shown a lost session and opens at once. The CHALLENGE comes in the next round, so the train behind it is the CONFIRM and its two repeats, the last of them two resend intervals into an opening time of three; the train fails one opening time in, and the next opening draws its HELLO one backoff later, two opening times in. Rounds until the client has read the READY to the last CONFIRM, which it takes as the second generation or refuses as the third READY of the train, and returns what the scene holds in that round.
@@ -2508,13 +2512,23 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
         scene.net.borrow_mut().set_rules(chain);
         let now = scene.now();
         scene.driver.lose_session(now);
+        let backoff = std::cell::Cell::new(None);
         rounds_until(&mut scene, (opening_times + 1) * open_rounds, |scene| {
+            let failed = scene.driver.session_generation() == 1
+                && scene.driver.client().state() == SessionState::Failed;
+            if let (true, None, Standing::Down { next_open_us }) =
+                (failed, backoff.get(), scene.driver.record().standing)
+            {
+                backoff.set(Some(next_open_us));
+            }
             scene.driver.session_generation() == 2 || refused(scene) - before == 3
         });
         left = Some(Held {
             late: late(&scene, first_epoch),
             refused: refused(&scene) - before,
             hellos: scene.hellos.len() - sent,
+            backoff_us: backoff.get(),
+            read_us: scene.now() - ROUND_US,
         });
     });
     left.expect("the scene ran")
@@ -2535,6 +2549,11 @@ fn a_ready_to_a_spent_trains_last_confirm_read_inside_the_backoff_opens_the_sess
         ),
         (2, true, false, 2, 1),
         "{left:?}"
+    );
+    assert!(
+        left.backoff_us
+            .is_some_and(|next_open_us| left.read_us < next_open_us),
+        "the READY was read behind the train's failure and inside its backoff, ahead of the next opening: {left:?}"
     );
 }
 
