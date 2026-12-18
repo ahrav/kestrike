@@ -2938,7 +2938,9 @@ The case `record_places::the_checkout_s_two_records_pass_pinned` of the test tar
 is compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
-then the case runs where an author or a landing check runs that test target. The case needs the record's commit in
+then the case runs where an author or a landing check runs that test target. On a host that is not
+Linux the test target holds no such case, and `bash scripts/tool.sh record-places pinned` is the
+author's check there. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
 `moved`. A change to a quoted line of `docs/DECISIONS.md` or of the other record fails `pinned`,
 which reads those quotations in the working tree. A change to any other quoted line passes every
