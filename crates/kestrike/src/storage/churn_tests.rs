@@ -3475,12 +3475,58 @@ fn posted_failure_of_a_small_fill() -> (
 /// outstanding and a failed terminal behind it.
 #[test]
 fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
-    let (mut churn, first, write) = posted_failure_of_a_small_fill();
+    let (churn, first, write) = posted_failure_of_a_small_fill();
+    later_hold_takes_its_own_fill_s_writes_alone(churn, first, write, true);
+}
+
+/// A write of another fill that the device executed and has not posted
+/// is no write a later hold takes either. It is still pending at the
+/// device, where a hold on it would be accepted, and the hold leaves it
+/// out by its executed stage; it ends written in the settle that ends the
+/// second fill's writes.
+#[test]
+fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
+    let mut churn = Churn::new(0, false, false);
+    let mut first = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
+    let small = super::writable_tests::bytes(SMALL.1, 1);
+    first
+        .receive(&mut churn.dev.volume, &small, &mut ample_io())
+        .unwrap();
+    let [write] = churn.dev.control.held()[..] else {
+        panic!(
+            "the first fill's one write\n{}",
+            churn.dev.control.describe()
+        );
+    };
+    churn.dev.control.execute(write.token);
+    assert_eq!(
+        held_writes_by_stage(&churn),
+        [0, 1, 0],
+        "the first fill's write is executed and unposted"
+    );
+    later_hold_takes_its_own_fill_s_writes_alone(churn, first, write.token, false);
+}
+
+/// Sends a second fill of the churn's largest body through the hold on
+/// `churn`, whose device holds `write`, the one write of the fill `first`,
+/// executed or posted, and ends every write in one settle. The hold takes
+/// the second fill's three pending writes alone; across the settle the
+/// volume counts four write terminals, one of them failed where `failed`,
+/// and the first fill's own write set shows that terminal as its own.
+fn later_hold_takes_its_own_fill_s_writes_alone(
+    mut churn: Churn,
+    first: WritableFill<'static, 'static, TestPlatform>,
+    write: CommandToken,
+    failed: bool,
+) {
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
     let (id, held) = churn.abort_holding_writes(fill, &bytes);
     assert_eq!(held.len(), 3, "the second fill's held writes");
-    assert!(!held.contains(&write), "the hold took the posted failure");
+    assert!(
+        !held.contains(&write),
+        "the hold took the other fill's write"
+    );
     churn.custody_under_held_writes(id.slot_index());
     let before = churn.dev.volume.report();
     for token in held {
@@ -3488,21 +3534,22 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
     }
     settle(&mut churn.dev.volume, &churn.dev.control);
     let after = churn.dev.volume.report();
+    let failures = u64::from(failed);
     assert_eq!(
         (
             after.writes_done - before.writes_done,
             after.writes_failed - before.writes_failed
         ),
-        (3, 1),
-        "the second fill's writes ended written and the first fill's failed"
+        (4 - failures, failures),
+        "the second fill's writes ended written and the first fill's in its own status"
     );
     assert_eq!(
         (
             first.outstanding_commands(&churn.dev.volume),
             first.terminal_failed(&churn.dev.volume)
         ),
-        (0, true),
-        "the one failed terminal of that settle is the first fill's"
+        (0, failed),
+        "the first fill's write ended in that settle, failed where its failure was scripted"
     );
     churn.returned_behind_last_terminal(id);
 }
