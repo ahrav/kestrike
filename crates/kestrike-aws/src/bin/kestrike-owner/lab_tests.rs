@@ -17,6 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild};
@@ -422,6 +423,7 @@ const DAMAGED: &[u8] = b"damaged";
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
     fixture_rules();
+    let _locks = locking();
     let ebs = || mapping(DeviceKind::Ebs, 0x8061);
     let local = || mapping(DeviceKind::Nvme, 0xcd01);
     let pair = |row, kind, device, refusal| {
@@ -586,18 +588,41 @@ const STOP_CASE: &str =
 /// install: the parent sends the signal behind it and not before.
 const ARMED: &str = "armed";
 
+/// The owner locks of this process's cases against the child processes it starts. A child holds a copy of
+/// every descriptor of the process from its fork to its exec, an owner lock's among them, and the lock
+/// stands until the last copy closes: a case that releases a lock in that window and takes it again, itself
+/// or through a command it runs in this process, is refused. A case that takes an owner lock holds this for
+/// reading from its start to its end ([`locking`]), and each start of a child holds it for writing across
+/// the start alone ([`spawning`]), which returns behind the child's exec: no child is forked while a case
+/// holds an owner lock's descriptor. A case that does both starts its children first.
+static CHILDREN: RwLock<()> = RwLock::new(());
+
+/// Held by a case from ahead of its first owner lock to its end.
+fn locking() -> RwLockReadGuard<'static, ()> {
+    CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held across the start of a child process alone.
+fn spawning() -> RwLockWriteGuard<'static, ()> {
+    CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Runs `program` with `args` as this process's own child, its three streams at the null device, polls it
 /// until `deadline`, and kills and reaps it there: the sender is waited for on every path, so none outlives
-/// the call, and nothing it prints reaches a stream of this process or of a supervised child. Returns its
+/// the call, and nothing it prints reaches a stream of this process or of a supervised child. The child is
+/// started while no case holds an owner lock ([`spawning`]). Returns its
 /// exit status, or the words of what kept it from one.
 fn sent(program: &str, args: &[&str], deadline: Instant) -> Result<ExitStatus, String> {
-    let mut sender = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("{program} did not start: {error}"))?;
+    let started = {
+        let _alone = spawning();
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    let mut sender = started.map_err(|error| format!("{program} did not start: {error}"))?;
     loop {
         match sender.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -701,8 +726,11 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
     );
 
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut guarded = ExactChild::spawn(STOP_CASE, &[])
-        .unwrap_or_else(|error| panic!("spawn {STOP_CASE}: {error}"));
+    let started = {
+        let _alone = spawning();
+        ExactChild::spawn(STOP_CASE, &[])
+    };
+    let mut guarded = started.unwrap_or_else(|error| panic!("spawn {STOP_CASE}: {error}"));
     let armed = std::iter::from_fn(|| guarded.next_report(deadline)).any(|report| report == ARMED);
     let target = guarded.id().to_string();
     let delivered = armed.then(|| sent("kill", &["-TERM", &target], deadline));
@@ -849,6 +877,7 @@ fn invoked_on(
 /// changes no byte of either directory.
 #[test]
 fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
+    let _locks = locking();
     assert_eq!((DONE, FAILED, REFUSED), (0, 1, 2), "the statuses' table");
     let (files, state, config) = lab_host("init", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
@@ -910,6 +939,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
 /// reader names is refused, since a start's admission refuses it, and is kept as it stands.
 #[test]
 fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read() {
+    let _locks = locking();
     let (files, state, config) = lab_host("zone", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let host = Some((INSTANCE, BOOT));
@@ -964,6 +994,7 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
 /// placed, the file it names and every other entry of both directories stand as they were.
 #[test]
 fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was() {
+    let _locks = locking();
     let (files, state, config) = lab_host("removed", None);
     let config = config.to_str().expect("a path of text");
     let target = files.join("kept");
@@ -1020,6 +1051,7 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
+    let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
     let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
@@ -1134,6 +1166,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
 /// writes nothing: the host's identity is one read of both, and the line names both.
 #[test]
 fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() {
+    let _locks = locking();
     let (files, state, config) = lab_host("unread", None);
     let before = snapshot([&files, &state]);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
@@ -1154,6 +1187,7 @@ fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() 
 /// directory among what it leaves unwritten.
 #[test]
 fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing() {
+    let _locks = locking();
     let (files, state, config) = lab_host("short", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let carried = "kestrike-owner: init: the mappings are of another instance than this host; none of the \
@@ -1197,6 +1231,7 @@ fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_not
 /// and an assignment that does not verify under the host key.
 #[test]
 fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing() {
+    let _locks = locking();
     let (files, state, config) = lab_host("kept", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let (status, ..) = invoked(&words, Some(INSTANCE));
@@ -1242,6 +1277,7 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
 /// directory refuses, for an entry that is no regular file, ends with status 1 and names the entry.
 #[test]
 fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock() {
+    let _locks = locking();
     let (files, state, config) = lab_host("reset", None);
     let config = config.to_str().expect("a path of text");
     let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
