@@ -11,8 +11,8 @@ use super::{
     report, retime, row, series_of, tagged, with_value,
 };
 use crate::failover::records::VolumeId;
-use crate::failover::report::Watermark;
 use crate::failover::report::status::StoreAlarm;
+use crate::failover::report::{Health, Watermark};
 use crate::net::ownership::Shard;
 
 /// Whether `row` is a row whose firing names what matched: its condition is `in` and its window is one report.
@@ -408,6 +408,99 @@ fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_v
         ("entries.watermark", &json!("log")),
         "the present entry's own label"
     );
+}
+
+/// `load-refused` with its `missing` policy planted as `breach`, over one report of two entries: one that reads
+/// `limits` and one, on another shard and volume, that reads no refusal. The row fires once on each entry's series
+/// at that report. The firing on the first entry's series names the field, `limits` and the report. The firing on
+/// the second entry's series, which the unread value raised, names nothing: a firing takes nothing from another
+/// entry of its record.
+#[test]
+fn a_planted_breach_row_names_nothing_for_an_unread_entry_beside_one_that_reads_a_listed_value() {
+    let mut row = row(&catalog(), "load-refused");
+    assert!(one_report_in(&row));
+    row["missing"] = "breach".into();
+    let mut limits = controls::owner();
+    limits.load_refusal = controls::load_refused().fault;
+    let mut unread = controls::owner();
+    unread.shard = Shard::new(2).unwrap();
+    unread.volume = VolumeId::new("vol-0b").unwrap();
+    let both = controls::Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: vec![limits, unread],
+    };
+    let (inputs, unaccepted) = controls::sealed(&[both]);
+    assert_eq!((inputs.len(), unaccepted), (1, vec![]), "one report");
+    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [on_limits, on_unread] = &firings[..] else {
+        panic!("one firing on each entry's series: {firings:?}");
+    };
+    assert_ne!(on_limits.series, on_unread.series, "two entries");
+    let matched = names_its_record(&row, &inputs, on_limits);
+    assert_eq!(
+        (matched.field.as_str(), &matched.value),
+        ("entries.load_refusal", &json!("limits")),
+        "the entry that reads a listed value"
+    );
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("a record");
+    };
+    let entries = series_of("entries.load_refusal", view);
+    let entry = entries.iter().find(|(key, _)| *key == on_unread.series);
+    let (_, entry) = entry.expect("the report carries the second firing's series");
+    let read = field(view, entry, "entries.load_refusal");
+    assert!(read.is_none_or(Value::is_null), "no refusal: {read:?}");
+    assert_eq!(on_unread.matched, None, "nothing of the other entry");
+}
+
+/// `store-regression` with its `missing` policy planted as `breach` and a `where` planted on the record's `health`,
+/// over three reports of one writer boot: an unhealthy report whose entry reads `log`, a report outside the `where`
+/// that omits the entry, and an unhealthy report that omits it. The row fires on the first report, where it names
+/// the field, `log` and that report. The second report ends the run of the series it omits, so the third starts a
+/// second firing on the omitted entry. That series last read `log`, and the firing names nothing of that reading.
+#[test]
+fn an_omitted_entry_whose_series_last_read_a_listed_value_fires_again_and_names_nothing() {
+    let mut row = row(&catalog(), "store-regression");
+    assert!(one_report_in(&row));
+    row["missing"] = "breach".into();
+    row["where"] = json!([{"field": "health", "in": ["unhealthy"]}]);
+    let sealed_with = |health, entries| {
+        let mut state = controls::host_state();
+        state.health = health;
+        controls::Step::Report {
+            host: 1,
+            state: Box::new(state),
+            entries,
+        }
+    };
+    let mut entry = controls::owner();
+    entry.watermark = Watermark::Log;
+    let unhealthy = Some(Health::Unhealthy);
+    let steps = [
+        sealed_with(unhealthy, vec![entry]),
+        sealed_with(None, Vec::new()),
+        sealed_with(unhealthy, Vec::new()),
+    ];
+    let (inputs, unaccepted) = controls::sealed(&steps);
+    assert_eq!((inputs.len(), unaccepted), (3, vec![]), "three reports");
+    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [listed, omitted] = &firings[..] else {
+        panic!("one firing on the listed value and one on the later omission: {firings:?}");
+    };
+    assert_eq!(listed.at_us, at(&inputs[0]), "the report that reads `log`");
+    let matched = names_its_record(&row, &inputs, listed);
+    assert_eq!(
+        (matched.field.as_str(), &matched.value),
+        ("entries.watermark", &json!("log"))
+    );
+    assert_eq!(
+        omitted.at_us,
+        at(&inputs[2]),
+        "the omission inside the `where`"
+    );
+    assert_eq!(omitted.series, listed.series, "the series that read `log`");
+    assert_eq!(omitted.matched, None, "nothing of the last reading");
 }
 
 /// `store-regression-reconciler` with a guard planted on the completeness flag `zones.flags.store`, over three
