@@ -674,8 +674,10 @@ with SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, s
 a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
 that signal at its default action. The tool sends a stop signal on, once, to
 each command that runs, the Cargo calls and `uname -m`, and waits for each; a
-failed write sends each of them
-SIGTERM, whatever stop signal went to it before. Where the kernel refuses a
+write of the tool's output to standard output, or of the judged text, that
+fails while commands run sends each of them
+SIGTERM, as each other fault of the tool does then, whatever stop signal went
+to it before. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
