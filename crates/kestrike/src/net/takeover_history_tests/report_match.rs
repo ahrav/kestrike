@@ -2529,11 +2529,11 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     }
     let warm = world.loads[0].report.warm;
     assert_eq!((warm.installed, warm.failed_units), (50, 1), "{name}");
-    assert_eq!(world.repairs, [(first_unit, 1)], "{name}: the world");
-    assert!(world.loads[0].repairs.is_empty(), "{name}: the note");
     assert_eq!(broken(&world), [""; 0], "{name}: the true report");
     world.loads[0].report.warm.failed_units = 0;
     assert_eq!(broken(&world), [FAILED_UNITS], "{name}: 0");
+    assert_eq!(world.repairs, [(first_unit, 1)], "{name}: the world");
+    assert!(world.loads[0].repairs.is_empty(), "{name}: the note");
 
     let name = "the first unit flipped behind the bootstrap's end";
     let mut world = World::new(50, false);
