@@ -47,7 +47,9 @@ block device.
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
   file between the `mod.rs` of one of those three and such a module, or to
-  a `unit_test!` of `crates/kestrike/src/host/`. `check` holds each such case under `storage::` to the
+  `crates/kestrike/src/host/mod.rs` or a `unit_test!` elsewhere under
+  `host/`, or to an inner attribute of a test file that the measurement
+  cell's `mod.rs` declares below its `unit_test!`. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
   that define their own `unit_test!` to its lists of them, the measurement
   cell's `mod.rs` and the test modules it declares below its `unit_test!`

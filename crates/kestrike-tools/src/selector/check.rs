@@ -3115,12 +3115,13 @@ impl Split {
     /// no test, and the modules it returns are the ones its top level declares below that
     /// definition. `returns` gives a problem for a returner that stands below no keeper, for each
     /// of those refusals, for a macro call or a test at the file's top level below the definition,
-    /// for a mount this check does not read, for a returned module the returner's list lacks and
-    /// for a listed module the source does not declare there. The returner's file is a module's
-    /// `mod.rs` or `<module>.rs`, and the files of the modules it returns stand in that module's
-    /// directory. `unread`
-    /// holds the keepers whose own mount the check refused: a returner below one of them is
-    /// mounted through the same links, so the keeper's problem stands for both.
+    /// for a mount this check does not read, for a `mod` item below the definition in a form the
+    /// check does not read or of a name that also stands above it, for a returned module the
+    /// returner's list lacks and for a listed module the source does not declare there. The
+    /// returner's file is a module's `mod.rs` or `<module>.rs`, and the files of the modules it
+    /// returns stand in that module's directory. `unread` holds the keepers whose own mount the
+    /// check refused: a returner below one of them is mounted through the same links, so the
+    /// keeper's problem stands for both.
     fn returns(
         &self,
         directory: &Path,
@@ -3789,10 +3790,11 @@ const BARRIERS: &str = "verification/barriers/expected.json";
 
 const ORDERINGS: &str = "verification/orderings/expected.json";
 
-/// Group 1 of `STORAGE_TEST` captures paths whose first segment is `storage`.
-static STORAGE_TEST: LazyLock<Regex> = LazyLock::new(|| {
+/// Group 1 of `PLACED_TEST` captures paths whose first segment is `storage` or `host`, the trees
+/// whose rules read the names of [`script_names`].
+static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::(?:r#)?{WORD}+(?:::(?:r#)?{WORD}+)+)"
+        r"(?:^|[^:\p{{L}}\p{{N}}_])((?:storage|host)::(?:r#)?{WORD}+(?:::(?:r#)?{WORD}+)+)"
     ))
 });
 
@@ -3925,7 +3927,7 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     let found = |text: &str| -> Vec<Text> {
-        STORAGE_TEST
+        PLACED_TEST
             .captures_iter(text)
             .map(|found| Text::from(&found[1]))
             .collect()
@@ -4023,16 +4025,19 @@ struct Placed {
 
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
 /// library's test target: the names of [`library_named`], the tests of the inventory's `loom`
-/// entries, of `miri` with its controls and of `miri_sweep`, the cases of the hardware profiles,
-/// the callers of the barrier scan's record, the tests of the orderings record and the names of
-/// the lane script and the keyops driver, which name tests of `storage` alone.
+/// entries whose target is the kernel library, of `miri` with its controls and of `miri_sweep`,
+/// the cases of the hardware profiles, the callers of the barrier scan's record, the tests of the
+/// orderings record and the names of `storage` and of `host` in the lane script and the keyops
+/// driver. A `loom` entry of another crate's target places no name in the kernel library's.
 fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
     let mut callers = Vec::new();
     for (_, entry) in entries(inventory, &["loom"]) {
-        named.extend(text_list(at(entry, &["tests"])));
+        if at(entry, &["target"]).and_then(string).as_deref() == Some("kestrike") {
+            named.extend(text_list(at(entry, &["tests"])));
+        }
     }
     named.extend(text_list(at(inventory, &["miri", "tests"])));
     match at(inventory, &["miri", "controls"]) {

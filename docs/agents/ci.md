@@ -134,12 +134,13 @@ Pull requests and pushes to `main` run, in dependency order:
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
-   in the library's target. Below the first of those 34, one `unit_test!`
+   in the library's target. Below the first of those 35, one `unit_test!`
    hands tests back to `storage_unit`: the measurement cell's `mod.rs`
    declares its entry modules and nine of its test files above it, which
    stay in the library's target, and thirteen test files below it, which
    build in `storage_unit`. A test file of the cell stays where it starts
-   the test executable with the name of a case that stays there, calls
+   the test executable with the name of a case that stays there, holds a
+   case that such a file starts by name, calls
    such a case as a function, builds a name from the crate's name, or
    holds a case that the start commit's recipe reads in the library's
    executable's listing. `bash scripts/tool.sh select-tests check` holds
@@ -158,7 +159,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `unit_test!` ahead of its module declarations, no file of `host` defines
    one of its own, and a test of `host` that a lane, a registry row, a
    hardware profile or the inventory places in the library's target is
-   refused.
+   refused; a name of `host` on a line of `scripts/rust-lane.sh` or in the
+   keyops driver counts as one a lane places there.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -175,7 +177,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
    the library's test target in `build-library`, the tools crate's
    library test target, which holds that crate's unit tests and whose
-   compiler is the lane's third largest, in `build-tools-library` and
+   compiler is the lane's second largest, in `build-tools-library` and
    the rest of the selection in `build`, one of the six compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's `tools` test executable and the workspace's other
@@ -384,7 +386,7 @@ Pull requests and pushes to `main` run, in dependency order:
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
    there. The watchdog holds twice the suite's 3,990 seconds and at
-   most three times it, as a build step's deadline holds its build. In
+   most three times it, as the `build` step's deadline holds its build. In
    that frame a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its

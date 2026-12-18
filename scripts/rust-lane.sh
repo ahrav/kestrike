@@ -196,7 +196,7 @@ LIBRARY_TEST_UNITS=16
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
 # its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
-# measure, as a build step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# measure, as the `build` step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
 # one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
 # seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
 # its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
@@ -1011,7 +1011,7 @@ workspace() {
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
   # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
-  # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
+  # 3,990 s and at most three times it, as the `build` step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
@@ -1109,7 +1109,7 @@ workspace() {
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
-  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as the `build` step's does.
   # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline

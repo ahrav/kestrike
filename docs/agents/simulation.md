@@ -616,7 +616,9 @@ the 35 modules a lane names in the library's target, which define their own,
 less the test files that the measurement cell's `mod.rs` hands back to
 `storage_unit`,
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` keeps in the library's target. The library's executable does
+`net/mod.rs` declares above its `unit_test!` and those of `client` and
+`owner`, which define their own and keep their tests in the library's
+target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
 `bash scripts/tool.sh select-tests check` holds each stored plant to the

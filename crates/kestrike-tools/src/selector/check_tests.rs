@@ -6406,6 +6406,60 @@ fn a_name_that_places_a_test_of_host_in_the_library_s_target_is_a_problem() {
     assert_eq!(found, expected);
 }
 
+/// The lane script and the keyops driver name tests that a lane runs in the library's target, so a
+/// test of `host` named in either is refused as one a lane's list names.
+#[test]
+fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
+    let rows = [
+        ("scripts/rust-lane.sh", format!("MOUNT_EXTRA={HOSTED}\n")),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            format!("const EXTRA: &str = \"{HOSTED}\";\n"),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, named) in rows {
+        let scratch = Top::new();
+        with_module(&scratch, "host");
+        assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{file}");
+        append_to(&scratch.scratch.0.join(file), &named);
+        found.push((file, rule(&scratch, super::host_cited)));
+        let placed = format!(
+            "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
+        );
+        expected.push((file, vec![placed]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A `loom` entry places its tests in its own target. An entry of the kernel library's target
+/// places a test of `host` in that target, which the rule refuses, and an entry of another
+/// crate's target places none there, whatever the name's first segment.
+#[test]
+fn a_loom_entry_of_another_crate_s_target_places_no_test_of_host_in_the_library() {
+    let committed =
+        fs::read_to_string(top().join("scripts/test-inventory.json")).expect("the inventory reads");
+    let mut committed = json::parse(&committed).expect("JSON");
+    let mut entry = |model: &str| {
+        let target = field(at_mut(&mut committed, &["loom", model]), "target").to_owned();
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &["loom", model, "tests"], HOSTED);
+        });
+        (target, rule(&scratch, super::host_cited))
+    };
+    let placed = format!(
+        "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
+    );
+    assert_eq!(
+        [entry("kept_model"), entry("route_model")],
+        [
+            ("kept_threads".to_owned(), Vec::new()),
+            ("kestrike".to_owned(), vec![placed]),
+        ]
+    );
+}
+
 #[test]
 fn a_cited_test_of_host_missing_from_failover_unit_s_entry_is_a_problem() {
     let scratch = Top::new();
@@ -6419,13 +6473,16 @@ fn a_cited_test_of_host_missing_from_failover_unit_s_entry_is_a_problem() {
             tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
         }
     });
+    let missing = format!(
+        "the cited test {dropped} of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
+    );
     assert_eq!(
         rule(&scratch, super::host_cited),
-        [format!(
-            "the cited test {dropped} of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
-        )]
+        std::slice::from_ref(&missing)
     );
     assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let found = checked_problems(&scratch);
+    assert!(found.contains(&missing), "{found:?}");
 }
 
 /// `failover_unit` builds the tests of `failover` less its keepers' and the tests of `host`, so its
@@ -6772,6 +6829,27 @@ fn a_name_in_storage_unit_s_entry_is_held_to_the_returned_prefixes() {
             "storage_unit's tests in scripts/test-inventory.json name {CELL_KEPT}, which the target does not build"
         )]
     );
+}
+
+/// A record of the workspace job that cites a test under a returned prefix cites a test of
+/// `storage_unit`, so the target's entry lists it; a cited test of a module above the returner
+/// stays the keeper's and asks no entry there.
+#[test]
+fn a_cited_returned_test_missing_from_storage_unit_s_entry_is_a_problem() {
+    let scratch = Top::new();
+    cite(&scratch, CELL_KEPT);
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    cite(&scratch, RETURNED);
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!(
+            "the cited test {RETURNED} of storage_unit is missing from storage_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &STORAGE_UNIT_TESTS, RETURNED);
+    });
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
 }
 
 #[test]
