@@ -116,14 +116,14 @@ pub(crate) struct Journaled<'t, 's, 'a, R: Rig<'a>> {
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
-    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes `classes`; `None` where a class holds no byte, the storage admits no object of a class or registers no reader. `classes` are the classes of the shape the tenure was planned for, which the caller hands: the storage's caps are the largest metadata and the largest body of that shape's classes and the rig's buffer arena is sized for that shape, and this function holds a class to the storage's admission alone.
+    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes of the shape the tenure was planned for, in that shape's order, which the tenure keeps from its open; `None` where a class holds no byte, the storage admits no object of a class or registers no reader. The storage's caps are the largest metadata and the largest body of those classes, since the open built the storage from the same plan, and the rig's buffer arena is its caller's, sized for that shape.
     pub(crate) fn new(
         rig: &'t mut R,
         tenure: &'t mut Tenure<'s, 'a, R::Disk>,
         seed: u64,
-        classes: &'t [Class],
     ) -> Option<Self> {
         let storage = tenure.volume.storage();
+        let (volume, classes) = tenure.parts();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
@@ -133,7 +133,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         Some(Self {
             rig,
             storage,
-            volume: &mut tenure.volume,
+            volume,
             reader,
             seed,
             classes,

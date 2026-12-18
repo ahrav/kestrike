@@ -193,12 +193,12 @@ impl Planned {
         Ok((validated, index))
     }
 
-    /// The storage of one tenure, on a clock that stands still at one reading.
+    /// The storage of one tenure, on a clock that stands still at one reading. The tenure's open builds it into the holder it is handed, and no call of the module takes a storage that its caller built.
     ///
     /// # Errors
     ///
     /// The refusal of [`Planned::configs`], or `storage` with the error of the storage's initialization.
-    pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
+    pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let (validated, index) = self.configs()?;
         let placement = PlacementConfig { control_home: 0 };
         let storage =

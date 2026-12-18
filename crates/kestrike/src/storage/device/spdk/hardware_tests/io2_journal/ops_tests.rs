@@ -13,7 +13,9 @@ use super::super::cell::shape::Record as Stated;
 use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::tenure::{Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured};
+use super::tenure::{
+    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
+};
 use super::tenure_tests::{Dir, Latching, RECORDS, plan, shape};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Capture, Captured, Fault, SimControl, Stage};
@@ -400,11 +402,11 @@ fn compared(
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, shape);
     let kept = watched(&mut rig);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
     let mut tenure = tenure.unwrap();
     let control = rig.control().expect("the tenure's driver").clone();
-    let ops = Journaled::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     let (own, ops) = ran(ops, &control, sequence, fails);
     assert_eq!((ops.logged(), ops.drained()), (None, cell_drained));
     drop(ops);
@@ -464,7 +466,7 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
 fn each_acknowledged_fill_appends_one_record_ahead_of_its_blocks_write() {
     let plan = plan(RECORDS);
     over(&plan, |rig, tenure| {
-        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         let mut appended = 0;
         for request in [fill(0, 1), fill(1, 1), fill(2, 1), fill(0, 2), fill(1, 2)] {
             assert_eq!(sent(&mut ops, &[request]), [Outcome::Acked]);
@@ -491,7 +493,7 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
     over(&plan, |rig, tenure| {
         let control = rig.control().expect("the tenure's driver").clone();
         let storage = tenure.volume.storage();
-        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
         storage.with_suffix(|log| log.seal_cut()).unwrap();
         let write = (0..64).find_map(|_| {
@@ -524,7 +526,7 @@ fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
             let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
             unit = first_block(plan, tenure.record().expect("the store's record").cut);
             tries = storage.metadata_retries as usize + 1;
-            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
             control.clear_capture();
             faulted = failed(&mut || idled(&mut ops), (&control, storage), unit);
@@ -563,16 +565,17 @@ fn the_check_behind_a_run_names_ended_metadata_that_the_shut_does_not() {
     let (dir, plan) = (Dir::new(), plan(RECORDS));
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
+    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
-    tenure.log(&mut rig, plan.bounds, &mut || Ok(())).unwrap();
+    tenure.log(&mut rig, &mut || Ok(())).unwrap();
     assert_eq!(tenure.whole(&mut rig), Ok(()));
     let control = rig.control().unwrap().clone();
     let unit = first_block(&plan, tenure.record().expect("the store's record").cut);
-    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &plan.shape.classes).unwrap();
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-    let faulted = failed(&mut || idled(&mut ops), (&control, &storage), unit);
+    let faulted = failed(&mut || idled(&mut ops), (&control, storage), unit);
     assert_eq!(faulted.len(), storage.metadata_retries as usize + 1);
     drop(ops);
     let ended = Cut::new("volume lost false, metadata MetadataFailed");
@@ -599,7 +602,7 @@ fn the_frame_reads_the_volume_behind_the_end_of_the_last_block_write() {
             &mut || Ok(()),
             |rig, tenure| {
                 let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
-                let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+                let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
                 assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
                 drop(ops);
                 storage.with_suffix(|log| log.seal_cut()).unwrap();
@@ -670,7 +673,7 @@ fn the_frame_counts_each_sealed_block_ahead_of_the_close() {
         |rig, tenure| {
             let control = rig.sim.control().unwrap().clone();
             let storage = tenure.volume.storage();
-            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
             storage.with_suffix(|log| log.seal_cut()).unwrap();
             let write = (0..64).find_map(|_| {
@@ -705,7 +708,7 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
         &mut || Ok(()),
         |rig, tenure| {
             let storage = tenure.volume.storage();
-            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
             let own = IDS.fetch_add(1, Ordering::Relaxed);
             let mut ended = published(&mut ops, own, fill(2, 1));
@@ -747,7 +750,7 @@ fn a_fill_published_ahead_of_the_metadatas_end_reads_error() {
         |rig, tenure| {
             let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
             let unit = first_block(plan, tenure.record().expect("the store's record").cut);
-            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             let mut ended = published(&mut ops, 7, fill(0, 1));
             let faulted = failed(&mut || ops.poll(), (&control, storage), unit);
             assert_eq!(faulted.len(), storage.metadata_retries as usize + 1);
@@ -779,7 +782,7 @@ fn a_volume_lost_at_a_refused_submit_ends_a_published_fill_and_the_frame() {
         &mut || Ok(()),
         |rig, tenure| {
             let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
-            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             let mut ended = published(&mut ops, 7, fill(0, 1));
             control.refuse_next(SubmitRefusal {
                 reason: RefusalReason::DeviceGone,
@@ -821,7 +824,7 @@ fn the_frame_counts_every_block_the_logs_queue_holds() {
         |rig, tenure| {
             let control = rig.sim.control().unwrap().clone();
             let storage = tenure.volume.storage();
-            let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fresh(0)]), [Outcome::Acked]);
             storage.with_suffix(|log| log.seal_cut()).unwrap();
             let write = (0..64).find_map(|_| {
@@ -855,8 +858,9 @@ fn with_no_log_a_published_fill_waits_for_the_journal_cell() {
     let (dir, plan) = (Dir::new(), plan(RECORDS));
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
+    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
     let control = rig.control().expect("the tenure's driver").clone();
     let pair = (tenure.volume.tenure().shard(), tenure.volume.session());
@@ -872,9 +876,9 @@ fn with_no_log_a_published_fill_waits_for_the_journal_cell() {
     let read = read.expect("the unit's read reaches the device");
     control.hold(read);
     assert!(!tenure.volume.journal_settled(), "premise: a held command");
-    assert_eq!(journal(&storage), Some(Journal::Unopened));
+    assert_eq!(journal(storage), Some(Journal::Unopened));
 
-    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &plan.shape.classes).unwrap();
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     let mut ended = Vec::new();
     assert_eq!(ops.start(7, fill(0, 1)), None);
     (0..64).for_each(|_| ops.step(&mut ended));
@@ -894,13 +898,14 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     let (dir, plan) = (Dir::new(), plan(RECORDS));
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
+    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
-    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &plan.shape.classes).unwrap();
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     // Starts a capture pass as the log's opening starts its first, and returns its policy and counter.
     let started = || {
-        let mut policy = first_pass(&storage, plan.layout).unwrap();
+        let mut policy = first_pass(storage, plan.layout).unwrap();
         let pass = storage.try_start_capture(&mut policy, 0, false, false, true);
         (policy, pass.unwrap().expect("a pass is due").counter)
     };
@@ -927,7 +932,7 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     assert_eq!((allowed(), required()), (Ok(()), true));
     ops.acknowledged(&mut ended);
     assert_eq!(ended, [(own, Outcome::Acked)], "under the second pass");
-    assert_eq!(journal(&storage), Some(Journal::Unopened));
+    assert_eq!(journal(storage), Some(Journal::Unopened));
     assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Refused]);
     storage.finish_capture(&mut policy, second).unwrap();
     assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
@@ -941,7 +946,7 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     let plan = plan(RECORDS);
     let classes = &plan.shape.classes;
     over(&plan, |rig, tenure| {
-        let mut ops = Journaled::new(rig, tenure, SEED, classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         assert!(ops.keeping(true));
         let both = sent(&mut ops, &[fill(0, 1), fill(1, 1)]);
         assert_eq!(both, [Outcome::Acked; 2]);
@@ -953,7 +958,7 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
             assert!(ops.verified.take() == Some(Verified { version, bytes }));
         }
         drop(ops);
-        let mut other = Journaled::new(rig, tenure, SEED + 1, classes).unwrap();
+        let mut other = Journaled::new(rig, tenure, SEED + 1).unwrap();
         assert_eq!(sent(&mut other, &[get(0)]), [Outcome::Error]);
     });
 }
@@ -973,12 +978,12 @@ fn a_get_whose_first_two_chunks_change_places_reads_error() {
         &plan,
         &mut || Ok(()),
         |rig, tenure| {
-            let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
             assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Hit]);
             drop(ops);
             rig.swaps = true;
-            let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Error]);
             drop(ops);
             Ok(rig.swaps)
@@ -1004,7 +1009,7 @@ fn the_kept_hits_are_set_between_gets_alone() {
         &plan,
         &mut || Ok(()),
         |rig, tenure| {
-            let mut ops = Journaled::new(rig, tenure, SEED, classes).unwrap();
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
             assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
             let (id, before) = (IDS.fetch_add(1, Ordering::Relaxed), chunks.get());
             let mut ended = Vec::new();
@@ -1063,7 +1068,7 @@ fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     (shape.bytes, shape.classes[1].body) = (100 * IO_UNIT as u64, EXTENT_PAYLOAD as usize);
     assert_eq!(shape.roots(), Ok(0));
     over(&Planned::new(&shape, 1).unwrap(), |rig, tenure| {
-        let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
     });
 }
@@ -1078,12 +1083,13 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape.bytes);
     let media = Rc::clone(&rig.media);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
+    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
-    tenure.log(&mut rig, plan.bounds, &mut || Ok(())).unwrap();
+    tenure.log(&mut rig, &mut || Ok(())).unwrap();
     let start = tenure.record().expect("the store's record").cut;
-    let (crc, write) = seal(&storage).expect("the attached volume's block encoding");
+    let (crc, write) = seal(storage).expect("the attached volume's block encoding");
     let (shard, session) = (tenure.volume.tenure().shard(), tenure.volume.session());
     let (units, journal) = (plan.layout.units, plan.journal());
     let unit = |lsn: u64| {
@@ -1091,7 +1097,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
         media.borrow()[at..at + IO_UNIT].to_vec()
     };
 
-    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     for nth in 0..FILLS {
         let acked = sent(&mut ops, &[fresh(nth)]);
         assert_eq!(acked, [Outcome::Acked], "fill {nth}");
@@ -1130,7 +1136,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     assert!((1..=FILLS).contains(&records), "{records} records");
     assert!(unit(sealed).iter().all(|&byte| byte == 0), "the open block");
     shut(&mut rig, tenure.volume).unwrap();
-    assert_eq!(logged(&storage), Some(settled));
+    assert_eq!(logged(storage), Some(settled));
     assert!(
         unit(sealed).iter().all(|&byte| byte == 0),
         "behind the shut"
@@ -1143,7 +1149,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     let shape = wide();
     let plan = Planned::new(&shape, 1).unwrap();
     over(&plan, |rig, tenure| {
-        let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         assert!(ops.keeping(true));
         let refused = (0..shape.keys).find(|&nth| !acked(&sent(&mut ops, &[fresh(nth)])));
         let refused = refused.expect("the log's blocks run out ahead of the pool's slots");
@@ -1167,7 +1173,7 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
     let plan = plan(RECORDS);
     over(&plan, |rig, tenure| {
         let storage = tenure.volume.storage();
-        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
         for nth in 0..12 {
             assert_eq!(sent(&mut ops, &[fresh(nth)]), [Outcome::Acked]);
         }
