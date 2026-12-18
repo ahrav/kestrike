@@ -413,6 +413,19 @@ impl Tally {
         Ok(())
     }
 
+    /// Pushes the `refill-time` line where `refill` holds exactly one acknowledged fill of each
+    /// key below `population_objects`: the time from the phase's `command_us` to the last of
+    /// those fills.
+    ///
+    /// The checks run in this order. The row limit counts every acknowledged fill, one of a key
+    /// at or above `population_objects` included, and refuses ahead of the vector of keys. A
+    /// missing key gives its note whatever else the phase holds. A key acknowledged more than
+    /// once gives the other note: one unit's refill acknowledges no key twice, so such a phase is
+    /// not one unit's.
+    ///
+    /// The samples name no unit, and this function reads the refill phase alone. Units whose
+    /// acknowledged keys are disjoint and together hold every key read as one unit: they get a
+    /// line over their pooled fills.
     fn refilled(&mut self, workload: &Workload, refill: &Phase) -> Result<(), Refusal> {
         self.counted("refill-time", acked(refill).count())?;
         let population = workload.population_objects();

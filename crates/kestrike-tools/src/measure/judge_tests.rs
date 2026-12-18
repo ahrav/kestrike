@@ -304,6 +304,15 @@ fn made_with_refill_keys(keys: &[u64]) -> Made {
     made
 }
 
+/// `made_with_refill_keys(first)` with one more acknowledged fill of each key of `second` on a
+/// later clock, so a key of both lists holds two rows that differ in every time.
+fn made_with_refills_of_two_units(first: &[u64], second: &[u64]) -> Made {
+    let mut made = made_with_refill_keys(first);
+    let later = |&key: &u64| row(12_000_600, 12_200_000 + key, "fill", key, LARGE, "acked");
+    made.rows(4).extend(second.iter().map(later));
+    made
+}
+
 /// The rendered `refill-time` lines of `verdict` and its notes that open `refill-time:`.
 fn refill_time(verdict: &Verdict) -> (Vec<String>, Vec<String>) {
     let mut lines = rendered(verdict);
@@ -323,6 +332,10 @@ fn refill_line(seconds: &str) -> String {
 /// The note of a refill phase whose acknowledged fills hold 7 of the made workload's 8 keys.
 const SHORT_OF_A_KEY: &str =
     "refill-time: the acknowledged fills hold 7 of 8 keys below population_objects";
+
+/// The note of a refill phase whose acknowledged fills hold none of the made workload's 8 keys.
+const NO_KEY: &str =
+    "refill-time: the acknowledged fills hold 0 of 8 keys below population_objects";
 
 /// The note of a refill phase whose acknowledged fills hold each of the made workload's 8 keys,
 /// `repeated` of them more than once.
@@ -364,6 +377,11 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
     let mut greatest_first = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
     let first = row(12_000_100, 12_050_000, "fill", 7, LARGE, "acked");
     greatest_first.rows(4).push(first);
+    // The load phase of a merged file holds each unit's fills, and `refilled` reads the refill
+    // phase alone: two units whose acknowledged keys are disjoint read as one unit.
+    let mut disjoint = made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
+    let load = disjoint.rows(0).clone();
+    disjoint.rows(0).extend(load);
     let cases = [
         (
             "one complete unit whose greatest key ends first",
@@ -371,29 +389,44 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
             (vec![refill_line("0.099966")], vec![]),
         ),
         (
+            "two units whose acknowledged keys are disjoint, each unit's load fills in the file",
+            disjoint,
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
             "two complete units",
-            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7]),
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
             (vec![], vec![several(8)]),
         ),
         (
-            "one key twice",
-            made_with_refill_keys(&[0, 1, 2, 3, 3, 4, 5, 6, 7]),
+            "one key twice, the second fill at other times",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6, 7], &[3]),
             (vec![], vec![several(1)]),
         ),
         (
-            "one key three times",
-            made_with_refill_keys(&[0, 1, 2, 3, 3, 3, 4, 5, 6, 7]),
+            "one key three times, two of the fills at the same times",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 3, 4, 5, 6, 7], &[3]),
             (vec![], vec![several(1)]),
         ),
         (
-            "a key outside the population twice",
-            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 8]),
+            "a key outside the population twice, once ahead of every key below it",
+            made_with_refill_keys(&[8, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
             (vec![refill_line("0.099967")], vec![]),
         ),
         (
             "a missing key beside a key twice",
             made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 6]),
             (vec![], vec![SHORT_OF_A_KEY.to_owned()]),
+        ),
+        (
+            "two units short of the same key",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6], &[0, 1, 2, 3, 4, 5, 6]),
+            (vec![], vec![SHORT_OF_A_KEY.to_owned()]),
+        ),
+        (
+            "no key below the population",
+            made_with_refill_keys(&[8]),
+            (vec![], vec![NO_KEY.to_owned()]),
         ),
     ];
     for (name, made, expected) in cases {
@@ -412,6 +445,18 @@ fn the_row_limit_of_refill_time_counts_an_acknowledged_fill_of_a_key_outside_the
         .push(row(12_000_100, 12_050_000, "fill", 8, LARGE, "acked"));
     let (measure, count) = ("refill-time", 9);
     assert_eq!(made.within(8), Err(Refusal::Rows { measure, count }));
+}
+
+#[test]
+fn the_row_limit_of_refill_time_refuses_ahead_of_the_note_of_a_key_acknowledged_twice() {
+    let mut made = made_with_refill_keys(&[0, 0, 1, 2, 3, 4, 5, 6, 7]);
+    for phase in 0..4 {
+        made.rows(phase).clear();
+    }
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(made.within(8), Err(Refusal::Rows { measure, count }));
+    let admitted = made.within(9).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
 }
 
 #[test]
