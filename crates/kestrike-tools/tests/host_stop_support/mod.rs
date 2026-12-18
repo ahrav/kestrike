@@ -606,10 +606,7 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
     }
     let scratch = scratch("candidates");
     let serving = scratch.0.join("serving");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&serving)
-        .expect("the directory is made");
+    crate::paths::tests::private_dir(&serving).expect("the directory is made");
     let executable = std::env::current_exe().expect("the test executable");
     for (arm, first) in [("serving", &serving), ("skipped", &executable)] {
         let mut command = Command::new(&executable);
