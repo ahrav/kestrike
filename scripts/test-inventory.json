@@ -2208,7 +2208,12 @@
             "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_while_another_receipt_holds_every_unit",
             "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_with_no_write_and_leaves_the_write_to_the_next_create",
             "failover::zone_loop::tests::spend::create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_whatever_the_create_spec",
-            "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses"
+            "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses",
+            "failover::zone_loop::tests::takeover_fence::a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_standby_starts_no_fence_of_its_owner",
+            "failover::zone_loop::tests::takeover_fence::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end",
+            "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop"
           ]
         },
         "kestrike": {
