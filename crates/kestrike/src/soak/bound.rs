@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::store::Opened;
-use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
+use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
 };
@@ -146,6 +146,7 @@ fn operator_serving(
     })
 }
 
+/// The soak's storage, arena, SPDK queue depth and volume attach share the members of `AttachShape::EBS`.
 pub(super) const SHAPE: AttachShape = AttachShape::EBS;
 
 pub(super) const SPDK: SpdkConfig = SpdkConfig {
@@ -199,7 +200,9 @@ const CLOCK_READ_ATTEMPTS: u32 = 4;
 const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 const DRAIN_PASSES: usize = 64;
-const OBJECT_RIGHTS: usize = 8;
+/// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
+pub(super) const OBJECT_RIGHTS: usize = 13;
+const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
 
 /// Refuses a configuration no run can carry out: a zero run closes before
 /// its first step, a zero patience parks the stop at the first quiesce that
@@ -209,7 +212,7 @@ const OBJECT_RIGHTS: usize = 8;
 /// rights and every read operation can hold at once is never reached and
 /// would size the ledger past what the address space allocates.
 ///
-/// The next read needs one ledger entry beyond the `pressure` leases, `SHAPE.read_ops` live reads, and one open fill.
+/// `pressure` leases, `SHAPE.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry to pass `room` before calling `Volume::read`.
 ///
 /// # Errors
 ///
@@ -287,12 +290,12 @@ pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 
-pub(super) fn arena<P: Platform>(
+pub(super) fn inspection_arena<P: Platform>(
     platform: P,
     budget: &mut EngineBudget,
     reservations: ReservationLimits,
 ) -> Result<BufferArena<P>, String> {
-    arena_with(platform, budget, Some(reservations))
+    pooled(platform, budget, &[reservation_pool(reservations)])
 }
 
 pub(super) fn arena_with<P: Platform>(
@@ -317,16 +320,28 @@ pub(super) fn arena_with<P: Platform>(
             buffer_len: 16384,
         },
     ];
-    pools.extend(reservations.map(|reservations| PoolSpec {
+    pools.extend(reservations.map(reservation_pool));
+    pooled(platform, budget, &pools)
+}
+
+fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
+    PoolSpec {
         kind: PoolKind::Reservation,
         count: reservations.commands(),
         buffer_len: reservations.report_bytes().max(4096).next_power_of_two(),
-    }));
+    }
+}
+
+fn pooled<P: Platform>(
+    platform: P,
+    budget: &mut EngineBudget,
+    pools: &[PoolSpec],
+) -> Result<BufferArena<P>, String> {
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
         nodes,
-        pools: &pools,
+        pools,
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
@@ -490,6 +505,10 @@ pub(super) fn storage_indexed<P: Platform>(
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
+///
+/// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
+/// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
@@ -905,7 +924,8 @@ fn ready<N: Native>(
     })
 }
 
-pub(super) fn admitted<P: Platform, D: Disk>(
+/// If `SHAPE.admit` refuses the shape, `run` returns the formatted refusal before calling `storage.register()` or [`attach`].
+pub(super) fn shape_admitted<P: Platform, D: Disk>(
     storage: &Storage<P>,
     arena: &BufferArena<P>,
     disk: &D,
@@ -915,6 +935,7 @@ pub(super) fn admitted<P: Platform, D: Disk>(
         .map_err(|refusal| format!("attach shape: {refusal:?} of {SHAPE:?}"))
 }
 
+/// `Volume::attach` receives the same `SHAPE.table_depth` that [`shape_admitted`] checks.
 pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     storage: &'s Storage<P>,
     arena: &'a BufferArena<P>,
@@ -948,7 +969,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     run: Duration,
     receipt: W,
 ) -> (Outcome, SpdkDisk<'l, N>) {
-    if let Err(refused) = admitted(storage, arena, &disk) {
+    if let Err(refused) = shape_admitted(storage, arena, &disk) {
         return (Err(refused), disk);
     }
     let reader = match storage.register() {

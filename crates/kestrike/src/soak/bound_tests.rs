@@ -7,32 +7,36 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    BoundConfig, SMOKE_BOUND, SPDK, admit, admitted, arena, arena_with, attach, conclude, drain,
-    drive, early_exit, recovery, storage, storage_config, storage_indexed,
+    BoundConfig, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach, conclude, drain,
+    drive, early_exit, inspection_arena, recovery, release, shape_admitted, storage,
+    storage_config, storage_indexed,
 };
 use super::store::session;
 use super::store::tests::{remove, state};
-use super::{Closed, Inconclusive, SMOKE, STORE_DIR, Soak, SoakConfig, SoakFailure};
+use super::{
+    Closed, Inconclusive, SMOKE, STEPS_PER_WINDOW, STORE_DIR, Soak, SoakConfig, SoakFailure,
+};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
-use crate::native::{ArenaRegistration, Environment, registration_tests};
+use crate::native::{ArenaRegistration, Environment, RegistrationStep, registration_tests};
 use crate::storage::Phase;
-use crate::storage::device::sim::{
-    Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, media, sim_attached,
-};
+use crate::storage::device::connect::HELD;
+use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
 use crate::storage::device::{
     ReservationLimits, SpdkAttachError, cell_cpus_of, scripted_attached, scripted_device_commanded,
     scripted_silent, scripted_silent_over,
 };
+use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, last_read, set_clock, storage_over,
 };
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
-use crate::storage::volume_fixture::{bootstrap, facts_for};
+use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CpuSet, EngineBudget, InitError, InitPhase, Native, OsCode, PoolKind,
-    Region, RetainedMapping, ServingAuthority, ShapeRefusal, SpdkDisk, Storage, TableError,
+    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, InitError, InitPhase, Native,
+    Operation, OsCode, PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority,
+    SpdkDisk, Storage,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -95,7 +99,7 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     const ADDRESS: &str = GATE_ADDRESS;
     let env = Environment::detached();
     let arena = serving_arena();
-    let mut storage = smoke_storage(TestPlatform::heap(4096));
+    let mut storage = smoke_storage();
     let mut registration = registration_tests::registered(&env, &arena);
     let mut disk = granting(ADDRESS, &mut registration);
     disk.set_authority(crate::bind::authority_tests::prepared());
@@ -159,8 +163,20 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
         Duration::from_secs(120),
         || {
             refuse_standard_error();
-            let run = std::thread::spawn(|| silent_gate_outcome(IMPATIENT));
-            std::thread::sleep(PARKED_FOR);
+            let (parked, park) = std::sync::mpsc::channel();
+            let began = std::time::Instant::now();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send((why.to_owned(), scripted_device_commanded()));
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            assert_eq!(
+                park.recv_timeout(Duration::from_secs(60)),
+                Ok(("the volume's stop stayed unproven".to_owned(), true)),
+                "the run parks at its volume's close, behind the gate's Register"
+            );
+            std::thread::sleep(PARKED_FOR.saturating_sub(began.elapsed()));
             assert!(!run.is_finished(), "the run ended instead of parking");
             assert!(
                 scripted_attached(GATE_ADDRESS),
@@ -379,10 +395,10 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena(
+    let error = arena_with(
         platform,
         &mut EngineBudget::new(usize::MAX),
-        reservation_limits(),
+        Some(reservation_limits()),
     )
     .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
@@ -452,7 +468,7 @@ fn a_capacity_past_half_the_address_space_is_a_configuration_error() {
     // Enough slots for `admit` to accept the capacity, so the doubling is
     // what refuses it.
     let bound = BoundConfig {
-        slots: (usize::MAX - EBS.read_ops as usize) / 8,
+        slots: (usize::MAX - EBS.read_ops as usize) / OBJECT_RIGHTS,
         ..SMOKE_BOUND
     };
     let config = SoakConfig {
@@ -518,7 +534,6 @@ fn a_pressure_at_or_past_the_capacity_is_a_configuration_error() {
     assert!(error.contains("pressure"), "{error}");
 }
 
-/// The next read needs one ledger entry beyond the `pressure` leases, `EBS.read_ops` live reads, and one open fill.
 #[test]
 fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error() {
     let held = SMOKE.pressure + EBS.read_ops as usize + 1;
@@ -534,72 +549,181 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
             SMOKE.pressure, EBS.read_ops
         )
     );
-    let roomy = SoakConfig {
-        capacity: held + 1,
+    assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
+    for (pressure, capacities) in [(4, [12, 13, 14]), (6, [14, 15, 16])] {
+        let held = pressure + 9;
+        for capacity in capacities {
+            let config = SoakConfig {
+                pressure,
+                capacity,
+                ..SMOKE
+            };
+            let refused = admit(&config, &SMOKE_BOUND).err().map(|error| {
+                error.starts_with(&format!(
+                    "capacity: {capacity} at or below the {held} entries"
+                ))
+            });
+            assert_eq!(
+                refused,
+                (capacity <= held).then_some(true),
+                "pressure {pressure}, capacity {capacity}"
+            );
+        }
+    }
+    let wide = SoakConfig {
+        pressure: usize::MAX - 1,
+        capacity: usize::MAX,
         ..SMOKE
     };
-    assert_eq!(admit(&roomy, &SMOKE_BOUND), Ok(()));
-    assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
+    assert_eq!(
+        admit(&wide, &SMOKE_BOUND),
+        Err("pressure: past the address space".to_owned())
+    );
 }
 
-/// `Saturated` distinguishes ledger refusal from volume refusal for one additional read of key 0.
-#[derive(Debug, PartialEq, Eq)]
-struct Saturated {
-    held: usize,
-    read: Result<(), Inconclusive>,
-    queue_full: bool,
-    failure: Option<SoakFailure>,
+#[test]
+fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error() {
+    let reachable = SMOKE_BOUND.slots * OBJECT_RIGHTS + EBS.read_ops as usize;
+    assert_eq!(reachable, 64 * 13 + 8, "64 slots of 13 rights and 8 reads");
+    let at = SoakConfig {
+        capacity: reachable,
+        ..SMOKE
+    };
+    assert_eq!(admit(&at, &SMOKE_BOUND), Ok(()));
+    let past = SoakConfig {
+        capacity: reachable + 1,
+        ..SMOKE
+    };
+    assert_eq!(
+        admit(&past, &SMOKE_BOUND),
+        Err(format!(
+            "capacity: {} past the {reachable} leases and reads the volume can hold",
+            reachable + 1
+        ))
+    );
+    let slots = BoundConfig {
+        slots: usize::MAX,
+        ..SMOKE_BOUND
+    };
+    assert_eq!(
+        admit(&SMOKE, &slots),
+        Err("slots: past the address space".to_owned())
+    );
 }
 
-fn saturated(capacity: usize) -> Saturated {
-    const NOW: u64 = 10;
-    let storage = smoke_storage(TestPlatform::heap(4096));
-    let arena = sim_arena();
-    let (disk, control) = sim_device(u32::from(EBS.table_depth), EBS.buffer_bytes);
-    let mut volume = attach(
-        &storage,
-        &arena,
+type Reserved<'s, 'a> = Soak<'s, 'a, TestPlatform, Reserving, Vec<u8>>;
+
+fn sim_device() -> (SimDisk, SimControl) {
+    attached(SimConfig {
+        capacity: SMOKE_BOUND.raw_bytes as u64,
+        queue_depth: u32::from(EBS.table_depth),
+        max_transfer: EBS.buffer_bytes,
+        ..config_for(7)
+    })
+}
+
+fn sim_arena() -> BufferArena<TestPlatform> {
+    let mut budget = EngineBudget::new(usize::MAX);
+    arena_with(
+        TestPlatform::heap(4096),
+        &mut budget,
+        Some(gate_fixture::limits()),
+    )
+    .expect("the soak's arena")
+}
+
+fn reserved_soak<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    config: SoakConfig,
+) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
+    let (disk, control) = sim_device();
+    let (disk, registry) = reserving(disk);
+    let volume = attach(
+        storage,
+        arena,
         disk,
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
     )
     .map_err(|(error, _)| error)
     .expect("the soak's attach");
-    bootstrap(&mut volume, &control);
     let reader = storage.register().unwrap();
+    let mut soak = Soak::new(storage, volume, reader, config, Vec::new());
+    soak.device = Some(control.clone());
+    for _ in 0..200 {
+        if soak.live {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.live && soak.failure().is_none(),
+        "premise: the soak's volume is live: {:?}",
+        soak.failure()
+    );
+    (soak, control, registry)
+}
+
+fn publish(soak: &mut Reserved<'_, '_>, n: u8) {
+    assert_eq!(soak.fill(n), Ok(()));
+    for _ in 0..100 {
+        if soak.published[usize::from(n)].is_some() {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.published[usize::from(n)].is_some(),
+        "premise: key {n} is published: {:?}",
+        soak.failure()
+    );
+}
+
+fn held_reads(
+    soak: &mut Reserved<'_, '_>,
+    control: &SimControl,
+    n: u8,
+    count: u32,
+) -> Vec<CommandToken> {
+    (0..count)
+        .map(|_| {
+            let last = last_read(control);
+            assert_eq!(soak.read(n), Ok(()));
+            let token = last_read(control)
+                .filter(|token| Some(*token) != last)
+                .expect("premise: the read reached the device");
+            control.hold(token);
+            token
+        })
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Saturated {
+    held: usize,
+    read: Result<(), Inconclusive>,
+    queue_full: bool,
+    ledger_kept: bool,
+    medium_submits: usize,
+    reads_accepted: usize,
+    failure: Option<SoakFailure>,
+    closed_with: Option<SoakFailure>,
+}
+
+fn saturated(capacity: usize) -> Saturated {
+    let storage = smoke_storage();
+    let arena = sim_arena();
     let config = SoakConfig {
         capacity,
         ..PATIENT
     };
-    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
-    soak.device = Some(control.clone());
-    soak.clock = Some(NOW);
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+    soak.clock = Some(10);
     for key in [0, 1] {
-        assert_eq!(soak.fill(key), Ok(()));
-        for _ in 0..100 {
-            control.tick(64);
-            let mut events = Vec::with_capacity(8);
-            soak.volume.poll_storage(NOW, &mut events);
-            soak.advance();
-            if soak.published[usize::from(key)].is_some() {
-                break;
-            }
-        }
-        assert!(
-            soak.published[usize::from(key)].is_some(),
-            "premise: key {key} is published"
-        );
+        publish(&mut soak, key);
     }
-    let mut tokens = Vec::new();
-    for _ in 0..EBS.read_ops {
-        let last = last_read(&control);
-        assert_eq!(soak.read(1), Ok(()));
-        let token = last_read(&control)
-            .filter(|token| Some(*token) != last)
-            .expect("premise: the read reached the device");
-        control.hold(token);
-        tokens.push(token);
-    }
+    let tokens = held_reads(&mut soak, &control, 1, EBS.read_ops);
     for _ in 0..config.pressure {
         assert_eq!(soak.acquire(0), Ok(()));
     }
@@ -609,20 +733,36 @@ fn saturated(capacity: usize) -> Saturated {
         (EBS.read_ops as usize, config.pressure, true),
         "premise: the ledger holds a read on every read operation, every lease and the open fill"
     );
-    let held = soak.unsettled();
-    let read = soak.read(0);
-    let witness = Saturated {
-        held,
-        read,
-        queue_full: soak.witnesses.queue_full,
-        failure: soak.failure(),
+    let ledger = |soak: &Reserved<'_, '_>| {
+        let mut identities = soak.unresolved();
+        identities.sort_unstable();
+        identities
     };
+    let submits = || (registry.borrow().medium, control.accepted(Operation::Read));
+    let (before, issued) = (ledger(&soak), submits());
+    let read = soak.read(0);
+    let after = submits();
+    let (held, queue_full, failure) = (soak.unsettled(), soak.witnesses.queue_full, soak.failure());
+    let ledger_kept = ledger(&soak) == before;
     for token in tokens {
         control.release(token);
     }
     soak.config.patience = Duration::from_secs(1);
-    let _ = soak.close();
-    witness
+    let ended = soak.close();
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the released reads drain at the close"
+    );
+    Saturated {
+        held,
+        read,
+        queue_full,
+        ledger_kept,
+        medium_submits: after.0 - issued.0,
+        reads_accepted: after.1 - issued.1,
+        failure,
+        closed_with: ended.failure,
+    }
 }
 
 #[test]
@@ -634,7 +774,11 @@ fn the_smoke_ledger_leaves_a_read_past_every_held_entry_to_the_volume_s_own_refu
             held,
             read: Ok(()),
             queue_full: true,
+            ledger_kept: true,
+            medium_submits: 0,
+            reads_accepted: 0,
             failure: None,
+            closed_with: None,
         }
     );
     assert_eq!(
@@ -643,29 +787,78 @@ fn the_smoke_ledger_leaves_a_read_past_every_held_entry_to_the_volume_s_own_refu
             held,
             read: Err(Inconclusive::Ledger),
             queue_full: false,
+            ledger_kept: true,
+            medium_submits: 0,
+            reads_accepted: 0,
             failure: None,
+            closed_with: None,
         },
         "the capacity `admit` refuses is one the ledger refuses a read at"
     );
 }
 
-fn sim_device(queue_depth: u32, max_transfer: u32) -> (SimDisk, SimControl) {
-    let capacity = SMOKE_BOUND.raw_bytes as u64;
-    let config = SimConfig {
-        seed: 7,
-        capacity,
-        queue_depth,
-        max_transfer,
-        form: StatusForm::Kernel,
-        mode: Mode::Direct,
-        script: SCRIPT,
-    };
-    sim_attached(config, media(capacity), facts_for(capacity, max_transfer))
+#[test]
+fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every_read_operation() {
+    let mut storage = smoke_storage();
+    let arena = sim_arena();
+    {
+        let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, PATIENT);
+        publish(&mut soak, 0);
+        assert_eq!(
+            (soak.unsettled(), soak.witnesses().queue_full),
+            (0, false),
+            "premise: an empty ledger and no refusal yet"
+        );
+        assert_eq!(soak.pressure(0), Ok(()));
+        assert_eq!(
+            (soak.reads.len(), soak.leases.len()),
+            (EBS.read_ops as usize, 0),
+            "the burst holds a read on every read operation and has released its leases"
+        );
+        assert!(
+            soak.witnesses().queue_full,
+            "the volume refused the next read for its read operations"
+        );
+        assert_eq!(soak.failure(), None);
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
 }
 
-fn sim_arena() -> BufferArena<TestPlatform> {
-    let mut budget = EngineBudget::new(usize::MAX);
-    arena_with(TestPlatform::heap(4096), &mut budget, None).expect("the soak's arena")
+#[test]
+fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
+    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    {
+        let config = SoakConfig {
+            patience: PATIENT.patience,
+            ..SMALL_BODIES
+        };
+        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+        publish(&mut soak, 0);
+        let tokens = held_reads(&mut soak, &control, 0, EBS.read_ops);
+        soak.poll();
+        assert_eq!(
+            soak.reads.len(),
+            EBS.read_ops as usize,
+            "premise: the device holds every read"
+        );
+        for token in tokens {
+            control.release(token);
+        }
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (0, None),
+            "one poll delivers the chunk and the outcome of all eight reads"
+        );
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
 }
 
 #[test]
@@ -693,11 +886,20 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
         for kind in [PoolKind::ReadResponse, PoolKind::ReceiveWrite] {
             assert_eq!(pools.pool(kind).buffer_len, EBS.buffer_bytes, "{kind:?}");
         }
+        assert_eq!(
+            (
+                pools.pool(PoolKind::Reservation).buffer_len,
+                pools.backing_len()
+            ),
+            (4096, 8_388_608),
+            "with two reservation buffers of 4 KiB the soak's arena maps four 2 MiB hugepages"
+        );
     }
 
-    let (storage, arena) = (smoke_storage(TestPlatform::heap(4096)), sim_arena());
-    let (disk, _control) = sim_device(u32::from(EBS.table_depth), EBS.buffer_bytes);
-    assert_eq!(admitted(&storage, &arena, &disk), Ok(()));
+    let (storage, arena) = (smoke_storage(), sim_arena());
+    let (disk, _control) = sim_device();
+    let (disk, _registry) = reserving(disk);
+    assert_eq!(shape_admitted(&storage, &arena, &disk), Ok(()));
     let volume = attach(
         &storage,
         &arena,
@@ -721,36 +923,107 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     );
     assert_eq!(
         volume.write_share(),
-        u32::from(EBS.table_depth) - EBS.read_commands - EBS.metadata_commands,
-        "over a driver that reserves no command, fills' writes take every slot the reads and metadata leave"
+        5,
+        "behind 8 read commands, 1 metadata command and the driver's 2 reservation commands, fills' writes take 5 of the table's 16 slots"
     );
 }
 
 #[test]
-fn the_smoke_workload_runs_over_the_soak_s_own_storage_and_arena_with_no_failure() {
-    let mut storage = smoke_storage(TestPlatform::heap(4096));
+fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_memlock_limit_the_soak_run_s_arena_is_refused_at()
+ {
+    let limits = super::acceptance::limits().expect("the mode's reservation limits");
+    let mut budget = EngineBudget::new(usize::MAX);
+    let arena = inspection_arena(TestPlatform::heap(4096), &mut budget, limits)
+        .expect("the inspection arena");
+    let pools = arena.config();
+    assert_eq!(pools.backing_len(), 2_097_152);
+    let counts = PoolKind::ALL.map(|kind| (kind, pools.pool(kind).count));
+    assert_eq!(
+        counts
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .collect::<Vec<_>>(),
+        [&(PoolKind::Reservation, 2)],
+        "the arena holds the mode's two reservation buffers alone"
+    );
+    assert_eq!(pools.pool(PoolKind::Reservation).buffer_len, 4096);
+    let env = Environment::detached();
+    let registered = registration_tests::registered_within(&env, &arena, 4 << 20)
+        .expect("the mode's arena registers under a memlock limit of 4 MiB");
+    let _ = registration_tests::undone(registered);
+    assert_eq!(release(arena), Ok(()));
+    let serving = serving_arena();
+    assert_eq!(
+        registration_tests::registered_within(&env, &serving, 4 << 20).err(),
+        Some(RegistrationStep::Capacity),
+        "the soak run's arena of 8 MiB is refused under that limit"
+    );
+    let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
+        .expect("the soak run's arena registers under a memlock limit of 8 MiB");
+    let _ = registration_tests::undone(registered);
+    assert_eq!(release(serving), Ok(()));
+}
+
+#[test]
+fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnesses_and_closes_with_no_failure()
+ {
+    let mut storage = smoke_storage();
     let arena = sim_arena();
     {
-        let (disk, control) = sim_device(u32::from(EBS.table_depth), EBS.buffer_bytes);
-        let mut volume = attach(
-            &storage,
-            &arena,
-            disk,
-            ScriptedClock::trusted(),
-            ServingAuthority::fixture(),
-        )
-        .map_err(|(error, _)| error)
-        .expect("the soak's attach");
-        bootstrap(&mut volume, &control);
-        let reader = storage.register().unwrap();
-        let mut soak = Soak::new(&storage, volume, reader, PATIENT, Vec::new());
-        soak.device = Some(control);
+        let (mut soak, control, registry) = reserved_soak(&storage, &arena, SMOKE);
+        assert_eq!(
+            soak.volume.write_share(),
+            5,
+            "the driver's two reservation commands leave fills' writes five slots"
+        );
+        assert_eq!(
+            registry.borrow().log.get(..3),
+            Some(&gate_log()[..]),
+            "the gate registered, acquired and read its Report"
+        );
         for _ in 0..2_000 {
             let _ = soak.step();
         }
         assert_eq!(soak.failure(), None);
-        assert!(soak.windows() > 0, "the workload settled a window");
+        let reached = soak.witnesses();
+        assert!(
+            reached.served && reached.queue_full && reached.healed,
+            "the workload served, met the volume's refusal for its read operations and healed: {reached:?}"
+        );
+        let held = (0..10_000)
+            .find_map(|_| {
+                let last = last_read(&control);
+                let _ = soak.step();
+                last_read(&control)
+                    .filter(|token| Some(*token) != last && control.try_hold(*token).is_ok())
+            })
+            .expect("the workload issued a read the device holds");
+        for _ in 0..2_000 {
+            if soak.reads.len() == 1 {
+                break;
+            }
+            soak.poll();
+        }
+        assert_eq!(soak.reads.len(), 1, "every read but the held one settled");
+        let (id, cuts) = (soak.reads[0].id, soak.windows());
+        for _ in 0..=STEPS_PER_WINDOW {
+            if soak.windows() > cuts {
+                break;
+            }
+            let _ = soak.step();
+        }
+        assert!(
+            soak.windows() > cuts && soak.unresolved().contains(&id) && soak.witnesses().held_read,
+            "a cut found the held read live: {:?}",
+            soak.witnesses()
+        );
+        control.release(held);
+        for _ in 0..200 {
+            let _ = soak.step();
+        }
+        assert_eq!(soak.failure(), None);
         let ended = soak.close();
+        assert_eq!(ended.failure, None);
         assert!(matches!(ended.closed, Closed::Drained(_)));
     }
     assert_eq!(drain(&mut storage), Ok(()));
@@ -760,11 +1033,19 @@ fn the_smoke_workload_runs_over_the_soak_s_own_storage_and_arena_with_no_failure
 fn refused_before_the_attach(
     address: &'static str,
     (entries, max_transfer): (u32, u32),
-    refusal: ShapeRefusal,
+    closed: bool,
     words: &str,
 ) {
     let (env, arena) = (Environment::detached(), serving_arena());
     let (mut storage, log) = logged_soak_storage();
+    if closed {
+        storage.close();
+        assert_eq!(
+            storage.register().err(),
+            Some(RegisterError::Closed),
+            "premise: the storage refuses a reader"
+        );
+    }
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, entries, max_transfer);
     let mut disk = scripted_silent_over(address, &mut registration, 1 << 22, grant);
@@ -772,8 +1053,11 @@ fn refused_before_the_attach(
     let seen = watch(&mut disk, address, &log);
     let outcome = driven(&mut storage, &arena, registration, disk)
         .expect("the controller stopped, so the run hands its outcome back");
-    assert_eq!(format!("{refusal:?}"), words);
-    assert_eq!(outcome, Err(format!("attach shape: {words} of {EBS:?}")));
+    assert_eq!(
+        outcome,
+        Err(format!("attach shape: {words} of {EBS:?}")),
+        "closed: {closed}"
+    );
     assert!(
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
@@ -783,31 +1067,33 @@ fn refused_before_the_attach(
 
 #[test]
 fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_shape_s_refusal() {
-    let refusal = ShapeRefusal::Transfer {
-        granted: 131_072,
-        buffer: 262_144,
-    };
-    refused_before_the_attach(
-        "scripted:soak-shape-transfer",
-        (QUEUE_ENTRIES, 131_072),
-        refusal,
-        "Transfer { granted: 131072, buffer: 262144 }",
-    );
+    for (address, closed) in [
+        ("scripted:soak-shape-transfer", false),
+        ("scripted:soak-shape-transfer-closed", true),
+    ] {
+        refused_before_the_attach(
+            address,
+            (QUEUE_ENTRIES, 131_072),
+            closed,
+            "Transfer { granted: 131072, buffer: 262144 }",
+        );
+    }
 }
 
 #[test]
 fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_the_shape_s_refusal()
 {
-    let refusal = ShapeRefusal::Table(TableError::DepthExceedsDevice {
-        depth: 16,
-        queue_depth: 12,
-    });
-    refused_before_the_attach(
-        "scripted:soak-shape-table",
-        (16, 262_144),
-        refusal,
-        "Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
-    );
+    for (address, closed) in [
+        ("scripted:soak-shape-table", false),
+        ("scripted:soak-shape-table-closed", true),
+    ] {
+        refused_before_the_attach(
+            address,
+            (16, 262_144),
+            closed,
+            "Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
+        );
+    }
 }
 
 #[test]
@@ -971,16 +1257,16 @@ fn a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop
 }
 
 fn serving_arena() -> BufferArena<TestPlatform> {
-    arena(
+    arena_with(
         TestPlatform::heap(4096),
         &mut EngineBudget::new(usize::MAX),
-        reservation_limits(),
+        Some(reservation_limits()),
     )
     .expect("the soak's arena")
 }
 
-fn smoke_storage(platform: TestPlatform) -> Storage<TestPlatform> {
-    soak_storage(&SMOKE, platform)
+fn smoke_storage() -> Storage<TestPlatform> {
+    soak_storage(&SMOKE, TestPlatform::heap(4096))
 }
 
 fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
@@ -1102,6 +1388,10 @@ fn a_stop_refused_at_unregistration_after_a_run_returns_its_error_with_the_stora
             let error = driven(&mut storage, &arena, registration, disk)
                 .expect_err("the registration keeps a device that proved no stop");
             assert!(error.starts_with("unregister: "), "{error}");
+            assert!(
+                scripted_device_commanded(),
+                "the run attached its volume, whose gate's Register reached the device"
+            );
             assert!(scripted_attached(ADDRESS));
             assert_undrained_after_the_failed_stop(&seen, &storage, &log);
         },
