@@ -392,8 +392,11 @@ consistent, and take the item's `ver` and its `val` from the same reply
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. Run the
 first line alone and paste the key on one line at the prompt it waits on: the
-key enters as data, and the decoder's key check reads it as written. A key of
-the store holds no newline, so a text that spans lines is no key to paste.
+key enters as data, and the decoder's key check reads it as written. A key
+that the store client writes holds no newline (`fn text` above), so a listed
+key that spans lines, like any key the decoder refuses, is no record the
+reconciler reads: record it as listed and escalate it to the runbook's
+escalation owner.
 
 ```bash
 IFS= read -r pk
@@ -462,7 +465,8 @@ exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
 `val:` line for the record. Behind the `ver:` line the commands print the
 decoder's fields only where the second conversion and the decoder both exit
-0, and their status is then the decoder's, or the conversion's where it fails:
+0, and their status is then the decoder's where the decoder fails, and the
+conversion's where the conversion alone fails:
 a decode that ends with another status, or that a signal ends, prints the
 `val:` line and no field, and leaves the record undecoded. Each outcome word
 above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
