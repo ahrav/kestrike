@@ -1,0 +1,130 @@
+use super::{Place, Record, is_path, read};
+
+const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn place(line: usize, path: &str, words: &str) -> Place {
+    Place {
+        line,
+        path: path.to_owned(),
+        words: words.to_owned(),
+    }
+}
+
+fn faults(text: &str) -> Vec<(usize, String)> {
+    read(text).faults
+}
+
+#[test]
+fn a_quotation_takes_the_path_named_last_before_it() {
+    let text = "`src/a.rs`, `item`: \"one\" \"two\"; `src/b.rs`: \"three\"\n\nlater \"four\"\n";
+    let expected = [
+        place(1, "src/a.rs", "one"),
+        place(1, "src/a.rs", "two"),
+        place(1, "src/b.rs", "three"),
+        place(3, "src/b.rs", "four"),
+    ];
+    assert_eq!(read(text).places, expected);
+    assert_eq!(faults(text), []);
+}
+
+#[test]
+fn a_heading_ends_the_reach_of_the_path_before_it() {
+    let text = "`src/a.rs`: \"one\"\n## Next\n\"two\"\n`src/b.rs` \"three\"\n";
+    let record = read(text);
+    assert_eq!(
+        record.places,
+        [place(1, "src/a.rs", "one"), place(4, "src/b.rs", "three")]
+    );
+    let fault = "\"two\" follows no path in its section".to_owned();
+    assert_eq!(record.faults, [(3, fault)]);
+}
+
+#[test]
+fn the_span_that_opens_first_holds_the_marks_inside_it() {
+    let text =
+        "`src/a.rs`: \"[`decide`] reads `x/y.rs`\" “ev == \"transfer\" implies” `a \"b\" c`\n";
+    let record = read(text);
+    assert_eq!(
+        record.places,
+        [
+            place(1, "src/a.rs", "[`decide`] reads `x/y.rs`"),
+            place(1, "src/a.rs", "ev == \"transfer\" implies"),
+        ]
+    );
+    assert_eq!(record.faults, []);
+}
+
+#[test]
+fn the_cell_word_is_counted_and_is_no_place() {
+    let record =
+        read("its cell reads \"not stated\"\n`src/a.rs`: \"not stated\" \"not stated here\"\n");
+    assert_eq!(record.cells, 2);
+    assert_eq!(record.places, [place(2, "src/a.rs", "not stated here")]);
+    assert_eq!(record.faults, []);
+}
+
+#[test]
+fn the_commit_is_the_full_id_behind_the_three_words() {
+    let wrapped = format!("The places were read at  commit\n`{ID}`, for one kind.\n");
+    assert_eq!(read(&wrapped).commits, [(2, ID.to_owned())]);
+    let twice = format!("read at commit `{ID}`\nand read at commit `{ID}`\n");
+    assert_eq!(
+        read(&twice).commits,
+        [(1, ID.to_owned()), (2, ID.to_owned())]
+    );
+    for other in [
+        format!("reached `{ID}`, the commit both cite\n"),
+        format!("read at commit `{}`\n", &ID[..12]),
+        format!("read at commit \"x\" `{ID}`\n"),
+        format!("read at commit `src/a.rs` `{ID}`\n"),
+        format!("read at the commit `{ID}`\n"),
+    ] {
+        assert_eq!(read(&other).commits, [], "{other}");
+    }
+}
+
+#[test]
+fn a_line_that_breaks_the_form_is_a_fault_with_its_number() {
+    let inside = |span: &str| format!("the line ends inside {span}");
+    assert_eq!(
+        faults("ok\n`src/a.rs` \"open\n"),
+        [(2, inside("a quotation"))]
+    );
+    assert_eq!(faults("`src/a.rs` “open\"\n"), [(1, inside("a quotation"))]);
+    assert_eq!(faults("`src/a.rs open\n"), [(1, inside("a code span"))]);
+    let stray = "a closing quotation mark stands outside a quotation".to_owned();
+    let record = read("`src/a.rs` stray” \"kept\"\n");
+    assert_eq!(record.faults, [(1, stray)]);
+    assert_eq!(record.places, [place(1, "src/a.rs", "kept")]);
+    let empty = "a quotation holds no words".to_owned();
+    assert_eq!(faults("`src/a.rs` \"\"\n"), [(1, empty)]);
+    assert_eq!(read(""), Record::default());
+}
+
+#[test]
+fn a_path_is_two_or_more_plain_parts() {
+    for path in [
+        "src/a.rs",
+        "quint/README.md",
+        ".githooks/pre-push",
+        "a/b/c_d-e.f",
+    ] {
+        assert!(is_path(path), "{path}");
+    }
+    for other in [
+        "a.rs",
+        "/src/a.rs",
+        "src/a.rs/",
+        "src//a.rs",
+        "src/./a.rs",
+        "../a.rs",
+        "src/../a.rs",
+        "src/a b.rs",
+        "src/é.rs",
+        "Type::item",
+        "a/b\0",
+        "",
+    ] {
+        assert!(!is_path(other), "{other}");
+    }
+}

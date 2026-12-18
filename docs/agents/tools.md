@@ -2912,6 +2912,36 @@ so a change of the record's writer provisions the toolchain and writes its recor
 `rust_lane_checkers::genmc::a_cache_keyed_by_the_recipe_and_the_patches_alone_is_provisioned_afresh`
 holds that for an entry keyed without the writer.
 
+## The tool record-places
+
+```sh
+bash scripts/tool.sh record-places pinned
+bash scripts/tool.sh record-places moved
+```
+
+The tool holds the quotations of `docs/durability-guarantees.md` and `docs/storage-assumptions.md` to
+the files they cite. A record names a path in a code span and words of that path in quotation marks,
+and names once the commit its places were read at. `pinned` reads each quotation where the record's
+head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
+the working tree, and each other quotation in the tree of the record's commit, from Git's object
+store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
+and reports each place that tree no longer holds. `bash scripts/tool.sh record-places -h` states the
+form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
+
+The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools` starts
+`pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
+a record whose quotation is absent where the record reads it. The case needs the record's commit in
+the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
+`moved`: a change to a line that a record quotes passes every check, and `moved` is the command by
+which an author or a reader finds it.
+
+After a change to a record, run both readings. Where `moved` reports a place, read the place and its
+row, and bring the row to the tree's words. Then name in the record a commit whose tree holds every
+word the record quotes outside `docs/DECISIONS.md` and the two records, and run `pinned`. A commit of
+the change's own branch is such a commit once it holds the cited files' change, and it stays in
+`main`'s history where the change lands as a merge commit, as the decision under "Landing" in
+`docs/DECISIONS.md` has it.
+
 ## The tool cargo-config
 
 ```sh
