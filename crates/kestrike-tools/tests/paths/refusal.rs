@@ -5,12 +5,12 @@
 //! to the text: the `SHARED` that the includer supplies, by which the lineage check knows such a
 //! directory, for each of its two bits.
 
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::scratch_support::scratch_root;
 
 fn set_mode(path: &Path, mode: u32) {
@@ -23,17 +23,16 @@ fn set_mode(path: &Path, mode: u32) {
 /// and keeps the modification time the row gave it, which an entry made and removed there would
 /// move. Where the open directory is sticky, the lineage check passes the private directory
 /// inside it. The case makes its directories under the scratch root, whose lineage the check
-/// passes, so the open directory is the first member from the root that it refuses.
+/// passes, so the open directory is the first member from the root that it refuses. It makes them
+/// by the helper's `private_dir`, which sets the mode behind the `mkdir`, so a umask that clears
+/// an owner bit does not fail the making of the inner directory ahead of the refusal.
 #[test]
 fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_mkdir() {
     let scratch = Scratch::within(scratch_root(), "paths-refusal");
     let open = scratch.0.join("open");
     let inner = open.join("inner");
     for path in [&open, &inner] {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        private_dir(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
     let listing =
         fs::File::open(&inner).unwrap_or_else(|error| panic!("{}: {error}", inner.display()));
@@ -53,7 +52,7 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
         set_mode(&open, 0o700);
         let panic = refused
             .err()
-            .unwrap_or_else(|| panic!("{mode:o}: {} is refused", inner.display()));
+            .unwrap_or_else(|| panic!("{mode:o}: the making in {} went through", inner.display()));
         assert_eq!(panic.downcast_ref::<String>(), Some(&sentence), "{mode:o}");
         let entries = fs::read_dir(&inner)
             .unwrap_or_else(|error| panic!("{}: {error}", inner.display()))
