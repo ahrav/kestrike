@@ -425,17 +425,25 @@ fn a_dropped_cut_counts_each_entry_captured_ahead_of_the_activation_and_no_other
 /// publication of `(K, B)`, that label too holds two entries of one key and reads 2 dropped: a count of the
 /// cut's keys reads 1 there. A cut whose two capture rows both name `(K, A)` holds one entry and reads 1
 /// dropped: a count of its capture rows reads 2 there. A cut that captured `(K, A)`, then `(J, C)`, then
-/// `(K, A)` again on other units holds two entries and reads 2: a count that drops only a repeat of the row
-/// before it, or that tells entries apart by their units, reads 3 there.
+/// `(K, A)` again on another row unit and another payload unit holds two entries and reads 2: a count that
+/// drops only a repeat of the row before it, or that tells entries apart by either unit, reads 3 there. A cut
+/// that captured `(K, A)`, then `(K, B)`, then `(K, A)` again holds the two entries of the first history and
+/// reads 2: a count of the times a key's captured label changes reads 3 there.
 #[test]
 fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
-    // Each history captures `(K, A)` on units (0, 1) behind the cut record, then the captures listed here.
+    // Each history captures `(K, A)` on row unit 0 and payload unit 1 behind the cut record, then the captures
+    // listed here, each with its row unit and its payload unit.
     let cases = [
         ("two labels of one key", &[((K, B), (0, 2))][..], 2),
         ("one entry captured twice", &[((K, A), (0, 1))][..], 1),
         (
             "one entry captured twice around another",
-            &[((J, C), (0, 2)), ((K, A), (0, 3))][..],
+            &[((J, C), (0, 2)), ((K, A), (3, 4))][..],
+            2,
+        ),
+        (
+            "one entry captured again behind another label of its key",
+            &[((K, B), (0, 2)), ((K, A), (0, 1))][..],
             2,
         ),
     ];
