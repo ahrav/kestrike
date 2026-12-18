@@ -1019,6 +1019,23 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
          install on a withheld attachment, which compiles for tests and under the lab cfg alone, and the test \
          build's setter"
     );
+    let withheld = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
+    let (ahead, _) = withheld
+        .split_once("\n    pub(super) fn install(\n")
+        .expect("the driver's install");
+    let attribute = ahead
+        .rfind("\nimpl")
+        .and_then(|at| ahead[..at].rsplit('\n').next())
+        .expect("the impl block that holds the install");
+    assert!(
+        attribute.starts_with("#[cfg(any(test, ") && attribute.ends_with("))]"),
+        "the impl block that holds the install stands under a cfg of the test build and one more name: {attribute}"
+    );
+    assert_eq!(
+        withheld.matches("fn install(").count(),
+        1,
+        "the driver declares one install"
+    );
     admissions.sort();
     let fencer = "host/fencer.rs";
     let spdk = "storage/device/spdk/connect.rs";

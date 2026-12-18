@@ -3760,3 +3760,57 @@ fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays
         );
     }
 }
+
+/// The withheld attach and its install compile for tests and under the lab cfg alone. The driver's module file
+/// declares the withheld module once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute,
+/// and what a build with neither `test` nor the lab cfg compiles of the driver's file declares neither the
+/// attach with the medium withheld nor the install: both stand in one `impl` block under that attribute. The
+/// reading is held to a control of its own: over a copy of the driver's file with the attribute off that
+/// block, it finds both functions.
+#[test]
+fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and_the_lab_alone() {
+    const DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod withheld;";
+    const BLOCK: &str = "#[cfg(any(test, kestrike_lab))]\nimpl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    const OPENED: &str = "impl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    let files = tree();
+    let (text, declared) = (tokens(&files[SPDK_MOD]), tokens(DECLARED));
+    let named: Vec<usize> = (0..text.len())
+        .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&"withheld"))
+        .collect();
+    let stands = (text.windows(declared.len()))
+        .filter(|at| *at == declared)
+        .count();
+    assert!(
+        matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1),
+        "{SPDK_MOD} declares the withheld module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+    );
+    let neither = |predicate: &[&str]| {
+        predicate == ["test"]
+            || lab_only(predicate)
+            || predicate == ["any", "(", "test", ",", LAB, ")"]
+    };
+    let compiled = |source: &str| -> Vec<&'static str> {
+        let kept = without(source, neither);
+        let declares = |name: &str| kept.windows(2).any(|window| window == ["fn", name]);
+        (["attach_withheld", "install"].into_iter())
+            .filter(|name| declares(name))
+            .collect()
+    };
+    let disk = &files[DISK];
+    assert_eq!(
+        compiled(disk),
+        [""; 0],
+        "{DISK}: a build with neither test nor {LAB} compiles the driver's withheld attach or its install"
+    );
+    assert_eq!(
+        disk.matches(BLOCK).count(),
+        1,
+        "{DISK}: one impl block under cfg(any(test, {LAB}))"
+    );
+    let opened = disk.replacen(BLOCK, OPENED, 1);
+    assert_eq!(
+        compiled(&opened),
+        ["attach_withheld", "install"],
+        "control: with the attribute off the impl block, the same reading finds both functions"
+    );
+}
