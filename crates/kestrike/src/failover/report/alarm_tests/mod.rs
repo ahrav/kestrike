@@ -4008,8 +4008,8 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
             record.shard,
             crate::host::link::tests::run(7),
         ),
-        &with_c(),
-        &record,
+        (&with_c(), &record),
+        crate::failover::report::Recovery::UNAVAILABLE,
     );
     let entry = VolumeEntry {
         phase: Some(status.phase),

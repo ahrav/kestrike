@@ -1331,10 +1331,9 @@ fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
     moved_receipt(store, |planted| planted.attempt += 1)
 }
 
-fn moved_receipt(
-    store: Shared,
-    change: fn(&mut crate::failover::loss::Receipt),
-) -> Box<dyn FnOnce()> {
+type Change = fn(&mut crate::failover::loss::Receipt);
+
+fn moved_receipt(store: Shared, change: Change) -> Box<dyn FnOnce()> {
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
     Box::new(move || {
         let key = Key::Replacement(shard(1));
@@ -1434,7 +1433,7 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
     assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert_eq!(versions(&cell, &keys), before, "flip_to's own read refuses");
-    let entry: [(&str, fn(&mut crate::failover::loss::Receipt)); 3] = [
+    let entry: [(&str, Change); 3] = [
         ("an open phase", |planted| planted.phase = Phase::Open),
         ("an issued phase", |planted| planted.phase = Phase::Issued),
         ("another created volume", |planted| {
