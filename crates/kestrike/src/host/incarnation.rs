@@ -20,7 +20,9 @@
 //!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
-//!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`].
+//!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`]. A vetting step
+//!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
+//!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
@@ -118,8 +120,10 @@ pub struct Announce<'l> {
     /// The process id and incarnation the supervisor gave this run, which every status of it carries.
     pub run: Run,
     /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
-    /// start. The `Starting` status and each ordinary status of the run carry it; a held status and a parked
-    /// one carry the label of this run's own exit in its place.
+    /// start. The `Starting` status and each ordinary status of the run carry it. A parked status carries the
+    /// label of this run's own exit in its place. A held status carries `Held` in its place, as it was handed
+    /// over, which is the label of this run's exit but where the custody's release behind a held load unwinds:
+    /// that release ends the run [`Rerun::Unwound`] behind the hand-over ([`settle`]).
     pub ended: Option<Label>,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
@@ -148,8 +152,8 @@ pub enum Begun<'a, P: Platform, D: Disk> {
     /// The incarnation ended ahead of a tenure: the `Starting` status went unpublished ([`UNANNOUNCED`]), the
     /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), a reading of the turn clock or the
     /// lookup of an instance unwound ahead of the sequence ([`Rerun::Unwound`]), the volume read returned another
-    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, or [`recover`]
-    /// ended.
+    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, the caller's
+    /// vetting step refused the records ([`UNVETTED`]) or unwound ([`Rerun::Unwound`]), or [`recover`] ended.
     Ended(Box<Unbegun<'a, D>>),
     /// The records name this host standby or name it in no role. No sequence ran and no device was touched.
     Waits(Role),
@@ -202,11 +206,13 @@ pub struct Unbegun<'a, D: Disk> {
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released.
     pub device: Release<'a, D>,
-    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read or on
-    /// an unwind of the caller's code ahead of the sequence.
+    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read, on an
+    /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
+    /// record ([`MISREAD`]).
     pub role: Option<Role>,
-    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read or on
-    /// an unwind of the caller's code ahead of the sequence, through an exit that does not park.
+    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read, on an
+    /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
+    /// record ([`MISREAD`]), each through an exit that does not park.
     pub parking: Option<Parking>,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
@@ -234,7 +240,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
 /// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
-/// take, the lookup of `instance`, which a restart role alone asks, and the vetting step.
+/// take, the lookup of `instance`, which a restart role alone asks, behind its reach check, and the vetting step.
 ///
 /// `vet` is the caller's vetting step. For a restart or fresh role whose record passed the reach check it is
 /// called once, with the store client the sequence then reads and writes through and with the role, the volume
@@ -309,18 +315,10 @@ where
         Ok(Err(_)) => return ended(Exit::Rerun(Rerun::Records)),
         Err(_) => return unwound(),
     };
-    // The peers are the restart sequence's: no other role's recovery reads them, so no other role asks the
-    // caller's lookup, and a lookup that unwinds ends a restart role alone. A volume read that returned another
-    // volume's record is refused for every role.
-    let peers = match role {
-        _ if volume.volume != holder.volume => return ended(Exit::Fault(MISREAD.to_owned())),
-        Role::Restart => match contain(|| inputs::peers(&holder, &volume, instance)) {
-            Ok(Some(peers)) => peers,
-            Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
-            Err(_) => return unwound(),
-        },
-        Role::Fresh | Role::Retired | Role::Standby { .. } | Role::Unnamed => Vec::new(),
-    };
+    // A volume read that returned another volume's record is refused for every role.
+    if volume.volume != holder.volume {
+        return ended(Exit::Fault(MISREAD.to_owned()));
+    }
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that
     // would refuse this fencer, so such a record is refused here, ahead of every write and of the connect.
@@ -336,6 +334,17 @@ where
             unpublished: None,
         }));
     }
+    // The peers are the restart sequence's: no other role's recovery reads them, and a restart role the reach
+    // check refused runs no sequence. So only a restart role behind that check asks the caller's lookup, and a
+    // lookup that unwinds ends that role alone.
+    let peers = match role {
+        Role::Restart => match contain(|| inputs::peers(&holder, &volume, instance)) {
+            Ok(Some(peers)) => peers,
+            Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
+            Err(_) => return unwound(),
+        },
+        Role::Fresh | Role::Retired | Role::Standby { .. } | Role::Unnamed => Vec::new(),
+    };
     // The caller's vetting step stands behind the role read and the reach check and ahead of the sequence: it
     // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
     // the connect, and an unwind of it ends as an unwind of the lookup does.
@@ -740,7 +749,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// duties' polls take it.
     pub instance: &'l dyn Fn(Host) -> Option<InstanceId>,
     /// The execution [`recover`] judges a shard record of single reach against. [`begin`] refuses such a record
-    /// ahead of its sequence, so the value decides no outcome of an incarnation today.
+    /// ahead of its sequence, so the value decides no outcome of an incarnation.
     pub execution: Execution,
     pub client: Client<S, L>,
     pub local: &'r mut R,
@@ -820,9 +829,9 @@ pub struct Ending<S, L, Z, T> {
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
-    /// The store client, where it survived: a lane's start that took the client and then failed or unwound, and
-    /// a lane whose end unwound, drop it. An exit that parks runs no park where the client is lost, and `left` is
-    /// `None` then.
+    /// The store client, where it survived: a lane's start that took the client and then failed or unwound, a
+    /// start that lost the lane it had begun among them, and a lane whose end unwound, drop it. An exit that
+    /// parks runs no park where the client is lost, and `left` is `None` then.
     pub client: Option<Client<S, L>>,
 }
 
@@ -843,8 +852,8 @@ pub enum Incarnated<S, L, Z, T> {
     /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
     /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant can
     /// run no recovery from it. No disk was connected; the transport comes back unstopped, and its device is the
-    /// caller's to stop. The standby arm's change replaces the variant with its branch and carries
-    /// the gate into it.
+    /// caller's to stop. A role that waits whose vetting step unwound as the driver dropped it uncalled ends
+    /// [`Incarnated::Ended`] with [`Rerun::Unwound`] in this variant's place.
     Waits {
         role: Role,
         client: Client<S, L>,
@@ -860,7 +869,14 @@ pub enum Incarnated<S, L, Z, T> {
 ///
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `vet` is the caller's vetting step, which
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
-/// role read, ahead of every write of the sequence. `lane` starts the store lane over the
+/// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
+/// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
+/// Every path that reaches a device step called the step first, so such an end holds no custody of a disk.
+/// Where the drop unwinds, the incarnation ends
+/// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
+/// is told of it once, no stop and no park run, since that exit does not park, and the transport and the
+/// client return. A role that waits refused no open, so behind such a drop it ends [`Incarnated::Ended`] with a
+/// refused open whose cause is that exit. `lane` starts the store lane over the
 /// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
 /// fails ends the tenure with [`Exit::Fault`] before it serves, as duties that refuse their capture policy do,
 /// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
@@ -888,8 +904,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
 /// carries that turn's entry; that holds for a turn the duties ended as well, where the state the hook left
 /// names another exit than the one the duties' status was built under, or the hook changed the serving
-/// machine's state, its withdrawal cause or its flip request, and the status built behind the hook replaces
-/// theirs.
+/// machine's state, its withdrawal cause or its flip request, or what the entry's refusal and withhold are
+/// decided from: the window's start, end or last close, the authority's recorded refusal, or an input of the
+/// availability withhold (the last refresh, the first or the latest failed read, the peer's read time), which
+/// is compared by its inputs since the withhold itself is judged at a clock reading. The status built behind
+/// the hook then replaces theirs.
 /// Duties with no status link publish none, and a park behind them carries the
 /// exit's label and no entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
 /// set publishes its ending status too and ends the tenure, [`Exit::Stopped`] where no exit of the owner's
@@ -980,6 +999,10 @@ where
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
     let mut opened = Some(opened);
+    // The caller's vetting step has its one owner here. The closure `begin` is given takes the step out for the
+    // one call `begin` makes, which consumes it inside `begin`'s unwind boundary; a step `begin` did not call
+    // is dropped by `unvetted`.
+    let mut vet = Some(vet);
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
@@ -994,7 +1017,7 @@ where
             let fault = Exit::Fault(UNWINDOWED.to_owned());
             break 'ended Unstopped {
                 open: Opening::Refused(Cause::Exit(fault.clone())),
-                exit: fault,
+                exit: unvetted(&mut vet).unwrap_or(fault),
                 fallback: None,
                 unpublished: None,
                 held: Err(endpoint.transport),
@@ -1009,15 +1032,39 @@ where
             plane,
             refusals,
         };
-        let selecting = (inputs, instance, execution, vet);
+        // `begin` drops a vetting step it does not call as it returns, outside every unwind boundary, so it is
+        // given this closure in the step's place, which owns nothing. `begin` calls its step at most once; a
+        // call that found the step taken would refuse the records.
+        let vetting = |client: &mut Client<S, L>,
+                       role: Role,
+                       volume: &VolumeRecord,
+                       record: &ShardRecord| match vet.take() {
+            Some(vet) => vet(client, role, volume, record),
+            None => Err("the vetting step was taken".to_owned()),
+        };
+        let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         let begun = begin(gate, &announce, selecting, sources, device, clock, dated);
         let (tenure, role) = match begun {
             Begun::Waits(role) => {
-                return Incarnated::Waits {
-                    role,
-                    client,
-                    transport: endpoint.transport,
+                // A role that waits refused no open and carries no exit: where its vetting step unwound as it
+                // dropped uncalled, the incarnation ends on that unwind's exit, as a refused open.
+                let Some(exit) = unvetted(&mut vet) else {
+                    return Incarnated::Waits {
+                        role,
+                        client,
+                        transport: endpoint.transport,
+                    };
+                };
+                break 'ended Unstopped {
+                    open: Opening::Refused(Cause::Exit(exit.clone())),
+                    exit,
+                    fallback: None,
+                    unpublished: None,
+                    held: Err(endpoint.transport),
+                    store: Kept::Client(client),
+                    parks_on: None,
+                    parking: None,
                 };
             }
             Begun::Tenure { tenure, role } => (tenure, role),
@@ -1031,6 +1078,9 @@ where
                     parking,
                     unpublished,
                 } = *ended;
+                // An end `begin` reached with its vetting step uncalled: where the step's drop unwinds, that
+                // unwind's exit replaces the end's, and the refused open keeps its cause.
+                let exit = unvetted(&mut vet).unwrap_or(exit);
                 refusal = refused;
                 let transport = endpoint.transport;
                 let held = match device {
@@ -1191,12 +1241,18 @@ where
         // read ends the tenure one turn later.
         let stops = AtomicBool::new(false);
         // What a status reports of the serving machine beside its ages: the state, the withdrawal cause and the
-        // flip request.
+        // flip request; and what its entry's refusal and withhold are decided from at the status's clock reading:
+        // the window's start, end and last close, the authority's recorded refusal, and the withhold's inputs
+        // (the last refresh, the first and the latest failed read and the peer's read time), which stand here for
+        // the withhold, since that is judged against the reading. No reading here takes a clock sample.
         let standing = |owner: &Owner<'s, 'a, 'm, P, D, T>| {
             (
                 owner.authority_state(),
                 owner.authority_withdrawal(),
                 owner.authority_flip(),
+                owner.serving_window(),
+                owner.authority_refusal(),
+                owner.withhold(),
             )
         };
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
@@ -1206,8 +1262,8 @@ where
                 at(Point::DutyEnds);
             }
             // Where the duties built this turn's ending status, the exit the owner's state named as their turn
-            // left it, and the serving machine's state, withdrawal cause and flip request, none of which reads
-            // a clock: the hook's work is judged against them. They are read behind the duties' turn and not at
+            // left it, and what `standing` reads of the serving machine, none of which reads a clock: the hook's
+            // work is judged against them. They are read behind the duties' turn and not at
             // their build; no poll of the owner stands between the two, and the owner's state moves in a poll.
             // A turn that ends no tenure reads nothing here.
             let built = duties.ending_status().is_some();
@@ -1218,9 +1274,10 @@ where
             // the hook ended by its exit, on a turn that reads the stop request set, and on a turn the state the
             // hook left names an exit. A status the duties built ahead of the hook stands, their exit ahead of
             // the hook's, unless that state names another exit than the one their status was built under, which
-            // outranks theirs, or the hook changed the serving machine's state, its withdrawal cause or its flip
-            // request, which the status's phase and entry report: the status of the state the hook left then
-            // replaces the earlier one. The serving loop
+            // outranks theirs, or the hook changed what `standing` reads: the serving machine's state, its
+            // withdrawal cause or its flip request, which the status's phase and entry report, or the window, the
+            // recorded refusal or an input of the withhold, from which the entry's refusal and withhold are
+            // decided. The status of the state the hook left then replaces the earlier one. The serving loop
             // reads the owner's state once more behind the record's write; an exit that only that read shows
             // ends the turn on the ending status as it stands here, which is none where this turn built none.
             let stop = stopping.load(Ordering::Acquire);
@@ -1327,6 +1384,15 @@ where
     })
 }
 
+/// Drops a vetting step that [`begin`] did not call, inside an unwind boundary, and returns the exit of an
+/// incarnation whose step unwound in that drop: [`Rerun::Unwound`]. `None` for a drop that returned and for a
+/// step [`begin`] called, which that call consumed.
+fn unvetted<V>(vet: &mut Option<V>) -> Option<Exit> {
+    contain(|| drop(vet.take()))
+        .is_err()
+        .then_some(Exit::Rerun(Rerun::Unwound))
+}
+
 /// Where the store client stands when an incarnation's work ends.
 enum Kept<'l, S, L, P: Platform> {
     Client(Client<S, L>),
@@ -1352,8 +1418,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
     /// served tenure, whose park publishes nothing.
     parks_on: Option<Status>,
-    /// The role a park behind this end waits in. `None` for the ends ahead of a role read, whose exits do not
-    /// park.
+    /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
+    /// that carries none ([`Unbegun::parking`]), whose exits do not park.
     parking: Option<Parking>,
 }
 

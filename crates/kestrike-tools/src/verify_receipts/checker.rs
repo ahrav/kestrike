@@ -31,7 +31,8 @@ pub const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"]
 /// The checker jobs whose records and receipts name a profile as their module.
 pub const PROFILED: [&str; 3] = ["genmc", "kani", "tlc"];
 
-const QUINT: &str = "quint";
+/// The job of the Quint lane, whose records the pointer rule reads a link to.
+pub(super) const QUINT: &str = "quint";
 
 /// A checker job, the path of its declaration below the top level, and the tool that judges it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
