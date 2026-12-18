@@ -14,6 +14,14 @@ use crate::net::put_tests::{Scene, request, scene};
 use crate::storage::store::{Key as StoreKey, Read, sim::Shared};
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
+    pub(crate) fn put_peer_commands(&self, peer: PeerId) -> u32 {
+        self.put.peer_commands(peer)
+    }
+
+    pub(crate) fn write_ends(&self) -> u64 {
+        self.volume.write_ends()
+    }
+
     /// Reverses, in place, the order of the held INVALIDATEs on the coverage page of `key`, leaving every other held
     /// entry where it stands, and returns how many it reversed; 0 when no fencing is installed. The coverage keeps each
     /// entry as its hold merged it, so the next write of that page alone merges the page's entries in reversed order.
