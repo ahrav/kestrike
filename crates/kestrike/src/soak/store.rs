@@ -270,6 +270,8 @@ impl LocalStore {
             self.named(key, &path)?;
         }
         self.settled.insert(*key, (at, item.version));
+        #[cfg(test)]
+        let item = tests::failed_sync::returned(item);
         Ok(Some(item))
     }
 
@@ -302,7 +304,7 @@ impl LocalStore {
             version: Version::FIRST,
             value: value.to_vec(),
         };
-        let file = match Mappings::write_kept(path, &slot(0, &item)) {
+        let file = match Mappings::write_private(path, &slot(0, &item)) {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
@@ -433,7 +435,12 @@ fn write_slot(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
             len: bytes.len(),
         },
     )?;
-    file.write_all_at(bytes, at)
+    #[cfg(test)]
+    let bytes = tests::failed_sync::shortened(bytes);
+    file.write_all_at(bytes, at)?;
+    #[cfg(test)]
+    slot_wrote(file, at, bytes.len());
+    Ok(())
 }
 
 /// In test builds, `sync_slots` calls the thread's installed [`SlotHook`], if any, before `sync_data` and
@@ -468,6 +475,23 @@ fn slot_step(file: &File, step: SlotStep) -> io::Result<()> {
     let heard = hook(file, step);
     SLOT_STEPS.set(Some(hook));
     heard
+}
+
+/// `WroteHook` receives the file, offset and byte count of a slot write after `write_all_at` returns `Ok`.
+#[cfg(test)]
+type WroteHook = Box<dyn FnMut(&File, u64, usize)>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_WROTE: std::cell::Cell<Option<WroteHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_wrote(file: &File, at: u64, len: usize) {
+    if let Some(mut hook) = SLOT_WROTE.take() {
+        hook(file, at, len);
+        SLOT_WROTE.set(Some(hook));
+    }
 }
 
 /// The item the slot at offset `at` holds, or `None` when it holds none.

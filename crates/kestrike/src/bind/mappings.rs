@@ -557,10 +557,20 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, false)
+    }
+
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and sets the staging file's mode to 0600
+    /// before the rename.
+    pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, true)
+    }
+
+    fn kept(path: &Path, bytes: &[u8], private: bool) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes)?;
+        let file = Self::installed_in(&directory, name, bytes, private)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -577,7 +587,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes)?;
+        let file = Self::installed_in(directory, name, bytes, false)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -590,7 +600,12 @@ impl Mappings {
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
     /// [`check_record_name`] refuses.
-    fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+    fn installed_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -601,9 +616,12 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        // The create's mode passes through the process's umask. The mode change gives the file 0600 under any umask.
-        let renamed = file
-            .set_permissions(fs::Permissions::from_mode(0o600))
+        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask.
+        let moded = match private {
+            true => file.set_permissions(fs::Permissions::from_mode(0o600)),
+            false => Ok(()),
+        };
+        let renamed = moded
             .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {

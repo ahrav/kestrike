@@ -1607,9 +1607,9 @@ fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
     remove(&state);
 }
 
-const REJECTED: SoakFailure = SoakFailure::Records {
+const UNSENT: SoakFailure = SoakFailure::Records {
     class: crate::failover::report::StoreClass::Refused,
-    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Rejected),
+    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Unsent),
 };
 
 #[test]
@@ -1643,12 +1643,9 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
         shard_mode(lock, 0o600);
     })
     .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(run.writes, 0, "{run:?}");
@@ -1688,12 +1685,9 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
         shard_mode(lock, 0o600);
     })
     .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(
