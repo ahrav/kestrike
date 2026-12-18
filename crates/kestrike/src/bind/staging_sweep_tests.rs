@@ -354,6 +354,38 @@ fn an_acquire_the_lock_s_holder_refuses_leaves_the_staging_files_as_they_stand()
     assert_eq!(names, ["bind.lock", "mappings.tmp"]);
 }
 
+/// The record writers create a staging file as the calling thread's effective user, which can differ from the user
+/// that `/proc/self` reports for the thread group's leader.
+#[test]
+fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_where_the_leader_s_differs()
+ {
+    use std::os::fd::AsFd;
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let leader = user.checked_add(1).unwrap();
+    let dir = scratch("thread-user");
+    private(&dir.join("mappings.tmp"), &mappings_bytes());
+    super::mappings::PROCESS_USER.set(Some(leader));
+    let acquired = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
+    let removed = listed(&dir);
+    private(&dir.join("authority.tmp"), &authority_bytes());
+    let opened = fs::File::open(&dir).unwrap();
+    let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
+    super::mappings::PROCESS_USER.set(None);
+    let kept = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(acquired.unwrap(), Vec::<String>::new());
+    assert_eq!(removed, ["bind.lock"]);
+    assert_eq!(
+        at_leader,
+        [format!(
+            "kept the staging entry \"authority.tmp\": a file of user {user}"
+        )],
+        "`sweep_at` holds a staging file to the leader's user"
+    );
+    assert_eq!(kept, ["authority.tmp", "bind.lock"]);
+}
+
 #[test]
 fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
     let _live = super::fixture::Live::enter();

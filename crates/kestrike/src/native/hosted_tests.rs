@@ -2912,6 +2912,21 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 }
 
 #[test]
+fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader_s_differs() {
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    staged_record(&client.state.join("ready.tmp"), b"");
+    let user = std::fs::metadata("/proc/thread-self").unwrap().uid();
+    crate::bind::PROCESS_USER.set(Some(user.checked_add(1).unwrap()));
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    crate::bind::PROCESS_USER.set(None);
+    assert_eq!(admitted, Ok(()));
+    assert!(!client.state.join("ready.tmp").exists());
+}
+
+#[test]
 fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_stand() {
     let client = Client::new("serve", false);
     mappings(false)

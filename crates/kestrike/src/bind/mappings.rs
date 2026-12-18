@@ -87,26 +87,46 @@ pub(crate) struct Family<'a> {
     pub(crate) whole: &'a dyn Fn(&File) -> io::Result<bool>,
 }
 
-/// `sweep` uses the UID of the process directory that `/proc/self` resolves to.
+#[cfg(test)]
+thread_local! {
+    /// Tests use `PROCESS_USER` to model a `/proc/self` owner UID that differs from the calling thread's effective UID.
+    pub(crate) static PROCESS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+fn procfs_user(entry: &str) -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(test)]
+    if entry == "/proc/self"
+        && let Some(user) = PROCESS_USER.get()
+    {
+        return Ok(user);
+    }
+    fs::metadata(entry).map(|meta| meta.uid())
+}
+
+/// `sweep` uses the owner UID of `/proc/thread-self` as the required staging-file owner.
 #[must_use]
 pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family<'_>]) -> Vec<KeptStaging> {
-    use std::os::unix::fs::MetadataExt;
-    match fs::metadata("/proc/self") {
-        Ok(meta) => swept(directory, meta.uid(), families),
+    match procfs_user("/proc/thread-self") {
+        Ok(user) => swept(directory, user, families),
         Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
     }
 }
 
-/// `sweep_at` sweeps through a duplicate of `directory`, which shares the open file description that holds the
-/// caller's lock.
+/// `sweep_at` shares `directory`'s open file description, including any lock that description holds. `sweep_at`
+/// requires staging files to match the owner UID of `/proc/self`.
 #[must_use]
 pub(crate) fn sweep_at(
     directory: std::os::fd::BorrowedFd<'_>,
     families: &[Family<'_>],
 ) -> Vec<KeptStaging> {
-    match HeldDirectory::duplicate(directory) {
-        Ok(held) => sweep(&held, families),
-        Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
+    let held = match HeldDirectory::duplicate(directory) {
+        Ok(held) => held,
+        Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
+    };
+    match procfs_user("/proc/self") {
+        Ok(user) => swept(&held, user, families),
+        Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
     }
 }
 
