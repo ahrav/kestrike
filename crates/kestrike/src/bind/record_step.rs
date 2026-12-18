@@ -40,7 +40,9 @@ use std::io::{self, Write};
 /// directory.
 ///
 /// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
-/// steps in this order: it unlinks each record of the store directory but
+/// steps in this order: it reads the shard record's name and then the
+/// watermark's in the store directory, each as [`RecordStep::Probe`];
+/// unlinks each record of the store directory but
 /// the last as [`RecordStep::Unlink`], with an open and a sync of that
 /// directory behind the first, through
 /// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of);

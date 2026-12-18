@@ -973,27 +973,78 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 }
 
 /// The order a reset removes the store directory's entries in: the last one stands until the local records
-/// are gone. Where the store's shard record stands, in any ASCII case, the watermark goes first and
-/// the shard record last: a shard record with no watermark is a lost log, which the client refuses to open
-/// over whatever the watermark held, so that last entry guards every cut ahead of it. Where no shard record
-/// stands the watermark goes last. A watermark that holds the shard's mark is one the next open refuses, as
+/// are gone. The guard is told by a look and not by a spelling. `shard` and `watermark` are what the exact
+/// names `shard-<SHARD>` and `watermark`, the two the next open reads, resolved to in the store directory:
+/// the device and inode of each, or `None` where the name links nothing. `listed` holds the device and inode
+/// of each entry of `names`, in their order. Where the shard record's name resolves, the entry it resolves to
+/// goes last and the entry the watermark's name resolves to goes first: a shard record with no watermark is
+/// a lost log, which the client refuses to open over whatever the watermark held, so that last entry guards
+/// every cut ahead of it. Where the shard record's name links nothing and the watermark's resolves, the
+/// watermark's entry goes last. A watermark that holds the shard's mark is one the next open refuses, as
 /// it did before the reset, and it stands until the reset's end. One that holds no mark guards nothing: the
-/// next open takes such a store for a first run, before the reset and behind any cut of it alike. A reset that
+/// next open takes such a store for a first run, before the reset and behind any cut of it alike. Where
+/// neither name resolves, no entry guards anything and the entries keep the order they were listed in. Every
+/// other entry goes between the first and the last, a file under another ASCII case of either name among
+/// them: on a directory that does not fold case such a file is a stray that no open reads, and on one that
+/// folds ASCII case the one listed spelling is the record, which the look resolves to. A reset that
 /// stopped ahead of its first removal removed nothing.
+///
+/// # Errors
+///
+/// With no name moved: a name that resolves to an entry `listed` does not hold; and a name that resolves to
+/// a file that two or more listed entries are, none of them under that name, where the listing does not tell
+/// which entry the next open reads.
 #[cfg(any(test, kestrike_lab))]
-fn reset_order(names: &mut [String]) {
-    let shard = format!("shard-{SHARD}");
-    let is = |name: &str, own: &str| name.eq_ignore_ascii_case(own);
-    let stands = names.iter().any(|name| is(name, &shard));
-    names.sort_by_key(|name| match (is(name, "watermark"), is(name, &shard)) {
-        (true, _) if stands => 0,
-        (true, _) | (_, true) => 2,
-        (false, false) => 1,
-    });
+fn reset_order(
+    names: &mut [String],
+    listed: &[(u64, u64)],
+    shard: Option<(u64, u64)>,
+    watermark: Option<(u64, u64)>,
+) -> Result<(), String> {
+    // The place of the listed entry that the exact name `own` resolves to, where its look found `file`.
+    let told = |own: &str, file: Option<(u64, u64)>| {
+        let Some(file) = file else { return Ok(None) };
+        let held: Vec<usize> = (0..names.len()).filter(|at| listed[*at] == file).collect();
+        match held[..] {
+            [at] => Ok(Some(at)),
+            [] => Err(format!(
+                "soak store: the name {own:?} resolves to an entry that the store directory's listing does not hold, and nothing is removed"
+            )),
+            _ => match held.iter().find(|at| names[**at] == own) {
+                Some(at) => Ok(Some(*at)),
+                None => {
+                    let entries: Vec<&String> = held.iter().map(|at| &names[*at]).collect();
+                    Err(format!(
+                        "soak store: the name {own:?} resolves to one file that the entries {entries:?} all are, none of them under that name, and nothing is removed"
+                    ))
+                }
+            },
+        }
+    };
+    let shard = told(&format!("shard-{SHARD}"), shard)?;
+    let watermark = told("watermark", watermark)?;
+    let (first, guard) = match shard {
+        Some(_) => (watermark, shard),
+        None => (None, watermark),
+    };
+    let mut ranked: Vec<(u8, String)> = (names.iter().enumerate())
+        .map(|(at, name)| match (Some(at) == guard, Some(at) == first) {
+            (true, _) => (2, name.clone()),
+            (false, true) => (0, name.clone()),
+            (false, false) => (1, name.clone()),
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    for (name, (_, ranked)) in names.iter_mut().zip(ranked) {
+        *name = ranked;
+    }
+    Ok(())
 }
 
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
-/// behind the sync of the state directory that [`store_dir`] makes: the records of the store directory but
+/// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
+/// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
+/// tells the entry that stands last; the records of the store directory but
 /// the last of [`reset_order`], with a sync of the store directory behind the first; the authority record and
 /// its staging entry ([`authority`]), each with a sync of the state directory; a look at the authority
 /// record's name, behind which the reset goes on only where the name links nothing; the refusals and holds
@@ -1005,7 +1056,11 @@ fn reset_order(names: &mut [String]) {
 /// the watermark: one that holds the shard's mark is refused by the next open as it was before the reset,
 /// and one that holds no mark, or a store with no watermark, is taken for a first run, before the reset and
 /// behind any cut of it alike: the last entry then guards
-/// nothing, and the reset makes no open take what it refused before. It keeps the host key,
+/// nothing, and the reset makes no open take what it refused before. Which entry is the shard record or the
+/// watermark is told as the open tells it, by the exact name: the reset looks each name up through the held
+/// store directory with no link followed, and the entry that stands last is the listed one with the device
+/// and inode that look read, so a file under another ASCII case of a record's name, which no open reads on a
+/// directory that does not fold case, goes ahead of it with the other entries. It keeps the host key,
 /// the assignment, the mappings and every other entry but the spellings of a local record's name, and it
 /// seeds nothing: the store directory stands empty
 /// behind it, created where it was absent as every open of the store creates it. A local record is told by
@@ -1032,7 +1087,9 @@ fn reset_order(names: &mut [String]) {
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
 /// nothing removed, the listing's error and an entry of the store directory that cannot be read, is no
-/// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then the
+/// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then,
+/// still with nothing removed, a look at the shard record's name or at the watermark's that fails otherwise
+/// than by finding nothing, and the two refusals of [`reset_order`]; then the
 /// first error of a removal or of a directory's sync, with the entries behind it in
 /// place, which a further reset removes; and an authority record's name that still links an entry, or that
 /// cannot be read, behind the record's removal, with what was retained for the record and the store's last
@@ -1051,6 +1108,8 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
+    // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
+    let mut listed = Vec::with_capacity(names.len());
     for name in &names {
         let entry = std::fs::symlink_metadata(dir.at(name)).map_err(|error| {
             format!(
@@ -1067,6 +1126,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
                 "soak store: the entry {name:?} of the store directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
+        listed.push((entry.dev(), entry.ino()));
     }
     // The local records are read ahead of the first removal, each through the held directory with no link
     // followed.
@@ -1097,7 +1157,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // The authority record and its staging entry, and what was retained for the record.
     let (records, retained): (Vec<_>, Vec<_>) =
         (local.into_iter()).partition(|name| authority(name.as_bytes()));
-    reset_order(&mut names);
+    // What each of the two names the next open reads resolves to: a look through the held store directory
+    // with no link followed, as the entries were read.
+    let resolved = |own: &str| match step(RecordStep::Probe, || {
+        std::fs::symlink_metadata(dir.at(own))
+    }) {
+        Ok(entry) => Ok(Some((entry.dev(), entry.ino()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "soak store: the name {own:?} cannot be looked up in the store directory, and nothing is removed: {error}"
+        )),
+    };
+    let shard = resolved(&format!("shard-{SHARD}"))?;
+    reset_order(&mut names, &listed, shard, resolved("watermark")?)?;
     // The sync of the store directory, named through an entry of it.
     let synced = || {
         Mappings::sync_directory_of(&dir.at("watermark")).map_err(|error| {

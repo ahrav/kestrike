@@ -2434,9 +2434,11 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
 /// goes ahead of what was retained for it. Where no shard record stands, the watermark goes last, which the
 /// order's rows hold and no cut on disk: such a store guards a cut only where its watermark holds the
 /// shard's mark. The order
-/// tells a record's name in any ASCII case, and the rows of mixed case assume what that means: a variant in
-/// another ASCII case is the record itself, as on a directory that folds case; on a case-sensitive directory
-/// it is a stray file, which the order still ranks as the record. A reset
+/// tells a record by what its exact name resolves to, so each row gives the place of the listed entry that
+/// the shard record's name and the watermark's resolve to. The rows of mixed case are a directory that folds
+/// ASCII case, where the one listed spelling is the record and the look resolves to it; on a directory that
+/// does not fold case the same spelling is a stray that no look resolves to, which the case of a stray
+/// holds on disk. A reset
 /// whose second removal fails leaves a shard record with no watermark, which the store's open refuses; one
 /// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
 /// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.
@@ -2450,20 +2452,37 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
         "watermark",
         "shard-2",
     ];
-    let ends = |listed: &[&str]| {
+    // An entry's device and inode in the rows: its place in the listing.
+    let file = |at: usize| (0, at as u64);
+    let ends = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
         let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
-        reset_order(&mut order);
+        let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
+        reset_order(&mut order, &files, shard.map(file), watermark.map(file)).unwrap();
         assert_eq!(order.len(), listed.len());
         (order[0].clone(), order[listed.len() - 1].clone())
     };
     let name = str::to_owned;
-    assert_eq!(ends(&listed), (name("watermark"), name("shard-1")));
+    assert_eq!(
+        ends(&listed, Some(1), Some(3)),
+        (name("watermark"), name("shard-1"))
+    );
     let folded = ["page-1-0", "SHARD-1", "Watermark"];
-    assert_eq!(ends(&folded), (name("Watermark"), name("SHARD-1")));
+    assert_eq!(
+        ends(&folded, Some(1), Some(2)),
+        (name("Watermark"), name("SHARD-1"))
+    );
     let unmarked = ["shard-1", "page-1-0"];
-    assert_eq!(ends(&unmarked).1, "shard-1", "a shard record alone");
+    assert_eq!(
+        ends(&unmarked, Some(0), None).1,
+        "shard-1",
+        "a shard record alone"
+    );
     let shardless = ["watermark", "page-1-0", "shard-2"];
-    assert_eq!(ends(&shardless).1, "watermark", "no record of the shard");
+    assert_eq!(
+        ends(&shardless, None, Some(0)).1,
+        "watermark",
+        "no record of the shard"
+    );
 
     let state = state("reset-cut");
     let mut lock = lock(&state);
@@ -2512,6 +2531,264 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
     remove(&state);
 }
 
+/// The order's rows that no directory of this host gives: a stray under another ASCII case of a record's
+/// name goes ahead of the record the look resolved to, wherever the listing holds it; with neither name
+/// resolved the entries keep the listing's order; of two listed names of one file the one under the exact
+/// name is the record; a name that resolves to a file the listing does not hold is refused, and so is one
+/// that resolves to a file two listed entries are, neither under the exact name, with each entry named and
+/// no name moved.
+#[test]
+fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses_what_the_listing_does_not_tell()
+ {
+    let file = |at: usize| (7, at as u64);
+    let ordered = |listed: &[&str], files: &[(u64, u64)], shard, watermark| {
+        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
+        reset_order(&mut order, files, shard, watermark).map(|()| order)
+    };
+    let apart = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
+        let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
+        ordered(listed, &files, shard.map(file), watermark.map(file))
+    };
+    let stray_last = ["watermark", "page-1-0", "shard-1", "SHARD-1", "Watermark"];
+    assert_eq!(
+        apart(&stray_last, Some(2), Some(0)).unwrap(),
+        ["watermark", "page-1-0", "SHARD-1", "Watermark", "shard-1"],
+        "a stray of each record, listed behind both"
+    );
+    let shardless = ["watermark", "WATERMARK", "Shard-1"];
+    assert_eq!(
+        apart(&shardless, None, Some(0)).unwrap(),
+        ["WATERMARK", "Shard-1", "watermark"],
+        "no shard record, and a stray of each name"
+    );
+    let unread = ["Shard-1", "page-1-0", "WATERMARK"];
+    assert_eq!(
+        apart(&unread, None, None).unwrap(),
+        unread,
+        "neither name resolves"
+    );
+    // Two listed names of one file: the look tells the one under the exact name.
+    let linked = ["second", "shard-1", "watermark"];
+    let files = [file(1), file(1), file(2)];
+    assert_eq!(
+        ordered(&linked, &files, Some(file(1)), Some(file(2))).unwrap(),
+        ["watermark", "second", "shard-1"]
+    );
+    let unlisted = ordered(&["watermark"], &[file(0)], Some(file(9)), Some(file(0)));
+    assert_eq!(
+        unlisted.unwrap_err(),
+        "soak store: the name \"shard-1\" resolves to an entry that the store directory's listing does not hold, and nothing is removed"
+    );
+    let untold = ["SHARD-1", "second", "watermark"];
+    assert_eq!(
+        ordered(&untold, &files, Some(file(1)), Some(file(2))).unwrap_err(),
+        "soak store: the name \"shard-1\" resolves to one file that the entries [\"SHARD-1\", \"second\"] all are, none of them under that name, and nothing is removed"
+    );
+    let untold = ["shard-1", "Watermark", "second"];
+    let files = [file(0), file(4), file(4)];
+    assert_eq!(
+        ordered(&untold, &files, Some(file(0)), Some(file(4))).unwrap_err(),
+        "soak store: the name \"watermark\" resolves to one file that the entries [\"Watermark\", \"second\"] all are, none of them under that name, and nothing is removed"
+    );
+}
+
+/// Plants a regular file in the store directory `store` under another ASCII case of `record`'s name, in a
+/// place where the directory's listing gives it behind `record`, and returns its name. An order that ranks
+/// a record by its spelling in any ASCII case keeps the last such entry of the listing, so a stray placed
+/// there is the entry that order keeps. A directory lists by its own rule: the first spelling the listing
+/// gives behind the record is taken, and where it gives none there, the record is written anew behind the
+/// stray, with the bytes and the mode it had.
+///
+/// # Panics
+///
+/// On a directory that folds case, where another spelling of the name is the record itself, and where no
+/// placement lists a stray behind the record.
+fn stray_listed_behind(store: &Path, record: &str) -> String {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let behind = |stray: &str| {
+        let listed: Vec<String> = fs::read_dir(store)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        let place = |name: &str| listed.iter().position(|listed| listed == name).unwrap();
+        place(stray) > place(record)
+    };
+    let letters: Vec<usize> = (0..record.len())
+        .filter(|at| record.as_bytes()[*at].is_ascii_lowercase())
+        .collect();
+    let spelled = |mask: usize| -> String {
+        let raised = |at: usize| {
+            (letters.iter().position(|letter| *letter == at))
+                .is_some_and(|bit| mask >> bit & 1 == 1)
+        };
+        (record.char_indices())
+            .map(|(at, letter)| match raised(at) {
+                true => letter.to_ascii_uppercase(),
+                false => letter,
+            })
+            .collect()
+    };
+    for mask in 1..1 << letters.len() {
+        let stray = spelled(mask);
+        assert!(
+            fs::symlink_metadata(store.join(&stray)).is_err(),
+            "the case needs a directory that does not fold case: {stray:?} resolves"
+        );
+        fs::write(store.join(&stray), b"a stray").unwrap();
+        if behind(&stray) {
+            return stray;
+        }
+        fs::remove_file(store.join(&stray)).unwrap();
+    }
+    let stray = spelled(1);
+    fs::write(store.join(&stray), b"a stray").unwrap();
+    let bytes = fs::read(store.join(record)).unwrap();
+    fs::remove_file(store.join(record)).unwrap();
+    let mut anew = (fs::OpenOptions::new().write(true).create_new(true))
+        .mode(0o600)
+        .open(store.join(record))
+        .unwrap();
+    anew.write_all(&bytes).unwrap();
+    assert!(
+        behind(&stray),
+        "the directory lists no spelling of {record:?} behind it"
+    );
+    stray
+}
+
+/// A reset that is stopped at the removal of its last entry, over a store directory that holds a stray:
+/// a regular file under another ASCII case of `record`'s name, listed behind `record`. With `shard`, the
+/// store holds the shard record and a watermark with the shard's mark; without it, the shard record is
+/// taken away first, which leaves a store the open refuses with `refusal` before the reset as well. Every
+/// removal ahead of the last entry passes. The open then refuses the store with `refusal`: the entry that
+/// stands is `record` under its exact name, and the stray went with the other entries. A further reset
+/// completes, and the next run is a first run.
+fn stray_cut(shard: bool, record: &str, refusal: &str) {
+    let state = state(&format!("reset-stray-{record}"));
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    if !shard {
+        fs::remove_file(store.join("shard-1")).unwrap();
+        let before = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(before.contains(refusal), "before the reset: {before}");
+    }
+    let stray = stray_listed_behind(&store, record);
+    let mut outcomes = vec![(RecordStep::Unlink, Scripted::Pass); names(&store).len() - 1];
+    outcomes.push((RecordStep::Unlink, Scripted::Errno(libc::EIO)));
+    let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock, &[]));
+    let cut = cut.unwrap_err();
+    let stands = names(&store);
+    let refused = match volume_session(&mut lock, "vol-0a") {
+        Err(refused) => refused,
+        Ok(session) => panic!(
+            "the open took the store a reset left at its cut, with {stands:?} standing, for a run at session epoch {}; the reset ended: {cut}",
+            session.epoch().get()
+        ),
+    };
+    assert!(refused.contains(refusal), "{refused}");
+    assert!(
+        cut.contains(&format!("the entry {record:?} is not removed")),
+        "with the stray {stray:?}: {cut}"
+    );
+    assert_eq!(stands, [record], "the stray {stray:?} went ahead");
+    assert_eq!(names(&store), [record], "the open writes nothing");
+    assert_eq!(emptied(&mut lock, &[]), Ok(1), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
+/// On a directory that does not fold case, a regular file under another ASCII case of the shard record's
+/// name is a stray that no open reads. A reset that stops ahead of its last entry leaves the shard record
+/// and not the stray, so the next open refuses the store for its lost watermark, as it refuses every cut of
+/// a reset. An order that keeps the last spelling of the record's name leaves the stray alone, and the open
+/// takes that store for a first run.
+#[test]
+fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_its_name_for_the_open_to_refuse()
+ {
+    stray_cut(true, "shard-1", "watermark");
+}
+
+/// The same over a store with no shard record, whose watermark holds the shard's mark: the open refuses it
+/// before the reset, and a reset that stops ahead of its last entry leaves the watermark and not a stray of
+/// its name, so the open refuses it still.
+#[test]
+fn a_reset_cut_over_a_store_with_no_shard_record_leaves_the_watermark_and_no_stray_of_its_name_for_the_open_to_refuse()
+ {
+    stray_cut(
+        false,
+        "watermark",
+        "shard 1 is absent while the watermark holds its mark",
+    );
+}
+
+/// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the
+/// entry ends it with every entry as it stood: a look at the shard record's name or at the watermark's that
+/// fails otherwise than by finding nothing, and a name that resolves to an entry the listing did not hold,
+/// as one made behind the listing is. Each error names the name, and a further reset completes.
+#[test]
+fn a_reset_refuses_with_nothing_removed_where_a_record_s_name_is_not_looked_up_or_resolves_to_no_listed_entry()
+ {
+    let state = state("reset-looks");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"record").unwrap();
+    let stood = ["page-1-0", "shard-1", "watermark"];
+    let records = || stood.map(|name| fs::read(store.join(name)).unwrap());
+    let before = records();
+    let (probe, unread) = (RecordStep::Probe, Scripted::Errno(libc::EIO));
+    let rows: [(&[(RecordStep, Scripted)], &str); 2] = [
+        (&[(probe, unread)], "shard-1"),
+        (&[(probe, Scripted::Pass), (probe, unread)], "watermark"),
+    ];
+    for (outcomes, name) in rows {
+        let (ended, reached) = scripted_run(outcomes, |_| {}, || emptied(&mut lock, &[]));
+        let words = format!(
+            "soak store: the name {name:?} cannot be looked up in the store directory, and nothing is removed"
+        );
+        let ended = ended.unwrap_err();
+        assert!(ended.starts_with(&words), "{name}: {ended}");
+        assert!(
+            !reached.iter().any(|(step, _)| *step == RecordStep::Unlink),
+            "{name}: no removal was reached"
+        );
+        assert_eq!(names(&store), stood, "{name}");
+        assert_eq!(records(), before, "{name}: no record's bytes changed");
+        assert_eq!(fs::read(state.join("authority")).unwrap(), b"record");
+    }
+    // An entry made under the shard record's name behind the listing: the look resolves to it, and the
+    // listing holds no such entry.
+    fs::remove_file(store.join("shard-1")).unwrap();
+    let made = store.join("shard-1");
+    let mut looks = 0;
+    let observe = move |step| {
+        looks += usize::from(step == RecordStep::Probe);
+        if step == RecordStep::Probe && looks == 1 {
+            fs::write(&made, b"an entry behind the listing").unwrap();
+        }
+    };
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    assert_eq!(
+        ended.unwrap_err(),
+        "soak store: the name \"shard-1\" resolves to an entry that the store directory's listing does not hold, and nothing is removed"
+    );
+    assert!(
+        !reached.iter().any(|(step, _)| *step == RecordStep::Unlink),
+        "no removal was reached"
+    );
+    assert_eq!(names(&store), stood);
+    assert_eq!(fs::read(state.join("authority")).unwrap(), b"record");
+    assert_eq!(emptied(&mut lock, &[]), Ok(4), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// The refusals and holds that were retained for an authority record go only behind a look that finds the
 /// record's name linking nothing. An entry that takes the record's name behind the record's removal, as the
 /// look is reached, ends the reset with what was retained, byte for byte, and the store's last entry in
@@ -2536,8 +2813,12 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
         }
     };
     let taken = state.join("authority");
+    // The look at the authority record's name is the reset's third: the two ahead of it read the store's
+    // two names.
+    let mut looks = 0;
     let observe = move |step| {
-        if step == RecordStep::Probe {
+        looks += usize::from(step == RecordStep::Probe);
+        if step == RecordStep::Probe && looks == 3 {
             fs::write(&taken, b"an entry behind the record's removal").unwrap();
         }
     };
@@ -2549,8 +2830,13 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
         "{ended}"
     );
     kept("an entry under the record's name");
-    let unread = (RecordStep::Probe, Scripted::Errno(libc::EIO));
-    let (ended, _) = scripted_run(&[unread], |_| {}, || emptied(&mut lock, &[]));
+    let (probe, unread) = (RecordStep::Probe, Scripted::Errno(libc::EIO));
+    let unread = [
+        (probe, Scripted::Pass),
+        (probe, Scripted::Pass),
+        (probe, unread),
+    ];
+    let (ended, _) = scripted_run(&unread, |_| {}, || emptied(&mut lock, &[]));
     let ended = ended.unwrap_err();
     assert!(
         ended.contains("the name \"authority\" cannot be read behind the removal")
