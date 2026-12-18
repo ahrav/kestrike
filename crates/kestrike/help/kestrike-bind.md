@@ -417,11 +417,12 @@ both; where the kernel takes the two for one route, as under a flag the
 record does not hold or a protocol the host has named since the bind,
 it refuses the append and the release fails at its
 `network` step. A rerun behind a failed release chooses its commands
-from its own read: where another device's route still stands under a
+from its own read: where a route the read does not take for the ENI's,
+a device-less one included, still stands under a
 recorded route's destination, type of service and metric, it runs no
 command for a recorded route that the ENI's listing holds in the
 recorded words, as one appended before, and appends one that it does
-not hold; where no other device's route stands there, it replaces the
+not hold; where no such route stands there, it replaces the
 recorded route. The kernel refuses that replace where the ENI holds the
 recorded route already behind another of its routes under that
 destination, type of service and metric, as an earlier run's append
