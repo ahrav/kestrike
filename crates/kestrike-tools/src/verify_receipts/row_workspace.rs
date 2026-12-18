@@ -371,16 +371,19 @@ fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<Vec<u8>, Fault>
 /// `failed` holds a failed attempt under `artifacts` to the selected test: the attempt's
 /// standard output, read by the parser of test outcomes by which the reproducer reads a
 /// passed attempt, reports `test` as failed once, no other test as failed, and `test` as
-/// passed in no line. The reproducer's exit states a failed attempt by the failed count of
+/// passed in no line, under one summary line that counts one failed test. The reproducer's exit states a failed attempt by the failed count of
 /// the output's one summary line, whichever test failed, and holds the exact id for a passed
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
+/// The names and the count are two readings of one output, which can disagree: a count of two
+/// beside one name leaves a failure that no line names.
 ///
 /// # Errors
 ///
 /// The refusals of [`run_directory`] and of [`stream`]; an output of more lines than the first
 /// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
-/// output that reports another test as failed, or `test` as failed not once or as passed. The
+/// output that reports another test as failed, or `test` as failed not once or as passed, or
+/// that holds another count of summary lines than one or another failed count than one. The
 /// refusal names the selected test and what the output reports, and the run leaves no
 /// receipt.
 fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
@@ -404,8 +407,18 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
         names.map(String::as_str).collect::<Vec<_>>()
     };
     let (failures, passes) = (named(Summary::failed_names), named(Summary::ok));
-    if failures == [test] && !passes.contains(&test) {
+    let alone = failures == [test] && !passes.contains(&test);
+    let lines: usize = parsed.iter().map(|(_, counts)| counts.lines()).sum();
+    let counted = parsed.iter().map(|(_, counts)| counts.failed().to_string());
+    let counted: Vec<String> = counted.collect();
+    if alone && lines == 1 && counted == ["1"] {
         return Ok(());
+    }
+    if alone {
+        return Err(refusal(format!(
+            "the rerun of {test} ended as a failed attempt whose output counts {} failed tests in {lines} summary lines, beside the one test it names as failed: the count and the names do not agree, so the failure is not shown to be the selected test's alone",
+            counted.join(" and ")
+        )));
     }
     let listed = |names: &[&str]| match names {
         [] => "no test".to_owned(),

@@ -382,7 +382,9 @@ esac
 /// an empty commit that it adds to the copy. At 13 and 14 it is a harness of the target's own
 /// that runs a second test beside the one it is asked for: at 13 the first unit's test passes
 /// and the other fails with the row's text, and at 14 the first unit's test fails with the
-/// row's text and the other passes. The stand-in Cargo keeps 7.
+/// row's text and the other passes. At 15 the first unit's test fails with the row's text, as
+/// the one test its output names as failed, under a summary that counts two failed tests. The
+/// stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -397,7 +399,7 @@ failed() {
   printf '\nrunning 1 test\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n\n' "$id" "$id"
   printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s\n" "$id" "$PWD" "$1"
   printf 'note: run with %s\n\n\n' "${2-\`RUST_BACKTRACE=1\` environment variable to display a backtrace}"
-  printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
+  printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; %s failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id" "${count-1}"
   exit 101
 }
 harness() {
@@ -425,6 +427,7 @@ case "$step:$id" in
     failed "the counter moved by 2" ;;
   13:unit::one) harness "$id" unit::other ;;
   14:unit::one) harness unit::other "$id" ;;
+  15:unit::one) count=2; failed "the counter moved by 2, the statement has 1" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1596,6 +1599,10 @@ const SCRATCH: &[Case] = &[
         shows: "the mutant: a failed attempt whose outcomes name the selected test, and no other, as failed is that test's rejection as before",
         mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
         said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+    Case { name: "one failed test named under a summary that counts two",
+        shows: "RW3: a rejection from another test's failure: the names of the failed tests and the summary's count are two readings of one attempt, and a count of two beside one name leaves a failure that no line names; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(15, Ordering::Relaxed)"],
+        said: "the rerun of unit::one ended as a failed attempt whose output counts 2 failed tests in 1 summary", ..UNJUDGED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
