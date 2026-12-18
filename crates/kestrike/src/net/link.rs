@@ -185,7 +185,7 @@ pub(crate) struct Faults {
 /// header is a first send. A packed datagram whose first frame's key is in the window is a resend whichever frames
 /// follow it, and a GET carried only behind another frame leaves no key in the window. While the direction's resend loss is above zero, a resend no earlier draw dropped makes the
 /// resend draw. Distinct frames that share all six fields count as resends: a grant-only ACK, a PUT ACK or PUT
-/// READY whose grant alone moved, a new session's HELLO, two ERROR frames of one request, ownership frames, and a
+/// READY whose grant alone moved, a new session's HELLO, two ERROR frames of one request, two PARKED frames of one request, ownership frames, and a
 /// PUT DATA resend that differs only in body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResendKey {
