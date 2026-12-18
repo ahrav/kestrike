@@ -31,6 +31,10 @@
 //! current slot differs from `settled` in offset or version, the store writes it back and syncs it before returning
 //! it from a read or overwriting the other slot in an exact-version write.
 //!
+//! A create can return `Unknown` after renaming the record into the directory and before a directory sync succeeds.
+//! The store keeps the key in `unnamed` and syncs the store directory before a read settles the key or an
+//! exact-version write overwrites a slot of its record.
+//!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
@@ -51,7 +55,7 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -138,6 +142,9 @@ pub(super) struct LocalStore {
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
     settled: BTreeMap<Key, (u64, Version)>,
+    /// `unnamed` holds each key whose create through this store returned `Outcome::Unknown`, until
+    /// [`LocalStore::named`] syncs the directory or a later create of the key commits.
+    unnamed: BTreeSet<Key>,
 }
 
 impl LocalStore {
@@ -146,6 +153,7 @@ impl LocalStore {
             dir,
             owner,
             settled: BTreeMap::new(),
+            unnamed: BTreeSet::new(),
         }
     }
 
@@ -235,8 +243,23 @@ impl LocalStore {
             write_slot(&file, &slot(at, &item), at)?;
         }
         sync_slots(&file)?;
+        self.named(key, &path)?;
         self.settled.insert(*key, (at, item.version));
         Ok(Some(item))
+    }
+
+    /// For a key in `unnamed`, `named` syncs the store directory before a read settles the key or an exact-version
+    /// write overwrites a slot of its record.
+    ///
+    /// # Errors
+    ///
+    /// If opening or syncing the directory fails, `named` returns the error and keeps the key in `unnamed`.
+    fn named(&mut self, key: &Key, path: &Path) -> io::Result<()> {
+        if self.unnamed.contains(key) {
+            Mappings::sync_directory_of(path)?;
+            self.unnamed.remove(key);
+        }
+        Ok(())
     }
 }
 
@@ -457,7 +480,13 @@ impl Store for LocalStore {
                     version: Version::FIRST,
                     value: value.clone(),
                 };
-                Mappings::write_bytes(&path, &slot(0, &item)).map(|()| (0, item.version))
+                let created = Mappings::write_bytes(&path, &slot(0, &item));
+                if created.is_ok() {
+                    self.unnamed.remove(key);
+                } else {
+                    self.unnamed.insert(*key);
+                }
+                created.map(|()| (0, item.version))
             }
             (Write::Exact { expect, value }, Some(file), Some((at, held)))
                 if held.version == *expect =>
@@ -485,7 +514,7 @@ impl Store for LocalStore {
                     || write_slot(file, &slot(at, &held), at)
                         .and_then(|()| sync_slots(file))
                         .is_ok();
-                if !based {
+                if !based || self.named(key, &path).is_err() {
                     return Outcome::NotCommitted(Refusal::Rejected);
                 }
                 write_slot(file, &bytes, target)

@@ -1166,6 +1166,155 @@ fn an_exact_write_paused_behind_its_slot_selection_commits_alone_at_its_version(
 }
 
 #[test]
+fn a_record_whose_create_ended_unknown_takes_a_directory_sync_before_it_settles_or_is_overwritten()
+{
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Slot(SlotStep),
+        Directory(RecordStep),
+    }
+    #[derive(Clone, Copy)]
+    enum Call {
+        Read,
+        Exact(u64, &'static str),
+    }
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut seen = Vec::new();
+    for (case, faults, calls) in [
+        ("read", 2, [Call::Read; 3]),
+        (
+            "write",
+            2,
+            [
+                Call::Exact(1, "two"),
+                Call::Exact(1, "two"),
+                Call::Exact(2, "six"),
+            ],
+        ),
+        (
+            "control",
+            0,
+            [Call::Read, Call::Exact(1, "two"), Call::Read],
+        ),
+    ] {
+        let state = state(&format!("unnamed-{case}"));
+        let trace = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (slots, records) = (std::rc::Rc::clone(&trace), std::rc::Rc::clone(&trace));
+        SLOT_STEPS.set(Some(Box::new(move |_, step| {
+            slots.borrow_mut().push(Step::Slot(step));
+            Ok(())
+        })));
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO)); faults],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if matches!(
+                    step,
+                    RecordStep::Rename | RecordStep::DirectoryOpen | RecordStep::DirectorySync
+                ) {
+                    records.borrow_mut().push(Step::Directory(step));
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+        let created = store.write(&key, &Write::Create(b"one".to_vec()));
+        let mut taken = vec![(format!("{created:?}"), trace.take())];
+        for call in calls {
+            let outcome = match call {
+                Call::Read => {
+                    let text = |item: Item| String::from_utf8(item.value).unwrap();
+                    format!("{:?}", store.read(&key).map(|item| item.map(text)))
+                }
+                Call::Exact(expect, text) => {
+                    let write = Write::Exact {
+                        expect: Version::new(expect).unwrap(),
+                        value: text.as_bytes().to_vec(),
+                    };
+                    format!("{:?}", store.write(&key, &write))
+                }
+            };
+            taken.push((outcome, trace.take()));
+        }
+        drop(SLOT_STEPS.take());
+        let script = SCRIPT.take().expect("the script this case set");
+        assert_eq!(
+            script.outcomes,
+            [],
+            "{case}: premise: the calls reached each scripted directory sync"
+        );
+        seen.push((case, taken));
+        remove(&state);
+    }
+    let sync = Step::Slot(SlotStep::Sync);
+    let wrote = |at| {
+        Step::Slot(SlotStep::Write {
+            at,
+            len: SLOT_HEAD + 3,
+        })
+    };
+    let [renamed, opened, synced] = [
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ]
+    .map(Step::Directory);
+    let text = |outcome: &str| outcome.to_owned();
+    assert_eq!(
+        seen,
+        [
+            (
+                "read",
+                vec![
+                    (text("Unknown"), vec![renamed, opened, synced]),
+                    (
+                        text("Err(Unavailable)"),
+                        vec![sync, wrote(0), sync, opened, synced]
+                    ),
+                    (
+                        text("Ok(Some(\"one\"))"),
+                        vec![sync, wrote(0), sync, opened, synced]
+                    ),
+                    (text("Ok(Some(\"one\"))"), vec![sync]),
+                ]
+            ),
+            (
+                "write",
+                vec![
+                    (text("Unknown"), vec![renamed, opened, synced]),
+                    (
+                        text("NotCommitted(Rejected)"),
+                        vec![sync, wrote(0), sync, opened, synced]
+                    ),
+                    (
+                        text("Committed(Version(2))"),
+                        vec![sync, wrote(0), sync, opened, synced, wrote(SECOND), sync]
+                    ),
+                    (text("Committed(Version(3))"), vec![sync, wrote(0), sync]),
+                ]
+            ),
+            (
+                "control",
+                vec![
+                    (text("Committed(Version(1))"), vec![renamed, opened, synced]),
+                    (text("Ok(Some(\"one\"))"), vec![sync]),
+                    (
+                        text("Committed(Version(2))"),
+                        vec![sync, wrote(SECOND), sync]
+                    ),
+                    (text("Ok(Some(\"two\"))"), vec![sync]),
+                ]
+            ),
+        ],
+        "each call through one store with its slot steps and its rename, directory open and directory sync, in \
+         order: behind a create whose directory sync failed, three reads, the first with the directory sync \
+         failed again; behind such a create, three exact writes, the first with the directory sync failed \
+         again; and behind a create that committed, a read, an exact write and a read"
+    );
+}
+
+#[test]
 fn a_page_write_denied_for_a_second_name_withdraws_the_tenure_and_commits_no_saturated_page() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Cover, Fencing, Interval, Progress, Withdraw};
