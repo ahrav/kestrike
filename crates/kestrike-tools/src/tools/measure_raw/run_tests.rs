@@ -260,7 +260,14 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
         Collected::default()
     };
-    assert_eq!(run.refused_by(Left::Unread, held), 1);
+    let code = run.refused_by(Left::Unread, held);
+    let ahead = cutoff.saturating_duration_since(Instant::now());
+    assert!(
+        ahead.is_zero(),
+        "the command leaves a read held at its gate at the bound of the reads: it returned \
+         {ahead:?} ahead of that bound"
+    );
+    assert_eq!(code, 1);
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
     assert!(
