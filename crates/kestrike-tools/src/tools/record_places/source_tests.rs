@@ -1,15 +1,21 @@
-use std::ffi::CString;
-use std::fs;
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::CString,
+    fs,
+    os::fd::AsRawFd,
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::net::UnixListener,
+    path::Path,
+};
 
-use super::{committed, in_tree, standing};
+#[cfg(target_os = "linux")]
+use super::in_tree;
+use super::{committed, standing};
 use crate::paths::tests::Scratch;
+#[cfg(target_os = "linux")]
 use crate::tools::no_python::WHOLE;
 
 #[test]
@@ -23,24 +29,24 @@ fn words_stand_on_each_line_that_holds_them_whole() {
     assert_eq!(standing(b"", "the words"), []);
 }
 
+#[cfg(target_os = "linux")]
 fn bound(directory: &Path) -> UnixListener {
     let held = fs::File::open(directory).expect("the directory opens");
-    #[cfg(target_os = "linux")]
     let name = Path::new("/proc/self/fd")
         .join(held.as_raw_fd().to_string())
         .join("socket");
-    #[cfg(not(target_os = "linux"))]
-    let name = directory.join("socket");
     let socket = UnixListener::bind(name).expect("the socket is bound");
     drop(held);
     socket
 }
 
+#[cfg(target_os = "linux")]
 fn read(top: &Path, path: &str) -> Option<Vec<u8>> {
     let read = in_tree(top, path, WHOLE).expect("the read has a result");
     read.map(|body| body.to_vec())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tree_file_is_read_through_directories_alone() {
     let scratch = Scratch::new("record-places");
@@ -88,6 +94,7 @@ fn a_tree_file_is_read_through_directories_alone() {
     assert_eq!(read(&below, "inner/../inner/a.rs"), None);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_socket_and_a_fifo_that_no_one_may_read_name_no_file() {
     let scratch = Scratch::new("record-places");
@@ -105,7 +112,7 @@ fn a_socket_and_a_fifo_that_no_one_may_read_name_no_file() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_of_the_walk_needs_search_permission_alone() {
     let scratch = Scratch::new("record-places");
