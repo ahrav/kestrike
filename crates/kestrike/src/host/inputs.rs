@@ -54,6 +54,11 @@ impl Inputs {
     pub fn bounds(&self) -> Bounds {
         self.bounds
     }
+
+    /// The validated reservation limits, which a fencer of these inputs' sequences takes.
+    pub fn limits(&self) -> ReservationLimits {
+        self.limits
+    }
 }
 
 /// The peers of the holder's volume: each host other than the holder's whose newest retained attach, ended or gone
