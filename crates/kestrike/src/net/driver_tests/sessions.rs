@@ -10,7 +10,7 @@ use crate::net::driver::{
     Standing, Taken, decide,
 };
 use crate::net::frame::{Kind, Status};
-use crate::net::link::{Faults, LinkEnd};
+use crate::net::link::{Delivery, Faults, Landed, LinkEnd};
 use crate::net::owner_tests::{client_config, key, payload};
 use crate::net::parked_tests::NAME;
 use crate::net::put_tests::dropped_unrun;
@@ -1973,6 +1973,22 @@ fn arrivals(scene: &Scene<'_, '_>) -> (u64, u64) {
     )
 }
 
+/// How often the link delivered each of the scene's stray datagrams toward the driver behind the first `logged` entries of its delivery log, which must be whole. A stray counts by its bytes, so the entries ahead of `logged` are left out: the owner's own delivery of a reply that a stray copies stands among them.
+fn stray_deliveries(scene: &Scene<'_, '_>, logged: usize) -> Vec<u64> {
+    use sha2::{Digest, Sha256};
+    let net = scene.net.borrow();
+    let (log, overflow) = net.deliveries();
+    assert!(!overflow, "premise: the link's delivery log is whole");
+    let count = |stray: &Vec<u8>| {
+        let digest: [u8; 32] = Sha256::digest(stray).into();
+        let hit = |entry: &&Delivery| {
+            (entry.toward, entry.landed, entry.digest) == (0, Landed::Delivered, digest)
+        };
+        log[logged..].iter().filter(hit).count() as u64
+    };
+    scene.strays.iter().map(count).collect()
+}
+
 /// What the driver holds of its session: the policy's standing, the session generation, the engine's state and the HELLOs sent so far.
 fn reads(scene: &Scene<'_, '_>) -> (Standing, u64, SessionState, usize) {
     (
@@ -2015,6 +2031,7 @@ fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_dr
         );
         let timed_out = scene.driver.counters().fetch.outcomes.timed_out;
         let (before, began) = (arrivals(&scene), scene.turn);
+        let logged = scene.net.borrow().deliveries().0.len();
         let admitted_us = scene.now();
         let get = scene.submit(key(7), Request::Get, &[], wait_us);
         let ended = scene.end(get, wait_us / ROUND_US + 1);
@@ -2063,8 +2080,17 @@ fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_dr
             2,
             "the READY starts the next generation within the floor and two opening times of the get's end"
         );
+        assert_eq!(
+            stray_deliveries(&scene, logged),
+            [scene.turn - began; 2],
+            "each stray datagram reached the client once in every round through the opening"
+        );
         serve(&mut scene, 8, false);
-        assert_eq!(scene.strays.len(), 2, "the dropped datagrams still arrive");
+        assert_eq!(
+            stray_deliveries(&scene, logged),
+            [scene.turn - began; 2],
+            "each stray datagram reached the client once in every round through the service"
+        );
         scene.drain();
         assert_eq!(
             (scene.driver.session_generation(), scene.hellos.len()),
