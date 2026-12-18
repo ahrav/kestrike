@@ -416,13 +416,37 @@ fn usage(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// A failed write of a kept line leaves the verdict and the exit status to the bind's or the release's result.
-fn report_kept(kept: impl IntoIterator<Item = impl std::fmt::Display>) {
+/// `result` alone determines the exit status: 0 for `Ok`, 1 for `Err`.
+///
+/// After the bind or the release returns, `ended` ignores `SIGXFSZ`, so a write past the file size limit returns
+/// an error and the process keeps the operation's exit status. If setting the `SIGXFSZ` disposition fails, `ended`
+/// returns the operation's status before writing output.
+fn ended(
+    result: Result<String, impl std::fmt::Display>,
+    kept: impl IntoIterator<Item = impl std::fmt::Display>,
+) -> u8 {
     use std::io::Write as _;
+    let status = match result {
+        Ok(_) => 0,
+        Err(_) => 1,
+    };
+    if kestrike::soak::limits_as_errors().is_err() {
+        return status;
+    }
     let mut stderr = std::io::stderr().lock();
     for kept in kept {
         let _ = writeln!(stderr, "kestrike-bind: owner lock: {kept}");
     }
+    match result {
+        Ok(verdict) => {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{verdict}").and_then(|()| stdout.flush());
+        }
+        Err(error) => {
+            let _ = writeln!(stderr, "kestrike-bind: {error}");
+        }
+    }
+    status
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
@@ -575,12 +599,10 @@ fn main() -> ExitCode {
         kernel: SysfsKernel,
         state_dir: arguments.state_dir.clone(),
     };
-    let report = |kept: Vec<kestrike::bind::KeptStaging>| report_kept(kept);
-    let result = match &arguments.action {
+    let (result, kept) = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
-            report(kept);
-            released.map(|()| println!("released"))
+            (released.map(|()| "released".to_owned()), kept)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -637,17 +659,10 @@ fn main() -> ExitCode {
                 others: &arguments.others,
             };
             let (bound, kept) = binder.bind_kept(&request);
-            report(kept);
-            bound.map(|mappings| println!("bound {mappings:?}"))
+            (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("kestrike-bind: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::from(ended(result, kept))
 }
 
 #[cfg(test)]
@@ -694,32 +709,26 @@ mod tests {
     }
 
     const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
+    const KEPT: [&str; 2] = ["a kept entry", "another kept entry"];
 
-    /// Writes to `/dev/full` fail with `ENOSPC`, so `report_kept` meets a failed standard-error write in the child.
-    #[test]
+    /// Runs the test `id` of this executable as a child with `REPORT_CHILD` set to `scenario` and standard error on
+    /// `stderr`, and returns the child's exit status and standard output within 60 seconds.
     #[expect(
         clippy::disallowed_methods,
         reason = "the case bounds its wait for a child process with host time"
     )]
-    fn a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status() {
+    fn child(
+        id: &str,
+        scenario: &str,
+        stderr: impl Into<std::process::Stdio>,
+    ) -> (std::process::ExitStatus, String) {
         use std::time::{Duration, Instant};
-        if std::env::var_os(REPORT_CHILD).is_some() {
-            report_kept(["a kept entry", "another kept entry"]);
-            println!("released");
-            return;
-        }
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .expect("premise: /dev/full opens");
-        let id =
-            "tests::a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status";
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", id, "--test-threads=1", "--nocapture"])
-            .env(REPORT_CHILD, "1")
+            .env(REPORT_CHILD, scenario)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(full)
+            .stderr(stderr)
             .spawn()
             .expect("premise: the test executable starts");
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -736,10 +745,88 @@ mod tests {
         };
         let mut stdout = String::new();
         std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
-        assert!(status.success(), "{status}: {stdout}");
+        (status, stdout)
+    }
+
+    /// The child exits with the status `ended` returns for a release that kept two entries.
+    fn released_in_the_child() -> ! {
+        std::process::exit(i32::from(ended(
+            Ok::<_, String>("released".to_owned()),
+            KEPT,
+        )))
+    }
+
+    /// Writes to `/dev/full` fail with `ENOSPC`, so `ended` meets a failed standard-error write in the child.
+    #[test]
+    fn a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("premise: /dev/full opens");
+        let id =
+            "tests::a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status";
+        let (status, stdout) = child(id, "full", full);
+        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
         assert!(
             stdout.contains("released\n"),
             "the verdict line follows the refused kept lines: {stdout}"
         );
+    }
+
+    /// With `SIGXFSZ` at its default disposition and unblocked, a write to a regular file at the process's soft file
+    /// size limit ends the process by the signal.
+    #[test]
+    fn a_kept_line_past_the_file_size_limit_leaves_the_verdict_and_the_exit_status() {
+        const LIMIT: u64 = 4096;
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            let limit = libc::rlimit {
+                rlim_cur: LIMIT,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            let signal = {
+                // SAFETY: `sigemptyset` initializes the zeroed set before `sigaddset` reads it.
+                let mut set = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+                // SAFETY: `set` is a writable signal set.
+                unsafe {
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, libc::SIGXFSZ);
+                }
+                set
+            };
+            // SAFETY: `limit` is an initialized `rlimit` and `signal` an initialized set; each call changes the
+            // calling process's or thread's own state.
+            let ready = unsafe {
+                libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
+                    && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
+                    && libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0
+            };
+            assert!(
+                ready,
+                "premise: the child lowers its limit and leaves SIGXFSZ at its default"
+            );
+            released_in_the_child();
+        }
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-limit-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let path = dir.join("stderr");
+        std::fs::write(&path, vec![b'x'; LIMIT as usize]).unwrap();
+        let at_limit = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let id =
+            "tests::a_kept_line_past_the_file_size_limit_leaves_the_verdict_and_the_exit_status";
+        let (status, stdout) = child(id, "limit", at_limit);
+        let length = std::fs::metadata(&path).unwrap().len();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
+        assert!(stdout.contains("released\n"), "{stdout}");
+        assert_eq!(length, LIMIT, "the file at its limit took no byte");
     }
 }
