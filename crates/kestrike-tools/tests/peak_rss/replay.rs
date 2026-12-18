@@ -24,6 +24,7 @@ use kestrike_tools::text::Text;
 use super::corpus::{self, Case, DIFFERENCES, Entry, Verdict};
 use super::hold::landlock_refusal;
 use super::scratch;
+use crate::launcher;
 use crate::rust_lane::tool::{homes, host};
 use crate::weaken_orderings::top;
 
@@ -316,8 +317,17 @@ pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
         .args(case.words.iter().map(|word| at(word)))
         .current_dir(&dir)
         .env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
+    // The launcher's build takes the entries of `launcher::kept`; the script starts no launcher
+    // and takes the test process's `PATH` alone.
+    match arm {
+        Arm::Tool => {
+            command.envs(launcher::kept(&["PATH"], std::env::vars_os()));
+        }
+        Arm::Script(_) => {
+            if let Some(path) = std::env::var_os("PATH") {
+                command.env("PATH", path);
+            }
+        }
     }
     command
         .envs(homes())
