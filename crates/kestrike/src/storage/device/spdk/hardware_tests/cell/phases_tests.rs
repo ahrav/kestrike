@@ -1086,6 +1086,8 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
     let command_us = phases[3].command_us.unwrap();
     let span_us = plan().restart_span_s * SECOND_US;
     let command = reading_of(&whole, command_us);
+    let mut open = taped(TAPE, "open");
+    open.sort_unstable();
     for (jump_us, cut) in [(span_us, true), (SECOND_US, false)] {
         let late = Faults {
             jump: Some((command + 1, jump_us)),
@@ -1098,11 +1100,13 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
         assert_eq!(watch.starts, watch.stops);
         if !cut {
             assert_eq!(watch.ran.cut, None);
-            assert!(restart.end_us.is_some() && !restart.rows.is_empty());
+            assert!(restart.end_us.is_some());
+            let mut replayed = offsets(restart, command_us);
+            replayed.sort_unstable();
+            assert_eq!(replayed, open);
             continue;
         }
         let until_us = command_us + span_us;
-        let open = taped(TAPE, "open");
         let due = open.iter().filter(|row| row.0 + 300_000 <= span_us);
         let named = format!(
             "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due 300000 us or more before it",
@@ -1124,6 +1128,8 @@ fn a_fallback_admitted_past_the_restart_s_span_behind_a_refused_warm_load_is_a_r
     let command = reading_of(&whole, command_us);
     let admitted = reading_of(&whole, whole.attached_at[2] - PREPARE_US);
     assert!(command + 1 < admitted);
+    let mut open = taped(TAPE, "open");
+    open.sort_unstable();
     for (jump_us, cut) in [(span_us, true), (SECOND_US, false)] {
         let late = Faults {
             jump: Some((admitted, jump_us)),
@@ -1144,10 +1150,12 @@ fn a_fallback_admitted_past_the_restart_s_span_behind_a_refused_warm_load_is_a_r
         assert_eq!(read(admitted) >= until_us, cut);
         if !cut {
             assert_eq!(watch.ran.cut, None);
-            assert!(restart.end_us.is_some() && !restart.rows.is_empty());
+            assert!(restart.end_us.is_some());
+            let mut replayed = offsets(restart, command_us);
+            replayed.sort_unstable();
+            assert_eq!(replayed, open);
             continue;
         }
-        let open = taped(TAPE, "open");
         let due = open.iter().filter(|row| row.0 + 300_000 <= span_us);
         let named = format!(
             "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due 300000 us or more before it",
