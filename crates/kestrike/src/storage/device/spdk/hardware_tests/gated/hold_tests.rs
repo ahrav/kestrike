@@ -1932,6 +1932,16 @@ fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
     }
 }
 
+/// The lines of the writes record of `dir` behind its header, whatever instant the header states: each
+/// ends with its line feed and parses.
+fn lines_behind(dir: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+    let whole = |line: &str| -> Value {
+        serde_json::from_str(line.strip_suffix('\n').expect("a whole line")).unwrap()
+    };
+    text.split_inclusive('\n').skip(1).map(whole).collect()
+}
+
 /// A record begun under an instant in a scratch directory of its own and armed over [`LAYOUT`], with the
 /// wrapper of one driver over it, the simulated one or a driver around it. The hold's park counts its
 /// calls. A case declares its arena and its buffers ahead of this value, so they outlive the driver, and
@@ -1982,9 +1992,7 @@ fn holding_over<D: Disk>(
 impl<D: Disk> Holding<D> {
     /// The record's lines behind its header, each a whole line of the record.
     fn lines(&self) -> Vec<Value> {
-        let text = std::fs::read_to_string(self.scratch.path().join(WRITES)).unwrap();
-        let whole = |line: &str| serde_json::from_str(line).expect("a whole line");
-        text.lines().skip(1).map(whole).collect()
+        lines_behind(self.scratch.path())
     }
 
     /// The trip record that stands in the case's directory.
@@ -2355,6 +2363,106 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
         let lines = case.lines();
         let last = lines.last().and_then(|line| line.get("held"));
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        case.stopped();
+    }
+}
+
+/// The hold's regions are the tenure's. The gated owner tells its adapter the layout of the volume record
+/// its sizing read, ahead of the tenure's first driver. A tenure whose record was armed by another layout
+/// holds nothing: the write its instant names passes on behind an `unheld` line that says so, the tenure
+/// opens and stops clean, the record does not latch and no trip record stands. Armed by the layout the
+/// sizing read, the same tenure is held at that write.
+#[test]
+fn a_tenure_whose_hold_was_armed_by_another_layout_than_its_own_holds_nothing() {
+    use crate::failover::records::{ACTIVATION_UNIT, Layout};
+    let sized = super::sizing::sized(&shape(), Run::of(1).pattern, &super::owner::BOUNDS);
+    let sized = sized.expect("the cases' shape sizes").layout;
+    let longer = Layout {
+        units: sized.units + 8,
+        ..sized
+    };
+    for (armed_by, void) in [(longer, true), (sized, false)] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+        let attached = Rc::clone(&devices);
+        rig.watch = Some(Box::new(move |control| {
+            attached.borrow_mut().extend(control.cloned());
+        }));
+        let begun = Header {
+            instant: Instant::ActivationWrite,
+            ..header()
+        };
+        let mut writes = Writes::begin(&setup.state, &begun).unwrap();
+        let parks = Rc::new(Cell::new(0_u32));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&armed_by, park).expect("a record's hold");
+        hold.turn = Box::new(move || {
+            (devices.borrow().iter()).for_each(|device| device.tick(u32::MAX));
+        });
+        let mut recording = Recording::new(Doubled::new(), writes);
+        let tenured = tenured_by(&mut rig, &mut recording, &setup, Run::of(1));
+        let lines = lines_behind(&setup.state);
+        let trip = super::hold::Trip::standing(&setup.state).expect("the trip record's name reads");
+        let held = trip.map(|trip| trip.start);
+        if !void {
+            assert_eq!(held, Some(ACTIVATION_UNIT * UNIT), "{tenured:?}");
+            assert_eq!(parks.get(), 1, "armed by the tenure's layout: {tenured:?}");
+            continue;
+        }
+        assert_eq!((held, parks.get()), (None, 0), "{lines:?}");
+        assert_eq!(
+            (tenured.open, &tenured.stopped),
+            (Opened::Cold, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        assert!(!recording.latched());
+        let unheld = stated(&lines, "unheld");
+        let told = unheld.first().map(|line| (&line["start"], &line["why"]));
+        let at = json!(ACTIVATION_UNIT * UNIT);
+        let why = json!("the volume record's layout is not the layout the hold was armed by");
+        assert_eq!(told, Some((&at, &why)), "{lines:?}");
+        assert!(stated(&lines, "held").is_empty(), "{lines:?}");
+    }
+}
+
+/// Why the regions must be the tenure's: over a volume record of a longer prefix, a write into the delta
+/// region past the sized prefix reads as a payload write. Under `header-write` the first suffix block
+/// behind a fill's payload write starts below that write, and a hold armed by the sized layout would take
+/// it as the fill's header. Told the longer layout, the record's hold is void and the block passes on
+/// behind an `unheld` line; told the layout it was armed by, it holds the write that starts below the
+/// fill's last one.
+#[test]
+fn a_record_told_another_layout_than_its_hold_s_takes_no_write_into_the_longer_prefix() {
+    let longer = crate::failover::records::Layout {
+        units: 48,
+        ..LAYOUT
+    };
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for (told, void) in [(longer, true), (LAYOUT, false)] {
+        let mut case = holding(Instant::HeaderWrite);
+        case.writes.borrow_mut().laid(&told);
+        // A payload write under either layout, then a write at unit 36: the payload by the sized layout,
+        // the delta region by the longer one.
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(52, 1), memory(0)) }.unwrap();
+        assert_eq!(case.picked(), [1], "void {void}");
+        // SAFETY: as above.
+        let below = unsafe { case.held.submit_write(token(2), units(36, 1), memory(1)) };
+        assert_eq!(below.is_ok(), void, "void {void}: the write passes on");
+        let held = case.trip().map(|trip| trip.start);
+        let lines = case.lines();
+        let ended = (stated(&lines, "unheld").len(), case.parks.get());
+        match void {
+            true => assert_eq!((held, ended), (None, (1, 0)), "{lines:?}"),
+            false => assert_eq!((held, ended), (Some(36 * UNIT), (0, 1)), "{lines:?}"),
+        }
         case.stopped();
     }
 }

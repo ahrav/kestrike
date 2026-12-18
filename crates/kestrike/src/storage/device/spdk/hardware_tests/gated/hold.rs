@@ -442,6 +442,14 @@ fn overlap((start, len): (u64, u32), (other, span): (u64, u32)) -> bool {
     start < other + u64::from(span) && other < start + u64::from(len)
 }
 
+/// The first byte of the delta region and the first byte of the payload under `layout`: the delta region
+/// stands behind the checkpoint slots and the payload behind the layout's units.
+fn regions(layout: &Layout) -> (u64, u64) {
+    let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+    let unit = IO_UNIT as u64;
+    ((FIRST_SLOT_UNIT + slots) * unit, { layout.units } * unit)
+}
+
 impl Writes {
     /// `begin` creates the record in `dir` with `header` as its first line. The header's line feed is appended
     /// and synced behind the sync of the file and of the directory's entry, so a creation cut ahead of either
@@ -496,12 +504,13 @@ impl Writes {
     /// was begun in no directory names no trip record, arms nothing and returns `None`.
     pub(crate) fn arm(&mut self, layout: &Layout, park: Box<dyn FnMut()>) -> Option<&mut Hold> {
         let (dir, of) = self.of.take()?;
-        let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+        let (delta, payload) = regions(layout);
         self.hold = Some(Box::new(Hold {
             dir,
             of,
-            delta: (FIRST_SLOT_UNIT + slots) * IO_UNIT as u64,
-            payload: { layout.units } * IO_UNIT as u64,
+            delta,
+            payload,
+            void: None,
             first_root: None,
             filled: None,
             landing: None,
@@ -514,6 +523,20 @@ impl Writes {
     /// Whether a hold of the record stands: its trip record was replaced, which a park that returns shows.
     pub(crate) fn parked(&self) -> bool {
         self.parked
+    }
+
+    /// `laid` holds the hold's regions to `layout`, the layout of the volume record that the tenure's
+    /// sizing read and that the tenure's storage is built over. The hold was armed by the layout the
+    /// owner sizes, which is the tenure's where the tenure seeds its store; a store that stands with a
+    /// longer prefix puts the payload further out, and a write into its delta region would then count as
+    /// a payload write. Where the regions differ the arming is void: the hold takes no write, and the
+    /// first write it would take passes on behind an `unheld` line that says so.
+    pub(crate) fn laid(&mut self, layout: &Layout) {
+        if let Some(hold) = self.hold.as_mut()
+            && (hold.delta, hold.payload) != regions(layout)
+        {
+            hold.void = Some("the volume record's layout is not the layout the hold was armed by");
+        }
     }
 
     /// Whether the hold owns a byte of `range`: a landed write of that range was passed on and the hold
@@ -751,6 +774,9 @@ pub(crate) struct Hold {
     /// The first byte of the delta region and the first byte of the payload.
     delta: u64,
     payload: u64,
+    /// Why the arming is void, where the tenure's layout is not the one the regions were told by
+    /// ([`Writes::laid`]): the write the hold would take passes on behind an `unheld` line.
+    void: Option<&'static str>,
     /// The start of the first write into the root area that a driver of the tenure took, and the start of
     /// the last payload write one took.
     first_root: Option<u64>,
@@ -1078,6 +1104,11 @@ impl<D: Disk> HoldAt<D> {
             return false;
         };
         let range = (device.start(), device.byte_len());
+        if let Some(why) = hold.void {
+            // The regions are not the tenure's: the write may be none the instant names.
+            self.unheld(hold.of.instant, range, why);
+            return false;
+        }
         if self.writes.borrow().contended(range) {
             // An earlier write over the range may land behind the read: what the range held at the hold
             // would not be known, so the arming ends and the write passes on.
@@ -1601,6 +1632,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         let bytes = disk.geometry().capacity;
         let inner = recapped(disk.into_inner().into_inner(), bytes);
         self.inner.unwrap(inner)
+    }
+
+    /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).
+    fn laid(&mut self, layout: &Layout) {
+        self.inner.laid(layout);
+        self.writes.borrow_mut().laid(layout);
     }
 }
 

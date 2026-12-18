@@ -868,7 +868,9 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// `holding` arms the hold of a tenure that begins the writes record: the first write the record's instant
 /// names, by the regions of the layout the owner sizes for `shape` and `pattern`. That layout is the
 /// tenure's where the cycle began at a wipe, which removes the store: the cycle's first tenure then seeds
-/// the layout it sized. The unit's park returns only with the process's end. Every other arming, and a
+/// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
+/// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
+/// ([`Writes::laid`]). The unit's park returns only with the process's end. Every other arming, and a
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
 fn holding(mut arming: Arming, shape: &Shape, pattern: Pattern) -> Arming {
     if let Arming::Recorded(writes) = &mut arming

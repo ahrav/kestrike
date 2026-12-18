@@ -183,6 +183,10 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner>;
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
+
+    /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
+    /// ahead of the tenure's first driver. The device adapter takes nothing from it.
+    fn laid(&mut self, _layout: &Layout) {}
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -1252,6 +1256,7 @@ where
         storage,
         sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    inside.laid(&sized_on.1);
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();

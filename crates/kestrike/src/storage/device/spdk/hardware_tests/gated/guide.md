@@ -297,8 +297,12 @@ it:
 The regions are those of the layout the owner sizes for the exercise's shape and pattern: the delta region
 stands behind the checkpoint slots and the payload behind the layout's units. That layout is the tenure's
 where the cycle began at a wipe, which removes the store, so the cycle's first tenure seeds the layout it
-sized; a store that an earlier cycle left with a longer prefix would put the payload further out than the
-hold looks. The two segment states and the two header states need a fill of more than one write command.
+sized. A store that an earlier cycle left with a longer prefix puts the payload further out, and a write
+into its delta region would count as a payload write; over such a store the arming is void. The owner tells
+the wrapper the layout of the volume record its sizing read, ahead of the tenure's first driver, and where
+that is not the sized layout the hold takes no write: the first write it would take passes on behind an
+`unheld` line that says so, and the tenure runs on as one that holds nothing. The two segment states and the
+two header states need a fill of more than one write command.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
