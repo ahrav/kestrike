@@ -13,20 +13,26 @@ the store writes it, each number in decimal with no leading zero:
 
 Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
-file and no credential: a strongly consistent read of the store gives the
-item's ver and val from one reply, as in
+file and no credential: a strongly consistent read of the store, under the
+operator file's read-only profile, Region and table, gives the item's ver and
+val from one reply, as in
 
   pk='shard#7'
-  reply=$(aws dynamodb get-item --table-name <table> --consistent-read \
-      --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' \
-      --output text) || echo 'read failed'
-  read -r ver val <<< "$reply"; echo "ver: $ver"
-  printf '%s' "$val" | base64 -d | kestrike-record "$pk"
+  (
+    reply=$(aws dynamodb get-item --profile <profile> --region <region> \
+        --table-name <table> --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+        --query 'Item.[ver.N, val.B]' --output text) || { echo 'read failed'; exit 2; }
+    [ "$reply" != None ] || { echo 'no item'; exit 2; }
+    IFS=$'\t' read -r ver val <<< "$reply"
+    case $ver in ''|*[!0-9]*|0*) echo 'item unreadable'; exit 2;; esac
+    printf '%s' "$val" | base64 -d > record.bin || { echo 'item unreadable'; exit 2; }
+    echo "ver: $ver"; kestrike-record "$pk" < record.bin
+  )
 
-A read that fails prints `read failed`: the record is unread. A reply with
-no item prints `ver: None`: the strongly consistent read shows that no item
-stands under the key. Either way the command then reads no byte and exits
-2 with no field.
+`read failed` leaves the record unread. `no item` is a reading: the strongly
+consistent read shows that no item stands under the key. `item unreadable`
+leaves the record unread as well: the reply's version or value is not one the
+store writes. Each ends with exit 2 before the command runs.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
@@ -52,7 +58,8 @@ value carries behind its 4-byte magic, then each field under its name:
   `attempt`, `phase` (open, issued, or created with its volume), `held`,
   `released` and `token`, the create request's token.
 
-Hosts print by their fleet number, volumes and instances by their IDs.
+Hosts print by their fleet number, volumes and instances by their IDs. A session and a fence print as
+the number g * 2^32 + a of their generation g and epoch a.
 
 A coverage page holds no shard and no page number of its own, so a page's
 value read under another page's key decodes and prints as that key's page.

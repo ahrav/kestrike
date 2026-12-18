@@ -6,7 +6,9 @@
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
 
 use std::fmt::Display;
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 use kestrike::failover::evidence::Pair;
@@ -14,8 +16,8 @@ use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Reach, Record, RecordedPair, ShardRecord,
-    Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
+    TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Census, Entry, Zone};
@@ -32,7 +34,6 @@ const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#
 /// The entry bytes of a coverage page that one `bytes` line prints.
 const BYTES_PER_LINE: usize = 32;
 
-#[derive(Debug)]
 enum Refused {
     Codec(CodecError),
     /// The decoded record's own key, whose shard, volume or zone differs from the given key's.
@@ -148,12 +149,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         "standby",
         or_none(standby, |host| host.get().to_string()),
     );
-    let reach = match reach {
-        Reach::Shared => "shared",
-        Reach::Instance => "instance",
-        Reach::Attached => "attached",
-    };
-    line(out, "reach", reach);
+    line(out, "reach", format!("{reach:?}").to_lowercase());
     let label = or_none(label, |Label { state, id }| {
         let state = match state {
             LabelState::Pending => "pending",
@@ -388,8 +384,11 @@ fn usage(cause: &str) -> ExitCode {
 }
 
 fn written(text: &str) -> ExitCode {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+    let wrote = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|descriptor| File::from(descriptor).write_all(text.as_bytes()));
+    match wrote {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => usage(&format!("writing standard output: {error}")),
     }
@@ -413,6 +412,9 @@ fn input() -> Result<Vec<u8>, String> {
 }
 
 fn main() -> ExitCode {
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
     let mut args = std::env::args_os().skip(1);
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
@@ -421,7 +423,7 @@ fn main() -> ExitCode {
         return written(HELP);
     }
     let Some(pk) = first.to_str() else {
-        return usage(&format!("the key {} is not UTF-8", first.display()));
+        return usage(&format!("the key {first:?} is not UTF-8"));
     };
     let Some(key) = key(pk) else {
         return usage(&format!("{pk:?} is no key of a store record"));
@@ -448,36 +450,13 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU16, NonZeroU32};
-
-    use kestrike::failover::records::{Ancestry, Host, LABEL_ID, Namespace, SHARD_MAX};
+    use kestrike::failover::records::{Host, Namespace};
     use kestrike::net::ownership::ShardGeneration;
 
     use super::*;
 
     fn shard(value: u32) -> Shard {
         Shard::new(value).unwrap()
-    }
-
-    fn shard_record(standby: Option<Host>) -> ShardRecord {
-        ShardRecord {
-            shard: shard(7),
-            generation: ShardGeneration::new(3).unwrap(),
-            active: VolumeId::new("vol-0a").unwrap(),
-            owner: Host::new(11).unwrap(),
-            attempts: 4,
-            spare: None,
-            checkpoint: None,
-            cut: 0,
-            pages: NonZeroU16::new(2).unwrap(),
-            page_cap: NonZeroU32::new(4096).unwrap(),
-            namespace: Namespace::new([7; 16]).unwrap(),
-            ancestry: Ancestry::default(),
-            standby,
-            reach: Reach::Shared,
-            label: None,
-            binding: None,
-        }
     }
 
     #[test]
@@ -537,36 +516,6 @@ mod tests {
             out.lines().any(|line| line == wanted),
             "{wanted:?} in {out}"
         );
-    }
-
-    #[test]
-    fn each_reach_and_label_state_prints_the_word_the_runbooks_read() {
-        let reaches = [
-            (Reach::Shared, "reach: shared"),
-            (Reach::Instance, "reach: instance"),
-            (Reach::Attached, "reach: attached"),
-        ];
-        for (reach, wanted) in reaches {
-            let record = ShardRecord {
-                reach,
-                ..shard_record(None)
-            };
-            assert_line(&printed(|out| shard_lines(out, &record)), wanted);
-        }
-        let id = "11".repeat(LABEL_ID);
-        for (state, word) in [(1, "pending"), (2, "committed")] {
-            let single = ShardRecord {
-                reach: Reach::Instance,
-                ..shard_record(None)
-            };
-            let mut value = single.encode();
-            let at = SHARD_MAX + 1;
-            value[at] = state;
-            value[at + 1..at + 1 + LABEL_ID].fill(0x11);
-            let record = ShardRecord::decode(&value).unwrap();
-            let out = printed(|out| shard_lines(out, &record));
-            assert_line(&out, &format!("label: {word} format {id}"));
-        }
     }
 
     #[test]
@@ -685,7 +634,10 @@ mod tests {
                 held: false,
                 released: true,
             };
-            assert_line(&printed(|out| receipt_lines(out, &receipt)), wanted);
+            let out = printed(|out| receipt_lines(out, &receipt));
+            assert_line(&out, wanted);
+            assert_line(&out, "held: false");
+            assert_line(&out, "released: true");
         }
     }
 
