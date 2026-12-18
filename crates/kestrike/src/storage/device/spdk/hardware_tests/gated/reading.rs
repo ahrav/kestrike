@@ -1098,11 +1098,12 @@ pub(crate) fn replay_within(
     })
 }
 
-/// `ended` is the byte behind the last one that a write's line, a read's line or a hold's line states, the
-/// sum of its start and its length: `None` for a line of another kind, and for one whose sum does not fit,
-/// which [`lined`] refuses.
+/// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of
+/// an arming that ended with no hold states, the sum of its start and its length: `None` for a line of
+/// another kind, and for one whose sum does not fit, which [`lined`] refuses.
 fn ended(line: &Value) -> Option<u64> {
-    let ranged = (line.get("read").or(line.get("held"))).unwrap_or(line);
+    let inner = ["read", "held", "unheld"];
+    let ranged = (inner.into_iter().find_map(|kind| line.get(kind))).unwrap_or(line);
     let (start, len) = (ranged.get("start")?.as_u64()?, ranged.get("len")?.as_u64()?);
     start.checked_add(len)
 }

@@ -8898,3 +8898,47 @@ fn bytes_behind_a_whole_hold_s_line_refuse_the_replay() {
     let ran_on = replay(&written).unwrap();
     assert_eq!(ran_on.plan, [settled_as(0, 0, &piece(3))]);
 }
+
+/// The cap of the exercise's bytes holds the range that the line of an arming that ended with no hold
+/// states, as it holds a write's, a read's and a hold's: the wrapper stood under the cap, which refuses a
+/// command past it ahead of its line. A record with such a line whose range ends past the cap, one that
+/// starts at the cap among them, does not replay for a reading under that cap, and the check reads
+/// `check:reading`. One whose range ends at the cap's last byte replays, and the cycle reads
+/// `check:held-unit`, as a cycle that held no unit does.
+#[test]
+fn the_line_of_an_arming_that_ended_past_the_exercise_s_bytes_refuses_the_record() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let (medium, cap, by) = ([piece(3), piece(4)].concat(), 2 * UNIT, start(2));
+    let rows = [
+        ("a range that ends at the cap", UNIT, None),
+        ("a range that starts at the cap", cap, Some(3 * UNIT)),
+        ("a range behind the cap", 2 * cap, Some(5 * UNIT)),
+    ];
+    for (what, at, past) in rows {
+        let lines = [write(0, 0, &piece(3)), completed(0, true), unheld_at(at)];
+        std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+        let capped = reading::record(dir, &by, cap).err();
+        let under = Under {
+            by: &by,
+            road: Road::Kernel,
+            cap,
+            stated: None,
+            launch: launched(dir, 2),
+        };
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = reading::taken(dir, &under, stored).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        let stated = past.map(|end| {
+            format!(
+                "line 5 of {WRITES} states the byte {end}, past the {cap} bytes of the exercise"
+            )
+        });
+        assert_eq!(capped, stated, "{what}");
+        assert_eq!(report.observed.unread, stated, "{what}");
+        let read = if past.is_some() { UNREAD } else { UNHELD };
+        assert_eq!(verdict(&result), (false, read), "{what}");
+    }
+}
