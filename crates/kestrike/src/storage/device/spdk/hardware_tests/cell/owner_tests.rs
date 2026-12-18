@@ -1229,24 +1229,135 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries, and rejects a piece with one changed byte.
+/// `Pattern::matches` advances by the full piece length on both matches and mismatches, including across word boundaries. A single changed byte causes only its containing piece to fail.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
-    let bytes = content(6, 3, 1, 61);
-    for size in [1, 3, 7, 8, 9, 13, 61] {
+    let longer = content(6, 3, 1, 72);
+    let (bytes, behind) = longer.split_at(61);
+    let refused = |object: &[u8], size: usize| {
         let mut pattern = Pattern::new(6, 3, 1);
-        let pieces = bytes.chunks(size);
-        assert!(pieces.fold(true, |all, piece| all & pattern.matches(piece)));
-        for at in [0, 8, 37, 60] {
-            let mut changed = bytes.clone();
+        let pieces = object.chunks(size).enumerate();
+        let refused: Vec<usize> = pieces
+            .filter_map(|(piece, bytes)| (!pattern.matches(bytes)).then_some(piece))
+            .collect();
+        (refused, pattern.matches(behind))
+    };
+    for size in [1, 3, 7, 8, 9, 13, 16, 24, 61] {
+        assert_eq!(refused(bytes, size), (vec![], true), "{size}");
+        for at in 0..bytes.len() {
+            let mut changed = bytes.to_vec();
             changed[at] ^= 1;
-            let mut pattern = Pattern::new(6, 3, 1);
-            let pieces = changed.chunks(size);
-            let equal = pieces.fold(true, |all, piece| all & pattern.matches(piece));
-            assert!(!equal, "{size} {at}");
+            assert_eq!(
+                refused(&changed, size),
+                (vec![at / size], true),
+                "{size} {at}"
+            );
         }
     }
-    assert!(!Pattern::new(6, 3, 2).matches(&bytes));
+    assert!(!Pattern::new(6, 3, 2).matches(bytes));
+}
+
+/// The closed-load case uses `Counted::poll` calls as clock ticks.
+struct Counted<'c, 't, 's, 'a> {
+    ops: Local<'t, 's, 'a, Sim<'a>>,
+    polls: &'c std::cell::Cell<u64>,
+}
+
+impl Ops for Counted<'_, '_, '_, '_> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+        self.polls.set(self.polls.get() + 1);
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.ops.failed()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+/// With 8 slots and capacity for all 2,000 fills, the closed load cycles through four classes and acknowledges each fill within 64 owner polls. `sample.end_us - sample.start_us` counts owner polls elapsed for that fill.
+#[test]
+fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    use super::timed::{Bounds, Ends, Mode, Row, run};
+    const FILLS: u64 = 2000;
+    let class = |metadata, body| Class { metadata, body };
+    let classes = vec![
+        class(48, 8192),
+        class(48, 15_743),
+        class(48, 241_011),
+        class(0, 8076),
+    ];
+    let fill = |key: u64| Request {
+        op: Op::Fill,
+        key,
+        version: 1,
+        class: key as usize % classes.len(),
+    };
+    let rows: Vec<Row> = (0..FILLS)
+        .map(|key| Row {
+            offset_us: None,
+            request: fill(key),
+        })
+        .collect();
+    let unit = crate::storage::IO_UNIT;
+    let held = (rows.iter()).map(|row| {
+        let staged = classes[row.request.class].staged();
+        (staged + unit).next_multiple_of(unit) as u64
+    });
+    let tuned = Shape {
+        bytes: (held.sum::<u64>() + (24 << 20)).next_multiple_of(1 << 20),
+        keys: FILLS,
+        classes: classes.clone(),
+        concurrency: 8,
+        record: None,
+        cpus: None,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let polls = std::cell::Cell::new(0);
+    let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+    let mut counted = Counted { ops, polls: &polls };
+    let bounds = Bounds {
+        concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase: "load",
+        filling: false,
+        ends: Ends::AtPoll,
+    };
+    let mut ends = Vec::new();
+    let ran = run(
+        &mut counted,
+        &mut || Some(polls.get()),
+        (&rows, &classes),
+        Mode::Closed,
+        bounds,
+        &mut |sample| {
+            ends.push((sample.outcome, sample.end_us - sample.start_us));
+            Ok(())
+        },
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(ends.len(), FILLS as usize);
+    let unacked = (ends.iter()).filter(|(outcome, _)| *outcome != Outcome::Acked);
+    assert_eq!(unacked.count(), 0);
+    let longest = ends.iter().map(|&(_, polls)| polls).max();
+    assert!(longest <= Some(64), "{longest:?} polls");
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.

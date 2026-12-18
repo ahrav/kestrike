@@ -164,18 +164,22 @@ impl Pattern {
         }
     }
 
-    pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
-        let mut equal = true;
-        while !bytes.is_empty() {
-            if self.used == self.word.len() {
-                self.word = self.stream.next_u64().to_le_bytes();
-                self.used = 0;
-            }
-            let take = (self.word.len() - self.used).min(bytes.len());
-            let (head, rest) = bytes.split_at(take);
-            equal &= head == &self.word[self.used..self.used + take];
-            self.used += take;
-            bytes = rest;
+    /// `matches` compares `bytes` with the pattern's next bytes without allocating and advances the stream by `bytes.len()` even on a mismatch. For any split of an object, the whole object's result is the logical AND of the pieces' results.
+    pub(crate) fn matches(&mut self, bytes: &[u8]) -> bool {
+        let take = (self.word.len() - self.used).min(bytes.len());
+        let (head, rest) = bytes.split_at(take);
+        let mut equal = head == &self.word[self.used..self.used + take];
+        self.used += take;
+        let (words, tail) = rest.as_chunks::<8>();
+        let mut different = 0;
+        for word in words {
+            different |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
+        }
+        equal &= different == 0;
+        if !tail.is_empty() {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = tail.len();
+            equal &= tail == &self.word[..self.used];
         }
         equal
     }
@@ -488,6 +492,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    /// `advance` visits the pending fills in vector order, and `Vec::remove` preserves that order for the fills that remain.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
@@ -498,7 +503,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = self.fills.remove(at);
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
