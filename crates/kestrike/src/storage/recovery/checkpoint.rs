@@ -2274,8 +2274,7 @@ impl SlotDecode {
         let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
         let (window_len, window_unit) = (window_len as u128, window_unit as u128);
         let buffer = window_len + size_of::<(Window, WindowOut)>() as u128;
-        let decoded =
-            window_len / UNIT_LEN as u128 * window_unit + count as u128 * per_dest as u128;
+        let dests = count as u128 * per_dest as u128;
         // A guard's list of spent buffers holds up to four handles.
         let guard = size_of::<Option<DestGuard>>()
             + size_of::<usize>()
@@ -2295,13 +2294,15 @@ impl SlotDecode {
         let chunk =
             4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
         // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
-        // windows, and only those hold decoded rows; a spare holds its bytes alone.
+        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
         let per = (window_len / UNIT_LEN as u128).max(1);
         let touched = u128::from(units.saturating_sub(1)).div_ceil(per) + 1;
+        let decoding = (windows as u128).min(touched);
         let spare = window_len + size_of::<Vec<u8>>() as u128;
         let held = (windows as u128)
             .checked_mul(buffer)?
-            .checked_add((windows as u128).min(touched).checked_mul(decoded)?)?
+            .checked_add(decoding.checked_mul(dests)?)?
+            .checked_add(u128::from(units).min(decoding * per).checked_mul(window_unit)?)?
             .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
@@ -2744,7 +2745,7 @@ impl SlotDecode {
                 || whole.saturating_sub(found) > counted.saturating_sub(rows)
                 || rows_contradict
         });
-        let past_room = self.tally.past(self.context.charged_rows);
+        let past_room = compact && low > self.context.charged_rows;
         let inconsistent =
             short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
         // An inconsistency among decoded units outranks a failed read; a broken entry may follow the gap an unread

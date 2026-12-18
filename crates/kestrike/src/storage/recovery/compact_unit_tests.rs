@@ -963,12 +963,31 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
             let slot = resumed(gap);
             let mut fed = every(&slot.units);
             (fed[0], fed[2]) = (None, None);
-            let case = format!("{write:?}, resumed {gap} rows past the cut");
-            let (damage, load) = damaged(slot.read(&fed));
-            assert_eq!(damage.unread, [0, 2], "{case}");
-            match warm {
-                true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
-                false => assert!(cold(&load), "{case}: {load:?}"),
+            let mut torn = slot.units.clone();
+            torn[0][UNIT_LEN - 1] ^= 1;
+            torn[2][UNIT_LEN - 1] ^= 1;
+            let place = (CAPTURE, units_of_rows(&entries));
+            let whole_window = slot.units.len();
+            for (how, load, lost) in [
+                ("unread", slot.read(&fed), (vec![], vec![0, 2])),
+                (
+                    "torn in windows of 1",
+                    read(write, place, &every(&torn), 1),
+                    (vec![0, 2], vec![]),
+                ),
+                (
+                    "torn in one window",
+                    read(write, place, &every(&torn), whole_window),
+                    (vec![0, 2], vec![]),
+                ),
+            ] {
+                let case = format!("{write:?}, resumed {gap} rows past the cut, {how}");
+                let (damage, load) = damaged(load);
+                assert_eq!((damage.failed, damage.unread), lost, "{case}");
+                match warm {
+                    true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
+                    false => assert!(cold(&load), "{case}: {load:?}"),
+                }
             }
         }
     }
@@ -1197,10 +1216,18 @@ fn a_one_unit_checkpoint_charges_one_held_window_s_rows_and_a_spare_its_bytes() 
     );
     let rows = at(1000, 2) - at(1000, 1) - buffer;
     assert!(rows > 0, "each window of a wide checkpoint holds rows");
+    let window = |units: u32| at(units, 1) - at(units, 0);
     assert_eq!(
-        at(1, 1) - at(1, 0),
+        window(4),
         buffer + rows,
-        "the window a unit lies in holds its rows"
+        "a window of four named units holds a full window's rows"
+    );
+    let unit = window(2) - window(1);
+    assert!(unit > 0, "each named unit of a window holds rows");
+    assert_eq!(
+        window(4) - window(1),
+        3 * unit,
+        "the window a one-unit checkpoint lies in holds that one unit's rows"
     );
     let spare = |len| SlotDecode::bytes((1, 1), &limits, 4, (0, len)).unwrap();
     assert_eq!(
@@ -1226,6 +1253,30 @@ fn a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_col
         assert_eq!(
             (damage.failed, damage.unread),
             (vec![2], vec![]),
+            "{write:?}"
+        );
+        assert!(cold(&load), "{write:?}: {load:?}");
+    }
+}
+
+#[test]
+fn a_torn_compact_unit_whose_fewest_rows_pass_the_charge_loads_cold_beside_an_unread_unit_0() {
+    for write in BOTH {
+        let full = capacity(write, SHAPE);
+        let entries = one_tenure(2 * full + 40, sized);
+        let plan = [(SHAPE, full), (SHAPE, full), (SHAPE, 40)];
+        let slot = Slot::whole(write, &entries, &plan);
+        let charged = (slot.units.len() - 1) * CHARGED;
+        assert!(full + 40 <= charged && full + 40 + capacity(write, 0) > charged);
+        let mut torn = every(&slot.units);
+        torn[0] = None;
+        let mut tear = slot.units[1].clone();
+        tear[UNIT_LEN - 1] ^= 1;
+        torn[1] = Some(&tear[..]);
+        let (damage, load) = damaged(slot.read(&torn));
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![1], vec![0]),
             "{write:?}"
         );
         assert!(cold(&load), "{write:?}: {load:?}");

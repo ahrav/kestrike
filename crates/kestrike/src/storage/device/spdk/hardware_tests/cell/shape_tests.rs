@@ -1019,3 +1019,23 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
         assert!(charge_of(shape, None) < charges[0]);
     }
 }
+
+#[test]
+fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
+    let shape = workload.plan("ebs", workload.volume_bytes(), 1).shape;
+    let layout = shape.admitted().unwrap();
+    let population = shape.keys;
+    let units = crate::failover::records::slot_units(population);
+    let units = u32::try_from(units).unwrap();
+    assert!(units < layout.slot_units, "{layout:?}");
+    let charge = charge_of(&shape, Some(units));
+    assert!(
+        charge <= ENGINE_BUDGET,
+        "{charge} bytes charged for {population} objects"
+    );
+}
