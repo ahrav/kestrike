@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 12 |
 | Status | DRAFT |
-| Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
+| Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; where no evidence names the writer of a held restart, the host the record names owner serves at the record's tenure; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
 | Entry conditions | Alarm `unknown-recovery-write`, the blocker `RestartHeld` on a shard's row, or a planned exit that reads `restarting-transfer-unknown`. |
 | Global abort | A step would retry the write, issue a device command, or act on a record read issued before the unknown reply. Stop and escalate. |
@@ -127,7 +127,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
-  Otherwise record the writer as unknown. Let step 3 decide by the roles the record names.
+  Where that evidence names the writer, let step 3 decide by the roles the record names. Otherwise record
+  the writer as unknown and attribute the write to no host: steps 3 and 4 each state the branch for an
+  unknown writer, which compares the record with no write and watches the host the record names owner.
 - **Retry or reconcile:** the record read repeats as step 2's Retry or reconcile states. The report entry's
   read: none.
 - **Rollback or roll-forward:** none; nothing changed.
@@ -197,6 +199,10 @@ So the operator's job is to read, confirm that the record decides, and not to wr
     right after the takeover or with the standby the loop designated since: that standby took the held restart's
     shard over; go to step 4's branch for the former standby.
 
+  Where step 1 recorded the writer as unknown, no evidence names the write's check or the tenure it named:
+  compare the record with no write. Record the current `(g, owner, E)`, standby and `ver` and that the write
+  stays unattributed, and go to step 4's branch for an unknown writer.
+
   For a fresh acquisition on a shard record of shared reach: an unknown first bump (`check` `bump`, `next` `flip`)
   keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open [RB-retirement](RB-retirement.md) and do
   not wait for a same-host restart. Where the write of the local retention marker failed too (`check`
@@ -258,7 +264,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 3's decision.
-- **Target proof:** the roles the record of step 2 names: its owner, and the writer's place in it.
+- **Target proof:** the roles the record of step 2 names: its owner, and the writer's place in it, or its
+  owner alone where step 1 recorded the writer as unknown.
 - **Action:** watch the next host reports for the shard, by what the record names; the operator issues nothing.
   - The record names the writer owner at `E > 0`: watch the writer's entry. The code runs the same-host restart
     for the host the record names owner (`Restart::run`; on a shard record of single reach the single-reach
@@ -295,6 +302,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
+  - Step 1 recorded the writer as unknown: watch the entry of the host the record names owner, and treat the
+    shard as unserved until that entry reads `entries.phase` `serving` at the record's tenure. Read the shard
+    record again on each report read, and watch the owner it names then.
 - **Expected invariant:** one read is a snapshot: an unknown write may still commit after it, so read again before
   acting on a role. Only the host the record names owner starts a tenure. A host the record names standby
   enters its standby wait; a former owner the record no longer names reads `Role::Unnamed` and runs no restart,
@@ -306,8 +316,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   refuses before its bump (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`).
 - **Timeout:** `{restart_wait}`, a parameter of the operator file: `TBD - BLOCKS EXECUTION` until the owner sets the
   supervisor's rerun period (no supervisor ships on this tree; see [RB-activation](RB-activation.md)).
-- **Deviation:** the successor of the branch for the former standby reads no `serving` entry past the timeout:
-  open [RB-blocker](RB-blocker.md) at step 1 for the shard, whose record names that successor. The fresh
+- **Deviation:** the successor of the branch for the former standby, or the owner of the branch for an unknown
+  writer, reads no `serving` entry past the timeout:
+  open [RB-blocker](RB-blocker.md) at step 1 for the shard, whose record names that host. The fresh
   acquisition of the `E = 0` branch refuses or parks: route its entry through
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose single-reach row carries a
   record of single reach. The restart
