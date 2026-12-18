@@ -3,19 +3,20 @@
 //! tries to remove by name on drop. The drop ignores a failed removal, so a case that must show
 //! its tree removed looks for the name behind the drop.
 //!
-//! The entries `new` and `within` check the lineage of the parent they make the directory in:
-//! every directory from the root down to the parent belongs to this user or root, and group and
-//! others rename no entry in it but their own. The check reads the lineage from the root down, a
-//! directory only behind every directory above it, and refuses at the first one its rule does not
-//! pass, before it reads anything below. What it shows holds while the owners it trusts rename no
-//! member of the lineage and relax no mode: under that condition only this user and root rename
-//! the scratch's entry or one above it. The check reads the owner and the mode bits of each
-//! directory as this process sees them, and nothing else of it: it reads no uid map. It trusts
-//! three owner ids: this user's, the one [`root_id`] returns, and 0, which in a user namespace is
-//! that namespace's root even where it does not denote the initial root. In a user namespace every
-//! unmapped account reads as the overflow id. Where that id is this user's, 0 or the one
-//! [`root_id`] returns, as it is where the namespace leaves the initial root unmapped, the check
-//! does not tell such an account from a trusted one.
+//! The entries `new` and `within` check the lineage of the parent they make the directory in. The
+//! check is a reading of each member's reported owner id and mode bits, as this process sees
+//! them, from the root down to the parent: it reads a directory only behind every directory above
+//! it, and refuses at the first one its rule does not pass, before it reads anything below. The
+//! rule refuses a member that another user owns, or that group or others can write by its mode
+//! bits with no sticky bit. What the check shows holds while the owners it trusts rename no member
+//! of the lineage and relax no mode. It reads nothing else of a member: it reads no uid map, and
+//! it reads no access list, which can give another account the right to add and delete entries in
+//! a directory whose owner and mode pass the rule. It trusts three owner ids: this user's, the one
+//! [`root_id`] returns, and 0, which in a user namespace is that namespace's root even where it
+//! does not denote the initial root. In a user namespace every unmapped account reads as the
+//! overflow id. Where that id is this user's, 0 or the one [`root_id`] returns, as it is where the
+//! namespace leaves the initial root unmapped, the check does not tell such an account from a
+//! trusted one.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable includes it from
@@ -76,10 +77,11 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
 /// [`exposes`] holds for with `uid` and `root`. It takes a resolved path and reads each member's
 /// own status, following no link and passing over no member: it reads a member only behind every
 /// member above it, and it reads nothing below the member it returns or panics at. What it returns
-/// holds while the owners that [`exposes`] passes rename no member of the lineage and relax no
-/// mode; the walk shows no more. A member above `parent` that is absent or no directory stands in
-/// a resolved path only where the lineage changed behind the resolution, and the account that
-/// changed it can put a directory of its own there next.
+/// is a reading of each member's reported owner id and mode bits. It holds while the owners that
+/// [`exposes`] passes rename no member of the lineage and relax no mode, and it reads no access
+/// list on a member; the walk shows no more. A member above `parent` that is absent or no
+/// directory stands in a resolved path only where the lineage changed behind the resolution, and
+/// the account that changed it can put a directory of its own there next.
 ///
 /// # Panics
 ///
