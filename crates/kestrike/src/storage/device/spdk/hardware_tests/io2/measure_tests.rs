@@ -3177,6 +3177,73 @@ fn a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and
     assert_eq!(said.matches(&line).count(), 1, "{said}");
 }
 
+/// If the removal succeeds and the install's link returns `ENOSPC`, the record's name stays vacant. If another writer puts a file at the name between the removal and the install's link, that file keeps its bytes. In both runs the command exits with status 1 and reports the removal and the failed install exactly once on its error stream, with the link's error kind or with the entry at the name.
+#[test]
+fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
+    use std::rc::Rc;
+
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::{PLACING, REFUSED};
+    const CHILD: &str = "KESTRIKE_CELL_CASE_UNINSTALLED";
+    const OTHER: &str = "another writer's record\n";
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let left = || std::fs::read_to_string(&name).map_err(|error| error.kind());
+
+    let stood = Cell::new(false);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            stood.set(name.is_file());
+            REFUSED.set(Some(libc::ENOSPC));
+        },
+    };
+    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+    assert!(
+        stood.get(),
+        "premise: the first publication stood at the refusal"
+    );
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
+    let vacant = Err(std::io::ErrorKind::NotFound);
+    assert_eq!((exit, left()), (1, vacant), "a refused link");
+
+    let removed = Rc::new(Cell::new(None));
+    let put: Box<dyn FnOnce()> = {
+        let (name, removed) = (name.clone(), removed.clone());
+        Box::new(move || {
+            let entry = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+            removed.set(Some(entry.err() == Some(std::io::ErrorKind::NotFound)));
+            std::fs::write(&name, OTHER).unwrap();
+        })
+    };
+    let armed = Cell::new(Some(put));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || PLACING.set(armed.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(PLACING.take().is_none(), "premise: the install ran");
+    assert_eq!(removed.take(), Some(true), "premise: the removal ran");
+    let other = Ok(OTHER.to_owned());
+    assert_eq!((exit, left()), (1, other), "another writer's entry");
+    if std::env::var_os(CHILD).is_some() {
+        return;
+    }
+    let case = "a_removed_record_whose_amended_record_is_not_installed_says_why";
+    let said = said_by_a_child(case, CHILD);
+    for why in ["StorageFull", "an entry stands at that name"] {
+        let line = format!(
+            "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {why}\n"
+        );
+        assert_eq!(said.matches(&line).count(), 1, "{why}: {said}");
+    }
+}
+
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
 #[test]
 fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
