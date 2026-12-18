@@ -59,7 +59,9 @@
 //! warm read and the owner holds its loss account as undecided (`Volume::warm_decided`): the load ended ahead of
 //! the stage that records the account, or stopped ahead of its commit, so its report holds no count of failed
 //! units that its attach decided. A warm load that recorded its account and then ended refused, as unloadable,
-//! collided or with failed metadata, is decided like one that committed, and the leg judges it.
+//! collided or with failed metadata, is decided like one that committed, and the leg judges it. A note that names
+//! no range of its checkpoint's units stops the judgment ahead of that second skip, so an undecided warm read
+//! under another layout than the fixture's stops it as a decided one does.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
@@ -314,13 +316,15 @@ impl Load {
         (cut, at): (CutId, usize),
     ) -> Result<Option<u64>, String> {
         let tenure = self.tenure;
-        if !self.staged {
-            return Ok(None);
-        }
+        // The note's own lack stands ahead of the skip of an undecided load: a warm read whose note names no range
+        // of the checkpoint's units stops the judgment whether or not the owner decided its account.
         let slot = match self.slot.as_ref() {
             Ok(slot) => slot,
             Err(lack) => return Err(format!("{lack}: {tenure:?} of {cut:?}")),
         };
+        if !self.staged {
+            return Ok(None);
+        }
         let ahead = &events[..at];
         let read = |unit: &u32| slot.contains(unit) && !self.unread.contains(unit);
         let counts = |event: &Event| match event {
@@ -1736,6 +1740,11 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// device delivered no read leaves the damaged unit counted. The units a device delivered no
 /// read of are those no successful read covers whole: a read that ended in an error, a write, a write delivered
 /// under the token of that failed read, and a read of a neighbouring unit deliver none.
+///
+/// A load whose account the owner holds as undecided is left unjudged where its note names the units of its
+/// checkpoint. Where the note names no range, for a layout that does not hold the checkpoint's units or for
+/// another layout than the fixture's, the judgment stops with the note's sentence ahead of that skip, and behind
+/// the installed leg, which names a raised install count first.
 #[test]
 fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     let tenure = Tenure { g: 3, a: 12 };
@@ -1790,6 +1799,24 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
         Some(Ok(false)),
         "a load whose account the owner holds as undecided"
     );
+    // The same note with no range of its checkpoint's units: the stop stands ahead of the skip and behind the
+    // installed leg.
+    for lack in [NO_UNITS, OTHER_LAYOUT] {
+        undecided.slot = Err(lack);
+        let legs = undecided.broken(&rows(10));
+        let legs = legs.map(|(_, installed, leg)| (installed, leg));
+        let named = format!("{lack}: {tenure:?} of {CUT:?}");
+        assert_eq!(legs, Some((false, Err(named))), "undecided: {lack}");
+    }
+    undecided.report.warm.installed = 1;
+    let raised = judge(&rows(10), std::slice::from_ref(&undecided));
+    let ahead = "the installed leg ahead of the stop";
+    assert_eq!(raised, Err(violation(3, INSTALLED)), "{ahead}");
+    undecided.report.warm.installed = 0;
+    let stop = refusal(|| {
+        let _ = judge(&rows(10), std::slice::from_ref(&undecided));
+    });
+    assert!(stop.starts_with(OTHER_LAYOUT), "undecided: {stop}");
     let unrecorded = [Event::Activate {
         tenure,
         cut: Some(CUT),
