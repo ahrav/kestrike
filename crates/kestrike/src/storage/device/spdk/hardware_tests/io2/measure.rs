@@ -13,7 +13,7 @@ use super::super::cell::measure::{
     Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
     finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
     marked, parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed,
-    staged, timely,
+    staged, state_rule, timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{PHASES, Ran, gated};
@@ -943,15 +943,17 @@ impl AdmittedDir {
 pub(crate) const GUARDED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the owner lock holds another directory than the run's guard";
 
-/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, then the cell's lifecycle lock through the guarded directory ([`AdmittedDir::alone`]), and then the cell's admission under both ([`AdmittedDir::admitting`]). A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run. A run that finds the lifecycle lock held ends with [`BUSY`], with no owner lock taken and no device probed. A run whose state path was led to another directory between its guard and its admission is refused by the comparison inside its probe, and has held that directory's owner lock for the time of its admission ([`AdmittedDir::admitting`]).
+/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, then the cell's rule of a state directory on the guarded directory, then the cell's lifecycle lock through the guarded directory ([`AdmittedDir::alone`]), and then the cell's admission under both ([`AdmittedDir::admitting`]). The rule, mode 0700 and `owner` as the directory's owner, is read through the guard's descriptor ahead of the lifecycle lock, whose acquisition makes the lock file: a directory that the rule refuses is refused by the state's variable with no lifecycle lock taken and no lock file made in it, and the cell's admission reads the rule again at the state path, ahead of its owner lock. A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run. A run that finds the lifecycle lock held ends with [`BUSY`], with no owner lock taken and no device probed. A run whose state path was led to another directory between its guard and its admission is refused by the comparison inside its probe, and has held that directory's owner lock for the time of its admission ([`AdmittedDir::admitting`]).
 pub(super) fn entered(
     base: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<(AdmittedDir, Admission), String> {
-    AdmittedDir::at(&base.state)?
-        .alone()?
-        .admitting(base, owner, probe)
+    let guard = AdmittedDir::at(&base.state)?;
+    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.
+    state_rule(&guard.held().join("."), owner)
+        .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
+    guard.alone()?.admitting(base, owner, probe)
 }
 
 /// The owner lock of the directory the run was admitted in, taken again behind a tenure that released its own. The lock is taken through the admitted directory's own descriptor, by the held form of `admitted` ([`AdmittedDir::held`]), and not by the state directory's name: the lock file is made and the lock taken in the admitted directory, whatever stands at the name, so no other directory has a lock taken or a lock file made in it. The run seals nothing in each of three outcomes, which the code meets in this order: where the numbers of `admitted` cannot be read, no lock is asked for and none is taken; where the acquisition then fails, the run holds no lock, as with a lock that another descriptor holds (`WouldBlock`) and with an admitted directory that was removed, in which no lock file can be made (`NotFound`); and only behind a lock taken is the name `state` read, with no link followed at the name, and held to the admitted directory by its numbers before the lock is returned, as is the lock's own directory, and there the lock is released where the name leads to another directory or to none, or the lock's own directory reads other numbers.

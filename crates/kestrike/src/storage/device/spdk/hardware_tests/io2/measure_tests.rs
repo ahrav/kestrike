@@ -2690,10 +2690,61 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     assert!(freed.is_ok(), "freed with the guard still held");
 }
 
+/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it.
+#[test]
+fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_lock_and_gains_no_entry()
+ {
+    use super::super::cell::measure::state_rule;
+    use std::os::unix::fs::PermissionsExt;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let mode = |mode| {
+        let open = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(state.path(), open).unwrap();
+    };
+    let lifecycle = state.path().join("cell-lifecycle.lock");
+
+    mode(0o755);
+    let rule = state_rule(state.path(), user).expect_err("premise: the rule refuses mode 0755");
+    let before = entries(state.path());
+    let refused = entered(&base, user, probe).map(|_| ());
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+    assert!(!lifecycle.exists(), "no lifecycle lock file");
+
+    mode(0o700);
+    let other = user.wrapping_add(1);
+    let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
+    let refused = entered(&base, other, probe).map(|_| ());
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+
+    // A parallel case that forks while the refused entries' guard is open can keep a copy of it until its child's `exec`: the entry is asked again for that refusal, inside ten seconds.
+    let held = |entry: &Result<(AdmittedDir, Admission), String>| {
+        (entry.as_ref()).is_err_and(|held| held.as_str() == HELD_BY_A_RUN)
+    };
+    let entry = once_free(|| entered(&base, user, probe), held);
+    let (_guard, Admission { lock, .. }) = entry.expect("a directory the rule admits");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    assert!(
+        lifecycle.exists(),
+        "the lifecycle lock file of an admitted run"
+    );
+    drop(lock);
+}
+
 #[test]
 fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_release_or_hand_back() {
     let source = include_str!("measure.rs");
-    let entry = "AdmittedDir::at(&base.state)?\n        .alone()?\n        .admitting(base, owner, probe)\n}";
+    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    guard.alone()?.admitting(base, owner, probe)\n}";
     assert_eq!(source.matches(entry).count(), 1, "ahead of the admission");
     let through = "let cycle = lifecycle(&self.held()).map_err(";
     assert_eq!(source.matches(through).count(), 1, "the guarded directory");
@@ -3281,7 +3332,7 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     assert_eq!(calls(".admitting("), 1);
     assert_eq!(
         calls(
-            "AdmittedDir::at(&base.state)?\n        .alone()?\n        .admitting(base, owner, probe)\n}"
+            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    guard.alone()?.admitting(base, owner, probe)\n}"
         ),
         1
     );
