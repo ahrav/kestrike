@@ -1315,6 +1315,7 @@ pub(super) fn asked_within<T>(
     }
 }
 
+/// [`asked_within`] under a bound of ten seconds: the bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec` ([`LOCK_BUSY`]).
 pub(super) fn once_free<T>(ask: impl FnMut() -> T, transient: impl Fn(&T) -> bool) -> T {
     asked_within(std::time::Duration::from_secs(10), ask, transient)
 }
@@ -1403,6 +1404,7 @@ fn an_admission_is_asked_again_for_a_held_owner_lock_and_once_for_a_final_refusa
 /// The cell returns `LOCK_BUSY` when another descriptor holds the state directory's owner lock. Tests retry admission because a child process can retain an inherited lock descriptor until `exec` after the parent closes its copy.
 pub(super) const LOCK_BUSY: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
 
+/// Whether `entry` is a refusal with the exact words of [`LOCK_BUSY`]: it holds for those words alone, and for no other refusal and no admission.
 pub(super) fn lock_busy<T>(entry: &Result<T, String>) -> bool {
     entry.as_ref().is_err_and(|held| held == LOCK_BUSY)
 }
@@ -5676,7 +5678,7 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
     );
 }
 
-/// The steps of a kind whose release counts its calls and writes a file in the directory at its state path, as the binder's release acts through that path, and then fails.
+/// The steps of a kind whose release counts its calls and writes a file in the directory at its state path, as the binder's release acts through that path, and then fails. It keeps the serial and the whole record of each ask, in the order of the asks, and three cases read them: [`a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder`], [`a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy`] and [`a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_releasing_to_its_end`].
 struct Releasing {
     state: PathBuf,
     asked: Cell<u32>,

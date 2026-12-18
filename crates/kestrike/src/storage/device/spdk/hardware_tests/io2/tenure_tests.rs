@@ -594,6 +594,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     );
 }
 
+/// The calling thread's processor time in microseconds, read from `CLOCK_THREAD_CPUTIME_ID` by a call of its own and not through [`thread_cpu_us`]: `None` where `clock_gettime` fails or states a negative field.
 fn thread_clock_us() -> Option<u64> {
     let mut spent = libc::timespec {
         tv_sec: 0,
