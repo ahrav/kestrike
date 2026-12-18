@@ -104,6 +104,7 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
     }
 }
 
+/// The keys of a row that `status` gives. [`document`] adds the row's `class` from its context.
 fn shard(status: &ShardStatus) -> Value {
     let mut row = Map::new();
     row.insert("shard".into(), json!(status.shard.get()));

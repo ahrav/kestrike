@@ -281,8 +281,9 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
 }
 
 /// The class `Builder::shard` returns for a row is the class it counted for the row into the part's `classes`: over
-/// the table of serving classes and a served row, which the builder reads with their records, and for an unread
-/// row, which returns ahead of the record counts.
+/// the table of serving classes and a served row, which the builder reads with their records, and for two rows
+/// with no records, which return ahead of the record counts: an unread row, and a shard with no record, whose
+/// class `Fresh` differs from the class a shard without records falls back to.
 #[test]
 fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
     let host = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
@@ -294,7 +295,10 @@ fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
     let table = (serving_classes().into_iter().chain([served]))
         .map(|(state, entries, class)| (state, Some(records(1, v3(), entries)), class))
-        .chain([(unread, None, Class::Silent)]);
+        .chain([
+            (unread, None, Class::Silent),
+            (ShardState::Initial, None, Class::Fresh),
+        ]);
     for (state, records, expected) in table {
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];

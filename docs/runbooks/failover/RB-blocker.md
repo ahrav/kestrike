@@ -48,19 +48,23 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point fired, or an entry point's report entry was read by hand.
 - **Target proof:** the shard number from the alarm's series, the `status.json` row, or the report entry's
-  `entries.shard`.
+  `entries.shard`. For the Action's list, the document's `zone` is the zone the alarm's series names:
+  `shard-blocked` counts a zone's shards and names none.
 - **Action:** list every row of `status.json` whose `class` reads `Blocked`, from one read of the document
   ([reading the reconciler status](README.md#reading-the-reconciler-status) gives the command), and record beside
-  the list that document's `zone`, `tick` and `observed_at_us`. A row's `class` is the class its tick counted for
-  the shard, so the list names every shard that tick counted as blocked, not only the one an entry point named. A
-  document whose `observed_at_us` is after the alarm's firing time comes from a later tick than the firing: label
-  its list as later. A document whose `format` reads below 4 prints no `class`, and its empty list shows nothing.
+  the list that document's `format`, `zone`, `tick` and `observed_at_us`. A row's `class` is the class its tick
+  counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
+  point named. Where the document's `observed_at_us` is after the alarm's time, label the list as later: a shard
+  can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
+  host's wall clock and the evaluator's receive clock, so a list with no label is not shown to be the firing
+  tick's. A document whose `format` reads below 4 prints no `class`, and its empty list shows nothing.
   An empty list does not show that no owner is parked: the reconciler of this tree reads no host report
   ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. The shard
   of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the
-  directory lists the owner's host retired), and that owner's report entry is the read. Then read the row of each
-  listed shard, and of the shard an entry point named: `state`, `blocker`, `target`. The class `blocked` that
-  `shard-blocked` counts holds the states
+  directory lists the owner's host retired), and that owner's report entry is the read. The list holds each
+  listed row whole. Where an entry point named a shard the list lacks, read that shard's row as well, from a read
+  that also gives its document's `tick` and `observed_at_us`. On each row read `state`, `blocker`, `target`. The
+  class `blocked` that `shard-blocked` counts holds the states
   `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`, and, at `E > 0` while the owner's report is fresh,
   an owner entry at the record's tenure, `entries.tenure` `(g, 2E)`, that reads held, parked, hold `held` or
   metadata unloadable (`ShardState::class` in `zone_loop/status.rs`, `entry_class` in `report/status/build.rs`).
@@ -91,8 +95,9 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   `status.json`, read the next documents, and escalate to `{escalation_owner}` with them when the blocker stays.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the list of rows of class `Blocked` with its document's `zone`, `tick` and `observed_at_us`, marked
-  later where that document is after the alarm's firing time, and each row read.
+- **Evidence:** the list of rows of class `Blocked` with its document's `format`, `zone`, `tick` and
+  `observed_at_us`, marked later where that `observed_at_us` is after the alarm's time, and each row read outside
+  the list with its own document's `tick` and `observed_at_us`.
 
 ### Step 2: Read the owner's recovery fields
 

@@ -396,10 +396,12 @@ The files:
 The report source answers `Unreachable` for every host, so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its
 retirement. No owner entry then gives a shard its class: a row reads
-`Blocked` from its state alone (`RetirementRequested`, `VolumeImpaired` or
-`LossUnconfirmed`), and a shard whose state fixes no class reads `Silent`,
-or `Fresh` where its owner reads `Lost`. An owner that holds or parks
-therefore does not make its shard's row read `Blocked`. While the admitted directory lists a host in the zone,
+`Blocked` from the state `VolumeImpaired` or `LossUnconfirmed` alone (the
+third state of that class, `RetirementRequested`, is read from an owner's
+entry and so needs a report source), and a shard whose state fixes no class
+reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
+holds or parks therefore does not make its shard's row read `Blocked`.
+While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
 time has passed and each source has read complete on some tick of the run
 (the store: answered, as below), so it stays on for a run whose every
