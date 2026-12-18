@@ -41,11 +41,16 @@
 //!   range through the inner driver into the write's own buffer, so the bytes the range held are known and
 //!   zero is never assumed, and puts the write's bytes back. A `-write` state keeps the write from the
 //!   driver. A `-landed` state passes it on behind its line and withholds its completion, once the driver
-//!   gives one that states a whole transfer.
+//!   gives one that states a whole transfer. The hold owns its write's range: where an earlier write over
+//!   the range is still with a driver the arming ends ahead of the read, since that write may land behind
+//!   it, and while a landed write's completion is outstanding a later write over its range is refused as
+//!   behind a full queue, ahead of the driver and of any line, so the two images the trip record states
+//!   are the range's content ahead of the held write and that write's own bytes.
 //! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, replaces `cell-trip` in one
 //!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
-//!   park that returns, as a case's does. A read at the hold that the driver refuses or fails, a held write the
+//!   park that returns, as a case's does. A read at the hold that the driver refuses or fails, an earlier
+//!   write over the held range that a driver still holds, a held write the
 //!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
 //!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
@@ -425,6 +430,15 @@ pub(crate) struct Writes {
     hold: Option<Box<Hold>>,
     /// Whether a hold stands: the trip record was replaced. It is set ahead of the park's call.
     parked: bool,
+    /// The writes a driver of the tenure was handed whose end no wrapper has seen, by number, start and
+    /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
+    /// of its driver and where its token is submitted again.
+    flying: Vec<(u64, u64, u32)>,
+}
+
+/// Whether two device ranges, each a start and a length in bytes, share a byte.
+fn overlap((start, len): (u64, u32), (other, span): (u64, u32)) -> bool {
+    start < other + u64::from(span) && other < start + u64::from(len)
 }
 
 impl Writes {
@@ -470,6 +484,7 @@ impl Writes {
             of: None,
             hold: None,
             parked: false,
+            flying: Vec::new(),
         }
     }
 
@@ -498,6 +513,19 @@ impl Writes {
     /// Whether a hold of the record stands: its trip record was replaced, which a park that returns shows.
     pub(crate) fn parked(&self) -> bool {
         self.parked
+    }
+
+    /// Whether the hold owns a byte of `range`: a landed write of that range was passed on and the hold
+    /// waits for its completion.
+    fn owns(&self, range: (u64, u32)) -> bool {
+        let landing = self.hold.as_ref().and_then(|hold| hold.landing.as_ref());
+        landing.is_some_and(|(_, _, trip)| overlap((trip.start, trip.len), range))
+    }
+
+    /// Whether a write that a driver of the tenure may still hold shares a byte with `range`.
+    fn contended(&self, range: (u64, u32)) -> bool {
+        let over = |&(_, start, len): &(u64, u64, u32)| overlap((start, len), range);
+        self.flying.iter().any(over)
     }
 
     /// `within` holds each line appended from here on to `limit` bytes where that is below [`LINE_LIMIT`]: a
@@ -544,6 +572,13 @@ fn status(status: DeviceStatus) -> Value {
 
 const LATCHED: SubmitRefusal = SubmitRefusal {
     reason: RefusalReason::DeviceGone,
+    code: None,
+};
+
+/// The refusal of a write over the range of a landed write the hold waits on: the caller keeps the write
+/// and submits it again, as behind a full queue.
+const RANGE_HELD: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::QueueFull,
     code: None,
 };
 
@@ -913,8 +948,25 @@ impl<D: Disk> HoldAt<D> {
         });
         writes.line(&line).then(|| {
             writes.next += 1;
+            writes
+                .flying
+                .push((number, device.start(), device.byte_len()));
             number
         })
+    }
+
+    /// `forget` drops each write the wrapper passed on that `gone` names: a write that is no longer with
+    /// the driver, by its refusal, its handed completion, a proven stop or its token's reuse. Such a write
+    /// leaves the tenure's list of the writes a driver may still hold.
+    fn forget(&mut self, gone: impl Fn(&Passed) -> bool) {
+        let mut writes = self.writes.borrow_mut();
+        self.passed.retain(|passed| {
+            let gone = gone(passed);
+            if gone {
+                (writes.flying).retain(|(number, ..)| *number != passed.number);
+            }
+            !gone
+        });
     }
 
     /// `held` runs the tenure's hold where the write `memory` carries to `device` is the one its instant
@@ -944,6 +996,14 @@ impl<D: Disk> HoldAt<D> {
         let Some(mut hold) = hold else {
             return false;
         };
+        let range = (device.start(), device.byte_len());
+        if self.writes.borrow().contended(range) {
+            // An earlier write over the range may land behind the read: what the range held at the hold
+            // would not be known, so the arming ends and the write passes on.
+            let why = "an earlier write over the range is still with a driver";
+            self.unheld(hold.of.instant, range, why);
+            return false;
+        }
         let len = memory.byte_len() as usize;
         // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
         // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
@@ -1115,11 +1175,11 @@ impl<D: Disk> HoldAt<D> {
                 );
                 self.unheld(trip.of.instant, (trip.start, trip.len), &why);
             }
-            let entry = (self.passed.iter()).position(|passed| passed.token == completion.token);
+            let entry = (self.passed.iter()).find(|passed| passed.token == completion.token);
+            let entry = entry.copied();
             let lined = match entry {
                 None => true,
-                Some(entry) => {
-                    let Passed { number, len, .. } = self.passed[entry];
+                Some(Passed { number, len, .. }) => {
                     let ok = completion.status.classify(len) == Classification::Success;
                     let line = json!({
                         "completed": number,
@@ -1137,8 +1197,8 @@ impl<D: Disk> HoldAt<D> {
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
             self.picked.remove(at);
-            if let Some(entry) = entry {
-                self.passed.swap_remove(entry);
+            if let Some(handed) = entry {
+                self.forget(|passed| passed.number == handed.number);
             }
         }
     }
@@ -1148,7 +1208,7 @@ impl<D: Disk> HoldAt<D> {
     /// completion under the token states the command submitted now. A landed write the hold waits on under
     /// the token is such a one too: its arming ends.
     fn reused(&mut self, token: CommandToken) {
-        self.passed.retain(|passed| passed.token != token);
+        self.forget(|passed| passed.token == token);
         self.ended(
             Some(token),
             "the held write's submit unwound, and its token is submitted again",
@@ -1211,6 +1271,17 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.reused(token);
+        let range = (device.start(), device.byte_len());
+        let owned = {
+            let writes = self.writes.borrow();
+            !writes.latched && writes.owns(range)
+        };
+        if owned {
+            // The hold owns the range of the landed write it waits on: a later write over it would
+            // replace the bytes the trip record states as that write's. It reaches no driver, takes no
+            // line and counts for nothing; the caller submits it again, behind the hold or its end.
+            return Err(RANGE_HELD);
+        }
         // SAFETY: The caller holds `submit_write`'s preconditions for `token` and `memory` through this call.
         if unsafe { self.held(token, device, memory) } {
             // The write is kept, and the record is latched behind the hold's line.
@@ -1234,7 +1305,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
                 }
             }
             Err(refusal) => {
-                self.passed.retain(|passed| passed.number != number);
+                self.forget(|passed| passed.number == number);
                 // The device's refusal passes on unchanged whether or not its line synced.
                 let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
                 let _ = self.writes.borrow_mut().line(&line);
@@ -1302,7 +1373,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         if status == QuiesceStatus::Stopped {
             self.fresh.clear();
             self.picked.clear();
-            self.passed.clear();
+            self.forget(|_| true);
             self.ended(
                 None,
                 "the driver stopped ahead of the held write's completion",

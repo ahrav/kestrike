@@ -2134,3 +2134,66 @@ fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_tol
     assert_eq!(case.parks.get(), 1);
     case.stopped();
 }
+
+/// The hold owns its write's range. While a landed write's completion is outstanding, a later write over
+/// its range is refused as behind a full queue, ahead of the driver and of any line, and a write apart
+/// from the range passes on: the hold stands at the first write, whose bytes the medium holds. Where an
+/// earlier write over the range is still with the driver at the hold, the arming ends behind its line and
+/// the write passes on, with no trip record.
+#[test]
+fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one() {
+    let arena = arena();
+    let mut buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    for (at, buffer) in (1_u8..).zip(buffers.iter_mut()) {
+        buffer.bytes_mut()[..2 * IO_UNIT].fill(at);
+    }
+    let memory = |at: usize, count: u32| buffers[at].range(count * UNIT as u32).unwrap();
+    {
+        let mut case = holding(Instant::SegmentLanded);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(40, 1), memory(0, 1)) }.unwrap();
+        // No pick stands between the submits: the first write's completion is outstanding.
+        // SAFETY: as above.
+        let over = unsafe { case.held.submit_write(token(2), units(40, 1), memory(1, 1)) };
+        let full = Err(RefusalReason::QueueFull);
+        assert_eq!(
+            over.map_err(|refusal| refusal.reason),
+            full,
+            "over the range"
+        );
+        // SAFETY: as above.
+        let apart = unsafe { case.held.submit_write(token(3), units(44, 1), memory(2, 1)) };
+        assert_eq!(apart, Ok(()), "a write apart from the held range");
+        assert_eq!(case.picked(), [0_u64; 0], "the held write's completion");
+        assert_eq!(case.trip().map(|trip| trip.start), Some(40 * UNIT));
+        let (media, at) = (case.control.shared_media(), 40 * IO_UNIT);
+        let stands = media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 1);
+        assert!(stands, "the held write's bytes stand in its range");
+        let lines = case.lines();
+        let stated = (
+            stated(&lines, "write").len(),
+            stated(&lines, "refused").len(),
+        );
+        assert_eq!(stated, (2, 0), "the refused write has no line: {lines:?}");
+        case.stopped();
+    }
+    let mut case = holding(Instant::ActivationWrite);
+    // A write of the root area's last unit and of the activation record's unit is with the driver, unpicked.
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) }.unwrap();
+    // SAFETY: as above.
+    let passed = unsafe { case.held.submit_write(token(2), units(8, 1), memory(1, 1)) };
+    assert_eq!(passed, Ok(()), "the write passes on with the arming ended");
+    assert_eq!(case.picked(), [1, 2]);
+    let lines = case.lines();
+    let unheld = stated(&lines, "unheld");
+    let why = unheld.first().and_then(|line| line["why"].as_str());
+    let earlier = "an earlier write over the range is still with a driver";
+    assert_eq!(why, Some(earlier), "{lines:?}");
+    assert_eq!((case.trip(), case.parks.get()), (None, 0));
+    case.stopped();
+}
