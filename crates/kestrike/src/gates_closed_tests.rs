@@ -1491,11 +1491,10 @@ fn default_build(source: &str) -> Vec<&str> {
 }
 
 /// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
-/// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end, as the
-/// chaos guard reads one ([`item_end`]), with a `;` directly behind a braced group. The range ends inside the
-/// list or block that holds the attribute, so a stripped field or arm takes no item behind its list with it.
-/// A range that reader flags, one that reaches its block's end past an open `<`, is kept whole, and so is the
-/// rest of an item whose `where` clause holds two bounds: the reading errs toward a finding.
+/// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end
+/// ([`stripped_end`]), with a `;` directly behind a braced group. A range that reader gives no end is kept
+/// whole, its attributes included, and so is the rest of an item whose `where` clause holds two bounds: the
+/// reading errs toward a finding.
 fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
     let tokens = tokens(source);
     let mut kept = Vec::new();
@@ -1511,7 +1510,8 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
             );
             next = close + 1;
         }
-        let Some((end, false)) = stripped.then(|| item_end(source, &tokens, next)) else {
+        let end = stripped.then(|| stripped_end(source, &tokens, next));
+        let Some(end) = end.flatten() else {
             kept.push(tokens[at]);
             at += 1;
             continue;
@@ -1522,6 +1522,29 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
         }
     }
     kept
+}
+
+/// The end, exclusive, of the range that a stripped attribute ahead of `tokens[from]` leaves out, as the chaos
+/// guard reads one ([`item_end`]): the range ends inside the list or block that holds the attribute, so a
+/// stripped field or arm takes no item behind its list with it. Two ranges have no end and are kept: one that
+/// reader flags, which reaches its block's end past an open `<`; and one that passes a `|` outside its own
+/// brackets. Such a `|` can close a closure's parameter list, and the range of a closure's last parameter
+/// would then hold the closure's body, which every build compiles. A stripped statement or constant that
+/// holds a closure, an alternative of a pattern or a bitwise or outside brackets is kept by the same reading.
+fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
+    let (end, false) = item_end(source, tokens, from) else {
+        return None;
+    };
+    let mut level = 0usize;
+    let barred = tokens[from..end].iter().any(|token| {
+        match *token {
+            "(" | "[" | "{" => level += 1,
+            ")" | "]" | "}" => level = level.saturating_sub(1),
+            _ => {}
+        }
+        *token == "|" && level == 0
+    });
+    (!barred).then_some(end)
 }
 
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
@@ -1810,8 +1833,9 @@ fn each_planted_opening_fails_its_own_clause() {
     const DOOR_FINDING: &str = "clause 6: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
     const FIXTURE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
+    const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 109] = [
+    let plants: [(&str, &str, &str, &str); 112] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -1968,6 +1992,24 @@ fn each_planted_opening_fails_its_own_clause() {
             PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\npub(crate) fn second() -> Box<dyn PhysicalClock> {\n    lab_clock()\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = |#[cfg(test)] _: ()| {\n        mod second {}\n    };\n    Box::new(LabClock)\n}",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = |#[cfg(test)] _: ()| Box::new(LabClock);\n    Box::new(LabClock)\n}",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "fn above() {\n    let _listing = |#[cfg(kestrike_lab)] _: ()| LabListing::clone;\n}\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
         ),
         (
             GATE,
@@ -2467,6 +2509,26 @@ fn each_planted_opening_fails_its_own_clause() {
         let original = files[path].clone();
         files = edited(files, path, |text| text.replacen(from, to, 1));
         assert_eq!(findings(&files), [finding], "{path}: {to}");
+        files.insert(path.to_owned(), original);
+    }
+}
+
+/// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
+/// lab-only function whose body holds a closure is left out whole, since the `|` of its closure stands inside
+/// the body's braces.
+#[test]
+fn each_admitted_form_leaves_the_rule_without_a_finding() {
+    const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
+    let forms = [(
+        STORE,
+        CLIENT,
+        "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme| lab_client(lock, nvme);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+    )];
+    let mut files = tree().clone();
+    for (path, from, to) in forms {
+        let original = files[path].clone();
+        files = edited(files, path, |text| text.replacen(from, to, 1));
+        assert_eq!(findings(&files), [""; 0], "{path}: {to}");
         files.insert(path.to_owned(), original);
     }
 }
