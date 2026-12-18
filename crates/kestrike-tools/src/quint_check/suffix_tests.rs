@@ -812,20 +812,16 @@ fn a_run_s_twin_declares_its_recipe_s_length_plus_one_states_and_its_safety_case
     assert_eq!(run.fields().trace, None);
     assert_eq!(reached.fields().trace, Some(Integer::from(3u64)));
     assert_eq!(reached.fields().name, "suffix-run-given-reached");
-    let pairs = |settings: &[(String, String)]| -> Vec<(String, String)> { settings.to_vec() };
     let entry = |name: &str, value: &str| (name.to_owned(), value.to_owned());
     assert_eq!(
-        pairs(run.fields().settings.entries()),
+        run.fields().settings.entries(),
         [entry("BOUND", "2"), entry("UNCERTIFIED", "2")]
     );
     assert_eq!(reached.fields().settings, run.fields().settings);
     let recipe = ["seal", "lose", "recover"];
     let [_, longer] = run_cases("given", &recipe, "done", &[]).unwrap();
     assert_eq!(longer.fields().trace, Some(Integer::from(4u64)));
-    assert_eq!(
-        pairs(longer.fields().settings.entries()),
-        [entry("BOUND", "3")]
-    );
+    assert_eq!(longer.fields().settings.entries(), [entry("BOUND", "3")]);
     let bounded = run_cases("given", &["seal", "lose"], "done", &[("BOUND", "1")]);
     assert_eq!(
         bounded.map(|_| ()).unwrap_err().to_string(),

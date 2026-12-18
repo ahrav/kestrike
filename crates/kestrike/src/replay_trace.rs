@@ -164,10 +164,6 @@ impl<'de> serde::de::Visitor<'de> for Values {
         Ok(Unique(value.into()))
     }
 
-    fn visit_string<E>(self, value: String) -> Result<Unique, E> {
-        Ok(Unique(value.into()))
-    }
-
     fn visit_unit<E>(self) -> Result<Unique, E> {
         Ok(Unique(Value::Null))
     }
