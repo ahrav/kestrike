@@ -292,11 +292,12 @@ impl LabStop {
     /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
     /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
     /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
-    /// the process's one request word, which the next
-    /// install clears. A handler that a SIGTERM of an earlier guard's life started on another thread can set
-    /// the word behind that clear, so the flag of a later guard of one process can read a request sent ahead
-    /// of its install: a process that takes its stop from a SIGTERM of one guard's life alone installs one
-    /// guard.
+    /// the process's one request word, which the next install clears. A handler that a SIGTERM started on
+    /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
+    /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
+    /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
+    /// guards dates a request to a guard's life: a SIGTERM that was pending when the install opened the
+    /// signal reaches the handler inside the install, and the flag reads it.
     pub fn flag(&self) -> &AtomicBool {
         &REQUESTED
     }
