@@ -15,6 +15,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::launcher;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -64,8 +65,9 @@ const MEMBERS: [&str; 3] = ["host", "monotonic_ns", "wall_diagnostic"];
 
 const PLACEHOLDER: &str = "\"{normalized}\"";
 
-/// The variables of the test process that reach the launcher: `PATH` holds bash, rustup, Cargo
-/// and Git, and the others place the toolchains, Cargo's registry, its jobs and its scratch files.
+/// The variables of the test process that reach the launcher beside the entries of Cargo's
+/// incremental setting that [`launcher::kept`] hands on: `PATH` holds bash, rustup, Cargo and Git,
+/// and the others place the toolchains, Cargo's registry, its jobs and its scratch files.
 const KEPT: [&str; 6] = [
     "PATH",
     "HOME",
@@ -365,10 +367,7 @@ fn replay(top: &Path, inputs: &Object, row: &Value) {
         .args(words(row, "argv", name))
         .current_dir(&input)
         .env_clear()
-        .envs(
-            KEPT.iter()
-                .filter_map(|key| Some((key, std::env::var_os(key)?))),
-        )
+        .envs(launcher::kept(&KEPT, std::env::vars_os()))
         .env("GIT_CEILING_DIRECTORIES", &case.0)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdin(Stdio::null());

@@ -54,9 +54,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned,
-    Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    watched,
+    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, OpsReport, Port, RecoveryStage, RecoveryWatch,
+    Returned, Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    bring_up, watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -407,6 +407,54 @@ fn check_report(report: &StartupReport) {
     );
 }
 
+/// The rule a teardown holds the ops reports of its three packet pools to,
+/// behind the port's proven stop and ahead of the pools' release. Under
+/// either rule no pool counts a stray buffer, and neither the header pool
+/// nor the receive pool refused a take.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PoolRule {
+    /// The payload pool refused no take either: no send of the caller met an
+    /// empty descriptor stack.
+    Strict,
+    /// The payload pool refused at most `exhausted` takes, the count of
+    /// datagrams the caller's transport did not build for want of a header
+    /// buffer, a descriptor or a source reference. A datagram whose take
+    /// finds the descriptor stack empty is not built, at one refused take and
+    /// one count of `exhausted`, so a sender with no pacer meets the stack's
+    /// bound as pressure, and a refusal above that count is a take no send of
+    /// the transport made.
+    Pressure { exhausted: u64 },
+}
+
+impl PoolRule {
+    /// Holds the reports of the header, the payload and the receive pool, in
+    /// that order, to this rule.
+    ///
+    /// # Errors
+    ///
+    /// The first pool whose report the rule refuses, by its name, with the
+    /// report and the most refused takes the rule accepts of that pool.
+    pub(super) fn check(self, [header, payload, receive]: [OpsReport; 3]) -> Result<(), String> {
+        let pressure = match self {
+            Self::Strict => 0,
+            Self::Pressure { exhausted } => exhausted,
+        };
+        for (name, report, accepted) in [
+            ("header", header, 0),
+            ("payload", payload, pressure),
+            ("receive", receive, 0),
+        ] {
+            if report.stray != 0 || report.refused > accepted {
+                return Err(format!(
+                    "the {name} pool ends with {report:?}, where a teardown accepts no stray buffer \
+                     and at most {accepted} refused takes"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The role's stage with the page-edge check behind its own check: over the
 /// verified registration and ahead of the receive view, the pools and the
 /// port's start, so a wrong translation at a page edge fails the case while
@@ -457,7 +505,8 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// every buffer the device held came back through the pools' ops, and the
 /// packet kinds hold only what the application still leases. The role's
 /// stage therefore gives its stop proof with the port's DMA already off,
-/// and no case hands the release a transport or a running port.
+/// and no case hands the release a transport or a running port. The pools'
+/// ops reports are held to [`PoolRule::Strict`].
 ///
 /// The release then runs to its end: the role's stop proof, the port's
 /// proof, the receive, header and payload pools, the registration's undo,
@@ -485,6 +534,35 @@ pub(super) fn served<C>(
     C: CallerStage<TestPlatform>,
     C::Error: std::fmt::Debug,
 {
+    served_under(
+        mappings,
+        lock,
+        (port, peers),
+        supervisor,
+        caller,
+        |dataplane, caller| (body(dataplane, caller), PoolRule::Strict),
+    );
+}
+
+/// [`served`] with the pools' ops reports held to the rule `body` hands back
+/// beside the port.
+///
+/// # Panics
+///
+/// As [`served`] does, and where the rule refuses a pool's ops report, with
+/// the rule's refusal, behind the port's proven stop and ahead of the pools'
+/// release.
+pub(super) fn served_under<C>(
+    mappings: &Mappings,
+    lock: &OwnerLock,
+    (port, peers): (u16, &[(Ipv4Addr, u16)]),
+    supervisor: Arc<dyn Supervisor>,
+    caller: &mut C,
+    body: impl for<'b, 'e> FnOnce(Dataplane<'b, 'e, TestPlatform>, &mut C) -> (EnaPort<'e>, PoolRule),
+) where
+    C: CallerStage<TestPlatform>,
+    C::Error: std::fmt::Debug,
+{
     let Ended { body, release } = bring_up(
         &config(port, peers),
         mappings,
@@ -496,11 +574,11 @@ pub(super) fn served<C>(
         |dataplane, stage| {
             check_report(&dataplane.startup);
             let (pools, arena) = (dataplane.pools, dataplane.arena);
-            let mut port = body(dataplane, &mut *stage.0);
+            let (mut port, rule) = body(dataplane, &mut *stage.0);
             port.stop_once().expect("the port's DMA stop is proven");
-            for pool in pools {
-                let report = pool.report();
-                assert_eq!((report.stray, report.refused), (0, 0), "{report:?}");
+            let reports = pools.map(|pool| pool.report());
+            if let Err(refusal) = rule.check(reports) {
+                panic!("{refusal}");
             }
             for kind in [PoolKind::PacketReceive, PoolKind::PacketHeader] {
                 let report = arena.report(kind);
