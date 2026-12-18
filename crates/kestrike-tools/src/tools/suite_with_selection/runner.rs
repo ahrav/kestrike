@@ -45,7 +45,10 @@
 //! are whole lines, and a marker that a program writes first would else stand glued to the open last
 //! line of the program before it, where under one command a line of libtest's or of Cargo's stands
 //! between the two. The entry reads FILE's last bytes once: a process that an earlier program left running
-//! can write to FILE behind that read. Where the line feed cannot be written, the program does not
+//! can write to FILE behind that read. The read is an open of its own, through the crate's
+//! `verify_receipts::reopened`: a start over a FILE that holds a byte takes one descriptor more
+//! than a start over an empty FILE, and on a 32-bit GNU target that open refuses a FILE of 2 GiB
+//! or more, as `line_ended` states. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
 //! then sets that signal's disposition back, so the program gets the one Cargo gave the entry.
 //!
@@ -176,7 +179,8 @@ pub(super) fn leaf_refusal(
 /// # Errors
 ///
 /// `descriptors` does not open as a directory, `procfs` answers false or fails, an open or a
-/// status read fails, or the entry names a file of another device or inode.
+/// status read fails, the entry names a file of another device or inode, or the change of the
+/// opened file's flags that takes `O_NONBLOCK` off fails.
 pub(super) fn appended_within(
     descriptors: &Path,
     procfs: impl Fn(&File) -> io::Result<bool>,
@@ -261,6 +265,13 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// the call, through an open
 /// of the file for reading that the crate's `verify_receipts::reopened` makes through the
 /// descriptor's entry and holds to the file's device and inode.
+///
+/// That open is the crate's and stands outside this module, and the read has two limits by it. It
+/// keeps its look at the descriptor's entry open through its open for data, so a start over a file
+/// that holds a byte takes one descriptor more than a start over an empty file: five beside the
+/// entry's three streams, where four serve the empty file. And it names no `O_LARGEFILE`: on a
+/// 32-bit GNU target it refuses a file of 2 GiB or more, so the entry starts no program over such
+/// a file there, although its own open for appending asks for the flag.
 ///
 /// The write runs with SIGXFSZ ignored, so a write past the soft file size limit fails with `EFBIG`
 /// and no signal ends the entry. Behind the write, failed or not, `line_ended` sets the signal's
