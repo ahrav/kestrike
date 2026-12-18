@@ -3609,7 +3609,8 @@ fn probed(
 /// executable, and libtest runs no function of it. A record of another crate that cites the
 /// `#[test]` function `phantom` of such a binary, with a control whose violation the
 /// function holds, is refused in the words of a test target with its harness off: the
-/// binary's root is asked for its table of cases, and the function establishes no case.
+/// binary's root is asked for its table of cases, and the function establishes no case, at
+/// a file directly in `src` and at the crate's binary root alike.
 /// Where the root holds a table that its `main` passes to a call, the table's case is
 /// admitted and the function is no case of it. The same binary with its harness on, or with
 /// no `harness` member, is a libtest target whose function is admitted, and with
@@ -3644,6 +3645,9 @@ fn a_cited_test_of_a_binary_that_runs_its_own_harness_is_asked_of_its_table_of_c
     assert_eq!(cited(&binary("test = false\n")), unbuilt);
     let test = "[[test]]\nname = \"probe\"\npath = \"src/probe.rs\"\nharness = false\n";
     assert_eq!(cited(test), custom);
+    let main = binary("").replace("src/probe.rs", "src/main.rs");
+    assert_eq!(cited(&format!("{main}harness = false\n")), custom);
+    assert_eq!(cited(&main), Ok(Vec::new()));
 
     let tabled = |tests: &[&str]| {
         let tables = binary("harness = false\n");
