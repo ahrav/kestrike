@@ -53,7 +53,7 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
         let refused = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
         let strict = shared_above(&inner);
         set_mode(&open, 0o700);
-        assert_eq!(strict, [open.clone()], "{mode:o}");
+        assert_eq!(strict, std::slice::from_ref(&open), "{mode:o}");
         let panic = refused
             .err()
             .unwrap_or_else(|| panic!("{mode:o}: {} is refused", inner.display()));
