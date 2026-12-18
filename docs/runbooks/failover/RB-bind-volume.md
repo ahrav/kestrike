@@ -192,7 +192,10 @@ statements, and what does not:
   way under a German locale: they printed a holder by descriptor and a ring's unlinked registered file, and
   behind them 8,050 error lines, each a refusal the kernel gives an unprivileged user, the `map_files` follow
   among them, and none the error of an ended process. In that run a process had ended and was not reaped: the
-  scans printed no line for its `net` directory, where scans that walked into it printed 6. The read ran 0 times
+  scans printed no line for its `net` directory, where scans that walked into it printed 6. The `sed` stages
+  behind the scans came behind that run: the marks, the `?` in the place of a byte outside printable ASCII,
+  the one blank for a run of blanks and the `?` between the words of a mark ran 0 times under a caller's
+  locale other than C. The read ran 0 times
   as root, so no run shows which
   error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
   has shown a holder of an NVMe namespace, or shown a namespace that no process holds.
@@ -256,7 +259,13 @@ statements, and what does not:
   namespace holds. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
   once on that host, as that user, on a mapping of a process of that user: the kernel refused it with
   `Operation not permitted`, as it refuses a caller without `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`,
-  and the entry's name was the range as `maps` printed it. It ran 0 times as root. The read of a task's
+  and the entry's name was the range as `maps` printed it. It ran 0 times as root. Those reads carried no
+  `LC_ALL=C`. With it, in a shell whose locale was German, `LC_ALL=C stat -c '%F %t:%T'` ran 3 times on an
+  aarch64 host (Linux 6.12), as an unprivileged user: on that host's own NVMe namespace node, on
+  `/dev/zero` and on a regular file it printed `block special file 103:0`, `character special file 1:5`
+  and `regular file 0:0`, where the same three reads without it printed each type in German words. In that
+  shell `LC_ALL=C stat -L -c '%F %t:%T'` on an entry of `map_files` ran once, on a mapping of a process of
+  that user: the kernel refused it, and the error ended `Operation not permitted`. The read of a task's
   mount namespace ran on that host, as that user: for two tasks of
   that user's session each `readlink` of the task's `ns/mnt` printed the value that
   `readlink /proc/self/ns/mnt` printed, for one task in a mount namespace that `unshare` made for that user
@@ -404,8 +413,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   the task has
   ended: run this step again from its start. Where it prints the directory, the kernel refused the read of
   a task that stands: the read cannot be made, as below, and no read of the path is made. For a line of `maps`, first read the mapping itself, as root
-  in the same shell: `stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
-  `maps:`, each of its two numbers without leading zeros. Where that read prints a type and a number, they
+  in the same shell: `LC_ALL=C stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
+  `maps:`, each of its two numbers without leading zeros. The `LC_ALL=C` of this read and of the read of a
+  path has `stat` print a type in the words of the script's second heading, whatever the shell's locale. Where that read prints a type and a number, they
   are those of the file the task holds, and no read of the path is made. Where it prints an error, the
   process's first thread has exited or the mapping is gone, and the read of the path follows, as it does
   for a ring's line. Make no read of the path where one of these holds: the path does not start
@@ -415,7 +425,7 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   such a character is typed into no shell, and the path of a task in another mount namespace is a path of
   that namespace's tree, where the shell's tree can hold another file or none. Otherwise read the device
   type and number of the entry at the path, as root in the same shell, with the path between single
-  quotes: `stat -c '%F %t:%T' '<path>'`. Where a read prints one
+  quotes: `LC_ALL=C stat -c '%F %t:%T' '<path>'`. Where a read prints one
   of the entries of the script's second heading, as `block special file 103:7`, the file is a device of the
   namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Where a read
   prints another type or number, the file is no device of the namespace; a path that reads `symbolic link`
