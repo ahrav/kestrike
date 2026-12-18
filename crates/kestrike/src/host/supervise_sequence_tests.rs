@@ -110,7 +110,15 @@ impl Model {
                 } else {
                     now_us
                 };
-                self.due = Some(ended_us.checked_add(wait_us));
+                // Behind a child that served, the backoff counts from the start and ends at the end or later.
+                self.due = Some(if served {
+                    match started_us.checked_add(wait_us) {
+                        Some(spaced_us) if spaced_us < ended_us => Some(ended_us),
+                        spaced => spaced,
+                    }
+                } else {
+                    ended_us.checked_add(wait_us)
+                });
                 if unpublished == Some(incarnation) {
                     self.handing = Some((incarnation, 1));
                     return Some(Output::Publish { incarnation });
@@ -282,6 +290,9 @@ struct Reached {
     backdated: u32,
     /// The runs whose core was built behind a last incarnation.
     behind_a_last: u32,
+    /// The ends of the running child behind its `Serving` status that read the first backoff or more past the
+    /// tick that started it, and those that read less.
+    served: [u32; 2],
 }
 
 /// Runs every seed's events through a core under `plant`, the judge and the model.
@@ -311,6 +322,23 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     Event::End { incarnation, now_us, .. },
                 ) if running == incarnation && now_us < started_us
             ));
+            if let (
+                State::Running {
+                    incarnation: running,
+                    started_us,
+                    served: true,
+                },
+                Event::End {
+                    incarnation,
+                    now_us,
+                    ..
+                },
+            ) = (before, event)
+                && running == incarnation
+            {
+                let ran_us = now_us.saturating_sub(started_us);
+                reached.served[usize::from(ran_us < policy().terms().backoff_us)] += 1;
+            }
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)
             {
@@ -338,7 +366,8 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
 /// event and, hundreds of times each, a restart behind a backoff, a hand-over published, a hand-over abandoned
 /// at its last try and an exit. They draw what the module states of them: hundreds of ticks in a backoff at
 /// its end, one microsecond short of it and one microsecond past it, hundreds of ends of the running child
-/// that read earlier than its start, and a core built behind a last incarnation for half the seeds.
+/// that read earlier than its start, hundreds of ends of a child that published `Serving` the first backoff or
+/// more past its start and ten or more inside it, and a core built behind a last incarnation for half the seeds.
 #[test]
 fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step() {
     let reached = runs(None).unwrap_or_else(|(rule, seed, at)| {
@@ -355,6 +384,8 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     let [short, on, past] = reached.around_the_end;
     let drawn = [short, on, past, reached.backdated];
     assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
+    let [spaced, inside] = reached.served;
+    assert!(spaced >= 200 && inside >= 10, "{spaced} and {inside}");
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }
 
@@ -438,9 +469,9 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         assert_eq!(run.step(serving), Ok(None));
         assert_eq!(
             run.step(end(5 * S, 901 * S, fault, None)),
-            Ok(wake(902 * S))
+            Ok(wake(901 * S))
         );
-        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+        assert_eq!(run.step(tick(901 * S)), Ok(start(901 * S, fault)));
     }
 }
 
@@ -629,4 +660,32 @@ fn control_a_core_whose_backoff_never_doubles_fails_the_reference_model() {
     let until_us = Some(7 * S);
     assert_eq!(flat.core().state, State::Backoff { until_us });
     assert_eq!(sound.step(second), Ok(wake(8 * S)));
+}
+
+/// Control of the reference model's rule for an end behind `Serving`: the planted core `FromEnd` counts the
+/// backoff behind a child that published `Serving` from that child's end. The judge passes it, since its wake
+/// lies inside rule 3's bounds, and the model, which counts that backoff from the child's start, refuses the
+/// step: behind a child that served for two seconds that core stands in a backoff of 1 s where the sound core
+/// answers with the wake at the end and restarts at the tick there. Over the generated runs that core is
+/// refused by the model.
+#[test]
+fn control_a_core_that_backs_off_from_the_end_of_a_child_that_served_fails_the_reference_model() {
+    assert_eq!(broken(Plant::FromEnd), Err(MODEL));
+    let fault = Some(Ended::Fault);
+    let serving = Event::Status {
+        incarnation: inc(3 * S),
+        phase: Phase::Serving,
+    };
+    let ended = end(3 * S, 5 * S, fault, None);
+    let mut late = Modelled::new(Some(Plant::FromEnd), None);
+    let mut sound = Modelled::new(None, None);
+    for run in [&mut late, &mut sound] {
+        assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+        assert_eq!(run.step(serving), Ok(None));
+    }
+    assert_eq!(late.step(ended), Err(MODEL));
+    let until_us = Some(6 * S);
+    assert_eq!(late.core().state, State::Backoff { until_us });
+    assert_eq!(sound.step(ended), Ok(wake(5 * S)));
+    assert_eq!(sound.step(tick(5 * S)), Ok(start(5 * S, fault)));
 }

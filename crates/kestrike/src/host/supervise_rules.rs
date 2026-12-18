@@ -13,7 +13,7 @@
 
 use super::link::{ENDINGS, Incarnation};
 use super::supervise::{Event, Output, Policy};
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase};
 
 /// Every phase of a status, as the status's wire codes list them.
 pub(super) use super::link::PHASES;
@@ -33,9 +33,12 @@ pub(super) const LABELS: [Option<Ended>; ENDINGS.len() + 1] = {
 pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
-/// Rule 3: every start but the first answers a tick at least the first backoff past the last end of the running
-/// child, and each wake between that end and the start that follows it lies from the first backoff to the cap
-/// past it. An end that reads earlier than the tick that started its child counts at that tick.
+/// Rule 3: every start but the first answers a tick at or past the backoff's earliest end, and each wake between
+/// the last end of the running child and the start that follows it lies from that earliest end to the cap past
+/// the child's end. Behind a child with no `Serving` status between its start and its end the earliest end is the
+/// first backoff past the child's end. Behind a child with such a status it is the later of the child's end and
+/// the first backoff past the tick that started the child. An end that reads earlier than the tick that started
+/// its child counts at that tick.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 /// Rule 4: no start while a publish try is unanswered, and a publish try answers only a refused try or the end of
 /// the running child that names an unpublished status of that incarnation, names that incarnation, and follows
@@ -63,6 +66,8 @@ pub(super) struct Judge {
     last: Option<Incarnation>,
     /// Whether the last started incarnation has had no end that names it.
     running: bool,
+    /// Whether a `Serving` status of the last started incarnation came between its start and its end.
+    served: bool,
     /// The time of the tick the last start answered.
     started_us: u64,
     /// The time of the last end of the running child, and no earlier than that child's start, until the start that
@@ -86,6 +91,7 @@ impl Judge {
             tries: terms.tries,
             last,
             running: false,
+            served: false,
             started_us: 0,
             ended_us: None,
             pending: None,
@@ -129,10 +135,11 @@ impl Judge {
                 (owed, tryable) = (true, !accepted && !self.asked);
             }
             Event::Stop => self.asked = true,
-            Event::Tick { .. }
-            | Event::Status { .. }
-            | Event::End { .. }
-            | Event::Published { .. } => {}
+            Event::Status { incarnation, phase } => {
+                self.served |=
+                    self.running && Some(incarnation) == self.last && phase == Phase::Serving;
+            }
+            Event::Tick { .. } | Event::End { .. } | Event::Published { .. } => {}
         }
         // A hand-over is abandoned only behind the last of the policy's tries or behind a stop request.
         if tryable && self.tried < self.tries && !matches!(output, Some(Output::Publish { .. })) {
@@ -195,15 +202,20 @@ impl Judge {
         }
         self.last = Some(incarnation);
         self.running = true;
+        self.served = false;
         self.started_us = now_us;
         self.ended_us = None;
         Ok(())
     }
 
-    /// The wait from the end at `ended_us` to `at_us`, and `None` for a wait shorter than the first backoff.
+    /// The wait from the end at `ended_us` to `at_us`, and `None` for an `at_us` ahead of the earliest end of the
+    /// backoff behind the last started child, as rule 3 states it.
     fn waited(&self, ended_us: u64, at_us: u64) -> Option<u64> {
-        at_us
-            .checked_sub(ended_us)
-            .filter(|waited| *waited >= self.backoff_us)
+        let due_us = if self.served {
+            self.started_us.checked_add(self.backoff_us)?.max(ended_us)
+        } else {
+            ended_us.checked_add(self.backoff_us)?
+        };
+        (at_us >= due_us).then(|| at_us - ended_us)
     }
 }

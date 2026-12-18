@@ -53,6 +53,10 @@ pub(super) enum Plant {
     IdleAfterSignal,
     /// Keeps the backoff at its first value however many incarnations end without `Serving`.
     FlatBackoff,
+    /// Ends the backoff behind a child that published `Serving` at that child's end, whatever its start.
+    Unspaced,
+    /// Counts the backoff behind a child that published `Serving` from that child's end.
+    FromEnd,
     /// Takes an end that names another incarnation for the end of the child the state holds.
     AnyEnd,
     /// Steps under the working terms whatever terms its policy holds.
@@ -132,6 +136,33 @@ impl Subject {
             (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
                 self.core.streak = 0;
                 self.core.step(event)
+            }
+            (
+                Some(plant @ (Plant::Unspaced | Plant::FromEnd)),
+                State::Running {
+                    started_us,
+                    served: true,
+                    ..
+                },
+                Event::End { now_us, .. },
+            ) if own => {
+                let output = self.core.step(event);
+                let ended_us = now_us.max(started_us);
+                let planted_us = match plant {
+                    Plant::FromEnd => ended_us.checked_add(self.core.policy.terms().backoff_us),
+                    _ => Some(ended_us),
+                };
+                match &mut self.core.state {
+                    State::Backoff { until_us } => {
+                        *until_us = planted_us;
+                        planted_us.map(|at_us| Output::Wake { at_us })
+                    }
+                    State::HandingOver { until_us, .. } => {
+                        *until_us = planted_us;
+                        output
+                    }
+                    _ => output,
+                }
             }
             (
                 Some(Plant::AnyEnd),
@@ -439,22 +470,22 @@ fn early_rows() -> Vec<Row> {
             None,
         )
     }));
-    // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
-    // seconds.
+    // The streak before the end, whether the incarnation served, the streak behind the end and the backoff's end
+    // in seconds, behind an end at 100 s of the child started at 7 us.
     let waits = [
-        (0, false, 1, 1),
-        (1, false, 2, 2),
-        (2, false, 3, 4),
-        (3, false, 4, 8),
-        (4, false, 5, 8),
-        (u32::MAX, false, u32::MAX, 8),
-        (5, true, 0, 1),
-        (0, true, 0, 1),
+        (0, false, 1, 101),
+        (1, false, 2, 102),
+        (2, false, 3, 104),
+        (3, false, 4, 108),
+        (4, false, 5, 108),
+        (u32::MAX, false, u32::MAX, 108),
+        (5, true, 0, 100),
+        (0, true, 0, 100),
     ];
-    rows.extend(waits.map(|(before, served, after, wait)| {
-        let (fault, until_us) = (Some(Ended::Fault), 100 * S + wait * S);
+    rows.extend(waits.map(|(before, served, after, until_s)| {
+        let (fault, until_us) = (Some(Ended::Fault), until_s * S);
         row(
-            "an end backs off the first value, doubled for each end without Serving up to the cap",
+            "an end without Serving backs off the first value, doubled for each such end up to the cap, and an end behind Serving backs off the first value from the child's start",
             (rules::BACKOFF, Arm::End),
             (
                 core(running(served), 7, before, held),
@@ -515,6 +546,47 @@ fn early_rows() -> Vec<Row> {
             (rules::BACKOFF, Arm::End),
             (runs(), end(7, 3, held, None)),
             (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
+        ),
+        row(
+            "an end behind Serving inside the first backoff backs off to the first backoff past the start",
+            (rules::BACKOFF, Arm::End),
+            (core(running(true), 7, 3, held), end(7, S / 2, held, None)),
+            (core(backoff(Some(7 + S)), 7, 0, held), wake(7 + S)),
+        ),
+        row(
+            "an end behind Serving the first backoff past the start backs off to that end",
+            (rules::BACKOFF, Arm::End),
+            (core(running(true), 7, 3, held), end(7, 7 + S, held, None)),
+            (core(backoff(Some(7 + S)), 7, 0, held), wake(7 + S)),
+        ),
+        row(
+            "an end behind Serving that reads earlier than its child's start backs off from the start",
+            (rules::BACKOFF, Arm::End),
+            (core(running(true), 7, 3, held), end(7, 3, held, None)),
+            (core(backoff(Some(7 + S)), 7, 0, held), wake(7 + S)),
+        ),
+        row(
+            "an end behind Serving at the clock's last reading has its wake at that reading",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(true), 7, 3, held),
+                end(7, u64::MAX, held, None),
+            ),
+            (core(backoff(Some(u64::MAX)), 7, 0, held), wake(u64::MAX)),
+        ),
+        row(
+            "an end behind Serving with an unpublished final status hands over ahead of a backoff that ends at that end",
+            (rules::HAND_OVER, Arm::End),
+            (
+                core(running(true), 7, 3, held),
+                end(7, 100 * S, held, Some(7)),
+            ),
+            (
+                core(handing(PUBLISH_TRIES - 1, Some(100 * S)), 7, 0, held),
+                Some(Output::Publish {
+                    incarnation: inc(7),
+                }),
+            ),
         ),
         stay(
             "the end of an earlier incarnation, sent again while the next one runs, is dropped",
@@ -840,7 +912,8 @@ fn every_pair_of_state_and_event_steps_as_the_table_states() {
 
 /// Rule 3 over a thousand ends in a row: each restart answers the tick at its backoff's end and no earlier
 /// one, the backoff runs 1, 2, 4, 8 s and stays at 8 s however many incarnations end without `Serving`, and an
-/// incarnation that served returns it to 1 s. The judge passes every step.
+/// incarnation that served is followed by a start 1 s past its own start, with the backoff back at 1 s behind
+/// it. The judge passes every step.
 #[test]
 fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_retries() {
     let mut run = Run::new(None, None);
@@ -855,7 +928,11 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
         streak = if serves { 0 } else { streak + 1 };
         let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
         let (child, ended_us, fault) = (now_us, now_us + 7, Some(Ended::Fault));
-        now_us = ended_us + wait_us;
+        now_us = if serves {
+            child + S
+        } else {
+            ended_us + wait_us
+        };
         assert_eq!(
             run.step(end(child, ended_us, fault, None)),
             Ok(wake(now_us))
@@ -885,6 +962,97 @@ fn control_a_core_that_starts_at_once_on_a_child_s_end_fails_the_backoff_rule() 
         Err("a backoff above zero precedes each start")
     );
     assert_eq!(judged(None, None, &script), Ok(()));
+}
+
+/// Rule 3 behind a child that published `Serving`: its backoff is the first one, counted from its start. The end
+/// of a child that served for an hour is answered with a wake at that end, and the tick at it starts the next
+/// incarnation. The end of a child that served for 0.4 s is answered with the wake one first backoff past its
+/// start, a tick one microsecond short of that wake answers with the wake again, and the tick at it starts the
+/// next incarnation. The end of that incarnation, which published no `Serving` status, backs off one first
+/// backoff past the end. The judge passes every step.
+#[test]
+fn a_child_that_published_serving_backs_off_the_first_backoff_from_its_start() {
+    let fault = Some(Ended::Fault);
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(serving(3 * S)), Ok(None));
+    let long_us = 3_603 * S;
+    assert_eq!(
+        run.step(end(3 * S, long_us, fault, None)),
+        Ok(wake(long_us))
+    );
+    assert_eq!(run.step(tick(long_us)), Ok(start(long_us, fault)));
+    assert_eq!(run.step(serving(long_us)), Ok(None));
+    let (brief_us, due_us) = (long_us + 400_000, long_us + S);
+    assert_eq!(
+        run.step(end(long_us, brief_us, fault, None)),
+        Ok(wake(due_us))
+    );
+    assert_eq!(run.step(tick(due_us - 1)), Ok(wake(due_us)));
+    assert_eq!(run.step(tick(due_us)), Ok(start(due_us, fault)));
+    let unserved_us = due_us + 400_000;
+    assert_eq!(
+        run.step(end(due_us, unserved_us, fault, None)),
+        Ok(wake(unserved_us + S))
+    );
+}
+
+/// START-SPACING over a thousand children that each publish `Serving` and end 7 us past their start: the ticks
+/// of two consecutive starts lie exactly one first backoff apart, so sixty seconds hold sixty starts. The judge
+/// passes every step.
+#[test]
+fn children_that_serve_and_end_at_once_start_one_first_backoff_apart() {
+    let fault = Some(Ended::Fault);
+    let mut run = Run::new(None, None);
+    let first_us = 3 * S;
+    assert_eq!(run.step(tick(first_us)), Ok(start(first_us, None)));
+    for round in 1..=1_000u64 {
+        let child = first_us + (round - 1) * S;
+        assert_eq!(run.step(serving(child)), Ok(None));
+        assert_eq!(
+            run.step(end(child, child + 7, fault, None)),
+            Ok(wake(child + S)),
+            "round {round}"
+        );
+        assert_eq!(run.step(tick(child + S)), Ok(start(child + S, fault)));
+    }
+}
+
+/// Control of rule 3's spacing: the planted core `Unspaced` ends the backoff behind a child that published
+/// `Serving` at that child's end. The table's row of an end behind `Serving` inside the first backoff fails, and
+/// the judge refuses that core's wake half a second past such a child's start, where the sound core answers
+/// with the wake one first backoff past that start.
+#[test]
+fn control_a_core_that_restarts_at_the_end_of_a_child_that_served_inside_the_first_backoff_fails_the_backoff_rule()
+ {
+    let plant = Some(Plant::Unspaced);
+    assert_eq!(
+        table(plant),
+        Err("a backoff above zero precedes each start")
+    );
+    let brief = end(3 * S, 3 * S + S / 2, Some(Ended::Fault), None);
+    let script = [tick(3 * S), serving(3 * S), brief];
+    assert_eq!(
+        judged(plant, None, &script),
+        Err("a backoff above zero precedes each start")
+    );
+    assert_eq!(judged(None, None, &script), Ok(()));
+}
+
+/// Control of the table's rows of an end behind `Serving`: the planted core `FromEnd` counts the backoff behind a
+/// child that published `Serving` from that child's end. The table's row of such an end at 100 s fails. The
+/// judge passes that core's wake one first backoff past the end, which lies inside rule 3's bounds, so the
+/// table and the reference model are what hold the reading that backoff counts from.
+#[test]
+fn control_a_core_that_backs_off_from_the_end_of_a_child_that_served_fails_the_table() {
+    let plant = Some(Plant::FromEnd);
+    assert_eq!(
+        table(plant),
+        Err("a backoff above zero precedes each start")
+    );
+    let ended = end(3 * S, 5 * S, Some(Ended::Fault), None);
+    let script = [tick(3 * S), serving(3 * S), ended];
+    assert_eq!(judged(plant, None, &script), Ok(()));
 }
 
 /// Rule 5: a stop request asked while nothing ran, while an incarnation runs, during a hand-over and in a
@@ -1056,6 +1224,50 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
     let unticked = (serving(3 * S), start(3 * S, None));
     assert_eq!(
         refused(&[unticked]),
+        Err("a backoff above zero precedes each start")
+    );
+}
+
+/// Control of rule 3's comparisons behind a child that published `Serving`. Behind such a child that ended two
+/// seconds past its start the judge passes a wake and a start at the end and a wake at the cap past it, and
+/// refuses a wake one microsecond short of the end and a wake one microsecond past the cap. Behind such a child
+/// that ended half a second past its start it passes the wake and the start one first backoff past that start,
+/// and refuses a wake at the end and a start one microsecond short of that time. The same end with no
+/// `Serving` status ahead of it refuses the wake one first backoff past the start.
+#[test]
+fn control_a_wake_or_a_start_short_of_the_first_backoff_past_a_serving_child_s_start_fails_the_backoff_rule()
+ {
+    let fault = Some(Ended::Fault);
+    let begun = (tick(3 * S), start(3 * S, None));
+    let served = (serving(3 * S), None);
+    let ended = end(3 * S, 5 * S, fault, None);
+    let due = (tick(5 * S), start(5 * S, fault));
+    assert_eq!(refused(&[begun, served, (ended, wake(5 * S)), due]), Ok(()));
+    assert_eq!(refused(&[begun, served, (ended, wake(13 * S))]), Ok(()));
+    for at_us in [5 * S - 1, 13 * S + 1] {
+        assert_eq!(
+            refused(&[begun, served, (ended, wake(at_us))]),
+            Err("a backoff above zero precedes each start"),
+            "a wake at {at_us}"
+        );
+    }
+    let brief = end(3 * S, 3 * S + S / 2, fault, None);
+    let spaced = (tick(4 * S), start(4 * S, fault));
+    assert_eq!(
+        refused(&[begun, served, (brief, wake(4 * S)), spaced]),
+        Ok(())
+    );
+    assert_eq!(
+        refused(&[begun, served, (brief, wake(3 * S + S / 2))]),
+        Err("a backoff above zero precedes each start")
+    );
+    let early = (tick(4 * S - 1), start(4 * S - 1, fault));
+    assert_eq!(
+        refused(&[begun, served, (brief, wake(4 * S)), early]),
+        Err("a backoff above zero precedes each start")
+    );
+    assert_eq!(
+        refused(&[begun, (brief, wake(4 * S))]),
         Err("a backoff above zero precedes each start")
     );
 }
@@ -1300,7 +1512,7 @@ const SHORT: Stated = (1, 3, 2, &[1, 2, 3, 3]);
 /// without `Serving` is answered with the wake its stated wait past the end, a tick one microsecond short of
 /// that wake with the wake again, and the tick at it with the restart. The child behind them publishes
 /// `Serving` and returns its final status unpublished; the cell refuses every try, and the wake behind the
-/// last refusal stands the first backoff past that child's end.
+/// last refusal stands the first backoff past that child's start, or at that child's end where the end is later.
 ///
 /// # Errors
 ///
@@ -1348,7 +1560,11 @@ fn by_its_terms(
         holds(answer, publish, rules::EACH_TRY)?;
         answer = run.step(published(child, false))?;
     }
-    holds(answer, wake(ended_us + backoff_us), rules::BACKOFF)
+    holds(
+        answer,
+        wake((child + backoff_us).max(ended_us)),
+        rules::BACKOFF,
+    )
 }
 
 /// The core reads its first backoff, its cap and its tries from its policy and holds no working value in their
@@ -1356,7 +1572,8 @@ fn by_its_terms(
 /// backoff at its cap of 9 s with one try, under a first backoff of one microsecond with a cap of three and
 /// two tries, and under the working terms, each end in a row without `Serving` is answered with the stated
 /// wake, the tick at that wake restarts and the tick one microsecond short of it does not, the end of a child
-/// that published `Serving` returns the backoff to the policy's first value, and a hand-over that the cell
+/// that published `Serving` is answered with the policy's first backoff counted from that child's start, and a
+/// hand-over that the cell
 /// refuses makes the policy's tries, no fewer and no more, before that backoff. The judge of each policy
 /// passes every step.
 #[test]

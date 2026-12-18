@@ -6,9 +6,9 @@
 //! an incarnation runs, from its start to the end that names it, or while a publish try is unanswered, a
 //! publish try only in answer to a refused try or to the running child's end that names an unpublished status
 //! of that incarnation, and none behind a stop request,
-//! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
-//! first backoff past the last end of the running child, or past the tick that started that child where the
-//! end reads earlier,
+//! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at or past the
+//! earliest end of the backoff behind the last end of the running child, which rule 3 of the judge states for a
+//! child that published `Serving` and for any other child,
 //! at most the policy's tries a hand-over and each of them before it is abandoned, and no start behind a stop
 //! request.
 //! The judge reads rule 6 in the same run, as far as six events show it: an end of the running child and the
@@ -118,9 +118,14 @@ mod verification {
         let (mut ended, mut repeated, mut outlived) = (None, false, false);
         // Whether an exit answered the end that names the child a stop request was forwarded to.
         let mut stopped = false;
+        // Whether the end of a child that published `Serving` was answered with a wake at that end, and with a
+        // wake past that end.
+        let (mut spaced, mut rested) = (false, false);
         for _ in 0..EVENTS {
             let event = event();
             let handing = matches!(core.state(), State::HandingOver { .. });
+            // Whether the running child has published `Serving`.
+            let serving = matches!(*core.state(), State::Running { served: true, .. });
             // The running child with the time of its start, or the child a stop request was forwarded to.
             let (running, stopping) = match *core.state() {
                 State::Running {
@@ -149,6 +154,10 @@ mod verification {
                         Some((child, started_us)) if child == incarnation => {
                             ended_us = now_us.max(started_us);
                             ended = Some(child);
+                            if let (true, Some(Output::Wake { at_us })) = (serving, output) {
+                                spaced |= at_us == ended_us;
+                                rested |= at_us > ended_us;
+                            }
                         }
                         Some(_) => repeated |= ended == Some(incarnation),
                         None => {}
@@ -201,6 +210,12 @@ mod verification {
         kani::cover!(tries == 4 && terms.backoff_us > BACKOFF_CAP_US);
         // A restart from a core that was built behind a last incarnation.
         kani::cover!(last.is_some() && starts == 2);
+        // A child that published `Serving` and ran for the first backoff or longer, the wake at its end and the
+        // restart behind it.
+        kani::cover!(spaced && starts == 2);
+        // A child that published `Serving` and ended inside the first backoff, the wake past its end and the
+        // restart behind it.
+        kani::cover!(rested && starts == 2);
     }
 
     /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an

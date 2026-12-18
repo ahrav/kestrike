@@ -44,7 +44,10 @@
 //!   tick's time. The last incarnation lives in memory alone; a core built with none still orders its starts after
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
-//!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
+//!   holds above zero. Behind a child that published `Serving` the backoff is the first one, counts from the tick
+//!   that started the child and ends no earlier than the child's end, so the ticks of two consecutive starts lie
+//!   at least the first backoff apart (START-SPACING). Behind any other child the backoff counts from the reading
+//!   the child's end carries, or from the tick that started the child
 //!   where that reading is earlier; the core corrects no other reading. The backoff doubles with each consecutive
 //!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
@@ -98,7 +101,8 @@ pub const PUBLISH_TRIES: u32 = 3;
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
-    /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
+    /// The first child to end before publishing `Serving` incurs this backoff. When a child publishes
+    /// `Serving`, its start tick and the next child's start tick differ by at least this backoff.
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
@@ -245,9 +249,7 @@ pub enum State {
     },
     /// No incarnation runs and the next one waits.
     Backoff {
-        /// The time the backoff ends: the child's end, or the tick that started the child where the end reads
-        /// earlier, plus [`Policy::backoff_us`], and `None` where that passes `u64::MAX`, a backoff no reading of
-        /// the clock ends.
+        /// `Some(t)` delays the next incarnation until a tick at or past `t`.
         until_us: Option<u64>,
     },
     /// A stop was requested while `incarnation` runs, and was forwarded to it.
@@ -353,8 +355,7 @@ pub enum Output {
     Publish { incarnation: Incarnation },
     /// Send [`Event::Tick`] once the clock reads `at_us`, the end of the backoff ([`State::Backoff`]). A wake
     /// answers the end that starts a backoff, the close of a hand-over and a tick short of the backoff's end,
-    /// each with that time; a backoff whose end passes `u64::MAX` has none. The time counts from the reading
-    /// the child's end carried, or from the tick that started the child where that reading is earlier. The
+    /// each with that time; a backoff whose end passes `u64::MAX` has none. The
     /// tick is due at once where `at_us` is not ahead of the caller's clock: behind an end the caller gave at
     /// least the backoff later than the reading or the tick that time counts from, and behind a hand-over that
     /// closed at or past the backoff's end.
@@ -635,7 +636,9 @@ impl Core {
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
     /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
     /// the exit label, resets the streak behind an incarnation that published `Serving` and counts any other,
-    /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
+    /// and sets the backoff's end. `ended_us` is the later of `now_us` and `started_us`. A child that published
+    /// `Serving` backs off until the later of `ended_us` and `started_us` plus the first backoff. Any other
+    /// child starts the streak's backoff at `now_us`, or at `started_us` where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
     /// (STALE-DROPPED).
@@ -665,9 +668,14 @@ impl Core {
             self.streak.saturating_add(1)
         };
         self.ended = label;
-        let until_us = now_us
-            .max(started_us)
-            .checked_add(self.policy.backoff_us(self.streak));
+        let (ended_us, backoff_us) = (now_us.max(started_us), self.policy.backoff_us(self.streak));
+        let until_us = if served {
+            started_us
+                .checked_add(backoff_us)
+                .map(|spaced_us| spaced_us.max(ended_us))
+        } else {
+            ended_us.checked_add(backoff_us)
+        };
         if unpublished != Some(incarnation) {
             return self.back_off(until_us);
         }
