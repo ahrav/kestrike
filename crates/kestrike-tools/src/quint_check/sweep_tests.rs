@@ -166,6 +166,16 @@ pub(super) fn staged(from: &Path, file: impl AsRef<OsStr>, into: &Path) -> Resul
     unfollowed(from, file, into)
 }
 
+pub(super) fn restaged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+    let target = into.join(file);
+    match fs::remove_file(&target) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", target.display()))
+        }
+        _ => staged(from, file, into),
+    }
+}
+
 /// The entry at `from/file` can change between [`staged`]'s regular-file check and the open.
 fn unfollowed(from: &Path, file: &OsStr, into: &Path) -> Result<(), String> {
     let full = from.join(file);

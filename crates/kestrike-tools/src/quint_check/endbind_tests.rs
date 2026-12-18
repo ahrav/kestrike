@@ -484,11 +484,7 @@ fn a_missing_or_undecodable_model_names_its_path() {
             refusal.starts_with(&format!("{}: ", path.display())),
             "{refusal}"
         );
-        fs::write(
-            &path,
-            crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap(),
-        )
-        .unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), MODEL, &dir.0).unwrap();
         assert_eq!(inputs(&typecheck, &dir.0).unwrap().len(), 2);
         seen.push(state.to_owned());
     }

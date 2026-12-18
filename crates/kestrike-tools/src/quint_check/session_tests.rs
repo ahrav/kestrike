@@ -552,11 +552,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
                     .starts_with(&prefix)
             );
         }
-        fs::write(
-            path,
-            crate::quint_check::sweep_tests::read_bytes(&source(), name).unwrap(),
-        )
-        .unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), name, &dir.0).unwrap();
         assert_eq!(DISPATCH.inputs(&c, &dir.0).unwrap().len(), 2);
         seen.push((name.to_owned(), state.to_owned()));
     }
