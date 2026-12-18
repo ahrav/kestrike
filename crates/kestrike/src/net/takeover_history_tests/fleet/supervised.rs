@@ -88,8 +88,8 @@ use super::super::ROUND_US;
 use super::super::cycles::Verdict;
 use super::{Fleet, Live, Plant, Report, Stopped};
 
-/// The oracle's rule for a successor that published its `Starting` status while its predecessor's hand-over was
-/// open.
+/// The oracle's rule for a successor that started, or published its `Starting` status, while its predecessor's
+/// hand-over was open, and for an end that opened a second hand-over inside an open one.
 pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
 /// The oracle's rule for a run of a process that did not take a greater incarnation than every run ahead of it:
 /// a start that does not carry a greater incarnation than every start of its supervisor ahead of it, and a
@@ -97,7 +97,8 @@ pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
 /// `Starting` status ahead of it.
 pub(crate) const INCARNATIONS_INCREASE: &str = "incarnations increase";
 /// The oracle's rule for an incarnation whose role read and sequence did not follow its own `Starting` status, or
-/// whose `Starting` status followed a store request or a reservation command of the incarnation. The requests
+/// whose first status was in another phase or followed a store request or a reservation command of the
+/// incarnation. The requests
 /// are those the volume's backing store counted for the shard's record and the volume's, and the commands those
 /// the reservation table logged: a read that a fault layer refused ahead of the store, a read of another key and
 /// a command refused ahead of the log are not among them. The phase's own cases hold the first attempted read
@@ -133,7 +134,8 @@ fn policy() -> Policy {
 /// One entry of a cell's supervision log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Supervised {
-    /// The supervisor of `host` started a child that publishes as `incarnation`, behind an end labelled `ended`.
+    /// The supervisor of `host` started a child, behind an end labelled `ended`: `incarnation` is the one its
+    /// core's start gave, which the child's statuses carry, but under [`Plant::ReusedIncarnation`].
     Start {
         host: Host,
         incarnation: Incarnation,
@@ -159,9 +161,9 @@ pub(crate) enum Supervised {
         requests: u64,
         commands: usize,
     },
-    /// The supervisor of `host` gave its core the end of the child that published as `incarnation`, under
-    /// `label`. `unpublished` reads true where the core answered with the first publish try of a final status
-    /// the child left: the end opened a hand-over.
+    /// The supervisor of `host` gave its core the end of a child under `label`: `incarnation` is the one the
+    /// child's start carried, which the keeper's end names. `unpublished` reads true where the core answered
+    /// with the first publish try of a final status the child left: the end opened a hand-over.
     End {
         host: Host,
         incarnation: Incarnation,
@@ -418,12 +420,14 @@ impl Fleet<'_> {
             waited: false,
         });
         drop(supervisors);
+        // The log keeps what the core gave, and each status of the child the stamp: the oracle holds the two
+        // against each other.
         self.cells[at]
             .supervised
             .borrow_mut()
             .push(Supervised::Start {
                 host,
-                incarnation: stamp,
+                incarnation,
                 ended: behind,
             });
         stamp
@@ -662,7 +666,7 @@ impl Fleet<'_> {
         let mut log = self.cells[at].supervised.borrow_mut();
         log.push(Supervised::End {
             host,
-            incarnation: child.stamp,
+            incarnation: ended,
             label,
             unpublished: opened.is_some(),
         });
@@ -815,17 +819,21 @@ fn of_host(log: &[Supervised], host: Host) -> impl Iterator<Item = &Supervised> 
 }
 
 /// The Starting-order oracle over each shard's supervision log, host by host, in log order. It fails by the
-/// first of three rules a log breaks:
+/// first of three rules a log breaks, at the entry that breaks it:
 ///
-/// - [`HAND_OVER_FIRST`]: no `Starting` status stands between an end that left a final status unpublished and
-///   the close of that status's hand-over, published or abandoned (P11).
+/// - [`HAND_OVER_FIRST`]: no start of the host's supervisor and no `Starting` status stand between an end that
+///   left a final status unpublished and the close of that status's hand-over, published or abandoned, and no
+///   end opens a second hand-over there (P11). A start inside an open hand-over fails whether its `Starting`
+///   status follows the close or it publishes none.
 /// - [`INCARNATIONS_INCREASE`]: each start of the host's supervisor carries a greater incarnation than every
-///   start ahead of it, and each `Starting` status carries the incarnation of the start ahead of it, a greater
-///   one than every `Starting` status of the host ahead of it (P10). A start with no `Starting` status behind
-///   it, as a standby's wait takes one, breaks no rule.
-/// - [`STARTING_FIRST`]: the role read and sequence of an incarnation follow a `Starting` status of its own run,
-///   published with no request for the shard's record or the volume's and no reservation command of the
-///   incarnation ahead of it (P4).
+///   start ahead of it, and each `Starting` status carries the incarnation of the start ahead of it, the one
+///   the core gave, and a greater one than every `Starting` status of the host ahead of it (P10). A start with
+///   no `Starting` status behind it, as a standby's wait takes one, is held to the first clause and to
+///   [`HAND_OVER_FIRST`] alone.
+/// - [`STARTING_FIRST`]: the first status of an incarnation is a `Starting` one, published with no request
+///   for the shard's record or the volume's and no reservation command of the incarnation ahead of it, and the
+///   role read and sequence of an incarnation follow that status of its own run (P4). A status in another
+///   phase, or behind a request or a command, fails where the log holds it, whatever follows it.
 ///
 /// `None` for a report whose logs keep all three.
 pub(crate) fn starting_order(report: &Report) -> Option<Verdict> {
@@ -855,18 +863,36 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
     // status no recovery has followed yet, and the incarnation of the supervisor's last start.
     let (mut open, mut greatest, mut announced, mut started) = (None, None, None, None);
     for entry in entries {
+        let inside = open.map_or(0, Incarnation::get);
         match *entry {
+            Supervised::End {
+                incarnation,
+                unpublished: true,
+                ..
+            } if open.is_some() => {
+                let what = format!(
+                    "the end of incarnation {} opened a hand-over inside the hand-over of {inside}",
+                    incarnation.get()
+                );
+                return Some((HAND_OVER_FIRST, what));
+            }
             Supervised::End {
                 incarnation,
                 unpublished: true,
                 ..
             } => open = Some(incarnation),
             Supervised::HandedOver { incarnation, .. } if open == Some(incarnation) => open = None,
+            Supervised::Start { incarnation, .. } if open.is_some() => {
+                let what = format!(
+                    "incarnation {} started inside the hand-over of {inside}",
+                    incarnation.get()
+                );
+                return Some((HAND_OVER_FIRST, what));
+            }
             Supervised::Starting { run, .. } if open.is_some() => {
                 let what = format!(
-                    "incarnation {} published Starting inside the hand-over of {}",
-                    run.1.get(),
-                    open.map_or(0, Incarnation::get)
+                    "incarnation {} published Starting inside the hand-over of {inside}",
+                    run.1.get()
                 );
                 return Some((HAND_OVER_FIRST, what));
             }
@@ -893,9 +919,18 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 commands,
                 ..
             } => {
+                // A first status in another phase, or behind a request or a command, breaks the rule where it
+                // stands: a log that ends at it, or goes on with another incarnation, fails as one whose
+                // recovery follows it.
+                if phase != Phase::Starting || requests != 0 || commands != 0 {
+                    let what = format!(
+                        "incarnation {} published {phase:?} behind {requests} requests and {commands} commands",
+                        run.1.get()
+                    );
+                    return Some((STARTING_FIRST, what));
+                }
                 greatest = Some(run.1);
-                let first = phase == Phase::Starting && requests == 0 && commands == 0;
-                announced = first.then_some(run);
+                announced = Some(run);
             }
             Supervised::Recovered { run, .. } => {
                 if announced.take() != Some(run) {

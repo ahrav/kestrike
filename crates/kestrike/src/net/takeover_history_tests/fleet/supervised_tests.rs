@@ -190,8 +190,11 @@ fn control_a_successor_that_starts_inside_its_predecessor_s_hand_over_fails_hand
 }
 
 /// Control: under [`Plant::ReusedIncarnation`] the rerun of the killed owner publishes with its predecessor's
-/// number. The run fails "incarnations increase", and that rule alone: the same log with a greater number on the
-/// rerun's entries passes the oracle. The witness of a restart under a greater incarnation is missing.
+/// number. The log's start entry keeps the number the core gave the rerun, a greater one, so the rerun's
+/// `Starting` status carries neither a greater number than the status ahead of it nor its start's. The run
+/// fails "incarnations increase" at that status, and that rule alone: the same log with the number its start
+/// gave on the rerun's statuses passes the oracle. The witness of a restart under a greater incarnation is
+/// missing.
 #[test]
 fn control_a_rerun_that_keeps_its_predecessor_s_incarnation_fails_incarnations_increase() {
     assert_eq!(INCARNATIONS_INCREASE, "incarnations increase");
@@ -205,31 +208,99 @@ fn control_a_rerun_that_keeps_its_predecessor_s_incarnation_fails_incarnations_i
         .collect();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0], runs[1], "the rerun kept its predecessor's run");
+    let starts: Vec<crate::host::link::Incarnation> = (killed_log(&report).iter())
+        .filter_map(|entry| match entry {
+            Supervised::Start { incarnation, .. } => Some(*incarnation),
+            _ => None,
+        })
+        .collect();
+    let [boot, granted] = starts[..] else {
+        panic!("two starts: {starts:?}");
+    };
+    assert_eq!(boot, runs[0].1);
+    assert!(
+        granted > boot,
+        "the log keeps the core's number: {starts:?}"
+    );
+    let named = failed(&report, |_| ()).expect("the planted log fails").1;
+    assert!(named.contains(" follows "), "{named}");
+    assert!(
+        !named.contains("start"),
+        "the status breaks the rule: {named}"
+    );
     assert!(kill_witnesses(&report).contains(&(false, SUPERVISED_RESTART)));
-    let later =
-        crate::host::link::Incarnation::new(runs[0].1.get() + 1).expect("a number above zero");
     let repaired = edited(&report, |log| {
         let own = |entry: &Supervised| entry.host().get() == H0;
         let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Start { .. });
         let from = log.iter().rposition(rerun).expect("the rerun's start");
         for entry in log[from..].iter_mut().filter(|entry| own(entry)) {
-            match entry {
-                Supervised::Start { incarnation, .. } => *incarnation = later,
-                Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => {
-                    run.1 = later;
-                }
-                _ => {}
+            if let Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } = entry {
+                run.1 = granted;
             }
         }
     });
     assert_eq!(repaired, None);
 }
 
+/// The supervision log keeps the incarnations the core gave, and not the numbers the fleet's statuses carry, on
+/// a seeded fleet under [`Plant::ReusedIncarnation`]. H0's supervisor for s1 starts two children. The plant
+/// makes the second publish as the first did, and the core gave it a greater number: the second start's entry
+/// and the second end's entry carry the core's number, the one the keeper's end names, while the run the fleet
+/// stamps on the child's statuses is the first child's. A stamp that differs from the core's grant therefore
+/// meets the grant in the log, where the oracle holds each `Starting` status to its start.
+#[test]
+fn the_log_s_start_and_end_entries_carry_the_incarnation_the_core_gave_and_not_the_stamp() {
+    let config = Config::supervised_kill(1).hostile(Plant::ReusedIncarnation, KILLED as u32);
+    let fleet = hosted(&config);
+    let host = fleet.topology.members[0].host;
+    let granted = || fleet.supervisors.borrow()[&(0, KILLED)].core.last();
+    let logged = fleet.cells[KILLED].supervised.borrow().len();
+    let first = fleet.start_run(0, KILLED);
+    let boot = granted().expect("the first start's number");
+    assert_eq!(first.1, boot);
+    let second = fleet.start_run(0, KILLED);
+    let next = granted().expect("the second start's number");
+    assert!(next > boot, "{next:?} follows {boot:?}");
+    assert_eq!(
+        second.1, boot,
+        "the planted child publishes as the first did"
+    );
+    fleet.end_child(0, KILLED, None);
+    let entry = |incarnation| {
+        let start = Supervised::Start {
+            host,
+            incarnation,
+            ended: None,
+        };
+        let end = Supervised::End {
+            host,
+            incarnation,
+            label: None,
+            unpublished: false,
+        };
+        [start, end]
+    };
+    let expected = [entry(boot), entry(next)].concat();
+    assert_eq!(fleet.cells[KILLED].supervised.borrow()[logged..], expected);
+}
+
 /// The rule the Starting-order oracle fails `report` by once `edit` changed the killed shard's log.
 fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'static str> {
+    failed(report, edit).map(|(rule, _)| rule)
+}
+
+/// The rule the Starting-order oracle fails `report` by once `edit` changed the killed shard's log, with the
+/// place and the entry that broke it.
+fn failed(
+    report: &Report,
+    edit: impl FnOnce(&mut Vec<Supervised>),
+) -> Option<(&'static str, String)> {
     let mut report = report.clone();
     edit(&mut report.shards[KILLED].supervised);
-    starting_order(&report).and_then(|failed| failed.rule())
+    match starting_order(&report)? {
+        Verdict::Fail(rule, at) => Some((rule, at)),
+        verdict => panic!("the oracle passes or fails: {verdict:?}"),
+    }
 }
 
 /// The oracle's three rules, each over the legal log of root 1 with one edit: a recovery with no `Starting`
@@ -239,6 +310,14 @@ fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'
 /// precedes Starting", while a close that abandoned its hand-over ends it as a published one does; and a second `Starting`
 /// status of the first run, a `Starting` status under another number than its start gave, and a start under no
 /// greater number than the start ahead of it fail "incarnations increase". The unedited log passes.
+///
+/// Each clause fails at the entry that breaks it. A first status in another phase, or behind a request or a
+/// command, fails in a log that ends at it and in one that goes on with another incarnation's legal start. A
+/// start inside an open hand-over fails where its `Starting` status follows the close and where it publishes
+/// none, a `Starting` status inside one fails where its start stood ahead of the end, and so does an end that
+/// opens a second hand-over. Each clause of "incarnations increase" has an edit that breaks it alone, read by
+/// the entry the oracle names: a second start under one number, a second `Starting` status of one start, and a
+/// `Starting` status above the number its start gave.
 #[test]
 fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let report = passing(&Config::supervised_kill(1));
@@ -251,6 +330,7 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let starting =
         |entry: &Supervised| matches!(entry, Supervised::Starting { host, .. } if host.get() == H0);
     let closed = |entry: &Supervised| matches!(entry, Supervised::HandedOver { .. });
+    let recovered = |entry: &Supervised| matches!(entry, Supervised::Recovered { host, .. } if host.get() == H0);
     let unannounced = edited(&report, |log| {
         log.remove(place(log, 0, starting));
     });
@@ -260,8 +340,9 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         (0, 1, Phase::Starting),
         (0, 0, Phase::Recovering),
     ] {
-        let late = edited(&report, |log| {
-            let at = place(log, 1, starting);
+        // The status of the incarnation `nth` that the killed shard's owner started, as `behind` has it.
+        let status = |log: &mut Vec<Supervised>, nth: usize| {
+            let at = place(log, nth, starting);
             let Supervised::Starting {
                 host, run, ended, ..
             } = log[at]
@@ -276,14 +357,96 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
                 requests: behind.0,
                 commands: behind.1,
             };
+            at
+        };
+        let late = edited(&report, |log| {
+            status(log, 1);
         });
         assert_eq!(late, Some(STARTING_FIRST), "{behind:?}");
+        // The log ends at the status: no recovery follows it.
+        let last = failed(&report, |log| {
+            let at = status(log, 1);
+            log.truncate(at + 1);
+        });
+        let (rule, what) = last.expect("a log that ends at the status fails");
+        assert_eq!(rule, STARTING_FIRST, "{behind:?}: {what}");
+        assert!(what.contains(" published "), "{behind:?}: {what}");
+        // The boot incarnation's status, with its recovery gone: the log goes on with the kill's end and
+        // the successor's legal start, status and recovery.
+        let earlier = failed(&report, |log| {
+            status(log, 0);
+            log.remove(place(log, 0, recovered));
+        });
+        let (rule, what) = earlier.expect("a log that goes on with a legal start fails");
+        assert_eq!(rule, STARTING_FIRST, "{behind:?}: {what}");
+        assert!(what.contains(" published "), "{behind:?}: {what}");
     }
     let open = edited(&report, |log| {
         let handed = log.remove(place(log, 0, closed));
         log.push(handed);
     });
     assert_eq!(open, Some(HAND_OVER_FIRST));
+    // The successor's start inside the open hand-over, with the close ahead of its `Starting` status, and
+    // with no `Starting` status and no recovery of its own.
+    let between = failed(&report, |log| {
+        let handed = log.remove(place(log, 0, closed));
+        log.insert(place(log, 1, starting), handed);
+    });
+    let (rule, what) = between.expect("a start inside an open hand-over fails");
+    assert_eq!(rule, HAND_OVER_FIRST, "{what}");
+    assert!(what.contains(" started inside the hand-over of "), "{what}");
+    let silent = failed(&report, |log| {
+        let handed = log.remove(place(log, 0, closed));
+        log.remove(place(log, 1, recovered));
+        log.remove(place(log, 1, starting));
+        log.push(handed);
+    });
+    let (rule, what) = silent.expect("a start that publishes none fails inside an open hand-over");
+    assert_eq!(rule, HAND_OVER_FIRST, "{what}");
+    assert!(what.contains(" started inside the hand-over of "), "{what}");
+    // The kill's end and its hand-over behind the successor's start: the `Starting` status stands inside it.
+    let ended =
+        |entry: &Supervised| matches!(entry, Supervised::End { host, .. } if host.get() == H0);
+    let published = failed(&report, |log| {
+        let handed = log.remove(place(log, 0, closed));
+        let end = log.remove(place(log, 0, ended));
+        let at = place(log, 1, starting);
+        log.insert(at, end);
+        log.push(handed);
+    });
+    let (rule, what) = published.expect("a Starting status inside an open hand-over fails");
+    assert_eq!(rule, HAND_OVER_FIRST, "{what}");
+    assert!(
+        what.contains(" published Starting inside the hand-over of "),
+        "{what}"
+    );
+    // A second end with a final status left, inside the hand-over the kill's end opened.
+    let twice = failed(&report, |log| {
+        let at = place(log, 0, ended);
+        let Supervised::End {
+            host,
+            incarnation,
+            label,
+            ..
+        } = log[at]
+        else {
+            unreachable!("an End entry");
+        };
+        let other = crate::host::link::Incarnation::new(incarnation.get() + 1);
+        let second = Supervised::End {
+            host,
+            incarnation: other.expect("a number above zero"),
+            label,
+            unpublished: true,
+        };
+        log.insert(at + 1, second);
+    });
+    let (rule, what) = twice.expect("an end that opens a second hand-over fails");
+    assert_eq!(rule, HAND_OVER_FIRST, "{what}");
+    assert!(
+        what.contains(" opened a hand-over inside the hand-over of "),
+        "{what}"
+    );
     // A close ends its hand-over whether or not the cell took the status, and a close that names another
     // incarnation ends none.
     let abandoned = edited(&report, |log| {
@@ -303,11 +466,30 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *incarnation = other.expect("a number above zero");
     });
     assert_eq!(foreign, Some(HAND_OVER_FIRST));
-    let reused = edited(&report, |log| {
+    // The successor's `Starting` status under its predecessor's: it carries no greater number than the status
+    // ahead of it and not the number its start gave, and the oracle names the first of the two.
+    let reused = failed(&report, |log| {
         let (first, second) = (place(log, 0, starting), place(log, 1, starting));
         log[second] = log[first];
     });
-    assert_eq!(reused, Some(INCARNATIONS_INCREASE));
+    let (rule, what) = reused.expect("a reused number fails");
+    assert_eq!(rule, INCARNATIONS_INCREASE, "{what}");
+    assert!(
+        what.contains(" follows ") && !what.contains("start"),
+        "{what}"
+    );
+    // A second `Starting` status of one start breaks that first clause alone: it carries its start's number.
+    let again = failed(&report, |log| {
+        let second = place(log, 1, starting);
+        let status = log[second];
+        log.insert(second + 1, status);
+    });
+    let (rule, what) = again.expect("a second Starting status of one start fails");
+    assert_eq!(rule, INCARNATIONS_INCREASE, "{what}");
+    assert!(
+        what.contains(" follows ") && !what.contains("start"),
+        "{what}"
+    );
     // A rerun under a lower number than its predecessor's, and a recovery behind another run's `Starting` status.
     let lower = edited(&report, |log| {
         let (first, second) = (place(log, 0, starting), place(log, 1, starting));
@@ -324,7 +506,6 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         run.1 = below.expect("a boot incarnation above one");
     });
     assert_eq!(lower, Some(INCARNATIONS_INCREASE));
-    let recovered = |entry: &Supervised| matches!(entry, Supervised::Recovered { host, .. } if host.get() == H0);
     let another = edited(&report, |log| {
         let (first, second) = (place(log, 0, recovered), place(log, 1, recovered));
         let Supervised::Recovered { run: boot, .. } = log[first] else {
@@ -336,9 +517,10 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *run = boot;
     });
     assert_eq!(another, Some(STARTING_FIRST));
-    // A `Starting` status and its recovery under a greater number than the start ahead of them gave, and a start
-    // under the number of the start ahead of it.
-    let ungranted = edited(&report, |log| {
+    // A `Starting` status and its recovery under a greater number than the start ahead of them gave break the
+    // second clause alone, and a second start under the number of the start ahead of it, with no status of
+    // its own, the third alone.
+    let ungranted = failed(&report, |log| {
         let second = place(log, 1, starting);
         let Supervised::Starting { run: given, .. } = log[second] else {
             unreachable!("a Starting entry");
@@ -351,23 +533,22 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
             }
         }
     });
-    assert_eq!(ungranted, Some(INCARNATIONS_INCREASE));
+    let (rule, what) = ungranted.expect("a status above its start's number fails");
+    assert_eq!(rule, INCARNATIONS_INCREASE, "{what}");
+    assert!(
+        what.contains(" published Starting behind the start of "),
+        "{what}"
+    );
     let start =
         |entry: &Supervised| matches!(entry, Supervised::Start { host, .. } if host.get() == H0);
-    let restarted = edited(&report, |log| {
-        let (first, second) = (place(log, 0, start), place(log, 1, start));
-        let Supervised::Start {
-            incarnation: boot, ..
-        } = log[first]
-        else {
-            unreachable!("a Start entry");
-        };
-        let Supervised::Start { incarnation, .. } = &mut log[second] else {
-            unreachable!("a Start entry");
-        };
-        *incarnation = boot;
+    let restarted = failed(&report, |log| {
+        let second = place(log, 1, start);
+        let again = log[second];
+        log.insert(second + 1, again);
     });
-    assert_eq!(restarted, Some(INCARNATIONS_INCREASE));
+    let (rule, what) = restarted.expect("a second start under one number fails");
+    assert_eq!(rule, INCARNATIONS_INCREASE, "{what}");
+    assert!(what.contains("the start of incarnation "), "{what}");
 }
 
 /// A hand-over the volume's cell refuses on every try, on a seeded fleet. The link side holds s1's cell on H0
