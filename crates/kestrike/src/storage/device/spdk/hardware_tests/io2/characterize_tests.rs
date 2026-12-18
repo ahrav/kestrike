@@ -20,8 +20,8 @@ use super::characterize::{
     held_admitted, limit_admitted, node_of, node_opened, printed, unbound, under_targets,
     volume_admitted,
 };
-use super::measure::{CAPTURE_SAMPLES, reserved_input};
-use super::measure_tests::{inputs, quoted};
+use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
+use super::measure_tests::{inputs, once_free, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure::identity;
 use super::tenure_tests::{Dir, Restored, entries};
@@ -2291,8 +2291,13 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(refused, Err(rule.to_owned()));
     assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
     mode(0o700);
-    let another = guarded_lock_by(state.path(), owner.wrapping_add(1), OwnerLock::acquire);
-    assert_eq!(another.map(drop), Err(rule.to_owned()));
+    // A child that another test forked while the refused call above held the guard keeps it held until `exec`.
+    let wrong_owner =
+        || guarded_lock_by(state.path(), owner.wrapping_add(1), OwnerLock::acquire).map(drop);
+    let another = once_free(wrong_owner, |held| {
+        held.as_ref().is_err_and(|held| held == HELD_BY_A_RUN)
+    });
+    assert_eq!(another, Err(rule.to_owned()));
     assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
     // If another test forks while the descriptors are open, its child can keep the guard held until `exec`: the acquisition is asked again inside ten seconds.
     let asked = std::time::Instant::now();
