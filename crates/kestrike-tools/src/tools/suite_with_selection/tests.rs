@@ -409,7 +409,9 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
 /// separator end, where a reader that counts between line feeds alone holds 14 bytes as one line
 /// and returns the fault. A line of 9 bytes with no break is the fault. A line break of more than
 /// one byte ends no line for the bound: two markers around U+2028 are the fault under 8 bytes, and
-/// under a bound that holds both the reader cuts them and both are found.
+/// under a bound that holds both the reader cuts them and both are found. The byte `0x85` inside a
+/// character, as the second byte of U+00C5, ends no line either: a marker's line that holds that
+/// character is found whole, where a reader that cuts at the byte finds the line's rest alone.
 #[test]
 fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
@@ -425,6 +427,10 @@ fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
     let mut both = Markers::within(32);
     both.take(wide).unwrap();
     assert_eq!(both.found(), ["Killed", "Killed"]);
+    let inside = "a worker of \u{c5} exited (signal: 9, SIGKILL)\n";
+    let mut whole = Markers::within(64);
+    whole.take(inside.as_bytes()).unwrap();
+    assert_eq!(whole.found(), [inside.trim_end()]);
 }
 
 /// A line that is no UTF-8 text is held to the bound as it reads once decoded, and the tool counts
