@@ -3606,6 +3606,44 @@ fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
     later_hold_takes_its_own_fill_s_writes_alone(churn, first, write.token, false);
 }
 
+/// A pending read is no command a later hold takes. The read of a
+/// published object stands at the device, pending and unexecuted as a
+/// fill's writes are, when a fill goes through the hold: the hold returns
+/// that fill's three writes and leaves the read out by its operation, so
+/// the count comparison holds, and the fill's readings pass beside the
+/// read, which ends in the settle that ends the fill's writes.
+#[test]
+fn a_pending_read_stays_out_of_a_later_hold() {
+    let mut w = Witnesses::default();
+    let mut churn = Churn::new(0, false, false);
+    let key = key_of(1);
+    published(&mut churn, key, SMALL, &mut w);
+    let lease = super::lookup_tests::lookup(&mut churn.reader, &key, 4).unwrap();
+    let _ = churn.dev.volume.read(lease, u64::MAX).unwrap();
+    let read = last_read(&churn.dev.control);
+    let unexecuted: Vec<(CommandToken, Operation)> = churn
+        .dev
+        .control
+        .held()
+        .into_iter()
+        .filter(|command| !command.moved && !command.posted)
+        .map(|command| (command.token, command.operation))
+        .collect();
+    assert_eq!(
+        unexecuted,
+        [(read, Operation::Read)],
+        "the read is the one pending, unexecuted command"
+    );
+    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
+    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
+    let (id, held) = churn.abort_holding_writes(fill, &bytes);
+    assert_eq!(held.len(), 3, "the fill's held writes");
+    assert!(!held.contains(&read), "the hold took the pending read");
+    churn.custody_under_held_writes(id.slot_index());
+    churn.end_last_writes(held, false);
+    churn.returned_behind_last_terminal(id);
+}
+
 /// Sends a second fill of the churn's largest body through the hold on
 /// `churn`, whose device holds `write`, the one write of the fill `first`,
 /// executed or posted, and ends every write in one settle. The hold takes
