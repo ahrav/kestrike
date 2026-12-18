@@ -26,6 +26,7 @@ use std::process::Command;
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
+use crate::process::tests::sole_waiter;
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
 
@@ -632,9 +633,16 @@ fn a_work_file_that_ends_ahead_of_the_end_a_copy_found_is_a_fault() {
 /// kernel knows none of is refused, and `send` returns that error; SIGKILL is taken, and the
 /// child's wait then reads its end by that signal. A `send` that drops the kernel's answer
 /// returns no error for the first.
+///
+/// `send` rests on a child that the kernel does not reap by itself, and checks nothing of it.
+/// The tool holds that by its refusal of a start; this case calls `send` with no run of the
+/// tool, so it holds it through the cases' guard, [`sole_waiter`], ahead of the start of its
+/// child: under an ignored SIGCHLD, or one set with `SA_NOCLDWAIT`, the case fails there and
+/// sends no signal to an id that may name another process.
 #[test]
 fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
     const NO_SIGNAL: i32 = 4096;
+    sole_waiter();
     let mut child = Command::new("sleep")
         .arg("600")
         .spawn()
@@ -660,8 +668,15 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 /// command's end, and a child of another case's thread can hold it by then. A wait that takes the
 /// stop for the command's end
 /// panics where it reads the status.
+///
+/// `ended` kills the command by its id, which names it only while the kernel does not reap the
+/// process's children by itself. The tool holds that by its refusal of a start; this case calls
+/// `ended` with no run of the tool, so it holds it through the cases' guard, [`sole_waiter`],
+/// ahead of that call: under an ignored SIGCHLD, or one set with `SA_NOCLDWAIT`, the case fails
+/// there and starts no command.
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
+    sole_waiter();
     let (mut reader, writer) = io::pipe().expect("the case's pipe is made");
     let told = writer.as_raw_fd();
     let mut call = Command::new("sleep");

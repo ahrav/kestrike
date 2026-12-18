@@ -420,12 +420,21 @@ mod linux {
             .expect("an ended command has a code or a signal")
     }
 
-    /// Sends `signal` to `child`, which this process has not reaped, and to no other process, and
-    /// returns the kernel's answer: an error where the kernel took no signal for the child.
+    /// Sends `signal` to `child` by its process id and returns the kernel's answer: an error where
+    /// the kernel took no signal for that id. The id names `child`, and no other process, while
+    /// the child stands unreaped, which `send` does not check: its caller holds two things, from
+    /// ahead of the child's start to this call. No wait has read the child's end, the calling
+    /// process being the child's one waiter. And the kernel does not reap the process's children
+    /// by itself, as it does under an ignored SIGCHLD or one set with `SA_NOCLDWAIT`. [`run_tool`]
+    /// refuses a start under either, through [`refuse_ignored_sigchld`], ahead of its first
+    /// command, and no code of the tool sets a disposition of SIGCHLD.
     pub(super) fn send(child: &Child, signal: i32) -> io::Result<()> {
         let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-        // SAFETY: `pid` is the id of a child that this process started and whose end no wait has
-        // read, so the id names that child at the call; `kill` reads its two arguments by value.
+        // SAFETY: `kill` reads its two arguments by value. That `pid` names `child` at the call
+        // rests on two premises, which the caller holds and this function does not check: no
+        // wait has read the child's end, this process being its one waiter, and the kernel does
+        // not reap this process's children by itself, as it does under an ignored SIGCHLD or one
+        // set with `SA_NOCLDWAIT`.
         match unsafe { libc::kill(pid, signal) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
@@ -505,8 +514,11 @@ mod linux {
     /// wait for a command that asked to be traced, whose stops are its parent's to read, and the
     /// standard library keeps the first status its wait returns as the child's end and waits no
     /// further. So `halted` sends the command SIGKILL by its id and waits for it by that id until
-    /// the kernel reports its end: the tool is the command's one waiter and has not read its end,
-    /// so the id names the command until this wait reads it. Where the kernel refuses the SIGKILL
+    /// the kernel reports its end. The id names the command until this wait reads its end, by the
+    /// two premises of [`send`], of which `halted` checks neither: the tool is the command's one
+    /// waiter and has not read its end, and the kernel does not reap the tool's children by
+    /// itself, since [`run_tool`] refuses a start with SIGCHLD ignored or set with
+    /// `SA_NOCLDWAIT`. Where the kernel refuses the SIGKILL
     /// or the wait fails, the command is not waited for further, and the error says so.
     fn halted(child: &Child, status: ExitStatus) -> io::Error {
         let raw = status.into_raw();
@@ -524,8 +536,11 @@ mod linux {
         }
         loop {
             let mut ended = 0;
-            // SAFETY: `waitpid` writes one status through the pointer, which names a live `c_int`,
-            // and `pid` is the id of a child of this process whose end no wait has read.
+            // SAFETY: `waitpid` writes one status through the pointer, which names a live `c_int`.
+            // That `pid` names the command rests on the two premises of `send`, which nothing
+            // here checks: no wait has read the end of this child of the process, and the kernel
+            // does not reap the process's children by itself, as it does under an ignored SIGCHLD
+            // or one set with `SA_NOCLDWAIT`.
             let waited = unsafe { libc::waitpid(pid, &raw mut ended, 0) };
             if waited == pid && (libc::WIFEXITED(ended) || libc::WIFSIGNALED(ended)) {
                 break;
@@ -561,7 +576,9 @@ mod linux {
     /// look behind a fault; and the recorded stop signal ahead of a look of that wait, its first
     /// among them. The
     /// calling process is
-    /// each call's one waiter, so a call's id names it at each. A call
+    /// each call's one waiter, and the kernel reaps none of its children by itself, which
+    /// [`run_tool`] holds by its refusal of a start with SIGCHLD ignored or set with
+    /// `SA_NOCLDWAIT` and `ended` does not check, so a call's id names it at each. A call
     /// whose look failed is sent nothing further and is not waited for, but for the look that reads a
     /// status which is no end: behind it [`halted`] sends the call SIGKILL and waits for its end with
     /// a blocking wait, and where the kernel refuses that SIGKILL or the wait fails, the call is not
