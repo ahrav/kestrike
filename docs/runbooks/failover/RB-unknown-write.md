@@ -106,16 +106,15 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
-  return here when reads succeed; the commands print `read failed` for it. They print `key refused`,
-  `no decoder` or `not staged`: the record is unread; correct the key, the decoder's build or the host's
-  temporary directory, and read again. They print `no item`: no shard
+  return here when reads succeed; the commands print `read failed` for it. They print `key refused`
+  or `no decoder`: the record is unread; correct the key or the decoder's build, and read again. They print `no item`: no shard
   record stands under the key; record the reply and escalate to `{escalation_store}`. They print
   `item unreadable`, or the decoder ends with another status than 0: the record is not decoded. Record the
   printed lines with the decoder's message, the `ver:` and `val:` lines where the decoder refused the value, take no `(g, owner, E)`
   from it, and escalate to `{escalation_store}` as
   [the store guide](RB-route-store.md#a-record-that-does-not-decode) does.
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
-  evidence. A read made again after `key refused`, `no decoder` or `not staged` is made twice at most; where the
+  evidence. A read made again after `key refused` or `no decoder` is made twice at most; where the
   third read prints the same outcome, escalate to `{escalation_store}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the item's `ver`, the decoded `(g, owner, E)` and standby, and the read time.

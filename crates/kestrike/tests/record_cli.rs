@@ -746,7 +746,7 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
     }
 }
 
-fn example() -> String {
+fn example_text() -> String {
     let lines: Vec<&str> = HELP
         .lines()
         .skip_while(|line| *line != "  IFS= read -r pk")
@@ -757,6 +757,10 @@ fn example() -> String {
         .map(|line| line.strip_prefix("  ").unwrap())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn example() -> String {
+    example_text()
         .replace("<profile>", "read")
         .replace("<region>", "r")
         .replace("<table>", "t")
@@ -999,4 +1003,19 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
+}
+
+#[test]
+fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let fence = "```bash\n";
+    let opened = readme.find(&format!("{fence}IFS= read -r pk\n")).unwrap() + fence.len();
+    let block = &readme[opened..];
+    let block = &block[..block.find("\n```\n").unwrap()];
+    let expected = example_text()
+        .replace("<profile>", "{store_read_profile}")
+        .replace("<region>", "{region}")
+        .replace("<table>", "{store_table}");
+    assert_eq!(block, expected);
 }

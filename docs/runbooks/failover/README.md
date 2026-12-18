@@ -388,24 +388,28 @@ for a shard record, `volume#<volume id>` for a volume record,
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
-(`--query 'Item.[ver.N, val.B]'`), so the version printed is the version of the
-bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input, in bash:
+(`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
+of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+decodes the `val` that `base64 -d` gives it on standard input, in bash. Run the
+first line alone and paste the key at the prompt it waits on: the key enters
+as data, and the decoder's key check reads it as written.
 
 ```bash
-pk='<pk>'
+IFS= read -r pk
 (
-  probe=0; printf x | kestrike-record "$pk" > /dev/null 2>&1 || probe=$?
+  LC_ALL=C
+  probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   case $probe in
     1) ;; 0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
   esac
-  reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb get-item \
-      --profile {store_read_profile} --region {region} --table-name {store_table} \
+  reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
       --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-      --query 'Item.[ver.N, val.B]' --output text && echo .) ||
+      --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
     { echo 'read failed'; exit 2; }
   [ "$reply" != $'None\n.' ] || { echo 'no item'; exit 2; }
-  row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})\n\\.$'
+  row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
+  row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
   [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
     { echo 'item unreadable'; exit 2; }
   ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
@@ -413,10 +417,9 @@ pk='<pk>'
     { echo 'item unreadable'; exit 2; }
   printf '%s' "$val" | base64 -d > /dev/null ||
     { echo 'item unreadable'; exit 2; }
-  raw=$(mktemp) || { echo 'not staged'; exit 2; }
-  trap 'rm -f -- "$raw"' EXIT
-  printf '%s' "$val" | base64 -d >| "$raw" || { echo 'not staged'; exit 2; }
-  echo "ver: $ver"; kestrike-record "$pk" < "$raw"
+  echo "ver: $ver"; set -o pipefail
+  printf '%s' "$val" | base64 -d | kestrike-record "$pk" ||
+    { s=$?; echo "val: $val"; exit "$s"; }
 )
 ```
 
@@ -442,40 +445,42 @@ record's own decoder accepts it: `Record::decode` of
 coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
-Seven outcomes leave the record unread or undecoded, and a step takes each as
+Six outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key the decoder
 refuses prints `key refused`, and a decoder that does not run, or whose key
-check ends with another status, prints `no decoder`, each ahead of the read; a read that fails prints `read failed`;
-a reply that is not the one line of a version and a value the store writes
-prints `item unreadable`; a value the host cannot write to a temporary file
-prints `not staged`; a value that names another shard, volume or zone than the
-key exits 1 and names both keys; a value that does not decode as the key's
-kind exits 1 and names the decoder's refusal. None of them prints a field. The
-commands' exit status is the decoder's: a step reads the printed fields only
-where it is 0, and a decode that ends with another status, or that a signal
-ends, leaves the record undecoded whatever lines it printed. `key refused`,
-`no decoder` and `not staged` are faults of the key or of the operator's host:
-correct the key, the decoder's build or `TMPDIR`, and read again. `read failed`
-also covers a fault of the operator's side, a profile that does not resolve or
-credentials that have expired among them, which the AWS CLI's message on
-standard error names: correct it and read again, and take a step's path for a
-failed read where the message names the store or the read's deadline. A step
-that names no path for a record it cannot read or decode stops there, takes
-nothing from the record, and escalates to its runbook's escalation owner with
-the printed lines. A reply that holds no item prints `no item`: the strongly
-consistent read shows that no item stands under the key as written. A step
-that states a rule for that absence follows it, and every other step takes the
-reply as it takes a record that cannot be read. The read ignores the endpoint URLs that the
-shell's environment and the profile's configuration set, so it goes to the own
-endpoint of `{region}`; that selects the endpoint and authenticates no table.
-The commands check the item's `ver` and `val` alone, and the store client also
-refuses an item whose `wid` is not 16 bytes, so a decoded value shows what the
-item holds and not what the reconciler accepts. The value's bytes pass through
-a file that `mktemp` makes under `TMPDIR`, which must name a directory where no
-other user can rename or replace the operator's files, as a sticky `/tmp` is:
-`mktemp` makes the file's name exclusive and relies on the directory's
-permissions to keep the file from replacement. Build the decoder in a
-clean checkout of `main`'s head with
+check ends with another status, prints `no decoder`, each ahead of the read; a
+read that fails prints `read failed`; a reply that is not the one line of a
+version, a value and a 16-byte write ID the store writes prints `item
+unreadable`; a value that names another shard, volume or zone than the key
+exits 1 and names both keys; a value that does not decode as the key's kind
+exits 1 and names the decoder's refusal. None of them prints a field, and
+where the decoder refuses a value the commands print the item's `val` in a
+`val:` line for the record. The commands' exit status is the decoder's: a step
+reads the printed fields only where it is 0, and a decode that ends with
+another status, or that a signal ends, leaves the record undecoded whatever
+lines it printed. `key refused` and `no decoder` are faults of the key or of
+the operator's host: correct the key or the decoder's build, and read again.
+`read failed` also covers a fault of the operator's side, a profile that does
+not resolve or credentials that have expired among them, which the AWS CLI's
+message on standard error names: correct it and read again, and take a step's
+path for a failed read where the message names the store or the read's
+deadline. A step that names no path for a record it cannot read or decode
+stops there, takes nothing from the record, and escalates to its runbook's
+escalation owner with the printed lines. A reply that holds no item prints `no
+item`: the strongly consistent read shows that no item stands under the key as
+written. A step that states a rule for that absence follows it, and every
+other step takes the reply as it takes a record that cannot be read. The read
+ignores the endpoint URLs that the shell's environment and the profile's
+configuration set, so it goes to the own endpoint of `{region}`; that selects
+the endpoint and authenticates no table. The commands check the item's `ver`,
+`val` and `wid` as the store client reads them: a `wid` that does not decode to
+16 bytes prints `item unreadable`. They convert the value twice, once into
+`/dev/null`, which shows that the whole value converts, and once into the
+decoder under `pipefail`, so a conversion that fails there ends the commands
+with a status other than 0. They call `command aws`, so the read runs the AWS
+CLI on `PATH` whatever alias or function the shell defines under that name,
+and set `LC_ALL=C`, so the checks of the reply match ASCII characters alone.
+Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it
 is missing), record that checkout's commit (`git rev-parse HEAD`) when it
@@ -485,10 +490,9 @@ A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
 branch for a refused value; a refusal from a build of `main`'s head takes that
-branch. A
-coverage page holds no shard or page number of its own, so a page value read
-under another page's key decodes and prints as that key's page: only the key
-says which page the value is.
+branch. A coverage page holds no shard or page number of its own, so a page
+value read under another page's key decodes and prints as that key's page:
+only the key says which page the value is.
 
 ## Parameters
 
