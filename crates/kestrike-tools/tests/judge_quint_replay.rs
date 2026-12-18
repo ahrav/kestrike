@@ -118,7 +118,7 @@ const REGISTRY: &str = "verification/quint/expected.json";
 const REGISTRY_SHA256: &str = "a3daac1221b953547d1f64c0b999ffbda31acfb4036e87ee8602ebbe93956de5";
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 enum Held {
     Text(String),
     /// A stream or a file of more than the document's limit: its length in bytes and its SHA-256.
@@ -976,6 +976,12 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
         let links = pairs(own("links", &case.name));
         let without = own("without", &case.name)
             .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
+        if let Some((file, _)) = texts.iter().find(|(file, _)| !file_name(file)) {
+            panic!(
+                "the case {} names the file {file:?}, which is no file name",
+                case.name
+            );
+        }
         for (file, text) in texts {
             if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
                 symlink(target, directory.join(file)).expect("the link is made");
@@ -2075,6 +2081,52 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
 }
 
 #[test]
+fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
+    let document = recorded();
+    let shard = document.fixture.cases[0].shard;
+    let name = document
+        .fixture
+        .cases
+        .iter()
+        .filter(|made| made.shard == shard)
+        .map(|made| made.name.as_str())
+        .min()
+        .expect("the shard holds a case");
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
+    let path = made.0.join("cases");
+    let shard = u64::try_from(shard).expect("a shard is a small count");
+    for file in ["../outside.txt", "/outside.txt", "inner/outside.txt", ".."] {
+        let mut texts = Object::new();
+        texts.insert(file, Value::String("x".into()));
+        let mut own = Object::new();
+        own.insert(name, Value::Object(texts));
+        let mut entry = Object::new();
+        entry.insert("select", Value::Integer(shard.into()));
+        entry.insert("first", Value::Integer(1u64.into()));
+        entry.insert("texts", Value::Object(own));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cases(&path, &entry, &document.fixture);
+        }));
+        let panicked = ended.expect_err("a file name outside the case's directory fails");
+        let said = panicked
+            .downcast_ref::<String>()
+            .expect("the failure is a sentence");
+        assert_eq!(
+            said,
+            &format!("the case {name} names the file {file:?}, which is no file name")
+        );
+        assert!(!path.join("outside.txt").exists(), "{file}");
+        assert!(!made.0.join("outside.txt").exists(), "{file}");
+        let written = fs::read_dir(path.join(name)).expect("the case's directory stands");
+        assert_eq!(written.count(), 0, "{file}");
+        fs::remove_dir_all(&path).expect("the cases directory goes");
+    }
+}
+
+#[test]
 fn a_word_of_which_no_row_runs_is_refused() {
     let refusal = replayed(&recorded(), "shard", &|_| false).expect_err("no row ran");
     assert_eq!(refusal, "no row of shard ran");
@@ -2168,12 +2220,14 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             let credit = judged(&mut document, credits);
             assert_eq!(credit.status, 0);
             credit.status = 1;
-            let Some(Held::Digest { sha256, .. }) = credit.written.get_mut("evidence/receipt.json")
+            let Some(Held::Digest { sha256, bytes }) =
+                credit.written.get_mut("evidence/receipt.json")
             else {
                 panic!("the document holds the credit's receipt as a text");
             };
             let digit = if sha256.starts_with('0') { "1" } else { "0" };
             sha256.replace_range(..1, digit);
+            let length = *bytes;
             let receipt = judged(&mut document, counted)
                 .written
                 .get_mut("evidence/receipt.json")
@@ -2190,7 +2244,7 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             let status = format!("judge {credits}: status: the script exited 1, the tool Some(0)");
             assert_eq!(found[0], status);
             let held =
-                format!("judge {credits}: evidence/receipt.json: the script gave 871351 bytes");
+                format!("judge {credits}: evidence/receipt.json: the script gave {length} bytes");
             assert!(found[1].starts_with(&held), "{found:?}");
             let of = format!("judge {counted}: evidence/receipt.json: ");
             assert!(found[2].starts_with(&of), "{found:?}");
