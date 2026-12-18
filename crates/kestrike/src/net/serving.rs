@@ -92,8 +92,9 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while a guard or
-    /// another claim holds `ACTIVE`, which stays with its holder.
+    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is held:
+    /// by an install on its way, by a live guard, by a guard's drop that has not ended or by another claim.
+    /// `ACTIVE` stays with its holder.
     pub(crate) fn claimed() -> std::io::Result<Claim> {
         if ACTIVE.swap(true, Ordering::Relaxed) {
             return Err(held());
@@ -141,8 +142,10 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
-    ///   another guard, or a [`Claim`], holds `ACTIVE`; `ACTIVE` stays with that holder.
+    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is
+    ///   held: by another install on its way, which can still fail, by a live guard, by a guard's drop that
+    ///   has not ended, or by a [`Claim`]. `ACTIVE` stays with that holder, and the refusal says nothing of
+    ///   the signal's action.
     /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
     ///   saved action and releases `ACTIVE`.
@@ -274,8 +277,11 @@ impl LabStop {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other`, with no error number, while another guard holds the disposition, which stays with
-    /// that guard; the error number of a refused `sigaction`, behind which the signal's action stands as it
+    /// `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
+    /// install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which a
+    /// start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that action,
+    /// which the holder may still install, fail to install or put back, and its caller holds no guard and no
+    /// flag. The error number of a refused `sigaction`, behind which the signal's action stands as it
     /// stood; and the error number of a refused `pthread_sigmask`, behind which the close handler was
     /// installed and the install has tried to put the replaced action back, with no report of that attempt.
     pub fn install() -> std::io::Result<Self> {
