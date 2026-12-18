@@ -1,10 +1,10 @@
 //! The module declares suffix recovery and planned-exit checks.
 //!
 //! A run is a recipe of model actions that restricts the scheduler to one schedule. Its safety case checks
-//! `safety` over the whole recipe and the run's outcome in its last state; its `-reached` twin shows the recipe
-//! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
-//! recipe's length plus one states. A case concatenates a recipe's parts in turn order, so related recipes
-//! share turns.
+//! `safety` over the whole recipe and the run's outcome in its last state. Its `-reached` twin witnesses the
+//! final outcome with a violating trace of exactly one more state than the recipe has actions. A mutant
+//! replaces model text and declares a violating trace with one more state than its recipe has actions. A
+//! case concatenates a recipe's parts in turn order, so related recipes share turns.
 //!
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 
@@ -350,8 +350,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for &(name, recipe, outcome) in RUNS {
         let recipe = recipe.concat();
-        let bound = settings(recipe.len(), run_settings(name));
-        cases.extend(run_cases(name, &recipe, outcome, bound)?);
+        cases.extend(run_cases(name, &recipe, outcome, run_settings(name))?);
     }
     for &(name, run, property, mutations) in MUTANTS {
         let Some(&(_, run_recipe, _)) = RUNS.iter().find(|row| row.0 == run) else {
@@ -430,8 +429,7 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     }
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
-        let bound = settings(recipe.len(), &[]);
-        cases.extend(run_cases(name, &recipe, outcome, bound)?);
+        cases.extend(run_cases(name, &recipe, outcome, &[])?);
     }
     for &(name, property, recipe, mutations) in HANDOFF_MUTANTS {
         cases.push(mutant(name, property, recipe, mutations, &[])?);
@@ -460,18 +458,18 @@ fn mutant(
     Case::try_from(f)
 }
 
-/// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
+/// A run's safety case and its `-reached` twin share the recipe and settings. The twin checks `unreached`.
 /// A trace shorter than the twin's declared length ends before the recipe's last action.
 fn run_cases(
     name: &str,
     recipe: &[&str],
     outcome: &str,
-    settings: Settings,
+    more: Pairs,
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
     let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
-    run.settings = settings;
+    run.settings = settings(len, more);
     let mut reached = run.clone();
     run.invariant = Some("runSafety".into());
     run.extra = format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n");
