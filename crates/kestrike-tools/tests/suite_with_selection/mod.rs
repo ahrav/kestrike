@@ -4278,6 +4278,30 @@ fn a_start_with_sigchld_ignored_is_refused_before_any_command() {
     assert_eq!(case.checked(), []);
 }
 
+/// A command that cannot be started is a fault: the tool ends 1 behind one line that names the
+/// program and the system's error, with its directory removed. The tool here runs with a `PATH` of
+/// one directory that holds no entry, so its first command, the build step's first call, finds no
+/// `cargo`. Standard output holds no byte, the stand-in Cargo recorded no call, and no file is
+/// left. A tool that lost the program's name writes a line that names none.
+#[test]
+fn a_command_that_cannot_be_started_ends_the_tool_1_behind_a_line_that_names_it() {
+    let case = Case::new();
+    let empty = case.dir.join("no-commands");
+    fs::create_dir(&empty).expect("the directory is made");
+    let mut command = case.command(&tree(), &passing(), &[]);
+    command
+        .env("PATH", &empty)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        "suite-with-selection: cannot start cargo: No such file or directory (os error 2)\n"
+    );
+    assert_eq!(ended.records, []);
+}
+
 /// A write past the caller's soft file size limit is a write that fails: the tool ends each call it
 /// runs, removes its directory and ends 1 behind the error's line. Standard output is a file ten bytes
 /// short of the limit and the build step prints nothing, so the tool's copy of the first stream's first
