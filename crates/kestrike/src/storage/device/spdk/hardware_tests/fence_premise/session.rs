@@ -391,8 +391,10 @@ pub(super) fn hold<'a, D: Disk>(
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop
-/// ends that command, and the stop can park. The trial is written into the record as it stands, synced, under
-/// no word, and returned for [`settle`], which records it with the terminals the stop returns.
+/// ends that command. The trial is written into the record as it stands, synced, ahead of the stop's quiesce,
+/// so a side that ends inside the driver's calls of that quiesce leaves the trial in its record. The line counts
+/// under no word of the record's end, and the trial is returned for [`settle`], which records it with the
+/// terminals the stop returns.
 pub(super) fn holding<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
@@ -427,21 +429,25 @@ pub(super) fn holding<'a, D: Disk>(
 /// device serves only here, set up behind the first refused completion, reads as the landing it is. A terminal
 /// of no write of the trial is a note. A proven stop's terminal carries no status: it ends the write's custody
 /// and writes no end, so a stop that returns no success of the device gives the trial none. The quiesce sets up
-/// no write and sends no command. `owed` is then recorded as every trial is, with a note where the quiesce
-/// stayed unproven.
+/// no write and sends no reservation command; its poll can hand the device a write an earlier round set up, and
+/// on the bound volume its first call that finds a command outstanding starts the controller's disable. `owed`
+/// is then recorded as every trial is, with a note where the quiesce stayed unproven.
 ///
-/// Returns whether the quiesce is proven. Where it is not, the table still owns a command whose buffer the
-/// controller may write, and the case parks with the table, its buffers and its registration held.
+/// Returns the nanoseconds the quiesce took on the side's clock where it is proven, read ahead of the trial's
+/// line: the stop of the driver takes the patience they leave, and the record's lines are charged to neither.
+/// Returns `None` where the quiesce is not proven: the table still owns a command whose buffer the controller
+/// may write, and the case parks with the table, its buffers and its registration held.
 pub(super) fn settle<D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'_, D>,
     mut owed: Option<Trial>,
     within: u64,
-) -> bool {
+) -> Option<u64> {
     let pace = side.steps.pace;
-    let deadline = pace.now() + within;
+    let started = pace.now();
+    let deadline = started + within;
     let mut out = Vec::with_capacity(usize::from(table.report().depth));
-    let progress = loop {
+    let (progress, ended) = loop {
         let progress = table.quiesce(&mut out);
         let seen = pace.now();
         for terminal in out.drain(..) {
@@ -456,7 +462,7 @@ pub(super) fn settle<D: Disk>(
             trial.notes.extend(note);
         }
         if matches!(progress, QuiesceProgress::Quiesced(_)) || seen > deadline {
-            break progress;
+            break (progress, seen);
         }
         pace.turn();
     };
@@ -464,9 +470,9 @@ pub(super) fn settle<D: Disk>(
     if let Some(mut trial) = owed {
         if !proven {
             let note = format!("the stop's quiesce stayed unproven: {progress:?}");
-            trial.notes.push((pace.now(), note));
+            trial.notes.push((ended, note));
         }
         side.record.trial(&trial);
     }
-    proven
+    proven.then_some(ended - started)
 }

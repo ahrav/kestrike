@@ -23,11 +23,12 @@ enum Stop {
     Keeps,
 }
 
-/// What a stopped run left: whether its quiesce was proven and its side ended at status 0, the lines it said,
+/// What a stopped run left: the time its quiesce took where it was proven, whether its side ended at status 0,
+/// the lines it said,
 /// its record's lines, the commands its table still owns, and the write whose stamp the first block of the
 /// region's second unit holds, by its sequence number.
 struct Stopped {
-    proven: bool,
+    quiesced: Option<u64>,
     clean: bool,
     said: String,
     lines: Vec<Value>,
@@ -84,13 +85,13 @@ fn stopped(stop: Stop) -> Stopped {
     if stop == Stop::Resets {
         rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
     }
-    let proven = settle(&mut side, &mut table, owed, 50 * MS);
+    let quiesced = settle(&mut side, &mut table, owed, 50 * MS);
     let clean = side.end();
     // The region's second unit is the volume's third: blocks 8 to 11.
     let unit = rig.pace.devices[0].device(2 * UNIT as usize, BLOCK);
     let stamped = Stamp::at(&unit, 0).filter(|stamp| stamp.nonce == side.nonce);
     Stopped {
-        proven,
+        quiesced,
         clean,
         said: rig.said(),
         lines: rig.record("holder").1,
@@ -111,9 +112,12 @@ fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_witho
     for stop in [Stop::Serves, Stop::Resets, Stop::Keeps] {
         let ended = stopped(stop);
         let (serves, proven) = (stop == Stop::Serves, stop != Stop::Keeps);
+        // The quiesce's own time: one turn where the device serves the write, none where the reset proves the
+        // stop at the first call, and no time of a quiesce that stayed unproven.
+        let took = [Some(MS), Some(0), None][stop as usize];
         assert_eq!(
-            (ended.proven, ended.clean, ended.pending),
-            (proven, false, u32::from(!proven)),
+            (ended.quiesced, ended.clean, ended.pending),
+            (took, false, u32::from(!proven)),
             "{stop:?}"
         );
         let [_, _, line, end] = ended.lines.as_slice() else {
@@ -189,7 +193,11 @@ fn a_reservation_command_the_stop_ends_is_a_note_of_its_trial() {
     assert_eq!(fault, Some("Report { not_before: 0 } passed its deadline"));
     assert_eq!((rig.said().as_str(), table.report().pending), ("", 1));
     rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
-    assert!(settle(&mut side, &mut table, owed, 50 * MS) && !side.end());
+    assert_eq!(settle(&mut side, &mut table, owed, 50 * MS), Some(0));
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
     let (_, lines) = rig.record("holder");
     let [_, ahead, line, _] = lines.as_slice() else {
         panic!("a header, the trial ahead of the stop, the trial and an end: {lines:?}");

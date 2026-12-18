@@ -26,7 +26,8 @@ const DEPTH: u32 = 64;
 const POLICY: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
-/// The patience of every proven stop of a case: the holder's quiesce and the stop of its driver share one.
+/// The patience of every proven stop of a case: the holder's quiesce and the stop of its driver share one, and
+/// the record's lines between the two are charged to neither.
 const STOP: Duration = Duration::from_secs(30);
 
 /// The side's inputs from its `KESTRIKE_FENCE_` variables.
@@ -105,15 +106,14 @@ pub(super) fn holder() {
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let owed = holding(&mut side, &mut table, &arena, in_flight, issuer);
-    let stopping = Instant::now();
     let quiesced = settle(&mut side, &mut table, owed, STOP.as_nanos() as u64);
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    if !quiesced {
+    let Some(quiesced) = quiesced else {
         // The table still owns a command whose buffer the controller may write: nothing of the case is dropped.
-        connect::hold("the holder's table stayed unquiesced");
-    }
-    let left = STOP.saturating_sub(stopping.elapsed());
+        connect::hold("the holder's table stayed unquiesced")
+    };
+    let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
     drop(connect::stop_table(table, registration, left).unwrap());
     if let Some(refused) = refused {
         // Behind the proven stop, and dropped where standard error refuses it too.
