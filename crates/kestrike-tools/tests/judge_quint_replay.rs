@@ -856,24 +856,21 @@ impl<'h> Rooted<'h> {
     ///
     /// # Panics
     ///
-    /// `at` panics where `relative` holds no component or a component other than
-    /// `Component::Normal`, where a directory above the entry is a link or fails to open, and
-    /// where `make` fails.
+    /// `at` requires each `/`-separated part of `relative` to be a single file name and panics on
+    /// a violation, including an empty `relative` or a leading, trailing, or doubled `/`. `at`
+    /// also panics where a directory above the entry is a link or fails to open, and where `make`
+    /// fails.
     fn at<T>(
         &self,
         relative: &str,
         make: impl FnOnce(BorrowedFd<'_>, &OsStr) -> rustix::io::Result<T>,
     ) -> T {
-        let path = Path::new(relative);
+        let mut names: Vec<&OsStr> = relative.split('/').map(OsStr::new).collect();
         assert!(
-            path.components()
-                .all(|part| matches!(part, Component::Normal(_))),
-            "{relative} leaves the row's directory"
+            relative.split('/').all(file_name),
+            "{relative:?} is no path of file names below the row's directory"
         );
-        let mut names: Vec<&OsStr> = path.components().map(Component::as_os_str).collect();
-        let leaf = names
-            .pop()
-            .unwrap_or_else(|| panic!("{relative:?} names no entry of the row"));
+        let leaf = names.pop().expect("a split yields one part at least");
         let mut opened: Option<OwnedFd> = None;
         let mut walked = PathBuf::new();
         for name in names {
@@ -2211,6 +2208,51 @@ fn a_row_file_beneath_an_earlier_link_entry_is_refused_before_its_write() {
         .expect("the failure is a sentence");
     assert_eq!(said, "out/escape.txt runs through the link out");
     assert!(!elsewhere.join("escape.txt").exists());
+}
+
+/// `materialized` requires each `/`-separated part of an entry's path to be a single file name.
+#[test]
+fn a_row_path_of_an_empty_dot_or_parent_part_is_refused_before_any_entry() {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made = Scratch(make_temp_dir("judge-quint-parts-", &root).expect("the directory is made"));
+    let rooted = Rooted::opened(&made.0);
+    let document = recorded();
+    let paths = [
+        "",
+        "out/",
+        "/out",
+        "out//escape.txt",
+        "./out",
+        "out/./escape.txt",
+        "../out",
+        "out/..",
+    ];
+    for path in paths {
+        for kind in ["file", "directory", "link"] {
+            let mut entry = Object::new();
+            entry.insert("path", Value::String(path.into()));
+            entry.insert("kind", Value::String(kind.into()));
+            entry.insert("text", Value::String("x".into()));
+            entry.insert("target", Value::String("elsewhere".into()));
+            let files = [Value::Object(entry)];
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                materialized(&rooted, &files, &document.fixture);
+            }));
+            let panicked = ended.expect_err("a path of no file names fails");
+            let said = panicked
+                .downcast_ref::<String>()
+                .expect("the failure is a sentence");
+            assert_eq!(
+                said,
+                &format!("{path:?} is no path of file names below the row's directory"),
+                "{kind}"
+            );
+            let written = fs::read_dir(&made.0).expect("the row's directory lists");
+            assert_eq!(written.count(), 0, "{kind} {path:?}");
+        }
+    }
 }
 
 /// Between the parent open and the entry write, the hook replaces the parent path with a symlink
