@@ -2022,13 +2022,13 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
+# Runs the named harnesses once without the declaration's CBMC arguments and, where that run exits with a code outside
+# 125, 129, 130, 137 and 143, once under them, each with every check exported. It records the command and exit code
+# of each run it starts and has the judge compare the two runs. The judge reads
 # compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
 # declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
 # When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
 # from SIGKILL of the command or supervisor.
-# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale
