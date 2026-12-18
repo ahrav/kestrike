@@ -135,7 +135,7 @@ patterns! {
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
-    DEPTH = r"The depth of the complete state graph search is (\d+)";
+    DEPTH = r"\A\.?\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
 }
 
@@ -270,10 +270,13 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 
 /// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
 /// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
-/// case its state counts, its depth (null where the log names none), a violation's trace length and the
-/// broken variant's loop. A passing typecheck returns an empty object. Only the TLC arm reads the
-/// case's `expected`; a typecheck, a replay or a simulation passes on status 0 and its log checks.
-/// `session` comes from the load that lists `case`.
+/// case its state counts, its depth, a violation's trace length and the broken variant's loop. The
+/// counts are the log's last state-count summary, and the depth is the one the line directly behind
+/// that summary states as a whole line, null where that line states none: a depth sentence behind an
+/// earlier summary, inside another line or with more than a number names no depth of the search. A
+/// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
+/// a replay or a simulation passes on status 0 and its log checks. `session` comes from the load that
+/// lists `case`.
 ///
 /// # Errors
 ///
@@ -490,7 +493,6 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let depth = DEPTH.captures_iter(log).last();
     let Some(states) = STATES.captures_iter(log).last() else {
         refuse! { Mismatch, name, "TLC reports no explored state" }
     };
@@ -499,6 +501,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     }
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
+    let depth = DEPTH.captures(&log[states.get_match().end()..]);
     let depth = depth.map(|found| number(&found[1])).transpose()?;
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
