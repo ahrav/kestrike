@@ -69,7 +69,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   client, so neither read shows a repair of the store; record the later read beside the three values, each with
   its read, and open the procedure the table names for that label in step G2, whose own steps decide, while for a
   `store-regression` alarm whose firing names none the end this Deviation records stays that of a label read from
-  the field.
+  the field, recorded, where that label read `regression` or `checkpoint`, with the words that the later read
+  shows no repair of the store.
   For the two reconciler rows the journal line decides. The service replaces `status.sealed`, which
   the alarm reads, before `status.json` (`publish` in `crates/kestrike-reconciler/src/status.rs`), and a
   publish that fails between the two on the withdrawing tick still exits 3. So a `status.json` that reads
