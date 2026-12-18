@@ -4177,6 +4177,7 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
     let holds = Mutex::new(Vec::new());
     let asked = Arc::new(Mutex::new(Vec::new()));
     let starts = Arc::clone(&asked);
+    let (entering, entered) = mpsc::channel::<()>();
     let open: Open = Arc::new(move |path: &Path| {
         assert!(path.ends_with(NODE), "{path:?}");
         if fault == Fault::Absent {
@@ -4184,6 +4185,7 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
         }
         let medium = Arc::clone(&medium);
         let starts = Arc::clone(&starts);
+        let entering = entering.clone();
         let (hold, held) = mpsc::channel::<()>();
         holds.lock().unwrap().push(hold);
         Ok(Found {
@@ -4193,6 +4195,8 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
                 starts.lock().unwrap().push(start);
                 direct_unit(into, start)?;
                 if fault == Fault::Held {
+                    // The start's wait ends behind this word, so the thread stands inside its read then.
+                    let _ = entering.send(());
                     let _ = held.recv();
                 }
                 if matches!(fault, Fault::Refused | Fault::Held) {
@@ -4208,6 +4212,23 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
         Fault::Held => Duration::from_millis(80),
         _ => Duration::from_secs(60),
     };
+    // A held read's start waits by no clock: the first part of its wait ends, with no answer, once the
+    // reading's thread stands inside its read, and the second at once. So the thread holds its admission
+    // at the end of the wait however late it was scheduled. A thread that never enters its read fails
+    // the case at the watch's end.
+    let (entered, first) = (Mutex::new(entered), AtomicBool::new(true));
+    let held: Wait = Arc::new(move |_, _| {
+        if first.swap(false, Ordering::SeqCst) {
+            let watch = Duration::from_secs(20);
+            let inside = entered.lock().unwrap().recv_timeout(watch);
+            inside.expect("the reading's thread enters its read");
+        }
+        None
+    });
+    let wait = match fault {
+        Fault::Held => held,
+        _ => Arc::new(timed),
+    };
     let prebind = Prebind {
         run: RUN.to_owned(),
         cycle: CYCLE,
@@ -4215,7 +4236,7 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
         bytes: u64::MAX,
         bound,
         open,
-        wait: Arc::new(timed),
+        wait,
     };
     (prebind, asked)
 }
