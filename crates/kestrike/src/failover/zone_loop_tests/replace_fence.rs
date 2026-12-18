@@ -1203,9 +1203,11 @@ fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing(
         .iter_mut()
         .find(|row| row.volume == lost.active);
     row.unwrap().attachments.clear();
+    let first = kept(&mut cell);
+    assert!(first >= dropped, "{first} {dropped}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= dropped + SETTLE_US, "{flip_at} {dropped}");
+    assert!(flip_at >= first + SETTLE_US, "{flip_at} {first}");
     generation_once(&cell, &lost);
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);
@@ -1223,9 +1225,11 @@ fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing(
     assert_eq!(cell.zone.fence_kept(shard(1)), None, "a rejected listing");
     let dropped = cell.now_us;
     cell.fixture.world.volumes.pop();
+    let first = kept(&mut cell);
+    assert!(first >= dropped, "{first} {dropped}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= dropped + SETTLE_US, "{flip_at} {dropped}");
+    assert!(flip_at >= first + SETTLE_US, "{flip_at} {first}");
     generation_once(&cell, &lost);
 }
 
