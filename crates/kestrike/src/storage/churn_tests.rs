@@ -3310,9 +3310,16 @@ fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
 }
 
 /// One more round, a device tick and a volume poll, while `held` writes
-/// stay held: the device has no terminal to deliver, and the round ends
-/// no write.
+/// stay held: the device holds those commands alone ahead of the round,
+/// so it has no terminal to deliver, and the round ends no write and
+/// leaves the same commands outstanding.
 fn idle_round(churn: &mut Churn, held: usize) {
+    assert_eq!(
+        churn.dev.control.outstanding(),
+        held,
+        "the device holds the held writes alone ahead of the round\n{}",
+        churn.dev.control.describe()
+    );
     let ended = churn.dev.volume.write_ends();
     let mut out = Vec::with_capacity(4);
     step(&mut churn.dev.volume, &churn.dev.control, &mut out);
