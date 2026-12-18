@@ -304,6 +304,116 @@ fn made_with_refill_keys(keys: &[u64]) -> Made {
     made
 }
 
+/// The rendered `refill-time` lines of `verdict` and its notes that open `refill-time:`.
+fn refill_time(verdict: &Verdict) -> (Vec<String>, Vec<String>) {
+    let mut lines = rendered(verdict);
+    lines.retain(|line| line.contains(".refill-time\""));
+    let mut notes = verdict.notes().to_vec();
+    notes.retain(|note| note.starts_with("refill-time:"));
+    (lines, notes)
+}
+
+/// The `refill-time` line of the made workload at `seconds`.
+fn refill_line(seconds: &str) -> String {
+    format!(
+        r#"MEASURE {{"target": "made.refill-time", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+    )
+}
+
+/// The note of a refill phase whose acknowledged fills hold 7 of the made workload's 8 keys.
+const SHORT_OF_A_KEY: &str =
+    "refill-time: the acknowledged fills hold 7 of 8 keys below population_objects";
+
+/// The note of a refill phase whose acknowledged fills hold each of the made workload's 8 keys,
+/// `repeated` of them more than once.
+fn several(repeated: u64) -> String {
+    format!(
+        "refill-time: phase refill holds more than one acknowledged fill for {repeated} of 8 keys \
+         below population_objects; a refill time is one unit's, and one unit's refill \
+         acknowledges no key twice"
+    )
+}
+
+#[test]
+fn a_refill_of_two_units_each_short_of_another_key_prints_no_refill_line_and_one_note() {
+    let units = [[0, 1, 2, 3, 4, 6, 7], [0, 1, 2, 3, 4, 5, 7]];
+    for unit in units {
+        let alone = made_with_refill_keys(&unit).verdict().expect("judged");
+        let short = SHORT_OF_A_KEY.to_owned();
+        assert_eq!(refill_time(&alone), (vec![], vec![short]));
+    }
+    let pooled = made_with_refill_keys(&units.concat());
+    let verdict = pooled.verdict().expect("judged");
+    assert_eq!(refill_time(&verdict), (vec![], vec![several(6)]));
+}
+
+#[test]
+fn refill_time_ends_at_the_last_acknowledged_fill_of_a_key_below_the_population() {
+    let line = refill_line("0.106960");
+    let mut made = made();
+    let before = made.verdict().expect("judged");
+    assert_eq!(refill_time(&before), (vec![line.clone()], vec![]));
+    made.rows(4)
+        .push(row(12_000_100, 12_900_000, "fill", 8, LARGE, "acked"));
+    let after = made.verdict().expect("judged");
+    assert_eq!(refill_time(&after), (vec![line], vec![]));
+}
+
+#[test]
+fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledged_exactly_once() {
+    let mut greatest_first = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
+    let first = row(12_000_100, 12_050_000, "fill", 7, LARGE, "acked");
+    greatest_first.rows(4).push(first);
+    let cases = [
+        (
+            "one complete unit whose greatest key ends first",
+            greatest_first,
+            (vec![refill_line("0.099966")], vec![]),
+        ),
+        (
+            "two complete units",
+            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7]),
+            (vec![], vec![several(8)]),
+        ),
+        (
+            "one key twice",
+            made_with_refill_keys(&[0, 1, 2, 3, 3, 4, 5, 6, 7]),
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "one key three times",
+            made_with_refill_keys(&[0, 1, 2, 3, 3, 3, 4, 5, 6, 7]),
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "a key outside the population twice",
+            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 8]),
+            (vec![refill_line("0.099967")], vec![]),
+        ),
+        (
+            "a missing key beside a key twice",
+            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 6]),
+            (vec![], vec![SHORT_OF_A_KEY.to_owned()]),
+        ),
+    ];
+    for (name, made, expected) in cases {
+        let verdict = made.verdict().expect("judged");
+        assert_eq!(refill_time(&verdict), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_row_limit_of_refill_time_counts_an_acknowledged_fill_of_a_key_outside_the_population() {
+    let mut made = made();
+    for phase in 0..4 {
+        made.rows(phase).clear();
+    }
+    made.rows(4)
+        .push(row(12_000_100, 12_050_000, "fill", 8, LARGE, "acked"));
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(made.within(8), Err(Refusal::Rows { measure, count }));
+}
+
 #[test]
 fn a_restart_span_with_no_recovered_hit_reads_restart_span_s_three_times() {
     let mut made = made();

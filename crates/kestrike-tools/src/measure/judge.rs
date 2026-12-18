@@ -416,11 +416,11 @@ impl Tally {
     fn refilled(&mut self, workload: &Workload, refill: &Phase) -> Result<(), Refusal> {
         self.counted("refill-time", acked(refill).count())?;
         let population = workload.population_objects();
-        let mut keys: Vec<u64> = acked(refill).map(|fill| fill.key()).collect();
-        keys.retain(|&key| key < population);
+        let of_population = || acked(refill).filter(|fill| fill.key() < population);
+        let mut keys: Vec<u64> = of_population().map(|fill| fill.key()).collect();
         keys.sort_unstable();
-        keys.dedup();
-        let held = keys.len() as u64;
+        let by_key = || keys.chunk_by(|one, next| one == next);
+        let held = by_key().count() as u64;
         if held < population {
             self.notes.push(format!(
                 "refill-time: the acknowledged fills hold {held} of {population} keys below \
@@ -428,10 +428,19 @@ impl Tally {
             ));
             return Ok(());
         }
+        let repeated = by_key().filter(|fills| fills.len() > 1).count();
+        if repeated > 0 {
+            self.notes.push(format!(
+                "refill-time: phase refill holds more than one acknowledged fill for {repeated} of \
+                 {population} keys below population_objects; a refill time is one unit's, and one \
+                 unit's refill acknowledges no key twice"
+            ));
+            return Ok(());
+        }
         let command = refill
             .command_us()
             .expect("a refill phase holds command_us");
-        let last = acked(refill)
+        let last = of_population()
             .map(|fill| fill.end_us())
             .max()
             .unwrap_or(command);
