@@ -575,3 +575,82 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
         (own.dev(), own.ino(), 0o600)
     );
 }
+
+#[test]
+fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_errors() {
+    use super::mappings::Mappings;
+    let dir = scratch("regular");
+    fs::write(dir.join("record"), b"the record").unwrap();
+    fs::create_dir(dir.join("directory")).unwrap();
+    std::os::unix::fs::symlink("record", dir.join("link")).unwrap();
+    super::fixture::make_fifo(&dir.join("fifo"));
+    drop(std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap());
+    let held = HeldDirectory::open(&dir).unwrap();
+    let kind = |opened: std::io::Result<fs::File>| {
+        opened
+            .map(drop)
+            .map_err(|error| format!("{:?}", error.kind()))
+    };
+    let mut seen = Vec::new();
+    for (name, write) in [
+        ("record", false),
+        ("record", true),
+        ("absent", false),
+        ("link", false),
+        ("directory", false),
+        ("directory", true),
+        ("fifo", false),
+        ("fifo", true),
+        ("socket", false),
+    ] {
+        let at = dir.join(name);
+        let mut answers = Vec::new();
+        let mut act = || {
+            answers.push(kind(held.regular(OsStr::new(name), write)));
+            answers.push(kind(HeldDirectory::regular_at(&at, write)));
+            if !write {
+                answers.push(
+                    Mappings::read_bytes(&at, 64, |_| true)
+                        .map(drop)
+                        .map_err(|error| format!("{:?}", error.kind())),
+                );
+                answers.push(
+                    Mappings::read_bytes_in(&held, OsStr::new(name), 64, |_| true)
+                        .map(drop)
+                        .map_err(|error| format!("{:?}", error.kind())),
+                );
+            }
+        };
+        let opened = match name {
+            "absent" => {
+                act();
+                false
+            }
+            _ => super::fixture::data_opened(&at, &mut act),
+        };
+        seen.push((name, write, opened && name != "record", answers));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    let all = |answer: Result<(), &str>, write: bool| {
+        let answer = answer.map_err(str::to_owned);
+        match write {
+            true => vec![answer; 2],
+            false => vec![answer; 4],
+        }
+    };
+    assert_eq!(
+        seen,
+        [
+            ("record", false, false, all(Ok(()), false)),
+            ("record", true, false, all(Ok(()), true)),
+            ("absent", false, false, all(Err("NotFound"), false)),
+            ("link", false, false, all(Err("FilesystemLoop"), false)),
+            ("directory", false, false, all(Err("InvalidData"), false)),
+            ("directory", true, false, all(Err("IsADirectory"), true)),
+            ("fifo", false, false, all(Err("InvalidData"), false)),
+            ("fifo", true, false, all(Err("InvalidData"), true)),
+            ("socket", false, false, all(Err("InvalidData"), false)),
+        ],
+        "(the entry, a write open, a data open of a special file, each reader's answer)"
+    );
+}

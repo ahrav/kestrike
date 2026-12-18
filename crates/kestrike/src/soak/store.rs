@@ -32,11 +32,11 @@
 //! `Mappings::write_bytes` stages each store record in an `O_TMPFILE` file and links it via `/proc/thread-self/fd`.
 //! The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd` must be accessible.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -196,17 +196,9 @@ impl LocalStore {
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
-    /// Opening a final symbolic link fails with `ELOOP`, a FIFO opens without blocking, and an opened file other than
-    /// a regular file of the user `owner` with mode 0600, exactly one hard link and a length of at most [`SECOND`] plus
-    /// the longest slot's bytes fails with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
-    /// and EACCES for a file without write permission, and without `write` a directory returns `InvalidData`.
+    /// `open` returns `ELOOP` when the final component of `path` is a symbolic link.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(write)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
+        let file = match crate::bind::HeldDirectory::regular_at(path, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),

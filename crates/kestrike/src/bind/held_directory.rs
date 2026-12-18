@@ -185,6 +185,34 @@ impl HeldDirectory {
         Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
     }
 
+    /// `regular` opens the pinned entry for data only if it is a regular file, even if `name` later refers to a
+    /// different entry.
+    ///
+    /// # Errors
+    ///
+    /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
+    /// [`reopened_regular`].
+    pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
+        reopened_regular(
+            &self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?,
+            write,
+        )
+    }
+
+    /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
+    ///
+    /// # Errors
+    ///
+    /// `regular_at` propagates errors from pinning `path`, including `NotFound` for a missing entry, and from
+    /// [`reopened_regular`].
+    pub(crate) fn regular_at(path: &Path, write: bool) -> io::Result<File> {
+        let pinned = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)?;
+        reopened_regular(&pinned, write)
+    }
+
     /// `mode` specifies the requested permissions when `flags` create an entry.
     ///
     /// # Errors
@@ -436,4 +464,46 @@ impl HeldDirectory {
         })?;
         Ok(names)
     }
+}
+
+/// `pinned` must be an `O_PATH` descriptor. For a symbolic link, `reopened_regular` returns `ELOOP`, matching an
+/// `O_NOFOLLOW` open. For a directory it returns `EISDIR` under `write`, matching a write open of a directory, and
+/// `InvalidData` otherwise. Other nonregular files also yield `InvalidData`.
+///
+/// # Errors
+///
+/// `reopened_regular` propagates errors from `pinned.metadata()` and [`reopened`].
+pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
+    let kind = pinned.metadata()?.file_type();
+    if kind.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    if kind.is_dir() && write {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !kind.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    reopened(pinned, write)
+}
+
+/// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
+/// lives.
+///
+/// # Errors
+///
+/// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
+/// descriptor path from a missing record. It propagates all other open errors unchanged.
+pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(write)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => io::Error::other(format!(
+                "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
+            )),
+            _ => error,
+        })
 }

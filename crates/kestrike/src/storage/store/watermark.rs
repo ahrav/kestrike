@@ -26,9 +26,9 @@
 //! records' format and the watermark's change independently.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -588,8 +588,7 @@ impl FileLog {
         };
         let owner = std::fs::metadata("/proc/self")?.uid();
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-        let file = held.entry(&self.name, flags, 0).map_err(refused)?;
+        let file = held.regular(&self.name, false).map_err(refused)?;
         let bytes =
             crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
                 .map_err(refused)?;
@@ -747,11 +746,7 @@ impl WatermarkLog for FileLog {
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.path)?;
+        let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
         let meta = file.metadata()?;
         if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());

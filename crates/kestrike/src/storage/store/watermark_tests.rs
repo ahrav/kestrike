@@ -586,3 +586,59 @@ fn a_log_s_sweep_syncs_the_log_ahead_of_a_marked_stage_s_unlink_and_keeps_the_st
         "(the reports, the steps in order, the stage)"
     );
 }
+
+#[test]
+fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_reload() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-fifo", 0o700);
+    let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staging)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+        .unwrap();
+    crate::bind::fixture::make_fifo(&log_path);
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(log_path.clone()).unwrap();
+    let mut kept = Vec::new();
+    let swept = crate::bind::fixture::data_opened(&log_path, || {
+        kept = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    });
+    let mut loaded = None;
+    let load = crate::bind::fixture::data_opened(&log_path, || {
+        loaded = Some(log.load().map(drop).map_err(|error| error.kind()));
+    });
+    let mut reloaded = None;
+    let reload = crate::bind::fixture::data_opened(&log_path, || {
+        reloaded = Some(log.reload().map(drop).map_err(|error| error.kind()));
+    });
+    let left = std::fs::read(&staging).ok();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (swept, load, reload),
+        (false, false, false),
+        "(the sweep, the load, the reload) opened the FIFO"
+    );
+    assert!(
+        matches!(&kept[..], [line] if line.contains("does not load")),
+        "{kept:?}"
+    );
+    assert_eq!(left, Some(marks));
+    let refused = Some(Err(std::io::ErrorKind::InvalidData));
+    assert_eq!((loaded, reloaded), (refused, refused));
+}

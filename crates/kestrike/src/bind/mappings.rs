@@ -6,12 +6,11 @@
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
@@ -208,7 +207,6 @@ fn removed_staging(
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let pinned = directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
@@ -240,11 +238,7 @@ fn removed_staging(
         return Err(Keeping::Bound(meta.len()));
     }
     if meta.len() > 0 {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
-            .map_err(Keeping::Unopened)?;
+        let file = super::held_directory::reopened(&pinned, false).map_err(Keeping::Unopened)?;
         if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
             return Err(Keeping::Unproved);
         }
@@ -836,7 +830,7 @@ impl Mappings {
     }
 
     /// `read_bytes` reads the regular file at `path` in full when `accept` admits the opened file's metadata.
-    /// Opening a final symbolic link returns `ELOOP`; opening a FIFO uses nonblocking mode.
+    /// `read_bytes` returns `ELOOP` when the final component of `path` is a symbolic link.
     ///
     /// # Errors
     ///
@@ -848,11 +842,7 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        Self::read_opened(&file, bound, accept)
+        Self::read_opened(&HeldDirectory::regular_at(path, false)?, bound, accept)
     }
 
     /// Reads the opened regular `file` in full when `accept` admits its metadata.
@@ -1118,8 +1108,7 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        Self::read_opened(&directory.entry(name, flags, 0)?, bound, accept)
+        Self::read_opened(&directory.regular(name, false)?, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
