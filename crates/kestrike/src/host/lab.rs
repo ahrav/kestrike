@@ -5,12 +5,14 @@
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
 //!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
 //!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
-//!   time.
+//!   time. The lock keeps another process's writer out only of a store directory that stays under its name in
+//!   the locked state directory while the client lives, which is the caller's to hold.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
-//!   last release has ended, since the drop puts back the action the install replaced.
+//!   last release has ended: the drop tries to put back the action the install replaced and reports no
+//!   failure, and where that took effect a SIGTERM sets no flag and can end the process where it stands.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
@@ -23,15 +25,31 @@
 //!   admission read of it; the store directory and the key file's directory are resolved by their names at
 //!   the reset, so a move of either behind the admission, which the same user or root can make, is not seen.
 //!
-//! The door is the one path to the client, the stop guard and the lab clock, whose modules are private to the
-//! crate. The listing's type also stands in the public module `host::config`, and its constructor is a method
-//! of the configuration, so a lab build can name both beside the door; each stands under the lab cfg there.
+//! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
+//! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
+//! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
+//! modules or of this one, and a wider visibility of `soak::store` or of `net::serving`, would give an item a
+//! second public path and pass the rule. The listing's type also stands in the public module `host::config`,
+//! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
+//! stands under the lab cfg there.
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
 //! filled keys covered by a published checkpoint; a volume written under the fixture is wiped before any use
 //! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
 //! takeover, or for a control plane that reports the loss of an attachment.
+//!
+//! The wipe holds inside the lab as well, wherever the provider changes. A lab build still compiles
+//! `SegmentV2`, which the soak's bound run reads, and no record names the provider that wrote a deadline:
+//! every writer's stored clock contract names `SegmentV2`, and a load compares the contract's scale alone. So
+//! every tenure that loads a retained checkpoint and its suffixes, a restart's, a takeover's or another
+//! program's over the same state directory, reads the lab clock, and that covers a deadline a newer
+//! checkpoint carries over from an older one. A `SegmentV2` reader holds the fixture's deadlines, which lie
+//! within one lifetime of the fixture's fixed instant, against the true time and omits each such entry from
+//! its warm load as expired, with no refusal. The lab clock, whose reading lies before every instant a trusted
+//! provider wrote at, refuses a deadline `SegmentV2` wrote as a backward step. Neither direction extends an
+//! entry's life, and no load detects the change: a change of provider, and a volume whose history is not
+//! known, start on a wiped volume and an emptied store.
 //!
 //! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
 //! with their reasons:
