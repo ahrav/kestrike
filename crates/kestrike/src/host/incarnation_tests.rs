@@ -2596,27 +2596,31 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
 }
 
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
-/// line feeds. A line of another tag on the same writer is no open line, and neither is a part that stands
-/// without its line feed.
+/// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
+/// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as
+/// [`one_line`] holds each call of the driver to, and one that is not fails the read.
 fn open_lines(ran: &Ran) -> Vec<&str> {
     let whole = ran.opens.split_inclusive(|byte| *byte == b'\n');
     let lines = whole.filter_map(|line| line.strip_suffix(b"\n"));
-    let texts = lines.map(|line| std::str::from_utf8(line).expect("a whole line is text"));
-    texts.filter(|line| line.starts_with(OPEN)).collect()
+    let opens = lines.filter(|line| line.starts_with(OPEN.as_bytes()));
+    let texts = opens.map(|line| std::str::from_utf8(line).expect("an open line is text"));
+    texts.collect()
 }
 
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
-/// `write` call carries one whole line: text, then its one line feed. The calls of the open line's tag are one
-/// for an incarnation that ended, whose open was accepted or refused, and none for a run that returned that
-/// its role waits; a line of another tag is no open. The caller's reports are as many as those calls, so a
-/// run that waits and told its caller of an open fails with no line offered. The driver calls no flush. The
-/// open's offer stands directly ahead of the caller's report in the incarnation's trace, which holds the
-/// lane's start and each reading of the turn clock beside the calls of the caller's closures. And its line is
-/// the line of the open the result carries, which is the open the caller was told of.
+/// `write` call carries one whole line: text, then its one line feed, so a call whose bytes are no text fails
+/// as a call with no line feed does. The calls of the open line's tag are one for an incarnation that ended,
+/// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
+/// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
+/// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
+/// the caller's report in the incarnation's trace, which holds the lane's start and each reading of the turn
+/// clock beside the calls of the caller's closures. And its line is the line of the open the result carries,
+/// which is the open the caller was told of.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
-        feeds == 1 && offer.bytes.len() > 1 && offer.bytes.ends_with(b"\n")
+        let text = std::str::from_utf8(&offer.bytes).is_ok();
+        text && feeds == 1 && offer.bytes.len() > 1 && offer.bytes.ends_with(b"\n")
     };
     if !ran.offered.iter().all(whole) {
         return Err("a write call carried another text than one whole line");
@@ -3097,11 +3101,12 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 /// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
 /// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
 /// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
-/// the count of reports. A line and its line feed in two calls, a line without its line feed and a flush each
-/// fail their clause. An offer behind the report, one ahead of the lane's start and one ahead of the teardown
-/// that stands between a failed start and the report fail the clause on its point. A line of another open than
-/// the result carries, and a report of another, fail the last clause. A whole line of another tag, ahead of
-/// the open's line and behind the report, fails nothing and is no open line.
+/// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
+/// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
+/// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
+/// its point. A line of another open than the result carries, and a report of another, fail the last clause.
+/// A whole line of another tag, ahead of the open's line and behind the report, fails nothing and is no open
+/// line, and the reader of the open's lines passes over one whose bytes are no text.
 #[test]
 fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let count = Err("an open wrote another count of open lines than one");
@@ -3204,18 +3209,23 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let others = "a whole line of another tag ahead of the open's line and behind the report";
     assert_eq!(one_line(&beside), Ok(()), "{others}");
     assert_eq!(open_lines(&beside), [warm.trim_end()], "{others}");
+    // A whole line of another tag whose bytes are no text is no open line and fails no read.
+    beside.opens.extend_from_slice(b"another \xC3\n");
+    let untexted = "a whole line of another tag whose bytes are no text";
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "{untexted}");
     // A part cut inside a character of more bytes than one, at the writer's end, is no line and fails no read.
     beside
         .opens
         .extend_from_slice(&[b'o', b'p', b'e', b'n', b' ', 0xC3]);
     assert_eq!(open_lines(&beside), [warm.trim_end()], "a torn tail");
     let far = beside.order.len();
-    let texts: [&[u8]; 5] = [
+    let texts: [&[u8]; 6] = [
         b"\n",
         b"another line",
         b"another line\nand one more\n",
         b"\nanother line",
         b"another line\nopen volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10\n",
+        b"another line \xC3\n",
     ];
     for text in texts {
         beside.offered.push(Offer::whole(far, text));
