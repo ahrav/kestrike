@@ -7,8 +7,14 @@ use super::super::session::{pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::native::{Environment, registration_tests};
 use crate::storage::device::sim::{Fault, Stage};
-use crate::storage::{Failure, Operation, PoolKind, Terminal};
+use crate::storage::device::spdk::disk_tests::SCRIPT;
+use crate::storage::device::spdk::hardware_tests::{
+    StopFailure, arena_on, census, script_disable, scripted, stop_outstanding, witness,
+};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal};
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
 /// terminal came ahead of the disable is a success and the one the proven stop ended was in flight, so the trial
@@ -178,4 +184,60 @@ fn a_refusal_in_a_round_ahead_of_the_stop_sets_up_no_replacement_and_fails_the_r
     trial.writes = Some(writer);
     trial.fault = Some(fault);
     assert_eq!((served, trial.word()), (None, Word::Failure));
+}
+
+/// The stop of an earlier incarnation with writes outstanding keeps its failure as a value where standard error
+/// refuses every line. Over the scripted driver the disable stays unproven past the stop's patience, and each
+/// of the stop's diagnostics is one write that standard error refuses and that is dropped: the stop returns its
+/// unproven failure with all eight commands and their buffers still held, and a later proving read ends them.
+/// The case runs in a child of its own, whose standard error it points at a device that refuses every write.
+#[test]
+fn an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_error_refuses() {
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name =
+        "an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_error_refuses";
+    let deadline = std::time::Duration::from_secs(120);
+    crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let address = "scripted:unproven-stop-refused-diagnostics";
+        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        script_disable(4);
+        let mut out = Vec::with_capacity(tokens.len());
+        witness(&mut table, &mut out).unwrap();
+        {
+            use std::os::fd::AsRawFd;
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+            // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
+            assert_eq!(unsafe { libc::dup2(full.unwrap().as_raw_fd(), 2) }, 2);
+        }
+        let mut calls = 0;
+        let failure = stop_outstanding(&mut table, &arena, &mut out, || {
+            calls += 1;
+            calls <= 2
+        })
+        .unwrap_err();
+        let StopFailure::Unproven {
+            progress,
+            census: held,
+            report: Some(report),
+            ..
+        } = failure
+        else {
+            panic!("{failure:?}")
+        };
+        assert_eq!(progress, QuiesceProgress::Draining { outstanding: 8 });
+        assert!(!report.proven);
+        assert_eq!(held, (8, 4, 4));
+        assert!(out.is_empty(), "an unproven stop returns nothing");
+        SCRIPT.with_borrow_mut(|script| script.registers.clear());
+        let proven = QuiesceProgress::Quiesced(Quiesced::DeviceStopped);
+        assert_eq!(table.quiesce(&mut out), proven);
+        assert_eq!(out.len(), tokens.len());
+        drop(out);
+        assert_eq!(census(&table, &arena), (0, 0, 0));
+    });
 }
