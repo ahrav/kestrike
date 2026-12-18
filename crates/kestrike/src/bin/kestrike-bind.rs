@@ -136,20 +136,29 @@ impl Slip {
         })
     }
 
-    fn joined(parts: Vec<(String, String)>, separator: &str) -> Option<Self> {
+    fn joined(parts: Vec<(String, String)>) -> Option<Self> {
         let (causes, remedies): (Vec<String>, Vec<String>) = parts.into_iter().unzip();
         (!causes.is_empty()).then(|| Self {
-            cause: causes.join(separator),
+            cause: causes.join("; "),
             remedy: remedies.join("; "),
         })
     }
 
     fn lines(&self) -> [String; 2] {
         [
-            format!("kestrike-bind: cause: {}", self.cause),
-            format!("kestrike-bind: remedy: {}", self.remedy),
+            format!("kestrike-bind: cause: {}", printable(&self.cause)),
+            format!("kestrike-bind: remedy: {}", printable(&self.remedy)),
         ]
     }
+}
+
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c.is_control() {
+            true => c.escape_default().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
 }
 
 fn explain(slip: Option<Slip>) {
@@ -218,7 +227,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             ));
         }
     }
-    Slip::joined(parts, "; ")
+    Slip::joined(parts)
 }
 
 fn quoted(path: &Path) -> String {
@@ -319,9 +328,12 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
             named,
         ),
         (_, io::ErrorKind::IsADirectory) => Slip::of(format!("{file} is a directory"), named),
-        (_, io::ErrorKind::NotADirectory) => {
-            Slip::of(format!("an entry above {file} is no directory"), named)
-        }
+        (_, io::ErrorKind::NotADirectory) => Slip::of(
+            format!(
+                "an entry above {file}, or {file} named with a trailing separator, is no directory"
+            ),
+            named,
+        ),
         (step, io::ErrorKind::PermissionDenied) => {
             Slip::of(format!("the {step} of {file} was denied permission"), named)
         }
@@ -472,10 +484,9 @@ impl Arguments {
 }
 
 fn identity_rows(fact: fn(&'static str, (u16, u16)) -> String) -> String {
-    let mut rows: Vec<String> = identities()
+    let rows: Vec<String> = identities()
         .map(|(kind, model, pci)| format!("{kind} {}", fact(model, pci)))
         .collect();
-    rows.dedup();
     rows.join(", ")
 }
 
@@ -587,6 +598,7 @@ fn bind_slip(
     let record = arguments.record();
     let release = matches!(arguments.action, Action::Release);
     let others = arguments.others_named();
+    let others_given = !arguments.others.is_empty();
     match error {
         BindError::AlreadyBound => Slip::of(
             format!(
@@ -611,12 +623,12 @@ fn bind_slip(
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
-            match (release, others.is_empty()) {
-                (true, true) => Slip::of(
+            match (release, others_given) {
+                (true, false) => Slip::of(
                     format!("the state directory {dir} holds no record named mappings"),
                     "give --state-dir the directory the bind was made with",
                 ),
-                (true, false) => Slip::of(
+                (true, true) => Slip::of(
                     format!(
                         "the state directory {dir} holds no record named mappings, or an \
                          --other-state-dir names no directory: {others}"
@@ -624,22 +636,20 @@ fn bind_slip(
                     "give --state-dir the directory the bind was made with, and each \
                      --other-state-dir another owner's state directory",
                 ),
-                (false, false) => Slip::of(
+                (false, true) => Slip::of(
                     format!("an --other-state-dir names no directory: {others}"),
                     "give each --other-state-dir another owner's state directory",
                 ),
-                (false, true) => None,
+                (false, false) => None,
             }
         }
-        BindError::Mappings(MappingsError::Format("state directory")) if !others.is_empty() => {
-            Slip::of(
-                format!(
-                    "an --other-state-dir names an entry that is no directory, or one replaced \
+        BindError::Mappings(MappingsError::Format("state directory")) if others_given => Slip::of(
+            format!(
+                "an --other-state-dir names an entry that is no directory, or one replaced \
                      during the check: {others}"
-                ),
-                "give each --other-state-dir another owner's state directory",
-            )
-        }
+            ),
+            "give each --other-state-dir another owner's state directory",
+        ),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
@@ -727,7 +737,10 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                 "the running kernel's release {running} differs from kernel={approved} of {whose}"
             ),
             match release {
-                true => format!("boot the kernel {approved} the binding was made under, {again}"),
+                true => "a bind of this boot records the running kernel's release, so this \
+                         record holds another; escalate with this output to the owner of the \
+                         host's bindings, and leave the record in place"
+                    .to_owned(),
                 false => format!(
                     "boot the kernel {approved}, or give --wc-manifest the manifest the approving \
                      deployment wrote for {running}"
@@ -752,8 +765,9 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
             ),
             match release {
                 true => format!(
-                    "boot the kernel built with the configuration the binding was made under, \
-                     {again}"
+                    "restore /boot/config-{running} to the configuration the binding was made \
+                     under, {again}; where it cannot be restored, escalate with this output to \
+                     the owner of the host's bindings, and leave the record in place"
                 ),
                 false => "give --wc-manifest the manifest the approving deployment wrote for this \
                           configuration, or boot a kernel built with the approved configuration"
@@ -1640,7 +1654,7 @@ mod tests {
                 release_text,
                 &release,
                 &["differs from kernel=6.1.0-wc of the manifest the record /run/kb/mappings holds"],
-                &["boot the kernel 6.1.0-wc the binding was made under"],
+                &["escalate with this output", "leave the record in place"],
             ),
             (
                 KernelFault::ConfigUnread {
@@ -1667,13 +1681,46 @@ mod tests {
                 digest,
                 &release,
                 &["is ab12", "the record /run/kb/mappings holds is cd34"],
-                &["the configuration the binding was made under"],
+                &[
+                    "restore /boot/config-6.1.0-wc to the configuration the binding was made under",
+                    "escalate with this output",
+                ],
             ),
         ];
         for (mismatch, arguments, cause, remedy) in cases {
             let lines = bind_lines(&refused(mismatch), arguments, None);
             assert_slip(&lines, "kestrike-bind: Wc(Kernel)", cause, remedy);
+            if matches!(arguments.action, Action::Release) {
+                assert!(!lines[2].contains("boot the kernel"), "{lines:#?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_control_character_of_a_cause_or_remedy_prints_as_its_escape() {
+        let slip = Slip {
+            cause: "/run/a\nkestrike-bind: remedy: forged\u{1b}[2K".to_owned(),
+            remedy: "give --state-dir /run/b\r".to_owned(),
+        };
+        assert_eq!(
+            slip.lines(),
+            [
+                r"kestrike-bind: cause: /run/a\nkestrike-bind: remedy: forged\u{1b}[2K",
+                r"kestrike-bind: remedy: give --state-dir /run/b\r",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_other_state_dir_counts_as_given() {
+        let absent = BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
+        let lines = bind_lines(&absent, &release_request(&["--other-state-dir", ""]), None);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Mappings(Io(Kind(NotFound)))",
+            &["or an --other-state-dir names no directory"],
+            &["each --other-state-dir"],
+        );
     }
 
     #[test]
