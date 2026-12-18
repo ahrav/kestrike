@@ -8555,6 +8555,111 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
     }
 }
 
+/// A table that lists a mount on the thread's root directory answers for a descent alone. Path lookup starts below
+/// such a mount, so the rule keeps the mount and every mount attached to it out of its candidates, and the
+/// kernel's step up to the root directory enters it. The rule does not trace where a `..` leads, so under such a
+/// table an entry that names one counts as covered, in the base's own spelling and below the base: under a whole
+/// `proc` on the root below the stack, where a mount of the stacked tree covers the boot ID, and under a `sys`
+/// that no record stands at or below. The stack is a mount at `/` whose parent the table lists, or one whose
+/// parent the table omits while another record names that parent away from `/`. The same entries read with no
+/// mount on the root directory, and an entry spelled as a descent reads under each table: the whole `proc` alone
+/// admits a `..`, and the admitted bind refuses one with no stack.
+#[test]
+fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thread_s_root() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(rows);
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let aliased = Host {
+        proc: host.proc.join("../proc"),
+        sys: host.sys.join("../sys"),
+        ..host.clone()
+    };
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let through = aliased.proc.join("sys/kernel/random/boot_id");
+    let stepped = host.proc.join("sys/kernel/../kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let tag_through = aliased.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let stack = "30 20 0:50 / / rw - tmpfs tmpfs rw\n\
+                 31 30 0:62 / /proc rw - proc proc rw\n\
+                 32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";
+    table(&format!("{root}{OWN_SYS_PROC}"));
+    for (reader, entry, spelling) in [
+        (host, &boot, "a descent"),
+        (&aliased, &through, "a parent step in the base"),
+        (host, &stepped, "a parent step below the base"),
+    ] {
+        assert_eq!(
+            reader.kernel_text(entry).as_deref(),
+            Some(BOOT),
+            "premise: the boot ID spelled through {spelling}, under the whole proc alone"
+        );
+    }
+    for (reader, entry, spelling) in [
+        (host, &tag, "a descent"),
+        (&aliased, &tag_through, "a parent step in the base"),
+    ] {
+        assert_eq!(
+            reader.kernel_text(entry).as_deref(),
+            Some(INSTANCE),
+            "premise: the asset tag spelled through {spelling}, with no record at or below sys"
+        );
+    }
+    table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
+    assert_eq!(
+        (
+            host.kernel_text(&boot).as_deref(),
+            aliased.kernel_text(&through)
+        ),
+        (Some(BOOT), None),
+        "premise: the admitted bind reads a descent and refuses a parent step, with no mount on the root"
+    );
+    let omitted = "22 1 0:24 / /proc rw - proc proc rw\n\
+                   30 1 0:50 / / rw - tmpfs tmpfs rw\n\
+                   31 30 0:62 / /proc rw - proc proc rw\n\
+                   32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";
+    for (rows, layout) in [
+        (
+            format!("{root}{OWN_SYS_PROC}{stack}"),
+            "a mount on the root directory whose parent the table lists",
+        ),
+        (
+            omitted.to_owned(),
+            "a mount on the root directory whose parent the table omits",
+        ),
+    ] {
+        table(&rows);
+        assert_eq!(
+            (
+                host.kernel_text(&boot).as_deref(),
+                host.kernel_text(&tag).as_deref()
+            ),
+            (Some(BOOT), Some(INSTANCE)),
+            "premise: the entries spelled as a descent, under {layout}"
+        );
+        for (reader, entry, spelling) in [
+            (&aliased, &through, "the boot ID, a parent step in the base"),
+            (host, &stepped, "the boot ID, a parent step below the base"),
+            (
+                &aliased,
+                &tag_through,
+                "the asset tag, a parent step in the base",
+            ),
+        ] {
+            assert_eq!(
+                reader.kernel_text(entry),
+                None,
+                "{spelling}, under {layout}"
+            );
+        }
+    }
+}
+
 /// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
 /// directory that was opened.
 #[test]

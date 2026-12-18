@@ -2208,7 +2208,11 @@ impl Host {
     /// and `entry` names no `..`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. An
     /// entry whose mounts at or below `base` are all
-    /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
+    /// [hidden](Mounts::hidden) counts as covered. An entry that names a
+    /// `..` counts as covered where the table lists a mount
+    /// [on the thread's root directory](Mounts::on_root): the kernel's step
+    /// up to that directory enters the mount, and the candidates hold no
+    /// mount of its tree. Resolution failures and
     /// entries outside `base` count as covered.
     ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
@@ -2286,6 +2290,13 @@ impl Host {
             }
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
+        // The candidates hold no mount of a tree stacked on the thread's
+        // root directory, which a step up to that directory enters, and the
+        // lookups do not trace where a `..` leads.
+        let stepped = entry.components().any(|part| part == Component::ParentDir);
+        if stepped && indices.iter().any(|&index| mounts.on_root(index)) {
+            return true;
+        }
         let hidden = mounts.hidden(&indices);
         let reached: Vec<usize> = (indices.iter().zip(&hidden))
             .filter(|&(_, &hidden)| !hidden)
@@ -2307,7 +2318,6 @@ impl Host {
                 if at_base {
                     !table[top].whole(own)
                 } else {
-                    let stepped = entry.components().any(|part| part == Component::ParentDir);
                     base != self.proc
                         || own != "proc"
                         || stepped
@@ -3310,14 +3320,25 @@ impl<'a> Mounts<'a> {
         attached.windows(2).any(|pair| pair[0] == pair[1])
     }
 
+    /// Whether the mount at `index` stands on the thread's root directory:
+    /// its mount point is `/`, and the table lists its parent or
+    /// `root_holders` holds its parent ID. Path lookup starts at that
+    /// directory, below such a mount, and the kernel's step up to the
+    /// directory enters the mount.
+    fn on_root(&self, index: usize) -> bool {
+        let mount = &self.table[index];
+        let holds_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
+        mount.point() == Path::new("/")
+            && (self.parent(index).is_some() || mount.attached().is_some_and(holds_root))
+    }
+
     /// `hidden` flags each mount of `on_path` that path lookup cannot reach:
     /// a mount attached to the same parent at a strictly higher mount point
     /// hides that mount and every mount attached below it. `on_path` holds
     /// every mount whose mount point is a prefix of the lookup path.
     ///
     /// Path lookup starts at the thread's root directory, below a mount on
-    /// that directory. A mount at `/` is hidden when the table lists its
-    /// parent or `root_holders` holds its parent ID.
+    /// that directory. A mount [on that directory](Self::on_root) is hidden.
     fn hidden(&self, on_path: &[usize]) -> Vec<bool> {
         let table = &self.table;
         let find = position(on_path);
@@ -3330,10 +3351,7 @@ impl<'a> Mounts<'a> {
             for &(parent, mount) in group {
                 let at = table[mount].point();
                 let root = Path::new("/");
-                let on_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
-                let stacked =
-                    at == root && (self.parent(mount).is_some() || parent.is_some_and(on_root));
-                let shadowed = stacked
+                let shadowed = self.on_root(mount)
                     || parent.is_some()
                         && group.iter().any(|&(_, other)| {
                             let above = table[other].point();
