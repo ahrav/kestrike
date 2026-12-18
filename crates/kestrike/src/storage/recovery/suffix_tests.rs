@@ -110,7 +110,8 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
 
 /// The unit bound of an open log, row by row: a log whose load omitted no unit is past no capacity; the units a
 /// publication leaves and the omitted units together are within the capacity up to equality, past it one unit
-/// later, and past it where their sum overflows; a log that is not open is past no capacity. A log that charges
+/// later, and past it where their sum overflows, also at the largest capacity, where a sum that saturated would
+/// equal the capacity; a log that is not open is past no capacity. A log that charges
 /// no omitted unit does not ask for the units the publication leaves. The omitted units
 /// return to zero where the record names a checkpoint and suffixes of this tenure alone, and nowhere else.
 #[test]
@@ -142,6 +143,11 @@ fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
             "{row}: a log that is not open"
         );
     }
+    // At the largest capacity the last sum that fits equals it, and one unit more overflows and is past it.
+    let mut widest = open(0, 8, 16);
+    widest.omits(1);
+    assert!(!widest.past_unit_capacity(|| u64::MAX - 1, u64::MAX));
+    assert!(widest.past_unit_capacity(|| u64::MAX, u64::MAX));
     // A log that charges nothing asks for no membership: one that is not open, and an open one whose load omitted
     // no unit.
     let unasked =

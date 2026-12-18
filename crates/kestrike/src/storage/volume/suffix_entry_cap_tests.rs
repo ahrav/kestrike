@@ -2275,7 +2275,8 @@ fn a_successor_of_fewer_slots_refuses_a_wider_writers_history() {
 }
 
 /// What a pool holds claimed once its tenure is lost: its free units, the partition of its slots, the raw bytes a
-/// fill holds reserved, the lease credits in use, and the membership's unit counter.
+/// fill holds reserved, the lease credits in use, the membership's unit counter, and the additional-key claims
+/// its index's shards hold for places that are not yet published.
 #[derive(Debug, PartialEq, Eq)]
 struct Claims {
     free: u64,
@@ -2283,6 +2284,7 @@ struct Claims {
     reserved: usize,
     credits: usize,
     counted: u64,
+    index: usize,
 }
 
 /// The claims `storage`'s pool holds once its service ran, as a tenure's owner runs it: a refused fill parks its
@@ -2304,17 +2306,23 @@ fn claims(storage: &Storage<TestPlatform>) -> Claims {
         counted, held,
         "the membership's unit counter is the sum of its members' units"
     );
+    let index = (0..)
+        .map_while(|shard| storage.shard_report(crate::index::ShardIndex(shard)))
+        .map(|report| report.reserved)
+        .sum();
     Claims {
         free: units(storage).0,
         slots: ledger.slots,
         reserved: ledger.raw.reserved,
         credits: credits.reserved,
         counted,
+        index,
     }
 }
 
 /// The claims of a pool of the unit capacity whose every claim is a member's: `members` resident slots that hold
-/// `units` units between them, of 64 slots and 65 payload units, and nothing a fill holds.
+/// `units` units between them, of 64 slots and 65 payload units, and nothing a fill holds, in the pool or in the
+/// index.
 fn members_alone(members: usize, units: u64) -> Claims {
     Claims {
         free: 65 - units,
@@ -2326,6 +2334,7 @@ fn members_alone(members: usize, units: u64) -> Claims {
         reserved: 0,
         credits: 0,
         counted: units,
+        index: 0,
     }
 }
 
@@ -2559,9 +2568,9 @@ fn judge_dropped(seen: &Capacity) {
 }
 
 /// Judges that the second tenure of a history of the unit capacity refused the fill it attempted `History` ahead
-/// of its acknowledgement: its suffix holds no record, no slot of its pool stores the fill's fingerprint, and the
-/// pool holds the claims of its 48 members of one unit each and no other, so the fill's slot, its units and its
-/// lease credits returned.
+/// of its acknowledgement: its suffix holds no record, no resident slot of its pool stores the fill's fingerprint,
+/// and the pool holds the claims of its 48 members of one unit each and no other, so the fill's slot, its units,
+/// its lease credits and its index place returned.
 fn judge_refused(seen: &Capacity) {
     assert_eq!(
         (seen.second.published, seen.second.refusal),
@@ -2587,7 +2596,7 @@ fn judge_kept(seen: &Capacity) {
     assert!(
         *outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: of the {} judged keys of a history of \
-         the unit capacity, whose second tenure's fill of {WIDE} units was {}, the third tenure's warm load ended \
+         the unit capacity, whose second tenure's fill was {}, the third tenure's warm load ended \
          {outcome:?} on undamaged media and keys {lost:?} do not serve their bytes",
         seen.judged.len(),
         if seen.second.published {
@@ -2621,7 +2630,8 @@ fn a_successor_that_omitted_an_entry_refuses_a_fill_that_takes_the_next_load_pas
 /// The control of the omitted units in the unit bound: with the bound charging none of them
 /// (`publication::UNCHARGED`), the second tenure of the same history acknowledges the wide fill, the third
 /// tenure's load counts 49 + 16 units and refuses the record `Units`, and the retention rule fails by that load's
-/// end.
+/// end. The acknowledgement is judged ahead of the retention rule, so a tenure that refused the fill fails the
+/// control by another message than the one it expects.
 #[test]
 #[should_panic(expected = "the third tenure's warm load ended Unloadable(Units)")]
 fn negative_control_a_unit_bound_that_charges_no_omitted_unit_loses_the_record_to_the_next_load() {
@@ -2629,6 +2639,7 @@ fn negative_control_a_unit_bound_that_charges_no_omitted_unit_loses_the_record_t
     UNCHARGED.with(|plant| plant.set(true));
     let seen = capacity_history((49, First::default()), (&[1], 1), [wide(), Warm::default()]);
     UNCHARGED.with(|plant| plant.set(false));
+    judge_acknowledged(&seen, 1);
     judge_kept(&seen);
 }
 
@@ -2680,7 +2691,7 @@ fn a_successor_that_omitted_a_live_only_entry_refuses_a_fill_past_the_unit_capac
 /// more fills. The second tenure's clock reads an earliest bound past that deadline: its conversion omits the entry
 /// as expired at every later reading and frees its unit, and the tenure refuses the wide fill. The third tenure's
 /// clock reads the same instant under a wider reading, whose earliest bound lies below the deadline: its load
-/// restores the entry as a member that reads expired and holds its unit, 49 members in all, ends `Open` and serves
+/// restores the entry as a member that holds its unit, 49 members of 49 units in all, ends `Open` and serves
 /// every judged key.
 #[test]
 fn a_successor_that_omitted_an_expired_entry_refuses_a_fill_past_the_unit_capacity() {
@@ -2711,6 +2722,11 @@ fn a_successor_that_omitted_an_expired_entry_refuses_a_fill_past_the_unit_capaci
         (seen.third.report.omitted, seen.third.report.installed),
         (0, 49),
         "the third tenure's load restores the entry the second omitted, as a member that holds its unit"
+    );
+    assert_eq!(
+        seen.last,
+        Some(members_alone(49, 49)),
+        "the restored entry is a member that holds its unit: 49 members of 49 units"
     );
 }
 
@@ -2830,7 +2846,8 @@ fn a_refill_at_a_refusing_unit_bound_leaves_its_incumbents_units_and_fits() {
 /// A removal lowers the membership's units by the units of the member it removes. The third tenure of the same
 /// chain removes the wide fill it restored, by `Storage::remove`, and fills key 49, of one unit: its pool then
 /// holds 48 members of one unit each and its unit counter reads 48, where a counter lowered by the removed
-/// member's extent rows would read 63.
+/// member's extent rows would read 63. The fourth tenure is judged by the keys that stand behind that removal
+/// and that fill: it loads warm without the wide member and serves each of them, key 49 among them.
 #[test]
 fn a_removal_of_a_wide_member_lowers_the_membership_units_by_its_units() {
     let third = Warm {
@@ -2850,6 +2867,16 @@ fn a_removal_of_a_wide_member_lowers_the_membership_units_by_its_units() {
         seen.last,
         Some(members_alone(48, 48)),
         "the removal and the fill left 48 members of one unit each"
+    );
+    let mut seen = seen;
+    seen.judged.retain(|&n| n != WIDE_KEY);
+    seen.judged.push(49);
+    let fourth = further_tenure(&seen, (6, &[1]), Warm::default());
+    assert_eq!(
+        (fourth.outcome, fourth.lost, fourth.report.installed),
+        (MetadataOutcome::Open, Vec::new(), 48),
+        "the fourth tenure restores 48 entries, the removed wide member none of them, and serves every key that \
+         stands behind the third tenure's removal and fill"
     );
 }
 

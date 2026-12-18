@@ -245,6 +245,8 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             live.insert_step.load(Ordering::Relaxed),
             live.eligible.load(Ordering::Relaxed) as u64,
             u64::from(live.deadline_bound.load(Ordering::Relaxed)),
+            live.member_rows.load(Ordering::Relaxed),
+            live.member_units.load(Ordering::Relaxed),
         ],
     ];
     access.release();
