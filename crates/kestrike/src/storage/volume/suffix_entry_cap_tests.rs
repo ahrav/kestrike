@@ -69,7 +69,8 @@
 //!   tenure's Publish and ahead of the step. An opening of the suffix over the record of that Publish returns the
 //!   charge to zero as the step does. The bound counts units and neither
 //!   extent rows nor entries: a tenure that restored the wide fill refuses a fill of one unit, a refill at the
-//!   bound leaves its incumbent's unit, a removal lowers the membership by the removed member's units, and a
+//!   bound leaves its incumbent's unit, a refill that grows its member by a unit past the bound is refused, a
+//!   removal lowers the membership by the removed member's units, and a
 //!   tenure whose load omitted the wide entry refuses a fill of one unit. A control drops the term
 //!   (`publication::UNCHARGED`): the tenure acknowledges the fill, and the next load counts 65 units and refuses
 //!   `Units`.
@@ -191,6 +192,12 @@ fn body(n: u8) -> Vec<u8> {
         _ => 40,
     };
     vec![n; len]
+}
+
+/// The body a growing refill of `key(n)` publishes: one unit of bytes of another value than `body(n)`'s, so that
+/// its record, with its header, spans two units.
+fn grown(n: u8) -> Vec<u8> {
+    vec![!n; crate::storage::IO_UNIT]
 }
 
 /// The key of the wide fill. The fixture's `storage` and `storage_of` refuse its body at their body cap, no
@@ -317,8 +324,18 @@ fn attempted_until<'s>(
     n: u8,
     deadline: u64,
 ) -> Result<(), FillPublishError> {
+    attempted_with(storage, dev, (n, &body(n)), deadline)
+}
+
+/// [`attempted_until`] for a fill of `key(n)` that publishes `body`.
+fn attempted_with<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    (n, body): (u8, &[u8]),
+    deadline: u64,
+) -> Result<(), FillPublishError> {
     use crate::storage::publish_tests::{TRIES, budget};
-    let published = filled(storage, dev, &key(n), &body(n))
+    let published = filled(storage, dev, &key(n), body)
         .publish(&mut dev.volume, deadline, TRIES, &mut budget())
         .map(drop);
     for shard in 0..2 {
@@ -710,6 +727,8 @@ struct Warm {
     fill: Option<(u8, u8)>,
     /// The tenure attempts the fill of this key with no other fill held, after `fill`.
     alone: Option<u8>,
+    /// The fill of `alone` publishes the body of [`grown`], which spans two units, in place of `body(n)`.
+    grown: bool,
     /// The tenure attempts the fill of this key as its last step, behind `alone`, where its unit bound still
     /// charges the units its load omitted ([`probed`]).
     last: Option<u8>,
@@ -1002,7 +1021,10 @@ fn warm_tenure_on(
         landed(storage, &mut dev);
     }
     if let Some(n) = plan.alone {
-        let attempt = attempted(storage, &mut dev, n);
+        let attempt = match plan.grown {
+            true => attempted_with(storage, &mut dev, (n, &grown(n)), u64::MAX),
+            false => attempted(storage, &mut dev, n),
+        };
         (tenure.published, tenure.refusal) = (attempt.is_ok(), attempt.err());
         landed(storage, &mut dev);
     }
@@ -2399,7 +2421,8 @@ fn members_alone(members: usize, units: u64) -> Claims {
 
 /// What a history of the unit capacity showed: where the first tenure's stored record places the key whose entry
 /// the second tenure's load left out; the second tenure, the records its suffix holds, where its pool holds the
-/// key of the fill it attempted alone and where the record it wrote places that key, and the claims its pool
+/// key of the fill it attempted alone and where the record it wrote places that key (`None` where it acknowledged
+/// a refill of a key the first tenure filled, which the record then names twice), and the claims its pool
 /// holds; the third tenure, the keys it was judged by and, where its load ended `Open`, the claims its pool holds;
 /// and the store's records and the media they ran over.
 struct Capacity {
@@ -2492,7 +2515,11 @@ fn capacity_history(
     );
     let recorded = membership(&storage).2;
     let placed = second.alone.and_then(|n| located(&storage, n));
-    let written = second.alone.and_then(|n| stored(&storage, world, n));
+    // `stored` reads a key the record names once, and a record names twice a key of the first tenure whose refill
+    // the second acknowledged.
+    let refilled = ran.published && second.alone.is_some_and(|n| judged.contains(&n));
+    let wrote = second.alone.filter(|_| !refilled);
+    let written = wrote.and_then(|n| stored(&storage, world, n));
     let held = claims(&storage);
     judged.retain(|&n| ![second.remove, second.evict].contains(&Some(n)));
     if ran.published {
@@ -3011,6 +3038,50 @@ fn a_successor_that_omitted_a_wide_entry_refuses_a_fill_of_one_unit_past_the_uni
         (1, 48),
         "the third tenure's conversion omits the wide entry again"
     );
+}
+
+/// A refill that grows its member is charged the units it adds. On the history whose second tenure omits the wide
+/// entry and its 16 units and restores 48 members of one unit each, the tenure refills key 3 with a body of two
+/// units. The publication would leave 48 - 1 + 2 units, and a later load would count 49 + 16 against the capacity
+/// of 64, so the tenure refuses it `History`, where a bound that lowered the membership by the candidate's units
+/// in place of its incumbent's would stand at 48 + 16 and admit it. The refused refill leaves no record, the pool
+/// holds key 3 in the slot and the one unit the first tenure's checkpoint names for it, and the fill's claims
+/// return. The third tenure loads warm and serves every judged key, key 3 by the bytes its first fill published.
+#[test]
+fn a_refill_that_grows_its_member_past_the_unit_capacity_is_refused_and_leaves_its_incumbent() {
+    let first = First {
+        wide: true,
+        ..First::default()
+    };
+    let second = Warm {
+        alone: Some(3),
+        grown: true,
+        ..Warm::default()
+    };
+    let covered = (&[WIDE_KEY][..], WIDE_KEY);
+    let seen = capacity_history((48, first), covered, [second, Warm::default()]);
+    assert_eq!(
+        seen.second.report.omitted, 1,
+        "the second tenure's conversion omits the covered wide entry"
+    );
+    assert_eq!(
+        (seen.second.published, seen.second.refusal),
+        (false, Some(FillPublishError::History)),
+        "the second tenure refuses, ahead of its acknowledgement, a refill that grows a member of one unit to two"
+    );
+    let kept = (seen.placed.as_ref()).expect("the second tenure's pool holds key 3");
+    assert_eq!(
+        (seen.recorded, Some(kept), kept.units.end - kept.units.start),
+        (0, seen.written.as_ref(), 1),
+        "the refused refill is not recorded, and the pool holds key 3 in the slot and the one unit the first \
+         tenure's checkpoint names for it"
+    );
+    assert_eq!(
+        seen.claims,
+        members_alone(48, 48),
+        "the refused refill returned every claim: the pool holds its 48 members' and no other"
+    );
+    judge_kept(&seen);
 }
 
 /// An invalidation at a refusing unit bound is not refused. The second tenure of the history whose wide fill the
