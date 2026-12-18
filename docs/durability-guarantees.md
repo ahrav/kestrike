@@ -94,8 +94,9 @@ source as test builds compose it, since the owner composition runs behind gates 
   record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
   parked across that relisting commits where it lands before any reconciler lists the relisting and no shard
   write moved the version it expects. No bound of one tick holds for that window; the next clean listing and
-  the reconciliation behind the flip retire the relisted instance, and a commit that lands behind any
-  reconciler's listing of the relisting meets that reconciler's write-back and reads not committed.
+  the reconciliation behind the flip retire the relisted instance, and a commit that lands behind a
+  reconciler's fence step whose own listing shows the relisted instance and sends its detach meets that
+  step's write-back and reads not committed.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"

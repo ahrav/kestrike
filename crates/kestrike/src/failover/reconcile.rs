@@ -1277,7 +1277,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         host: Host,
     ) -> Result<bool, StoreError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        Ok(standby_serving(&mut self.client, shard, read.value(), host)? == Standing::Serving)
+        let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        Ok(standing(&mut self.client, tenure.value(), read.value(), host)? == Standing::Serving)
     }
 
     /// Ends `host`'s live attach of the shard's active volume: reads the shard record, then the volume record, and
@@ -2733,7 +2734,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
-        let mark = witness.map(|witness| marked(active.value(), witness));
+        let standby = read.value().standby;
+        let mark = witness.map(|witness| marked(active.value(), witness, standby));
         if mark.as_ref().is_some_and(Option::is_none) {
             return Err(ReconcileError::Conflict);
         }
@@ -3387,16 +3389,8 @@ pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, h
     standby_tenure(tenure, held.volume, host) && owner_recorded(held, tenure)
 }
 
-fn standby_serving<S: Store, L: WatermarkLog>(
-    client: &mut Client<S, L>,
-    shard: Shard,
-    held: &VolumeRecord,
-    host: Host,
-) -> Result<Standing, StoreError> {
-    let tenure = client.read::<ShardRecord>(Key::Shard(shard))?;
-    standing(client, tenure.value(), held, host)
-}
-
+/// `standing` returns [`Standing::SingleReach`] for `Instance` or `Attached` reach. For `Shared` reach, it checks
+/// `serving` only if `tenure` passes STANDBY-TENURE for `held.volume` and `host`.
 fn standing<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     tenure: &ShardRecord,
@@ -3414,7 +3408,6 @@ fn standing<S: Store, L: WatermarkLog>(
     })
 }
 
-/// The answer [`standby_serving`] gives its three callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
     /// The shard record passes STANDBY-TENURE and the volume record `serving`.
@@ -3582,7 +3575,11 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
     Some(next)
 }
 
-fn marked(held: &VolumeRecord, witness: &Displacement) -> Option<VolumeRecord> {
+fn marked(
+    held: &VolumeRecord,
+    witness: &Displacement,
+    standby: Option<Host>,
+) -> Option<VolumeRecord> {
     let mut next = held.clone();
     let looked_up = |host: Host, seq: u32| {
         let entry = (witness.looked_up.iter()).find(|entry| (entry.0, entry.1) == (host, seq));
@@ -3590,7 +3587,9 @@ fn marked(held: &VolumeRecord, witness: &Displacement) -> Option<VolumeRecord> {
     };
     let mut ended = Vec::new();
     for entry in &mut next.events {
-        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended) {
+        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended)
+            || Some(entry.host) == standby
+        {
             continue;
         }
         let Some(instance) = entry.instance.or_else(|| looked_up(entry.host, entry.seq)) else {
@@ -3604,7 +3603,9 @@ fn marked(held: &VolumeRecord, witness: &Displacement) -> Option<VolumeRecord> {
             continue;
         }
         if next.events.len() >= MAX_EVENTS {
-            let shed = next.removable_gone(host).next()?;
+            let Some(shed) = next.removable_gone(host).next() else {
+                continue;
+            };
             next.events.remove(shed);
         }
         next.push(EventKind::Detach, host, era)?;
