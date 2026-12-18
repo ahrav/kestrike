@@ -260,9 +260,10 @@ statements, and what does not:
   open of the FIFO; for a manifest in a directory its group can write, that directory's `namei` line with a
   `w` in the group's place and its `manifest: a name on the way is not root's alone` line, with no read;
   and for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line. In a user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
-  line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342`
-  for each name of a checkout on XFS, by both paths, and for a path through a link, the names of the path as
-  written and those of the link's target; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
+  line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342` for `/` and each name of a checkout on XFS, and, for paths through a
+  relative link, a chain of two links and an absolute link, each name up to the link and each name of its
+  target; `links: more than 40` behind the error lines of a loop of two links; `path: not absolute` for a
+  relative path; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
   under `/proc`; and for a path that holds no checkout, an error line for each missing name. The `git` read printed two equal blob IDs for a checkout at its `HEAD`
   and for a script as `HEAD` holds it; two different IDs for a script edited in the working tree, also where
   its index entry was marked unchanged, for which `git diff --quiet` exits 0, and where a clean filter was
@@ -482,9 +483,9 @@ done
   step 1's device lines, and the second heading holds their kinds and their numbers, in hexadecimal
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
 - **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script and of each directory on the way to it,
-  `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the file system of the script
-  and of each directory on the way to it, by the path as written and by the path `readlink -f` gives,
-  `p={bind_checkout}/scripts/bind-holders.sh; for q in "$p" "$(readlink -f -- "$p")"; do while [ -n "$q" ]; do LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; case $q in /) q= ;; */*) q=${q%/*}; q=${q:-/} ;; *) q= ;; esac; done; done`;
+  `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the file system of `/` and of each name the kernel passes on the way to
+  the script, one name at a time as the kernel resolves the path, the names of each link's target among them:
+  `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; t=$(readlink -- "$q"); case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the
   script's bytes equal the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as
   they stand, which no filter, attribute or index entry of the checkout changes, and that second ID only
@@ -533,8 +534,8 @@ done
   its own mount table, by its own rules.
 - **Expected invariant:** `namei` prints the script's path and one line for each name on the way to it, each
   line but a link's, whose mode begins with `l`, with the owner `root` and no `w` in the group's and the
-  others' places of its mode. The type read prints one line for each name on the way, by both paths, and each
-  opens with a type of `LOCAL` in `bind/local_fs.rs`, the types the tool trusts for its own paths, in the
+  others' places of its mode. The type read prints one line for `/` and one for each name on the way, the names of each
+  link's target among them, and no `path:` or `links:` line, and each opens with a type of `LOCAL` in `bind/local_fs.rs`, the types the tool trusts for its own paths, in the
   hexadecimal `stat` prints: `1021994` (tmpfs), `ef53` (ext2, ext3 and ext4), `58465342` (XFS), `9123683e`
   (Btrfs), `f2f52010` (F2FS), `ca451a4e` (bcachefs) or `794c7630` (overlayfs). The `git` read prints two lines that hold the same blob ID. The script prints no line behind the two headings: 0 processes hold the
   namespace open. The script exits 0.
@@ -562,7 +563,8 @@ done
   name but a link: another user can change the script that runs as root, and its output shows nothing. Run
   no script, and escalate to `{escalation_owner}` with the lines.
   A line of the type read that opens with another type, as a FUSE file system (`65735546`) and the network
-  file systems (NFS `6969`, SMB `517b`) do, or that holds an error, but for the missing script's below: the
+  file systems (NFS `6969`, SMB `517b`) do, that holds an error, but for the missing script's below, or that
+  says `path: not absolute` or `links: more than 40`: the
   owner and mode that `namei` printed for that name can be what a daemon or a server reports, and its output
   shows nothing. Run no script, and escalate to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from the blob
   of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed
