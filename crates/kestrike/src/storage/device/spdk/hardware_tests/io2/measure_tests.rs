@@ -1125,10 +1125,12 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
-/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record, the bind's mappings file or that file's staging entry. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
+/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record or another entry that `aliased_input` compares, each also at its `.tmp` name. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
 #[test]
 fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside_the_probe() {
+    use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::IDENTITY;
+    use super::super::cell::state::{OWNER, SCOPE};
     use super::measure::aliased_input;
     let (state, clear, outside) = (Dir::new(), Dir::new(), Dir::new());
     let input = outside.path().join("workload.json");
@@ -1164,7 +1166,12 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    for name in [IDENTITY, mark.as_str(), mappings, staged.as_str()] {
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added_staging = added.map(|name| format!("{name}.tmp"));
+    let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
+    let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
+    let mut refusals = 0;
+    for name in rows {
         let entry = held.join(name);
         std::fs::write(&entry, "a cut claim's\n").unwrap();
         assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");
@@ -1177,7 +1184,9 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
             "{name}"
         );
         std::fs::remove_file(&entry).unwrap();
+        refusals += 1;
     }
+    assert_eq!(refusals, 12, "each name and its staging name");
 
     let marked = held.join(&mark);
     std::fs::hard_link(&input, &marked).unwrap();
@@ -1215,6 +1224,72 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let places = steps.map(|step| wrapped.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(wrapped.matches("probe(lock)").count(), 1, "one read");
+}
+
+/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
+#[test]
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
+    use super::super::cell::state::{OWNER, SCOPE};
+    use super::super::cell::tools::{MEASURES, TAPE as TOOL_TAPE};
+    use super::measure::aliased_input;
+    let source = include_str!("../cell/measure.rs");
+    let mut owned = source.split("fn owned(state: &Path, entry: &Path) -> bool {\n");
+    let owned = owned.nth(1).expect("the cell's reserved names");
+    let listed = owned.split("let own = [").nth(1).expect("the list");
+    let listed = listed.split("];").next().unwrap();
+    let mark = source.split("const UNSTOPPED: &str = \"").nth(1);
+    let mark = mark.expect("the mark's name").split('"').next().unwrap();
+    let spelled = [
+        ("super::record::RECORD", RECORD),
+        ("super::record::SAMPLES", SAMPLES),
+        ("super::record::IDENTITY", IDENTITY),
+        ("MEASURES", MEASURES),
+        ("TAPE", TOOL_TAPE),
+        ("UNSTOPPED", mark),
+        ("state::OWNER", OWNER),
+        ("state::SCOPE", SCOPE),
+        ("binding::HANDOFF", HANDOFF),
+    ];
+    let named = |item: &'static str| match item.strip_prefix('"') {
+        Some(quoted) => quoted.strip_suffix('"').expect(item),
+        None => match spelled.iter().find(|(spelling, _)| *spelling == item) {
+            Some((_, name)) => *name,
+            None => panic!("the cell reserves a name this case cannot spell: {item}"),
+        },
+    };
+    let items = listed.split(',').map(str::trim);
+    let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
+    for name in [RECORD, "mappings"].into_iter().chain(left_out) {
+        assert!(reserved.contains(&name), "{name}: {reserved:?}");
+    }
+
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: input.clone(),
+        ..inputs(state.path(), false)
+    };
+    let held = state.path();
+    assert_eq!(aliased_input(&unset, &given, held), None, "no entry");
+    let linked = |name: &str| {
+        let entry = held.join(name);
+        std::fs::hard_link(&input, &entry).unwrap();
+        let refused = aliased_input(&unset, &given, held);
+        std::fs::remove_file(&entry).unwrap();
+        refused
+    };
+    for name in reserved {
+        let refused = match left_out.contains(&name) {
+            true => None,
+            false => Some("KESTRIKE_CELL_WORKLOAD"),
+        };
+        assert_eq!(linked(name), refused, "{name}");
+        assert_eq!(linked(&format!("{name}.tmp")), refused, "{name}.tmp");
+    }
 }
 
 /// For `Unsynced::Elsewhere`, `retired_input` returns `None` even on a path or device-and-inode match, so the `identity-unsynced` cut ends the run.

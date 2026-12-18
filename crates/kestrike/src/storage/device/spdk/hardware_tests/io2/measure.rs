@@ -544,7 +544,7 @@ pub(super) fn colliding_input(
     given(targets.as_ref(), inputs).iter().find_map(taken)
 }
 
-/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved directory entry in `held` by device and inode. The reserved names are `record::RECORD`, `SAMPLES`, `CAPTURE_SAMPLES`, `record::IDENTITY` and the bind's mappings file ([`crate::bind::MAPPINGS_NAME`]), each also with the suffix `.tmp`. The comparison uses the reserved entry's own metadata, so it catches hard links, alternate mounts, and case-folded names that the checks by path ([`reserved_input`], [`colliding_input`]) pass. The `.tmp` entries stage outputs, except that `record::IDENTITY`'s `.tmp` entry is the cell's claim mark; the bind's record write unlinks the entry at the mappings file's `.tmp` name and renames its staged file over the mappings file. The other names that the cell reserves by spelling are not compared. The run reads the entries under the owner lock twice: inside the admission's probe ([`probing`]), before the cell's admission removes a claim mark, and again before the retirement. A missing input passes; other input lookup errors return the input variable. An error other than absence in reading a reserved entry returns the state variable. The targets path is read from `var`, as [`reserved_input`] reads it.
+/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved entry in `held` by device and inode. Comparing the reserved entry's own metadata catches hard links, alternate mounts, and case-folded aliases that pass [`reserved_input`] and [`colliding_input`]. The comparison covers each reserved name whose entry a step of a measure run or of a characterization removes, renames over or truncates, and each name's `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; and `binding::HANDOFF`, a directory that the release clears and removes. The cell reserves `cell-tape`, `cell-measures`, and `bind.lock` by spelling, and no step removes or replaces an operator's file at them. The tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither `cell-tape` nor `cell-measures`; the owner lock opens `bind.lock` with no truncation and locks it, and no step unlinks it or renames over it. The run checks aliases under the owner lock during [`probing`], before admission removes the claim mark, and again before retirement. `aliased_input` reads the targets path from `var`, skips missing entries, and returns the input variable for other input lookup errors or the state variable for other reserved-entry lookup errors.
 pub(super) fn aliased_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -560,6 +560,10 @@ pub(super) fn aliased_input(
         CAPTURE_SAMPLES,
         record::IDENTITY,
         crate::bind::MAPPINGS_NAME,
+        "cell-unstopped",
+        state::OWNER,
+        state::SCOPE,
+        binding::HANDOFF,
     ];
     for name in compared {
         for entry in [held.join(name), held.join(format!("{name}.tmp"))] {

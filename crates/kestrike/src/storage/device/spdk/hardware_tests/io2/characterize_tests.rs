@@ -1986,9 +1986,11 @@ fn a_held_directory_of_another_mode_or_with_an_owner_file_is_refused_by_the_stat
     assert_eq!(held_admitted(state.path(), owner), Ok(()));
 }
 
-/// An external hard link can pass path checks while sharing a device and inode with `CAPTURE_SAMPLES`, the bind's mappings file or the `.tmp` entry of either. `aliased` reports the matching input or fio variable and preserves the directory entries and file contents.
+/// An external hard link can pass path checks while sharing a device and inode with `CAPTURE_SAMPLES` or another entry that `aliased_input` compares, each also at its `.tmp` name. `aliased` reports the matching input or fio variable and preserves the directory entries and file contents.
 #[test]
 fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refused() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::state::{OWNER, SCOPE};
     use super::characterize::aliased;
     use super::measure::colliding_input;
     let (state, outside) = (Dir::new(), Dir::new());
@@ -2023,19 +2025,18 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     };
     assert_eq!(aliased(&unset, &given, held, &fio), Ok(()), "no entry");
     let mappings = crate::bind::MAPPINGS_NAME;
-    let names = [
-        CAPTURE_SAMPLES.to_owned(),
-        format!("{CAPTURE_SAMPLES}.tmp"),
-        mappings.to_owned(),
-        format!("{mappings}.tmp"),
-    ];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let first = [CAPTURE_SAMPLES, mappings];
+    let names: Vec<String> = (first.into_iter().chain(added))
+        .flat_map(|name| [name.to_owned(), format!("{name}.tmp")])
+        .collect();
     for name in &names {
         std::fs::write(held.join(name), "an earlier run's\n").unwrap();
     }
     assert_eq!(
         aliased(&unset, &given, held, &fio),
         Ok(()),
-        "other files at the four names"
+        "other files at the names"
     );
     let rows: [(&str, &Path); 3] = [
         ("KESTRIKE_CELL_WORKLOAD", &given.workload),
@@ -2064,7 +2065,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
         std::fs::remove_file(&entry).unwrap();
         std::fs::write(&entry, "an earlier run's\n").unwrap();
     }
-    assert_eq!(refusals, 12, "each name, and each variable by its own");
+    assert_eq!(refusals, 36, "each name, and each variable by its own");
 
     let missing = Inputs {
         workload: outside.path().join("no-file"),
