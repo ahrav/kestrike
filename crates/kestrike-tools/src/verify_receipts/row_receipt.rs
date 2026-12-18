@@ -68,6 +68,8 @@ pub(super) fn absolute(text: &str) -> bool {
 ///
 /// The path names no file in a directory that stands, as the system reaches it by the path as
 /// it is given, so that no `..` behind a name that does not stand resolves to another place;
+/// its last component, read of the path's bytes as they are given, is empty, `.` or `..`, a
+/// spelling the system opens as a directory alone and which names no file to remove;
 /// its place lies inside one of
 /// `closed`: the checkout's top, its Git directories and the lane's evidence, or an entry that
 /// is no regular file stands there: a link, a directory, a FIFO, a socket or a device. A
@@ -75,6 +77,14 @@ pub(super) fn absolute(text: &str) -> bool {
 pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
     let shown = receipt.display();
     let unplaced = || refusal(format!("--receipt {shown} names no file in a directory"));
+    let spelled = receipt.as_os_str().as_encoded_bytes();
+    let last = spelled
+        .rsplit(|byte| *byte == b'/')
+        .next()
+        .unwrap_or_default();
+    if matches!(last, b"" | b"." | b"..") {
+        return Err(unplaced());
+    }
     let parent = receipt.parent().filter(|parent| *parent != Path::new(""));
     let given = parent.unwrap_or_else(|| Path::new("."));
     if !given.is_dir() {

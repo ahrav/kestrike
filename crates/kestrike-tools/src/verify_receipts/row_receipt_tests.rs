@@ -126,6 +126,30 @@ fn a_place_that_holds_no_regular_file_is_refused_and_left() {
     assert!(open.join("directory.json").is_dir());
 }
 
+/// A path whose last component is empty, `.` or `..`, read of its bytes as given, is a
+/// spelling the system opens as a directory alone. It names no file, and the regular file
+/// whose name stands ahead of that ending is left as it stood.
+#[test]
+fn a_path_spelled_as_a_directory_names_no_file_and_removes_none() {
+    let scratch = Scratch::new("row-receipt-spelled");
+    let held = scratch.0.join("held.json");
+    fs::write(&held, "a receipt of an earlier run").expect("a file is written");
+    for ending in ["/", "/.", "/.//", "//", "/./", "/.."] {
+        let mut spelled = held.clone().into_os_string();
+        spelled.push(ending);
+        let refused = placed(&PathBuf::from(spelled), &[]).expect_err("no file is named");
+        assert!(
+            refused
+                .reason()
+                .to_string()
+                .contains("names no file in a directory"),
+            "{ending}: {refused}"
+        );
+        let read = fs::read_to_string(&held).expect("the file stands");
+        assert_eq!(read, "a receipt of an earlier run", "{ending}");
+    }
+}
+
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's
 /// words, the inputs, the tool with the verifier's digest, the outcome and the detail, and the
 /// run the start, the seconds and the commit. A row's id or a detail that holds an absolute
