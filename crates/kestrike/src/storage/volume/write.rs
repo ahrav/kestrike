@@ -137,8 +137,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_commands
     }
 
-    /// Write commands the volume admits now (WRITE-ROOM): the write share, the unclaimed metadata slots and, while no read is live and no metadata cell is claimed, every free read slot but one, less `write_held`.
-    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals.
+    /// Additional write commands the volume's capacity check allows now (WRITE-ROOM): the write share, the unclaimed metadata slots and, while no read is live and no metadata cell is claimed, every free read slot but one, less `write_held`; zero when `write_held` meets or exceeds that limit.
+    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) refuses `TableFull` at zero room and runs its own authority and range checks at any room.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);

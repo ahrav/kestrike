@@ -2175,7 +2175,7 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// [`Volume::write_room`] includes unclaimed metadata slots and lent read slots in the available write capacity (WRITE-ROOM).
+    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. It returns zero when `write_held` reaches or exceeds the WRITE-ROOM limit. The device can refuse an individual submission even when room remains.
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
         u64::from(volume.write_room())
     }
@@ -2186,6 +2186,7 @@ impl<'m> PutCore<'m> {
             .saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
     }
 
+    /// Each peer's share of the write cap: the cap divided by the peer count, rounded down.
     pub(super) fn peer_share(&self) -> u64 {
         self.write_cap / self.peers.len().max(1) as u64
     }

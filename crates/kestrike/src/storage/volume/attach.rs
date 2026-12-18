@@ -839,12 +839,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(area)
     }
 
-    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full or another read waits for a command of the read share; the command reads whole windows from the record's first byte, ending early at the record's last device block, and carries its header.
+    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full, another read waits for a command of the read share or, for a sequence read, its first extent's locator is unavailable; the command reads whole windows from the record's first byte, ending early at the record's last device block, and carries its header.
     /// Each later command waits for its own [`grant_read`](Self::grant_read), which submits it.
     ///
     /// The read consumes the lease: the layout check, the response buffer and a free operation record come first, then the lease ends into the operation, whose record takes over the lease's right on the slot while the lease's credit returns, then the record is stored and its first command submitted.
     /// A refusal before that hand-over returns the lease whole in [`ReadRefused::lease`].
-    /// [`share_full`](Self::share_full) counts the read slots that writes hold toward the read share. If a first submit finds the read share full, another read waiting for a read-share command, the table full or the device queue full, the read returns its buffer to the pool and waits under a kept grant; a later [`poll_storage`](Self::poll_storage) submits it with the other waiting reads in slot order from the waiting pass's cursor. For any other first-submit refusal, the call frees the record, returns the buffer to its pool and releases the right.
+    /// [`share_full`](Self::share_full) counts the read slots that writes hold toward the read share. If a first submit finds the read share full, another read waiting for a read-share command, the table full or the device queue full, or, for a sequence read, its first extent's locator unavailable, the read returns its buffer to the pool and waits under a kept grant with its record and right, marked for the read share when its submit found the share full or waited behind a marked read and unmarked for a locator wait, which found the share with room; the waiting pass of a later [`poll_storage`](Self::poll_storage) retries it with the other waiting reads in slot order from the pass's cursor while the read share has room and the call's submit quota lasts, the retry can defer again or meet a full table or device queue, and the read's deadline, a close or the volume's loss can end it first. For any other first-submit refusal, the call frees the record, returns the buffer to its pool and releases the right.
     /// The key comes from the lease, which copied the key it was taken for, and the allocation, slot and incarnation from the lease's identity, fixed while a right is counted; the session is the slot's record generation, which `bind` sets to the volume's session and the restored install to the record's own, and the cache version is the slot's; the read predicate checks them and the header's session against the volume's session. The lengths and checksums come from the verified header.
     /// RAM matched the object by its fingerprint, so a first extent's header naming another key ends the read `Done { HeaderMismatch(Key) }` with no byte exposed and counts in [`VolumeReport::lookup_false_positives`].
     /// The operation's right keeps the object's extents and, for a sequence, its block, and is released on this thread once the operation's last command reached its terminal.
@@ -855,7 +855,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// In this order, each with the lease returned: `Lost`, `Closed` for a closed volume, one that has not passed its attach gate or an authority refusal, `ForeignLease`, `Closed` once the storage left its live phase, `Layout`, `PoolExhausted`, `OpsExhausted`; then a refusal of the first command other than a full read share, table or device queue or a read waiting for a command of the read share, with the lease ended: `Lost` when it lost the volume, else `Submit` with the table's refusal.
+    /// In this order, each with the lease returned: `Lost`, `Closed` for a closed volume, one that has not passed its attach gate or an authority refusal, `ForeignLease`, `Closed` once the storage left its live phase, `Layout`, `PoolExhausted`, `OpsExhausted`; then a refusal of the first command other than a full read share, table or device queue, a read waiting for a command of the read share or an unavailable first sequence locator, with the lease ended: `Lost` when it lost the volume, else `Submit` with the table's refusal.
     pub fn read(
         &mut self,
         lease: ExtentLease<'s, P>,
@@ -891,11 +891,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Looks `key` up through `registration` and begins a read of the object it finds, as [`read`](Self::read) of the lookup's lease would, with the lookup's right handed straight to the read's record.
     /// The lookup reserves only the right, under `Credit::Read`: the read's operation record, one of the volume's `read_ops`, bounds the right in place of `L`.
-    /// The registration check runs first; then the lookup, with [`Registration::lookup`]'s order, charges and pinned interval, which ends before the read's checks; then [`read`](Self::read)'s checks in its order, `ForeignLease` aside, each refusal releasing the right; then the first command, which waits under a kept grant when the read share, the table or the device queue is full or another read waits for a command of the read share; any other refusal of it frees the record and releases the right.
+    /// The registration check runs first; then the lookup, with [`Registration::lookup`]'s order, charges and pinned interval, which ends before the read's checks; then [`read`](Self::read)'s checks in its order, `ForeignLease` aside, each refusal releasing the right; then the first command, which waits under a kept grant when the read share, the table or the device queue is full, another read waits for a command of the read share or, for a sequence object, its first extent's locator is unavailable; any other refusal of it frees the record and releases the right.
     ///
     /// # Errors
     ///
-    /// `ForeignRegistration` before any step when `registration` is another storage's; `Lookup` with the lookup's refusal, never `LeaseLimit`; then `Read` with `Lost`, `Closed`, `Layout`, `PoolExhausted` or `OpsExhausted`, then the first command's `Lost` or `Submit` for a refusal other than a full read share, table or device queue or a read waiting for a command of the read share, which leaves the read waiting as under [`read`](Self::read).
+    /// `ForeignRegistration` before any step when `registration` is another storage's; `Lookup` with the lookup's refusal, never `LeaseLimit`; then `Read` with `Lost`, `Closed`, `Layout`, `PoolExhausted` or `OpsExhausted`, then the first command's `Lost` or `Submit` for a refusal other than a full read share, table or device queue, a read waiting for a command of the read share or an unavailable first sequence locator, which leaves the read waiting as under [`read`](Self::read).
     pub fn read_key(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1061,7 +1061,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// In this order: `Lost`, `Closed`, `Layout`, `PoolExhausted`, `OpsExhausted`, then `Lost` when the first command's refusal lost the volume, else `Submit` with the table's refusal, or `Submit(OutOfCapacity)` when its device range does not fit `u64`; a full read share, table or device queue leaves the read waiting as under [`read`](Self::read).
+    /// In this order: `Lost`, `Closed`, `Layout`, `PoolExhausted`, `OpsExhausted`, then `Lost` when the first command's refusal lost the volume, else `Submit` with the table's refusal, or `Submit(OutOfCapacity)` when its device range does not fit `u64`; a full read share, table or device queue, or another read waiting for a command of the read share, leaves the read waiting as under [`read`](Self::read).
     #[cfg(test)]
     pub(crate) fn read_raw(
         &mut self,
@@ -1137,7 +1137,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Stores the record of a read `admit` accepted, holding `right`, in the free slot `admit` confirmed, then submits its first command into `buffer`.
-    /// On a live volume, a full read share, table or device queue, or another read waiting for a command of the read share, keeps the record in the waiting set with its grant retained and its deadline covered by `next_deadline`; any other refusal frees the record and its right, and a refusal that lost the volume returns `Lost`. A driver call that unwinds loses the volume and leaves the record stored, `unmapped`, and outside the ready set until a tick reaches its deadline or the first tick after a proven stop ends the record.
+    /// On a live volume, a full read share, table or device queue, another read waiting for a command of the read share, or an unavailable first sequence locator keeps the record in the waiting set with its grant retained and its deadline covered by `next_deadline`; any other refusal frees the record and its right, and a refusal that lost the volume returns `Lost`. A driver call that unwinds loses the volume and leaves the record stored, `unmapped`, and outside the ready set until a tick reaches its deadline or the first tick after a proven stop ends the record.
     fn begin(
         &mut self,
         request: &RawRead,
