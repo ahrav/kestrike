@@ -2,8 +2,10 @@
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
-//! The case of the Quint upload reads the checkout's workflow, and then a scratch top that holds
-//! a workflow and a Quint declaration alone.
+//! The two cases of the Quint upload, the case of its path list and the case of the `blocked`
+//! mapping, read a scratch top that holds a workflow and a Quint declaration alone, and the
+//! second removes the declaration for its last answers. The case of the path list reads the
+//! checkout's workflow first.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};

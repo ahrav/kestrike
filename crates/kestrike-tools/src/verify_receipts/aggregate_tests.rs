@@ -1,6 +1,8 @@
 //! Each case plants lane artifacts in a scratch directory and judges them with children that
-//! answer from the planted receipts, under a clock the case sets. The case of the Quint join's
-//! artifact judges with children that call `ingest` and `recredit` in its own process.
+//! answer from the planted receipts, under a clock the case sets. The two cases of the Quint
+//! join's artifact, the case of the four states of its shard runs and the case of the lone
+//! artifact, judge with children that run in the case's own process: they read an artifact
+//! with `ingest`, and where the aggregate reaches a second judgment they judge with `recredit`.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
