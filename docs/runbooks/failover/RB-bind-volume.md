@@ -267,12 +267,15 @@ statements, and what does not:
   and for a script as `HEAD` holds it; two different IDs for a script edited in the working tree, also where
   its index entry was marked unchanged, for which `git diff --quiet` exits 0, and where a clean filter was
   configured; one ID for a script replaced by a link to a file of the same bytes and for a FIFO at the script's path,
-  which it did not open; and an error line for each command at a path that holds no checkout. Step 3's read of the record printed `1` twice for a record of step 1's
-  address and volume, a `0` beside a `1` for a record of another volume and for one of another address, `0` and `2` for a record of
-  another address with two lines of step 1's volume, `0` twice for a record of neither, the errors of `grep` for an absent record,
-  and nothing, at status 124 behind 10 seconds each, for a FIFO at the record's path. With step 1's `id` and `bdf` given to the shell, the timeout's reads printed the
+  which it did not open; and an error line for each command at a path that holds no checkout. Step 3's read of the record printed `1 1` for a record of step 1's
+  address and volume, `1 0` for a record of another volume, `0 1` for one of another address, `0 2` for a
+  record of another address with two lines of step 1's volume, `0 0` for a record of neither, the error of
+  `awk` for an absent record, and nothing, at status 124 behind 10 seconds, for a FIFO at the record's
+  path. With step 1's `id` and `bdf` and the command's ENI given to the shell, the timeout's reads printed the
   record and the controller's two lines for a record of step 1's volume, in either form of its ID, and
-  address; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
+  address, and the ENI's two lines for a record of the command's ENI; the
+  `not the ENI of the command as run` line and no read of the ENI for a record of another ENI and for a
+  shell given no ENI; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
   volumes, of none and for a shell without step 1's values; the `not step 1's address` line and no read of the controller or the ENI for a record of another address;
   the `nvme.bdf: none` and the `not one PCI address` lines and no read of the ENI for a record that names an
   ENI beside no controller address, beside two and beside one outside the address form; and the `record: refused:` line and no `ls`
@@ -562,7 +565,8 @@ done
   file systems (NFS `6969`, SMB `517b`) do, or that holds an error, but for the missing script's below: the
   owner and mode that `namei` printed for that name can be what a daemon or a server reports, and its output
   shows nothing. Run no script, and escalate to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from the blob
-  of `HEAD`; one line: the script is no regular file, a link or a FIFO among them; an error line: `HEAD`
+  of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed
+  10 seconds; an error line: `HEAD`
   holds no such blob, or the read could not compare them. Run no script, and escalate to `{escalation_owner}` with the line and the
   output of `git -C {bind_checkout} status --short -- scripts/bind-holders.sh`. A line that says the script
   `{bind_checkout}/scripts/bind-holders.sh` does not exist, as `namei` prints it with
@@ -646,8 +650,8 @@ What the read does not see:
   types neither.
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0,
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`, and the record the bind wrote names step 1's address and volume:
-  `v=${id#vol}; v=vol-${v#-}; f={bind_state_dir}/mappings; LC_ALL=C timeout 10 grep -c -x -F "nvme.bdf=$bdf" "$f"; LC_ALL=C timeout 10 grep -c -x -F "nvme.volume=$v" "$f"`
-  prints `1` twice.
+  `v=${id#vol}; v=vol-${v#-}; LC_ALL=C timeout 10 awk -v a="nvme.bdf=$bdf" -v b="nvme.volume=$v" '$0 == a { x++ } $0 == b { y++ } END { print x + 0, y + 0 }' {bind_state_dir}/mappings`
+  reads the record once and prints `1 1`.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a
   new run of this step starts it again. At its end with no return, leave the process running: press no key
   in its terminal, stop and kill no process, run no release and no second bind, and open no node of the
@@ -657,8 +661,9 @@ What the read does not see:
   the controller unbound, or the block size set, though not every end leaves a size set, and a size left set
   beside another open file is read through by each later open and left (What has been run); with no other
   open file, the next open sets the size again, so no read shows what the tool left. From a second root shell
-  on `{bind_host}`, over a connection of its own or in another window of that session, with no key sent to the tool's window, first give that shell step 1's `id` and `bdf`, as step 1's controller line
-  and its Evidence hold them, `id='{volume_id}'; bdf=<address>` with the address of that line, then read the
+  on `{bind_host}`, over a connection of its own or in another window of that session, with no key sent to the tool's window, first give that shell step 1's `id` and `bdf`, as step 1's controller line and its Evidence hold them,
+  and the ENI of the command as run, empty for a bind that takes no ENI:
+  `id='{volume_id}'; bdf=<address>; eni='<the value of --eni>'` with the address of that line; then read the
   record the tool writes ahead of its count and of its first driver write, with
   `dir` set to the `--state-dir` of the command as run (`{bind_state_dir}` as the Action writes it,
   `/run/kestrike` where the command names none; name another directory than `{bind_state_dir}` in the
@@ -685,7 +690,7 @@ What the read does not see:
   `not one PCI address` line and no read, and a record whose `nvme.bdf=` is absent, stands twice or holds another value
   reads neither device, and a record of another boot prints its `record:`
   line and no read:
-  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ -n "$b" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^boot=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; v=${id#vol}; v=vol-${v#-}; [ -z "$r" ] || { [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^nvme\.volume=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "nvme.volume=$v")" = 1 ]; } || { echo "record: names no one nvme.volume=$v, step 1's volume: no read"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) [ "$key" = eni ] || [ -z "$r" ] || { echo "nvme.bdf: none: no read"; r=; }; continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; [ "$key" = eni ] || [ "$dev" = "$bdf" ] || { echo "nvme.bdf=$dev: not step 1's address $bdf: no read"; r=; continue; }; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
+  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ -n "$b" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^boot=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; v=${id#vol}; v=vol-${v#-}; [ -z "$r" ] || { [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^nvme\.volume=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "nvme.volume=$v")" = 1 ]; } || { echo "record: names no one nvme.volume=$v, step 1's volume: no read"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) [ "$key" = eni ] || [ -z "$r" ] || { echo "nvme.bdf: none: no read"; r=; }; continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; [ "$key" = eni ] || r=; continue ;; esac; [ "$key" = eni ] || [ "$dev" = "$bdf" ] || { echo "nvme.bdf=$dev: not step 1's address $bdf: no read"; r=; continue; }; [ "$key" = nvme ] || { [ -n "$eni" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x -F "eni.id=$eni")" = 1 ]; } || { echo "eni.bdf=$dev: not the ENI of the command as run: no read"; continue; }; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
   Each override is read in a job of its own, since the kernel takes the device's lock to print it: an override
   line that has not printed a few seconds behind the prompt's return shows the lock held, as a driver write in
   progress holds it, and no key ends its read. Each line is a read of its own moment, and the tool can write
@@ -694,8 +699,9 @@ What the read does not see:
   driver shows the device there at its read, and an override of `(null)` shows none written at its read. Where the record holds no one `nvme.volume=` line of step 1's `id` in its `vol-` form, or its `nvme.bdf=`
   names another address than step 1's `bdf`, the read prints its `record: names no one nvme.volume=` line or
   its `not step 1's address` line and reads no device: the record is another bind's, or the second shell
-  lacks step 1's values; say so in the escalation. Where it names `eni.bdf=` for a bind that takes no ENI,
-  the reads show another bind's devices: say so in the escalation as well.
+  lacks step 1's values; say so in the escalation. Where it names `eni.bdf=` beside no one `eni.id=` line of the command's ENI, for a bind that takes no ENI
+  as well, the read prints its `not the ENI of the command as run` line and reads no ENI: say so in the
+  escalation as well.
   Escalate to `{escalation_owner}` with those reads and the tool's output. Where the tool returns behind the
   escalation, give its output and exit status to `{escalation_owner}`, who rules on the branch that follows.
   Each confirmation the Deviation and the Rollback wait for within `{bind_wait}`, another owner's operator's
@@ -925,7 +931,7 @@ What the read does not see:
 
   Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
-  A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line, `bound` with a driver link that does not end in `/vfio-pci` or with a read of the record that does not print `1` twice, or an exit with no line of the tool, at any status): the Expected invariant does not hold, and a missing line or a missing record shows no device
+  A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line, `bound` with a driver link that does not end in `/vfio-pci` or with a read of the record that does not print `1 1`, or an exit with no line of the tool, at any status): the Expected invariant does not hold, and a missing line or a missing record shows no device
   unmoved; where standard output lost the `bound` line of an exit 0, the record holds the mappings
   (`kestrike-bind --help`). Take the Timeout's reads, retry nothing, release nothing, keep the services stopped, and escalate to
   `{escalation_owner}` with those reads and the output.
