@@ -222,6 +222,23 @@ pub trait Device {
     ///
     /// [`Failed`] when the command did not complete with success.
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed>;
+
+    /// Whether this device offers [`Device::acquire`]. For [`Check::Unheld`] at Report #1, [`Restart::run`] selects
+    /// the unheld arm when `reacquires()` returns `true` and either the own pair is registered or the registrant
+    /// count is below the bound; otherwise [`Restart::run`] refuses with [`Check::Unheld`].
+    fn reacquires(&self) -> bool {
+        false
+    }
+
+    /// Acquires the type-2 reservation under `own`'s key.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation returns `Failed(None)`.
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        let _ = own;
+        Err(Failed(None))
+    }
 }
 
 /// The host-local record the sequence reads at step 2.
@@ -602,38 +619,39 @@ impl Restart<'_> {
                 (shard.value(), read),
             )));
         }
-        let lineage = self
-            .admit(
-                client,
-                &report,
-                pin,
-                &mut volume,
-                (shard.value(), read),
-                Check::NotHolding,
-            )
-            .map_err(refuse)?;
-        let fence =
-            match lineage {
-                None => Fence::Own(SelfPreempt::from_report(&report, &self.bounds, own).expect(
+        let admitted = self.admit(
+            client,
+            &report,
+            pin,
+            &mut volume,
+            (shard.value(), read),
+            Check::NotHolding,
+        );
+        // REGISTER-ROOM: an arm registers only into a table Report #1 shows below `N_reg`, so its own Register
+        // leaves at most `N_reg` registrants.
+        let registered =
+            room == Room::Beside || report.entries.iter().any(|entry| entry.pair == own);
+        let full = !registered && report.regctl >= self.bounds.registrant_max();
+        let fence = match admitted {
+            Err(Check::Unheld) if device.reacquires() && !full => Fence::Unheld { registered },
+            Err(check) => return Err(refuse(check)),
+            Ok(None) => {
+                Fence::Own(SelfPreempt::from_report(&report, &self.bounds, own).expect(
                     "a Report whose admitted holder is the own pair admits the self preempt",
-                )),
-                Some(preempt) => {
-                    let registered = room == Room::Beside
-                        || report.entries.iter().any(|entry| entry.pair == own);
-                    // REGISTER-ROOM: the arm registers only into a table Report #1 shows below `N_reg`, so its own
-                    // Register leaves at most `N_reg` registrants.
-                    let full = !registered && report.regctl >= self.bounds.registrant_max();
-                    #[cfg(test)]
-                    let full = full && !tests::planted(tests::Plant::NoRoom);
-                    if full {
-                        return Err(refuse(Check::Lineage(Lineage::Full)));
-                    }
-                    Fence::Lineage {
-                        preempt,
-                        registered,
-                    }
+                ))
+            }
+            Ok(Some(preempt)) => {
+                #[cfg(test)]
+                let full = full && !tests::planted(tests::Plant::NoRoom);
+                if full {
+                    return Err(refuse(Check::Lineage(Lineage::Full)));
                 }
-            };
+                Fence::Lineage {
+                    preempt,
+                    registered,
+                }
+            }
+        };
         let bumped_target = Target {
             attempts: read.attempts + 1,
             ..read
@@ -664,7 +682,7 @@ impl Restart<'_> {
         let session = Session::activate(bumped)
             .expect("step 1 refused an exhausted generation or attempt counter");
         debug_assert_eq!(session.target(), bumped_target);
-        let arm = matches!(fence, Fence::Lineage { .. });
+        let arm = !matches!(fence, Fence::Own(_));
         let confirm = |check: Check| match check {
             Check::Deposed => check,
             check if arm => Check::Lineage(Lineage::Confirm(Box::new(check))),
@@ -687,6 +705,18 @@ impl Restart<'_> {
                 self.current(client, &session).map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
+                    .map_err(|failed| refuse(Check::Lineage(Lineage::Preempt(failed))))?;
+            }
+            Fence::Unheld { registered } => {
+                if !registered {
+                    device
+                        .register(own)
+                        .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
+                }
+                self.attached(client, pin).map_err(refuse)?;
+                self.current(client, &session).map_err(refuse)?;
+                device
+                    .acquire(own)
                     .map_err(|failed| refuse(Check::Lineage(Lineage::Preempt(failed))))?;
             }
         }
@@ -1017,12 +1047,19 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
     Ok(())
 }
 
-/// The preempt a restart issues after its acknowledged bump: the self preempt, or the lineage arm's preempt of a
-/// recorded holder, after a Register when Report #1 listed no record of the own pair.
+/// The device step a restart issues after its acknowledged bump: the self preempt, the lineage arm's preempt of a
+/// recorded holder, or the unheld arm's Acquire. The lineage and unheld arms first register the own pair when
+/// `registered` is false.
 enum Fence {
     Own(SelfPreempt),
     Lineage {
         preempt: LineagePreempt,
+        registered: bool,
+    },
+    /// UNHELD-ARM: Report #1 showed nobody holding among admitted registrants. The arm issues the bump, the
+    /// Register when `registered` is false, the volume reread and the shard reread, the Acquire under the own key,
+    /// Report #2 and a second shard reread. Its refusals carry the lineage arm's labels.
+    Unheld {
         registered: bool,
     },
 }

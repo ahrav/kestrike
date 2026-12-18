@@ -146,6 +146,8 @@ enum Act {
     TakeoverLate(Who),
     /// The oldest outstanding reservation command lands.
     Land,
+    /// The host's instance boots: its processes end and the table drops its registration.
+    Boot(Who),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +290,8 @@ struct Nvme {
     deposed: Option<Who>,
     /// The queue a takeover's preempt joins under [`Act::TakeoverLate`].
     late: Option<Outstanding>,
+    reacquires: bool,
+    acquired: bool,
 }
 
 impl Nvme {
@@ -323,6 +327,23 @@ impl Nvme {
             let entry = registrant(self.who.pair(), self.who.cntlid(), false);
             self.reservation.borrow_mut().entries.push(entry);
         }
+        Ok(())
+    }
+
+    fn acquire_own(&mut self) -> Result<(), Failed> {
+        self.command()?;
+        let own = self.who.pair();
+        let mut reservation = self.reservation.borrow_mut();
+        let registered = reservation.entries.iter().any(|entry| entry.pair == own);
+        let foreign = (reservation.entries.iter()).any(|entry| entry.holder && entry.pair != own);
+        if !registered || foreign {
+            return Err(Failed(Some(CONFLICT)));
+        }
+        for entry in &mut reservation.entries {
+            entry.holder = entry.pair == own;
+        }
+        reservation.rtype = 2;
+        self.acquired = true;
         Ok(())
     }
 
@@ -454,6 +475,15 @@ impl restart::Device for Nvme {
         assert_eq!(preempt.pair(), self.who.pair());
         self.preempt_key(preempt.preempted())
     }
+
+    fn reacquires(&self) -> bool {
+        self.reacquires
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        assert_eq!(own, self.who.pair());
+        self.acquire_own()
+    }
 }
 
 type Tenure = (u64, u32);
@@ -520,6 +550,21 @@ enum Event {
         to_owner: bool,
     },
     Outrun(Act),
+    Booted {
+        who: Who,
+        held: bool,
+    },
+    /// After a boot, the unheld device admits medium commands from `who` while its serving tenure is below the
+    /// highest tenure written.
+    Readmitted {
+        who: Who,
+        tenure: Tenure,
+    },
+    Acquired(Who),
+    Settled {
+        serves: bool,
+        rounds: usize,
+    },
 }
 
 struct World {
@@ -539,6 +584,8 @@ struct World {
     absent_succeeds: bool,
     /// `sighted` tracks the ended pairs each serving tenure observed at earlier polls for EndOrder.
     sighted: RefCell<BTreeMap<Who, Vec<RecordedPair>>>,
+    reacquires: bool,
+    boots: Cell<u32>,
 }
 
 fn bound_lineage() -> VolumeRecord {
@@ -575,6 +622,8 @@ impl World {
             landed: Rc::default(),
             absent_succeeds: ABSENT_SUCCEEDS.with(Cell::get),
             sighted: RefCell::default(),
+            reacquires: REACQUIRES.with(Cell::get),
+            boots: Cell::new(0),
         });
         world.run(Act::Restart(Who::A), None);
         assert!(world.admitted.borrow().contains_key(&Who::A));
@@ -605,6 +654,8 @@ impl World {
             admitted: self.admitted.clone(),
             deposed: None,
             late: None,
+            reacquires: self.reacquires,
+            acquired: false,
         }
     }
 
@@ -640,11 +691,23 @@ impl World {
     }
 
     fn probe(&self) {
+        let released = self.boots.get() > 0 && self.holder().is_none();
         for who in HOSTS {
             let Some(serving) = self.admitted.borrow().get(&who).copied() else {
                 continue;
             };
             if !self.accepts(who) {
+                continue;
+            }
+            if tenure(serving) < self.written.get() && released {
+                let readmitted = Event::Readmitted {
+                    who,
+                    tenure: tenure(serving),
+                };
+                let mut events = self.events.borrow_mut();
+                if !events.contains(&readmitted) {
+                    events.push(readmitted);
+                }
                 continue;
             }
             if tenure(serving) < self.written.get() {
@@ -673,6 +736,15 @@ impl World {
         if held {
             reservation.rtype = 0;
         }
+    }
+
+    fn boot(&self, who: Who) {
+        let held = self.holder() == Some(who);
+        self.withdraw(who);
+        self.outgoing.borrow_mut().remove(&who);
+        self.vanish(who);
+        self.boots.set(self.boots.get() + 1);
+        self.events.borrow_mut().push(Event::Booted { who, held });
     }
 
     fn admit(
@@ -794,6 +866,9 @@ impl World {
         }
         match result {
             Ok(done) => {
+                if device.acquired {
+                    self.events.borrow_mut().push(Event::Acquired(who));
+                }
                 let outrun = device.held && device.landings < self.landed.get();
                 self.admit(who, act, done, (device.reported, first, outrun));
             }
@@ -1073,6 +1148,7 @@ impl World {
             Act::End(who) => self.end(who, tick),
             Act::Reclaim(who) => self.reclaim(who),
             Act::Land => self.land(),
+            Act::Boot(who) => self.boot(who),
         }
         self.probe();
         self.carried();
@@ -1141,7 +1217,8 @@ fn actor(act: Act) -> Who {
         | Act::Cover(who)
         | Act::Transfer(who)
         | Act::End(who)
-        | Act::Reclaim(who) => who,
+        | Act::Reclaim(who)
+        | Act::Boot(who) => who,
         Act::Land => unreachable!("a landing has no actor"),
     }
 }
@@ -1155,6 +1232,7 @@ fn kind(act: Act) -> &'static str {
         | Act::Transfer(_)
         | Act::End(_)
         | Act::Reclaim(_)
+        | Act::Boot(_)
         | Act::Land => "other",
     }
 }
@@ -1179,11 +1257,18 @@ const OUTRUN: &str =
     "a landing took the reservation between a sequence's last Report and its return";
 const ENDED_MOVE_ASIDE: &str =
     "a landed ended-key preempt moved the reservation to a host the record did not name owner";
+const BOOT_RELEASED: &str = "a boot of the holder's instance left nobody holding";
+const READMITTED: &str = "the device accepted a medium command of a tenure below the highest written, with nobody holding";
+const ACQUIRED: &str = "a restart acquired the reservation that nobody held";
+const DARK: &str = "no tenure serves behind the settle rounds";
+const SERVING: &str = "a tenure serves at the run's end";
+const SETTLED: &str = "a tenure serves behind one settle round or more";
 
 thread_local! {
     /// For a preempt of a key that no registrant carries, a world built with `ABSENT_SUCCEEDS` set returns
     /// `Ok(())`, and a world built with `ABSENT_SUCCEEDS` false returns `Err(Failed(Some(CONFLICT)))`.
     static ABSENT_SUCCEEDS: Cell<bool> = const { Cell::new(false) };
+    static REACQUIRES: Cell<bool> = const { Cell::new(false) };
 }
 
 fn classes(events: &[Event]) -> Vec<&'static str> {
@@ -1224,6 +1309,12 @@ fn classes(events: &[Event]) -> Vec<&'static str> {
                 ..
             } => TAKEOVER_MOVE,
             Event::Outrun(_) => OUTRUN,
+            Event::Booted { held: true, .. } => BOOT_RELEASED,
+            Event::Readmitted { .. } => READMITTED,
+            Event::Acquired(_) => ACQUIRED,
+            Event::Settled { serves: false, .. } => DARK,
+            Event::Settled { rounds: 0, .. } => SERVING,
+            Event::Settled { .. } => SETTLED,
             _ => continue,
         };
         if !found.contains(&class) {
@@ -1241,6 +1332,10 @@ impl Tally {
             | Event::Covered { .. }
             | Event::CoverWithdrew(_)
             | Event::Outrun(_)
+            | Event::Booted { .. }
+            | Event::Readmitted { .. }
+            | Event::Acquired(_)
+            | Event::Settled { .. }
             | Event::Transferred(_) => return,
             Event::Ended { role, witness, .. } => {
                 let outcome = format!("role at the commit {role:?}, witness named {witness:?}");
@@ -2126,4 +2221,282 @@ fn an_end_on_a_named_host_refuses_that_host_and_leaves_a_way_back_through_anothe
     );
     assert_eq!(served + closed, standbys);
     assert!(closed > 0, "{closed}");
+}
+
+const BOOTS: [Setup; 6] = [
+    Setup {
+        name: "A serves and the record names C standby",
+        prelude: &[],
+        primaries: &[Act::Takeover(Who::C), Act::Restart(Who::A)],
+    },
+    Setup {
+        name: "A's instance booted behind its tenure and the record names A owner and C standby",
+        prelude: &[Pre::Act(Act::Boot(Who::A))],
+        primaries: &[Act::Restart(Who::A), Act::Takeover(Who::C)],
+    },
+    Setup {
+        name: "C's takeover write committed, C stopped before its first device command and A's instance booted",
+        prelude: &[Pre::Seize(Who::C), Pre::Act(Act::Boot(Who::A))],
+        primaries: &[Act::Restart(Who::C), Act::Restart(Who::A)],
+    },
+    Setup {
+        name: "C serves after its takeover and the record names A standby",
+        prelude: &[
+            Pre::Act(Act::Takeover(Who::C)),
+            Pre::Act(Act::Designate(Who::A)),
+        ],
+        primaries: &[Act::Takeover(Who::A), Act::Restart(Who::C)],
+    },
+    Setup {
+        name: "C's instance booted behind its tenure, the record names A standby and A took no poll",
+        prelude: &[
+            Pre::Act(Act::Takeover(Who::C)),
+            Pre::Act(Act::Designate(Who::A)),
+            Pre::Act(Act::Boot(Who::C)),
+        ],
+        primaries: &[Act::Restart(Who::C), Act::Takeover(Who::A)],
+    },
+    Setup {
+        name: "C's instance booted behind its tenure, the record names A standby and A's poll withdrew it",
+        prelude: &[
+            Pre::Act(Act::Takeover(Who::C)),
+            Pre::Act(Act::Designate(Who::A)),
+            Pre::Act(Act::Reclaim(Who::A)),
+            Pre::Act(Act::Boot(Who::C)),
+        ],
+        primaries: &[Act::Restart(Who::C), Act::Takeover(Who::A)],
+    },
+];
+
+const SETTLE_ROUNDS: usize = 3;
+const BOOT_LEN: usize = 2;
+
+fn booting(paused: &[Who]) -> Vec<Act> {
+    let mut acts = alphabet(paused);
+    for who in HOSTS {
+        acts.push(Act::Reclaim(who));
+        if !paused.contains(&who) {
+            acts.push(Act::Boot(who));
+        }
+    }
+    acts
+}
+
+fn wide_booting(paused: &[Who]) -> Vec<Act> {
+    let mut acts = wide(paused);
+    for who in HOSTS {
+        if !paused.contains(&who) {
+            acts.push(Act::Boot(who));
+        }
+    }
+    acts
+}
+
+impl World {
+    fn named(&self, role: fn(&ShardRecord) -> Option<Host>) -> Option<Who> {
+        let host = role(&shard_now(&self.store))?;
+        HOSTS.into_iter().find(|who| who.host() == host)
+    }
+
+    /// Lands each outstanding command, then runs up to [`SETTLE_ROUNDS`] rounds: each host's poll, the restart of
+    /// the host the record names owner, a designation where the record names no standby, and the named standby's
+    /// takeover. A round starts only while no tenure serves.
+    fn settle(&self) {
+        while !self.late.borrow().is_empty() {
+            self.run(Act::Land, None);
+        }
+        let mut rounds = 0;
+        while self.serves(None).is_none() && rounds < SETTLE_ROUNDS {
+            rounds += 1;
+            for who in HOSTS {
+                self.run(Act::Reclaim(who), None);
+            }
+            if let Some(owner) = self.named(|record| Some(record.owner)) {
+                self.run(Act::Restart(owner), None);
+            }
+            if self.serves(None).is_some() {
+                break;
+            }
+            for who in HOSTS {
+                if self.named(|record| record.standby).is_none() {
+                    self.run(Act::Designate(who), None);
+                }
+            }
+            if let Some(standby) = self.named(|record| record.standby) {
+                self.run(Act::Takeover(standby), None);
+            }
+        }
+        let serves = self.serves(None).is_some();
+        self.events
+            .borrow_mut()
+            .push(Event::Settled { serves, rounds });
+    }
+}
+
+type Acts = fn(&[Who]) -> Vec<Act>;
+
+fn boot_sweep_of(setup: &Setup, primary: Act, (acts, longest): (Acts, usize)) -> Tally {
+    let mut tally = Tally::default();
+    let last = steps(setup, primary);
+    for cut in 0..=last {
+        for mode in [Mode::Resume, Mode::Crash, Mode::LostReply] {
+            if mode != Mode::Resume && cut == last {
+                continue;
+            }
+            let paused = match mode {
+                Mode::Crash => Vec::new(),
+                Mode::Resume | Mode::LostReply => vec![actor(primary)],
+            };
+            for race in sequences(&acts(&paused), longest) {
+                let steps: Vec<Step> = race.iter().copied().map(Step::Plain).collect();
+                let Some((world, _)) = play(setup, primary, (cut, mode), &steps) else {
+                    break;
+                };
+                world.settle();
+                tally.take(&world, || {
+                    format!(
+                        "{}: {primary:?} cut {cut} {mode:?} race {race:?}",
+                        setup.name
+                    )
+                });
+            }
+        }
+    }
+    tally
+}
+
+/// The primary stops before each of its requests, a second host's sequence runs to each of its own requests,
+/// the steps of `inner` run there, and both sequences resume.
+fn deep_boot_sweep_of(setup: &Setup, primary: Act, (acts, longest): (Acts, usize)) -> Tally {
+    let mut tally = Tally::default();
+    let host = actor(primary);
+    let last = steps(setup, primary);
+    for cut in 0..=last {
+        for second in HOSTS.into_iter().filter(|who| *who != host) {
+            for before in [None, Some(Act::Designate(second))] {
+                for paused in [Act::Takeover(second), Act::Restart(second)] {
+                    for inner in sequences(&acts(&[host, second]), longest) {
+                        for at in 0.. {
+                            let mut race: Vec<Step> = before.into_iter().map(Step::Plain).collect();
+                            race.push(Step::Paused(paused, at, inner.clone()));
+                            let (world, stopped) =
+                                play(setup, primary, (cut, Mode::Resume), &race).unwrap();
+                            world.settle();
+                            tally.take(&world, || {
+                                format!("{}: {primary:?} cut {cut} race {race:?}", setup.name)
+                            });
+                            if !stopped {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tally
+}
+
+type Sweep = fn(&Setup, Act, (Acts, usize)) -> Tally;
+
+#[derive(Clone, Copy)]
+struct Rig {
+    /// Whether a restart's device offers the Acquire.
+    reacquires: bool,
+    /// The device's answer to a preempt of an absent key.
+    absent_succeeds: bool,
+    plant: Option<restart_tests::Plant>,
+}
+
+const HOLDS: Rig = Rig {
+    reacquires: false,
+    absent_succeeds: false,
+    plant: None,
+};
+
+const ACQUIRES: Rig = Rig {
+    reacquires: true,
+    ..HOLDS
+};
+
+fn boots_over(setups: &'static [Setup], rig: Rig, sweep: Sweep, bound: (Acts, usize)) -> Tally {
+    let mut tally = Tally::default();
+    std::thread::scope(|scope| {
+        let mut running = Vec::new();
+        for setup in setups {
+            for &primary in setup.primaries {
+                running.push(scope.spawn(move || {
+                    REACQUIRES.with(|arm| arm.set(rig.reacquires));
+                    ABSENT_SUCCEEDS.with(|answer| answer.set(rig.absent_succeeds));
+                    let swept = || sweep(setup, primary, bound);
+                    match rig.plant {
+                        Some(plant) => restart_tests::with_plant(plant, swept),
+                        None => swept(),
+                    }
+                }));
+            }
+        }
+        for thread in running {
+            tally.merge(thread.join().unwrap());
+        }
+    });
+    tally
+}
+
+#[test]
+fn a_boot_at_each_cut_keeps_the_sweep_rules_where_the_restart_holds_unheld() {
+    let tally = boots_over(&BOOTS, HOLDS, boot_sweep_of, (booting, BOOT_LEN));
+    println!("{}", matrix(&tally));
+    assert_eq!(tally.broken, None);
+    assert_eq!(tally.runs, 105_981);
+    assert_eq!(runs_of(&tally, ACQUIRED), 0);
+    assert_eq!(runs_of(&tally, BOOT_RELEASED), 3_674);
+    assert_eq!(runs_of(&tally, DARK), 50_971);
+    assert_eq!(runs_of(&tally, FLIP), 0);
+}
+
+#[test]
+fn a_boot_at_each_cut_keeps_the_sweep_rules_where_the_restart_acquires() {
+    let tally = boots_over(&BOOTS, ACQUIRES, boot_sweep_of, (booting, BOOT_LEN));
+    println!("{}", matrix(&tally));
+    assert_eq!(tally.broken, None);
+    assert_eq!(tally.runs, 148_785);
+    assert_eq!(runs_of(&tally, ACQUIRED), 80_917);
+    assert_eq!(runs_of(&tally, BOOT_RELEASED), 4_969);
+    assert_eq!(runs_of(&tally, DARK), 0);
+    assert_eq!(runs_of(&tally, FLIP), 0);
+}
+
+#[test]
+fn control_an_unheld_arm_with_no_final_reread_breaks_a_sweep_rule() {
+    let rig = Rig {
+        plant: Some(restart_tests::Plant::NoFinalReread),
+        ..ACQUIRES
+    };
+    let tally = boots_over(&BOOTS[1..2], rig, boot_sweep_of, (booting, 1));
+    println!("{:?}", tally.broken);
+    let broken = tally.broken.expect("the plant breaks a rule");
+    assert!(broken.contains("RECORD-AT-REPORT-2"), "{broken}");
+}
+
+#[test]
+fn a_boot_beside_ends_and_late_preempts_keeps_the_sweep_rules_where_the_restart_acquires() {
+    let tally = boots_over(&BOOTS, ACQUIRES, boot_sweep_of, (wide_booting, BOOT_LEN));
+    println!("{}", matrix(&tally));
+    assert_eq!(tally.broken, None);
+    assert_eq!(tally.runs, 260_991);
+    assert_eq!(runs_of(&tally, ACQUIRED), 139_754);
+    assert_eq!(runs_of(&tally, DARK), 0);
+    assert_eq!(runs_of(&tally, FLIP), 0);
+}
+
+#[test]
+fn a_boot_inside_two_paused_sequences_keeps_the_sweep_rules_where_the_restart_acquires() {
+    let tally = boots_over(&BOOTS, ACQUIRES, deep_boot_sweep_of, (booting, 1));
+    println!("{}", matrix(&tally));
+    assert_eq!(tally.broken, None);
+    assert_eq!(tally.runs, 157_888);
+    assert_eq!(runs_of(&tally, ACQUIRED), 64_104);
+    assert_eq!(runs_of(&tally, DARK), 0);
+    assert_eq!(runs_of(&tally, FLIP), 0);
 }

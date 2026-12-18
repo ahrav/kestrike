@@ -16,9 +16,12 @@ struct Row {
 }
 
 fn armed(config: &Config, case: Case) -> Row {
+    use crate::host::fencer::ACQUIRES_UNHELD;
+    ACQUIRES_UNHELD.with(|acquires| acquires.set(case.acquires));
     CASE.with(|armed| *armed.borrow_mut() = Some(case));
     let report = run(config);
     let case = CASE.with(|armed| armed.borrow_mut().take());
+    ACQUIRES_UNHELD.with(|acquires| acquires.set(false));
     let case = case.expect("the armed case");
     let report = report.unwrap_or_else(|stopped| panic!("{stopped:?}: {:?}", case.trace));
     Row { case, report }
@@ -496,6 +499,102 @@ fn a_restart_behind_the_stand_in_serves_17_rounds_later_behind_a_reboot() {
             later.retain(|seen| seen.3 > 0);
             assert_eq!(later, [(3, 1004, 6, 47)]);
             assert_eq!(row.case.acquired, [(3, 1004)]);
+        }
+    }
+}
+
+/// [`rebooted`] with each restart's fencer offering the unheld arm's Acquire.
+fn reacquiring(root: u64, boot: Boot, down: u64, member: Option<usize>) -> Row {
+    let case = Case {
+        boot: Some(boot),
+        down: Some(down),
+        plain: true,
+        member,
+        acquires: true,
+        observe: OBSERVE,
+        ..Case::default()
+    };
+    armed(&Config::restart(root, restarting::Cell::Latency), case)
+}
+
+/// H3 and H0 return 2 rounds after their crash with their registrations ended at the crash or at the return. Each
+/// restart takes the unheld arm, and each shard serves 18 rounds behind the crash, the count
+/// [`a_rebooted_owner_s_shard_has_no_tenure_where_its_registration_ends_at_the_boot`] reads with the registration
+/// kept.
+#[test]
+fn a_rebooted_owner_s_restart_acquires_the_unheld_reservation_and_serves_18_rounds_behind_the_crash()
+ {
+    for root in ROOTS {
+        for boot in [Boot::Return, Boot::Crash] {
+            let one = reacquiring(root, boot, 2, None);
+            println!("{}", shown("reboot, acquiring", root, &one));
+            settled(&one, &[], &[0, 0, 0, 18, 0, 0], &[]);
+            assert_eq!(one.case.removed, [(3, true)]);
+            let mut later = from_event(&one.case, &one.case.lives);
+            later.retain(|seen| seen.3 > 0);
+            assert_eq!(later, [(3, 1004, 6, 18)]);
+            let three = reacquiring(root, boot, 2, Some(0));
+            settled(&three, &[], &[18, 18, 18, 0, 0, 0], &[]);
+            assert_eq!(three.case.removed, [(0, true), (1, true), (2, true)]);
+        }
+    }
+}
+
+/// H3 and H0 stay down 100 rounds with their registrations ended at the crash or 1 or 4 rounds behind it. Each
+/// standby's takeover writes the record, reads Report #1 with nobody holding and issues no further command; the
+/// restart behind it takes the unheld arm at the next attempt, and each shard serves 21 rounds behind the crash, the
+/// count [`a_takeover_serves_only_where_it_preempts_ahead_of_the_end_of_the_registration`] reads for a preempted
+/// registration.
+#[test]
+fn a_takeover_behind_an_ended_registration_serves_through_its_restart_s_unheld_arm() {
+    let one: &[Taken] = &[(4, 1001, None, ONE_REPORT)];
+    let three: &[Taken] = &[
+        (1, 1004, None, ONE_REPORT),
+        (2, 1004, None, ONE_REPORT),
+        (3, 1006, None, ONE_REPORT),
+    ];
+    for root in ROOTS {
+        for boot in [Boot::Crash, Boot::After(1), Boot::After(4)] {
+            let row = reacquiring(root, boot, 100, None);
+            println!("{}", shown("takeover, acquiring", root, &row));
+            settled(&row, one, &[0, 0, 0, 21, 0, 0], &[]);
+            assert_eq!(row.case.removed, [(3, true)], "{boot:?}");
+            let mut later = from_event(&row.case, &row.case.lives);
+            later.retain(|seen| seen.3 > 0);
+            assert_eq!(later, [(3, 1001, 7, 21)], "{boot:?}");
+            let row = reacquiring(root, boot, 100, Some(0));
+            settled(&row, three, &[21, 21, 21, 0, 0, 0], &[]);
+        }
+        let preempted = reacquiring(root, Boot::After(5), 100, None);
+        settled(
+            &preempted,
+            &[(4, 1001, None, DONE)],
+            &[0, 0, 0, 21, 0, 0],
+            &[],
+        );
+    }
+}
+
+/// Every host of zone 1 stops and returns with its registrations ended at the stop or at the return. Each of the
+/// zone's six restarts takes the unheld arm and each shard serves 76 rounds behind the stop, the count
+/// [`a_returned_zone_s_shards_have_no_tenure_where_the_registrations_end_at_the_boots`] reads with the
+/// registrations kept, and the run passes the fleet's judgment.
+#[test]
+fn a_returned_zone_s_restarts_acquire_the_unheld_reservations_and_serve_76_rounds_behind_the_stop()
+{
+    for root in ROOTS {
+        for boot in [Boot::Return, Boot::Crash] {
+            let case = Case {
+                boot: Some(boot),
+                acquires: true,
+                observe: OBSERVE,
+                ..Case::default()
+            };
+            let row = armed(&Config::zone_loss(root), case);
+            println!("{}", shown("zone return, acquiring", root, &row));
+            settled(&row, &[], &[76, 76, 76, 76, 76, 76, 0, 0], &ZONE_RETURN);
+            assert_eq!(row.case.removed.len(), 6);
+            assert_eq!(row.report.credit().rule(), None);
         }
     }
 }
