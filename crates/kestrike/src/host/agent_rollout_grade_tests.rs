@@ -207,6 +207,7 @@ fn duties_of<'w>(
         run: run(incarnation),
         status_us: H,
         recovery: Some(recovery),
+        ended: None,
     })
 }
 
