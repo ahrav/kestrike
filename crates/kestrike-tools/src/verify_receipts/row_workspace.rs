@@ -1075,9 +1075,30 @@ fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault>
     match stated.iter().find(|(held, _)| held == name) {
         Some((_, value)) if !value.is_empty() => Ok(value),
         _ => Err(refusal(format!(
-            "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
+            "{} states no {name}, bare or in matched quotes, so the lane's recipe has no value for it",
+            block()
         ))),
     }
+}
+
+/// The words by which a refusal names the `env` block of the hosted workflow at the judged
+/// commit.
+fn block() -> String {
+    format!("the env block of {WORKFLOW} at the judged commit")
+}
+
+/// `entries` is the scalars of the `env` block of `workflow`, the text of the hosted workflow
+/// at the judged commit, as the reader the tool `weaken-orderings` takes its pins by reads
+/// that block.
+///
+/// # Errors
+///
+/// The workflow states a value of its `env` block bare where YAML reads the bare value as a
+/// number, a boolean or a null, which that reader refuses: the hosted workflow gives its jobs
+/// such a value by its type, so a lane under the text written could judge another toolchain
+/// or install than the hosted lane runs.
+fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
+    scalars(workflow).map_err(|reason| refusal(format!("{} {reason}", block())))
 }
 
 /// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
@@ -1086,9 +1107,10 @@ fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault>
 ///
 /// # Errors
 ///
-/// The refusal of [`pin`] for the first pin that the workflow does not state.
+/// The refusal of [`entries`], and the refusal of [`pin`] for the first pin that the workflow
+/// does not state.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
-    let stated = scalars(workflow);
+    let stated = entries(workflow)?;
     for name in PINS {
         environ::set(environ, name, pin(&stated, name)?.into());
     }
@@ -1103,9 +1125,9 @@ fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
 ///
 /// # Errors
 ///
-/// The refusal of [`pin`] for `STABLE`.
+/// The refusal of [`entries`], and the refusal of [`pin`] for `STABLE`.
 fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
-    let stable = pin(&scalars(workflow), "STABLE")?.to_owned();
+    let stable = pin(&entries(workflow)?, "STABLE")?.to_owned();
     environ::set(environ, "RUSTUP_TOOLCHAIN", stable.into());
     for (name, value) in PROFILE {
         environ::set(environ, name, value.into());

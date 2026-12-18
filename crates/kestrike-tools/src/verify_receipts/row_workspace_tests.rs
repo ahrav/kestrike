@@ -246,6 +246,32 @@ fn a_rerun_builds_under_the_judged_workflow_s_stable_and_the_lane_s_profile() {
     assert!(reason.contains("states no STABLE, "), "{reason}");
 }
 
+/// A pin that the workflow states bare, in a form that YAML reads as a number, is refused by
+/// the pin's name in words that ask for quotes, and the recipe's environment takes no pin of
+/// that workflow: the hosted workflow reads a bare `25.10` as a number, so a lane under the
+/// text written could run under another version than the hosted lane's. The same value in
+/// quotes is the pin's value.
+#[test]
+fn a_pin_stated_bare_as_a_number_is_refused_by_name_and_the_same_value_in_quotes_is_taken() {
+    let workflow = |version: &str| {
+        format!(
+            "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: nightly-2026-07-27\n  SPDK_VERSION: {version}\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_COMMIT: 44b2\n  DPDK_COMMIT: cf36\n\njobs:\n  workspace:\n"
+        )
+    };
+    let mut environ = vec![("SPDK_VERSION".into(), "a caller's value".into())];
+    let refused = pinned(&mut environ, &workflow("25.10")).expect_err("a bare number");
+    assert_eq!(
+        refused.reason().to_string(),
+        format!(
+            "the env block of {WORKFLOW} at the judged commit states SPDK_VERSION as the bare value 25.10, which YAML reads as a number, a boolean or a null and not as the text written: write it in quotes"
+        )
+    );
+    assert_eq!(environ::get(&environ, "STABLE"), None);
+    pinned(&mut environ, &workflow("\"25.10\"")).expect("a quoted value is a text");
+    let version = environ::get(&environ, "SPDK_VERSION");
+    assert_eq!(version, Some(&"25.10".into()));
+}
+
 /// No child of the arm inherits the name of a file that a step of the caller's workflow writes
 /// or that a shell runs at its start: what a child inherits holds no step file and neither
 /// `BASH_ENV` nor `ENV`, and every other variable of the caller in its order, a name that only

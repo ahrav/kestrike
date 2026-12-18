@@ -141,16 +141,16 @@ fn a_pin_is_read_in_the_top_level_env_mapping_alone() {
     let stated = "env:\n  DPDK_COMMIT: real\n";
     let real = pins(&[("DPDK_COMMIT", "real")]);
     let ahead = format!("name: checks\n{planted}{stated}\njobs:\n  x: {{}}\n");
-    assert_eq!(scalars(&ahead), real);
+    assert_eq!(scalars(&ahead), Ok(real.clone()));
     let behind = format!("name: checks\n{stated}{planted}\njobs:\n  x: {{}}\n");
-    assert_eq!(scalars(&behind), real);
+    assert_eq!(scalars(&behind), Ok(real.clone()));
     let returned = format!("env:\n  DPDK_COMMIT: real # held\r{planted}\njobs:\n");
-    assert_eq!(scalars(&returned), real);
+    assert_eq!(scalars(&returned), Ok(real));
 
     let spread = "env: # the pins\n  STABLE: \"1.0.0\"\n\n# a comment at column 0\n  # and one inside\n  NIGHTLY: nightly\n  STABLE: \"1.99.0\"\non:\n  NIGHTLY: other\njobs:\n";
     assert_eq!(
         scalars(spread),
-        pins(&[("STABLE", "1.99.0"), ("NIGHTLY", "nightly")])
+        Ok(pins(&[("STABLE", "1.99.0"), ("NIGHTLY", "nightly")]))
     );
     for none in [
         "on:\n  STABLE: \"1.99.0\"\njobs:\n",
@@ -158,6 +158,77 @@ fn a_pin_is_read_in_the_top_level_env_mapping_alone() {
         "env:#pins\n  STABLE: \"1.99.0\"\njobs:\n",
         " env:\n  STABLE: \"1.99.0\"\njobs:\n",
     ] {
-        assert_eq!(scalars(none), pins(&[]), "{none:?}");
+        assert_eq!(scalars(none), Ok(pins(&[])), "{none:?}");
+    }
+}
+
+/// A bare value that YAML's core schema reads as a null, a boolean or a number is refused by
+/// the name of its line, in words that ask for quotes: the hosted workflow reads such a value
+/// by its type, so `25.10` is no text `25.10` to it. The same value in quotes is its text, and
+/// so is a bare value that the schema reads as text: a version of three parts, a commit's id
+/// with a letter, a word that only an older schema reads as a boolean, and a form one
+/// character short of a number's. A typed line outside the `env` mapping is none the reader
+/// reads. The checkout's own workflow states no value that the reader refuses, and the tool's
+/// reading of a copy's pins ends with exit 2 on the reader's refusal.
+#[test]
+fn a_bare_value_that_yaml_reads_as_no_text_is_refused_by_name_and_asks_for_quotes() {
+    let stated =
+        |value: &str| format!("env:\n  STABLE: \"1.99.0\"\n  SPDK_VERSION: {value}\njobs:\n");
+    for typed in [
+        "25.10", "25", "-1", "+3", "0o17", "0x1F", "1e3", "2.5E-3", ".5", "5.", "-.inf", ".Inf",
+        ".NaN", "true", "False", "TRUE", "null", "Null", "~",
+    ] {
+        let refused = scalars(&stated(typed)).expect_err(typed);
+        let named = format!("states SPDK_VERSION as the bare value {typed}, which YAML reads as");
+        assert!(refused.starts_with(&named), "{typed}: {refused}");
+        assert!(
+            refused.ends_with(": write it in quotes"),
+            "{typed}: {refused}"
+        );
+        assert_eq!(
+            scalars(&stated(&format!("{typed} # a comment"))),
+            Err(refused)
+        );
+        for quoted in [format!("\"{typed}\""), format!("'{typed}'")] {
+            let read = scalars(&stated(&quoted)).expect("a quoted value is a text");
+            assert_eq!(read[1], ("SPDK_VERSION".to_owned(), typed.to_owned()));
+        }
+    }
+    for text in [
+        "25.10.1",
+        "1.99.0",
+        "nightly-2026-07-27",
+        "44b23be7c35469bc0aba4b942c08c935125e2315",
+        "v25.10",
+        "yes",
+        "n",
+        "tRUE",
+        "nan",
+        "inf",
+        "0x",
+        "0o8",
+        "1e",
+        "1_000",
+    ] {
+        let read = scalars(&stated(text)).expect("a bare text passes");
+        assert_eq!(read[1], ("SPDK_VERSION".to_owned(), text.to_owned()));
+    }
+    let outside = "run-name: |\n  SPDK_VERSION: 25.10\nenv:\n  SPDK_VERSION: \"25.10\"\njobs:\n  SPDK_VERSION: 25.10\n";
+    let read = scalars(outside).expect("a typed line outside the mapping is not read");
+    assert_eq!(read, [("SPDK_VERSION".to_owned(), "25.10".to_owned())]);
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    workflow_pins(&top).expect("the checkout's workflow states each bare value as a text");
+    let scratch = Scratch::new("weaken-pins-typed");
+    let workflow = scratch.0.join(".github/workflows/agent-checks.yml");
+    std::fs::create_dir_all(workflow.parent().expect("a parent")).expect("made");
+    let typed = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: nightly\n  LOOM: 0.7\n\njobs:\n";
+    std::fs::write(&workflow, typed).expect("written");
+    match workflow_pins(&scratch.0) {
+        Err(super::super::halt::Halt::Stop { code, reason }) => {
+            let reason = reason.to_string();
+            let named = "the workflow's env block states LOOM as the bare value 0.7, which";
+            assert!(code == 2 && reason.starts_with(named), "{code}: {reason}");
+        }
+        other => panic!("{other:?}"),
     }
 }
