@@ -1315,7 +1315,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
-            if let Err(why) = reached(var, exercise) {
+            if let Err(why) = reached(var, exercise, workload_sha256) {
                 return usage(&why);
             }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
@@ -1348,24 +1348,35 @@ pub(super) fn ahead_of_launch(
 ///
 /// # Errors
 ///
-/// As [`named`], as the cell's reading of the workload, and [`instant::refused`] with the class's record and
-/// the bound.
-pub(super) fn reached(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
+/// As [`named`], as the cell's reading of the workload, for a workload that is no longer the bytes of
+/// `workload_sha256`, which the start read first, and [`instant::refused`] with the class's record and the
+/// bound.
+pub(super) fn reached(
+    var: Var<'_>,
+    exercise: &Exercise,
+    workload_sha256: &str,
+) -> Result<(), String> {
     let Some(Instant::SegmentWrite | Instant::SegmentLanded) = named(var)? else {
         return Ok(());
     };
     let workload = commands::admitted_workload(exercise)?;
+    if sha256_of(&workload) != workload_sha256 {
+        let name = Reader::name("WORKLOAD");
+        return Err(format!(
+            "{name}: the workload changed behind its first read"
+        ));
+    }
     let (_, shape) = exercise.shaped(&workload, None)?;
-    let (least, most) = (
+    let (buffer, extent) = (
         shape.values().buffer_bytes as usize,
         crate::storage::EXTENT_PAYLOAD as usize,
     );
     let mut records = shape.classes.iter().map(|class| class.staged());
-    match records.find(|record| *record <= least || *record > most) {
+    match records.find(|record| *record <= buffer || *record > extent) {
         None => Ok(()),
         Some(record) => Err(instant::refused(&format!(
             "a class of the workload gives a record of {record} bytes, and a segment state needs each \
-             class's record above the buffer's {least} bytes and at most {most}: a fill of more than one \
+             class's record above the buffer's {buffer} bytes and at most {extent}: a fill of more than one \
              write command in one extent"
         ))),
     }
