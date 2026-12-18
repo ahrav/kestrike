@@ -382,7 +382,10 @@ esac
 /// `ROW_STANDIN=interrupt-copy` and the call adds a worktree, or `ROW_STANDIN=interrupt-removal`
 /// and the call removes one; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
 /// added, and with `ROW_STANDIN=standing-home` a directory `home` beside it, open to its owner
-/// alone, where the lane's recipe makes its home.
+/// alone, where the lane's recipe makes its home; with `ROW_STANDIN=interrupt-closing` it
+/// sends the SIGTERM at the second reading of the index's marks, which is the closing
+/// comparison's: the first leaves a directory in the temporary directory, and the second
+/// takes it away.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
@@ -399,6 +402,8 @@ case "${ROW_STANDIN-}: $* " in
     eval "place=\${$(($# - 1))}"
     mkdir -m 700 "${place%/tree}/home"
     exit 0 ;;
+  interrupt-closing:*" ls-files -v "*)
+    mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; kill -TERM "$PPID"; } ;;
 esac
 exec "$git" "$@"
 "#;
@@ -1424,6 +1429,10 @@ const CASES: &[Case] = &[
     Case { name: "a replaced object of the judged commit",
         shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
         standin: "replace", said: CREDITED, ..GOOD },
+    Case { name: "a signal inside the closing comparison of the checkout",
+        shows: "an interrupted run: the closing comparison reads the checkout's every entry, and a signal recorded during it is read behind it, ahead of the detail and the receipt: the run ends as incomplete and not as the verdict it interrupted; exit 3",
+        row: UNITS, standin: "interrupt-closing", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "RW4: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },

@@ -919,18 +919,27 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             _ => judged,
         };
     }
-    let ended = (judged.outcome, INTERRUPT.recorded());
-    if let (Outcome::Credited | Outcome::Mismatch, Some(signal)) = ended {
-        let reason = format!("signal {signal} ahead of the verdict");
-        judged = Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason);
+    // A signal recorded by now ends the run as incomplete and not as the verdict it
+    // interrupted. The record is read twice: ahead of the closing comparison, and behind it
+    // where it passed, since that comparison reads the checkout's every entry and takes the
+    // time in which a signal can arrive. A comparison that fails ends the run as its own
+    // refusal, whatever the record holds.
+    let settled = |judged: Verdict| match (judged.outcome, INTERRUPT.recorded()) {
+        (Outcome::Credited | Outcome::Mismatch, Some(signal)) => {
+            let reason = format!("signal {signal} ahead of the verdict");
+            Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
+        }
+        _ => judged,
+    };
+    let mut judged = settled(judged);
+    if judged.outcome != Outcome::Failure {
+        keyed(id, &one_line(&judged.detail))?;
+        unmoved(top, environ, &commit)?;
+        judged = settled(judged);
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
     let kept = outcome != Outcome::Failure;
-    if kept {
-        keyed(id, &detail)?;
-        unmoved(top, environ, &commit)?;
-    }
     let place = place.filter(|_| kept && applied == mutated);
     if let Some(place) = &place {
         let receipt = Receipt {
