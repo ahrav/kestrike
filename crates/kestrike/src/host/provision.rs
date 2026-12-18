@@ -22,10 +22,13 @@
 //!   name once, and the removals open it again; a store directory made where none stood at the admission
 //!   passes it, and was judged against no place. A move of the configuration, of the key file's directory or
 //!   of the store directory between the comparison and the removals,
-//!   behind the admission, which the same user or root can make, is not seen. Of an owner's entry the
+//!   behind the admission, which the same user or root can make, is not seen. The state directory has no
+//!   case folding: a lookup there matches a name byte for byte, which no code checks. Of an owner's entry the
 //!   refusal of names tells the spellings by
-//!   ASCII case and by such an ending and no more: a file system that gives a plain name a second spelling by
-//!   another rule, a short alias among them, can resolve an admitted name to an entry of the
+//!   ASCII case and by such an ending and no more, a guard beyond that premise: a file system that gives a
+//!   plain name a second spelling by
+//!   another rule, a short alias among them, is outside what the refusal tells and can resolve an admitted
+//!   name to an entry of the
 //!   owner's. A reset does not rest on spelling for the two files it keeps: it compares each entry it is
 //!   about to remove, in the store directory and among the local records, with the configuration and the key
 //!   file by device and inode, and removes nothing where an entry is one of them under another name, in a

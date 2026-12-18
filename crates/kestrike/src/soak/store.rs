@@ -951,9 +951,10 @@ pub fn lab_client<'l>(
 }
 
 /// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
-/// names by ASCII case resolves it. A directory that gives a name a second spelling by another rule, a short
-/// alias or a fold beyond ASCII, resolves spellings this does not tell, and the state directory stands on no
-/// such file system, which no code checks.
+/// names by ASCII case resolves it. The state directory has no case folding, which no code checks, so the
+/// spellings by ASCII case are a guard beyond that premise. A directory that gives a name a second spelling
+/// by another rule, a short alias or a fold beyond ASCII, resolves spellings this does not tell and is
+/// outside what a reset tells.
 #[cfg(any(test, kestrike_lab))]
 fn authority(name: &[u8]) -> bool {
     let record = staged_record(name).unwrap_or(name);

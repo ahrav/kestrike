@@ -98,9 +98,11 @@ syncs that file and its directory, and then replaces the configuration: it write
 directory. That rename is the one publication point of both files. The
 earlier key file stays until every owner process that started before the replacement has ended and the
 directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
-key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync, and
-the state directory on a file system that gives a name no second spelling beyond ASCII case and a trailing
-period or space, which no code checks. `init` and `reset` judge the places once, at their admission, and
+key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync. The
+state directory has no case folding: a lookup there matches a name byte for byte, which no code checks. The
+spellings by ASCII case and by a trailing period or space that `init` and `reset` refuse or remove are a
+guard beyond that premise, and a file system that gives a name a second spelling by another rule is outside
+what they tell. `init` and `reset` judge the places once, at their admission, and
 guard their paths against other users alone: they read the configuration through one descriptor and admit
 its place by a second resolution of its path, and they resolve the key file's
 directory by its path behind the admission, so a move of it by the same user or root between the two
