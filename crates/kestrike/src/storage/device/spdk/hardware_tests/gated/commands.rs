@@ -1464,3 +1464,9 @@ fn check() {
 fn fill() {
     commands::run(super::held::fill_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable EBS volume, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text; the exercise's step stop runs it in every cycle, behind the cycle's last gated start"]
+fn stop() {
+    commands::run(super::stop::stop_command);
+}

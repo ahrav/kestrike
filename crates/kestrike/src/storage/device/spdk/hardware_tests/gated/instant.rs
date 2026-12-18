@@ -86,7 +86,14 @@ open was refused leaves cell-refusal.<ordinal> with the code and the reason; the
 prints REFUSED with both behind the OPEN line and exits 0 where they are local and Retained, and 1 for
 every other refusal. The gated check there prints ok true with reason_code local:Retained only for that
 recorded refusal beside the cell's failed rule open and a reading that passes; a passing open there reads
-ok false.";
+ok false.
+The gated stop is the cell's stop: it ends the cycle's units, releases the device and prints and exits as
+the cell's stop does. Behind a status of 1 of that stop it prints STOP-AT-REFUSAL with cell_stop, gated_stop,
+code and reason and exits 0 only where it reads all of these itself: no custody mark holds a stop, the
+stop met no unit of the cycle, the newest start's open is refused with no clean end record, that start's
+owner left cell-refusal.<ordinal> with local and Retained beside the start record that stands, and the
+device is released, by no mappings record, no cell-release directory and the volume's node on the kernel's
+driver. It does not read why the cell's stop ended 1: that stop's own lines on the error stream say so.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

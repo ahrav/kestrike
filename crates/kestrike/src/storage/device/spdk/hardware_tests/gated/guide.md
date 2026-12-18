@@ -7,7 +7,8 @@ states what the gated module adds. `prepare` prints its own inputs between its r
 
 ## What the cell must supply
 
-A cell starts the gated cases `prepare`, `start`, `fill` and `check` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `prepare`, `start`, `fill`, `check` and `stop` with `env`, one `NAME=VALUE` word for
+each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
@@ -129,6 +130,12 @@ the cache's own owner.
   not end by itself: the interruption, or a signal, ends it.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
+- **`stop`** runs the case `storage::device::spdk::hardware_tests::gated::commands::stop` with the words of
+  the cell's `stop`, in every cycle of the run. It is the cell's own stop, in its status and in what it
+  prints, in every state but the stated end at `activation-write`, where it ends 0 behind one line more:
+  see "The held start and the case fill". A gated `stop` that ended with 0 confirms the device's handback
+  for the step `wipe` as a `stop` of the cell that ended with 0 does: its 0 is the cell's own, or it has
+  read that the directory holds no mappings record and that the kernel shows the volume.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
@@ -387,8 +394,82 @@ refusal, and three things follow it; at every other state a refused start prints
   and keeps that status. The cell's launch has by then stopped for the unit and released the device.
 - `check` passes the cycle by that refusal alone: see "The case check".
 
-The cell's `stop` is no gated case and is not changed: behind a refused open with no clean end record it
-ends 1, as the cell's rule for a start that opened nothing has it.
+**The case `stop`.** The cell's `stop` ends 1 behind a refused open with no clean end record, as the cell's
+rule for a start that opened nothing has it, and the exercise cuts a cycle at a step that ends at another
+status than 0. The exercise's gate file therefore names the gated case `stop` for the stop of every cycle.
+The case runs the cell's own stop first, whole: with the caller, the placement, the owner object and the
+clock the cell's own command hands it, and with the host's service manager behind a watch that passes each
+call on. A status of that stop other than 1 is the case's status, and the case prints nothing beside the
+cell's lines. Behind a 1 it exits 0 only where all of these hold. It reads each of them itself, behind the
+cell's stop, through the state directory that stop was seen to hold and under that directory's lifecycle
+lock, and a reading that fails does not hold:
+
+- no custody mark holds a stop at 1, by the cell's own custody rule;
+- the cell's stop listed the cycle's units, each listing answered with none, and it asked for no unit's
+  environment and no unit's end: it ended no unit and left none running;
+- the cell's rule of a stop's status gives 1 for the directory's records with no unit ended, the newest
+  start's open record states a refused open, and that start's end record claims no clean stop or is absent;
+- the owner of the newest start left `cell-refusal.<ordinal>` with the code `local` and the reason
+  `Retained`, byte for byte its line beside the start record that stands, as the `start` and the `check`
+  read it;
+- the device is released, by three readings of what a release leaves. The state directory holds no mappings
+  record: a bind writes that record ahead of its first driver write, and a release removes it only once
+  every recorded device is back on its original driver. It holds no handoff directory `cell-release`, the
+  copy of that record a release works on and clears behind itself. And the kernel's driver shows the
+  volume's block node under the identity record's serial, by the read the cell's stop makes of a device
+  that stands under no binding. A release that did not free the device leaves the record or leaves no such
+  node.
+
+The case then prints one line, behind the cell's lines, and exits 0:
+
+```
+STOP-AT-REFUSAL {"cell_stop":1,"code":"local","gated_stop":0,"reason":"Retained"}
+```
+
+`cell_stop` is the status of the cell's stop and `gated_stop` the case's; `code` and `reason` are the
+refusal's, in the two members of the start's `REFUSED` line. No command of the cell prints a line of this
+tag, so the line is the gated case's wherever it stands in a cycle's record. A line that does not print
+keeps the 1. In every other state the case keeps the cell's 1 and prints nothing: beside a custody mark, a
+unit this stop ended or left running, a release that did not free the device, another code or reason, a
+refusal record of another start record, and a newer start.
+
+**What the case `stop` does not read.** The case reads the state the cell's stop left. It does not read why
+that stop ended 1: the cell's stop gives its caller a status alone, and its reasons stand on its error
+stream, which the cycle's record holds ahead of the case's line. Behind the stated end with no second cause
+the cell's stop writes no line there. Where its 1 has a second cause that leaves every reading above as it
+is, the case exits 0 and passes that cause over. These are the second causes, each with the words its line
+carries on the error stream behind the cell's prefix `cell: ` (`cell/commands.rs:101`). `<kind>` stands for
+the name of an I/O error's kind. A line may carry the words of two causes, joined by `; `.
+
+| Second cause of the cell's 1 | Words on the error stream | Source |
+| --- | --- | --- |
+| the units' listing answered with no unit at or past the stop's limit | `the cycle's units were listed at or past the limit` | `cell/units.rs:936` |
+| the node's read did not return inside the stop's limit, and the node returned by the case's own read | `the volume's block node did not return inside the limit` | `cell/commands.rs:747`, `cell/measure.rs:2089` |
+| behind a release that returned, the node's read returned at or past the limit | `the release's read of the block node returned at or past the limit` | `cell/commands.rs:714` |
+| behind a release that returned, the serial's resolution failed or gave another address than the recorded one, and the kernel shows the node by the case's own read | `the serial resolved at <address> instead of <address>`, `the serial's resolution answered <answer>` | `cell/measure.rs:1771`, `cell/measure.rs:1777` |
+| the settle step could not take the owner lock while no mappings record stood | `the owner lock: <kind>` | `cell/commands.rs:497` |
+| the settle step could not identify or admit the state directory under its owner lock | `state-directory: the owner lock holds another`, `state-directory <kind>`, `soak-store <kind>`, `the state directory is no private directory` | `cell/device.rs:447`, `cell/device.rs:448`, `cell/commands.rs:501`, `cell/owner.rs:1865`, `cell/owner.rs:1875`, `cell/owner.rs:1886`, `cell/owner.rs:1877`, `cell/owner.rs:1902` |
+| the settle step could not read the host's identity | `the host's identity` | `cell/commands.rs:509` |
+| the release's product step returned its error behind the removal of its copy, a directory sync that failed behind the unlink: every recorded device was restored ahead of that removal, and the cell's own record is removed | `release: mappings failed: <error>; device now <state>` | `cell/binding.rs:1301`, `crates/kestrike/src/bind/binder.rs:178`, for the step of `crates/kestrike/src/bind/binder.rs:1597` |
+| the cell's own record was unlinked and its directory's sync failed | `release: the mappings file: <kind>` | `cell/binding.rs:1301`, `cell/binding.rs:587` |
+| the handoff directory's removal failed and left no entry at its name | `release: the handoff directory behind the product's release: <kind>` | `cell/binding.rs:1301`, `cell/binding.rs:1289` |
+| the settle step's owner lock held another directory than the stop's, and the path names the stop's again | `state-directory: the settle step's owner lock holds another directory than stop's` | `cell/commands.rs:2625` |
+| the `RELEASE` line did not print inside the limit, and standard output took the case's line | `standard output: <kind>` | `cell/commands.rs:781` |
+| the clock gave no reading for the release's window | none | `cell/commands.rs:2621` |
+
+In each of them the device is released by the three readings, no custody mark stands and no unit of the
+cycle was listed. A second run of the cell's stop tells none of them apart: behind the refused open it ends
+1 whatever its release did. Every cause but the last writes a line, so a reader of a cycle's record finds a
+second cause by any line of the prefix `cell: ` on the stop's error stream beside the case's line. The case
+`the_second_causes_a_gated_stop_passes_over_carry_the_cell_s_own_words` holds each quoted line and its place
+to the cell's text, so a change of the cell's wording fails a case.
+
+A record whose unlink did not last through a loss of power stands again as a record of an earlier boot,
+beside a device the reboot returned to the kernel's driver. The next start reuses no such record: it
+reuses a record of its own boot alone, beside a controller it reads on `vfio-pci` and no live node
+(`device` of `cell/measure.rs`). It removes a record of an earlier boot that names the same volume while
+the controller is on its kernel driver, and binds anew; every other record of an earlier boot refuses the
+start. A handoff directory that stands again is read by no start, and the next release clears it.
 
 **The case `fill`.** With a state of a fill (the segment's, the header's and the suffix's two each) the case
 runs the cell's fill beside a watcher of the state directory. Once the cycle's trip record stands, the
@@ -418,6 +499,14 @@ One value of the cell's private items is spelled again in the gated module: the 
 start's window and its refusal texts are not spelled again: the held start runs the cell's launch itself,
 over the seam of the units it lists and stops. When a later change may edit the cell's files, the name folds
 back into the cell's own constant.
+
+The gated `stop` composes the cell's stop as the cell's own command does: the caller, the placement, the
+owner object's factory, the units of the host's service manager and the clock of `stop_command` and
+`stop_of` in `cell/commands.rs`, and the boot's ID and the IOMMU word that `stop_by` there reads its custody
+rule with. Those items are private to the cell's commands file, so the gated command names the same values
+in `gated/stop.rs`, and the case `the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does`
+holds the cell's text and the gated command's side by side. When a later change may edit the cell's files,
+the composition folds back into one function of the cell that takes the units.
 
 ## The reading
 
