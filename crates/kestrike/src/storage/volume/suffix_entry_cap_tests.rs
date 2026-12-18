@@ -2212,8 +2212,9 @@ struct Claims {
 }
 
 /// The claims `storage`'s pool holds once its service ran, as a tenure's owner runs it: a refused fill parks its
-/// slot and its units for that service. The membership's unit counter equals the units its resident slots hold,
-/// each of one extent here, so a slot that left the membership without its units is a failed premise.
+/// slot and its units for that service. It judges the membership's unit counter against the units the pool's
+/// resident slots hold, each of one extent here: a slot that joined or left the membership by another count than
+/// its units fails here.
 fn claims(storage: &Storage<TestPlatform>) -> Claims {
     use std::sync::atomic::Ordering;
     crate::storage::publication_tests::drain(storage);
@@ -2227,7 +2228,7 @@ fn claims(storage: &Storage<TestPlatform>) -> Claims {
     let counted = storage.pool().member_units.load(Ordering::Relaxed);
     assert_eq!(
         counted, held,
-        "premise: the membership's unit counter is the sum of its members' units"
+        "the membership's unit counter is the sum of its members' units"
     );
     Claims {
         free: units(storage).0,
@@ -2594,6 +2595,11 @@ fn each_of_two_successors_that_omitted_an_entry_refuses_a_fill_past_the_unit_cap
         (false, Some(FillPublishError::History)),
         "the third tenure refuses the wide fill ahead of its acknowledgement"
     );
+    assert_eq!(
+        seen.last,
+        Some(members_alone(48, 48)),
+        "the third tenure's refused fill returned every claim: the pool holds its 48 members' and no other"
+    );
     let fourth = further_tenure(&seen, (6, &[1]), Warm::default());
     assert_eq!(
         (fourth.outcome, fourth.lost),
@@ -2693,6 +2699,7 @@ fn a_removal_of_a_wide_member_lowers_the_membership_units_by_its_units() {
         (true, true, None),
         "the third tenure's removal of the wide member is recorded, and its fill of one unit is acknowledged"
     );
+    judge_kept(&seen);
     assert_eq!(
         seen.last,
         Some(members_alone(48, 48)),

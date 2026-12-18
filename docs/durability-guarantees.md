@@ -9,6 +9,8 @@ The cited places were read at commit `399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`,
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree of that change, and every other place resolves at the commit
 above.
+The passages on the unit bound of a tenure that inherits and on ONE-UNIT-CAPACITY came with the change that adds
+that bound, and their places resolve in the tree of that change.
 
 A guarantee names the assumptions it rests on by their names in `docs/storage-assumptions.md`. It carries no
 class: a class belongs to the claim that a later change holds against it. Two premises that a guarantee can
@@ -132,8 +134,8 @@ what the rules on the warm load, on the volume and the published checkpoint, and
 What the other rules give holds beside every list it applies to and is written in no cell:
 GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, and the crash
 column's premises for an outgoing owner's restart. DEPLOYED-COMPOSITION, which the head of this record gives to
-every guarantee, holds beside every list as well. So does ONE-UNIT-CAPACITY beside the list of every cell whose
-recovery loads entries.
+every guarantee, holds beside every list as well.
+So does ONE-UNIT-CAPACITY beside the list of every cell whose recovery loads entries.
 
 - Every recovery reads the medium behind the fence gate, so it rests on GATE-BEFORE-MEDIUM
   (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES:
@@ -301,8 +303,7 @@ ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure of a volume run
 the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
 a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
-Class: `simulation result`, the histories of the unit capacity in
-`crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs`, each one scripted run on the simulated device.
+The entry of 2026-12-18 in `docs/DECISIONS.md` names the evidence for the bound and its class.
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
