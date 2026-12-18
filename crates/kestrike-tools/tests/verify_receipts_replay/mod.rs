@@ -100,8 +100,10 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 /// How the line of a crash opens on standard error.
 const CRASH: &str = "verify-receipts: crash: ";
 
-/// The admission prints the `saved-join-only` notice, and lists the records under that name in
-/// its report, exactly while the workflow's `evidence-quint` upload lists no shards directory.
+/// Over the fixture's one Quint record, which no gate withholds, the admission prints the
+/// `saved-join-only` notice and lists the record under that name in its report while the path
+/// list of the workflow's `evidence-quint` upload names no shards directory, and does neither
+/// while the list names one.
 /// The checkout is the pointer cases' fixture, whose one Quint record is the binder's, with
 /// the `blocked` mapping of its Quint declaration emptied, so no gate withholds that record.
 /// Under the fixture's workflow, whose upload lists the directory, the run prints no such
@@ -112,7 +114,8 @@ const CRASH: &str = "verify-receipts: crash: ";
 /// the lane's validation and no report of the records, so the command holds the mapping to
 /// that validation whether or not the upload lists the directory.
 #[test]
-fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_shards_directory() {
+fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory()
+ {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
