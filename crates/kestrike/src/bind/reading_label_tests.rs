@@ -17,7 +17,7 @@ use std::path::Path;
 
 use super::binder::BindError;
 use super::identity::{COVERED, IdentityError, ring_label, walk_label};
-use super::walk::Unanswered;
+use super::walk::{CLOSINGS, ENTRY, Unanswered};
 
 /// The line `kestrike-bind` prints for an in-use check that refuses under
 /// `label`.
@@ -165,4 +165,27 @@ fn the_tool_s_header_names_each_label_of_a_refused_reading_once() {
         0,
         "the header names the labels as the tool prints them"
     );
+}
+
+/// The tool's header states how long a closing reading can wait, and a
+/// check's three readings together, in the figures the walk's constants
+/// hold: the windows a reading waits through, the wait behind each pass,
+/// and their products in seconds. Each statement stands in the header
+/// once, so a constant that moves without the header fails here.
+#[test]
+fn the_tool_s_header_states_the_closing_windows_and_their_waits_as_the_walk_holds_them() {
+    let header = words("crates/kestrike/src/bin/kestrike-bind.rs").replace(" //! ", " ");
+    let window = ENTRY.as_millis();
+    let reading = (ENTRY * u32::try_from(CLOSINGS).unwrap()).as_secs();
+    let check = 3 * reading;
+    for stated in [
+        format!("one further pass over the process table and the {window} ms behind it"),
+        format!(
+            "through {CLOSINGS} windows, so it can wait {reading} seconds, with the time of its \
+             {CLOSINGS} passes on top"
+        ),
+        format!("can run more than {check} seconds before it answers"),
+    ] {
+        assert_eq!(header.matches(&stated).count(), 1, "{stated}");
+    }
 }

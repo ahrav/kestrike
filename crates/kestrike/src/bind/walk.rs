@@ -618,7 +618,7 @@ const ROUNDS: usize = 16;
 /// once this many windows in a row each showed a moved count. The bound
 /// counts windows and reads no clock: the waits of 300 windows are 30 s,
 /// and the passes' own time comes on top.
-const CLOSINGS: usize = 300;
+pub(super) const CLOSINGS: usize = 300;
 /// The wait between a closing pass's last read and the count of entered
 /// tasks that follows it. Every walk and every ring pass relies on the host
 /// entering a task in the process table, and among its process's threads,
