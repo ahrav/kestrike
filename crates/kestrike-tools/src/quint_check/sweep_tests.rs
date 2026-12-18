@@ -157,27 +157,40 @@ pub(super) fn source_text(top: &Path, path: &str) -> String {
 /// symbolic link or a file past [`LIMIT`] at `from/file` before attempting to create `into/file`.
 pub(super) fn staged(from: &Path, file: impl AsRef<OsStr>, into: &Path) -> Result<(), String> {
     let file = file.as_ref();
+    let bytes = checked(from, file)?;
+    copied(&into.join(file), &bytes)
+}
+
+/// `restaged` applies the same source checks as [`staged`]. A refused source leaves `into/file`
+/// as it stood. The rename replaces a link at `into/file` and leaves the link's target as it
+/// stands.
+pub(super) fn restaged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+    let bytes = checked(from, OsStr::new(file))?;
+    let fresh = into.join(format!("{file}.restaging"));
+    copied(&fresh, &bytes)?;
+    let target = into.join(file);
+    fs::rename(&fresh, &target).map_err(|error| {
+        let removed = fs::remove_file(&fresh).map_or_else(
+            |left| format!("; {}: {left}", fresh.display()),
+            |()| String::new(),
+        );
+        format!("{}: {error}{removed}", target.display())
+    })
+}
+
+/// `checked` accepts only a regular file at `from/file` and bounds its read by [`LIMIT`].
+fn checked(from: &Path, file: &OsStr) -> Result<Vec<u8>, String> {
     let name = Path::new(file).to_string_lossy();
     let entry =
         fs::symlink_metadata(from.join(file)).map_err(|error| format!("{name}: {error}"))?;
     if !entry.is_file() {
         return Err(format!("{name}: not a regular file"));
     }
-    unfollowed(from, file, into)
+    unfollowed(from, file)
 }
 
-pub(super) fn restaged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
-    let target = into.join(file);
-    match fs::remove_file(&target) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(format!("{}: {error}", target.display()))
-        }
-        _ => staged(from, file, into),
-    }
-}
-
-/// The entry at `from/file` can change between [`staged`]'s regular-file check and the open.
-fn unfollowed(from: &Path, file: &OsStr, into: &Path) -> Result<(), String> {
+/// The entry at `from/file` can change between [`checked`]'s regular-file check and the open.
+fn unfollowed(from: &Path, file: &OsStr) -> Result<Vec<u8>, String> {
     let full = from.join(file);
     let name = Path::new(file).to_string_lossy();
     let opened = match super::traces::open_for_read(&full) {
@@ -185,15 +198,22 @@ fn unfollowed(from: &Path, file: &OsStr, into: &Path) -> Result<(), String> {
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(Opened::Other),
         Err(error) => Err(PathError::new(&full, error)),
     };
-    let bytes = held(&full, &name, opened, |_| None, |bytes| bytes)?;
-    let target = into.join(file);
+    held(&full, &name, opened, |_| None, |bytes| bytes)
+}
+
+/// `copied` preserves an existing `target`. If cleanup after a write failure also fails, `copied`
+/// reports both errors.
+fn copied(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut copy = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target)
+        .open(target)
         .map_err(|error| format!("{}: {error}", target.display()))?;
-    copy.write_all(&bytes)
-        .map_err(|error| format!("{}: {error}", target.display()))
+    copy.write_all(bytes).map_err(|error| {
+        let removed =
+            fs::remove_file(target).map_or_else(|left| format!("; {left}"), |()| String::new());
+        format!("{}: {error}{removed}", target.display())
+    })
 }
 
 fn blob_of(
@@ -465,9 +485,9 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
         Err("link.qnt: not a regular file".into())
     );
     assert!(!into.join("link.qnt").exists());
-    // The source entry can change between `staged`'s regular-file check and `unfollowed`'s open.
+    // The source entry can change between `checked`'s regular-file check and `unfollowed`'s open.
     assert_eq!(
-        unfollowed(&scratch.0, OsStr::new("link.qnt"), &into),
+        unfollowed(&scratch.0, OsStr::new("link.qnt")).map(|_| ()),
         Err("link.qnt: not a regular file".into())
     );
     assert!(!into.join("link.qnt").exists());
@@ -477,6 +497,77 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
         staged(&scratch.0, "model.qnt", &into).map_err(|refusal| refusal.contains("exists")),
         Err(true)
     );
+}
+
+/// On source refusal, `restaged` preserves the staged copy byte for byte as the directory's sole
+/// entry. On success, `restaged` replaces the destination entry with a regular file containing
+/// the source bytes. If the entry was a symlink, its target retains its bytes. If
+/// `model.qnt.restaging` exists, `restaged` returns an error and preserves the bytes of both
+/// `model.qnt.restaging` and `model.qnt`.
+#[test]
+fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
+    let scratch = Scratch::new("restaged-refused");
+    let from = scratch.0.join("checkout");
+    let into = scratch.0.join("staged");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&into).unwrap();
+    let copy = into.join("model.qnt");
+    let earlier = b"module earlier {}\n\xff";
+    fs::write(&copy, earlier).unwrap();
+    let source = from.join("model.qnt");
+    let names = |directory: &Path| {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    let refusals: [(&str, &dyn Fn()); 4] = [
+        ("missing", &|| ()),
+        ("link", &|| {
+            fs::write(from.join("other.qnt"), b"module other {}\n").unwrap();
+            std::os::unix::fs::symlink("other.qnt", &source).unwrap();
+        }),
+        ("fifo", &|| {
+            let fifo = CString::new(source.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
+            let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        }),
+        ("past the limit", &|| {
+            let big = fs::File::create(&source).unwrap();
+            big.set_len(LIMIT + 1).unwrap();
+        }),
+    ];
+    for (state, plant) in refusals {
+        plant();
+        let refusal = restaged(&from, "model.qnt", &into).expect_err(state);
+        assert!(refusal.starts_with("model.qnt"), "{state}: {refusal}");
+        assert_eq!(fs::read(&copy).unwrap(), earlier, "{state}");
+        assert_eq!(names(&into), ["model.qnt"], "{state}");
+        let _ = fs::remove_file(&source);
+    }
+    fs::write(&source, b"module later {}\n").unwrap();
+    assert_eq!(restaged(&from, "model.qnt", &into), Ok(()));
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    assert_eq!(names(&into), ["model.qnt"]);
+    fs::remove_file(&copy).unwrap();
+    fs::write(into.join("target.qnt"), b"module target {}\n").unwrap();
+    std::os::unix::fs::symlink("target.qnt", &copy).unwrap();
+    assert_eq!(restaged(&from, "model.qnt", &into), Ok(()));
+    assert!(fs::symlink_metadata(&copy).unwrap().is_file());
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    assert_eq!(
+        fs::read(into.join("target.qnt")).unwrap(),
+        b"module target {}\n"
+    );
+    let taken = into.join("model.qnt.restaging");
+    fs::write(&taken, b"taken").unwrap();
+    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
+    assert!(refusal.contains("exists"), "{refusal}");
+    assert_eq!(fs::read(&taken).unwrap(), b"taken");
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
 }
 
 #[test]
