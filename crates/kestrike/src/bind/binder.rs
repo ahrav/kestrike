@@ -776,19 +776,16 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
-        let mut kept = Vec::new();
-        let bound = self.bound(request, &mut kept);
-        (bound, kept)
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.bound(request, &lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
     }
 
-    fn bound(
-        &self,
-        request: &BindRequest<'_>,
-        kept: &mut Vec<super::KeptStaging>,
-    ) -> Result<Mappings, BindError> {
-        let mut lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
-        *kept = lock.take_kept();
+    fn bound(&self, request: &BindRequest<'_>, lock: &OwnerLock) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -1544,19 +1541,16 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<(), BindError>, Vec<super::KeptStaging>) {
-        let mut kept = Vec::new();
-        let released = self.released(others, &mut kept);
-        (released, kept)
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.released(others, &lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
     }
 
-    fn released(
-        &self,
-        others: &[PathBuf],
-        kept: &mut Vec<super::KeptStaging>,
-    ) -> Result<(), BindError> {
-        let mut lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
-        *kept = lock.take_kept();
+    fn released(&self, others: &[PathBuf], lock: &OwnerLock) -> Result<(), BindError> {
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;

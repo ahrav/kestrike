@@ -73,15 +73,9 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
 
 /// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
 /// accepts the spelling.
-pub(crate) fn canonical_number<T: std::str::FromStr>(digits: &[u8]) -> Option<T> {
-    let spelled = match digits {
-        [] => false,
-        [b'0', _, ..] => false,
-        _ => digits.iter().all(u8::is_ascii_digit),
-    };
-    spelled
-        .then(|| std::str::from_utf8(digits).ok()?.parse().ok())
-        .flatten()
+pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
+    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    (number.to_string().as_bytes() == digits).then_some(number)
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents.
@@ -89,22 +83,30 @@ pub(crate) struct Family {
     pub(crate) names: fn(&[u8]) -> bool,
     /// The longest whole record, in bytes.
     pub(crate) bound: u64,
-    pub(crate) whole: fn(&File) -> bool,
+    pub(crate) whole: fn(&File) -> io::Result<bool>,
 }
 
-/// `sweep_owner` uses the UID of the process directory that `/proc/self` resolves to.
-pub(crate) fn sweep_owner() -> io::Result<u32> {
-    #[cfg(test)]
-    if let Some(owner) = SWEEP_OWNER.get() {
-        return Ok(owner);
-    }
+/// `sweep` uses the UID of the process directory that `/proc/self` resolves to.
+#[must_use]
+pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family]) -> Vec<KeptStaging> {
     use std::os::unix::fs::MetadataExt;
-    fs::metadata("/proc/self").map(|meta| meta.uid())
+    match fs::metadata("/proc/self") {
+        Ok(meta) => swept(directory, meta.uid(), families),
+        Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
+    }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static SWEEP_OWNER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+/// `sweep_at` sweeps through a duplicate of `directory`, which shares the open file description that holds the
+/// caller's lock.
+#[must_use]
+pub(crate) fn sweep_at(
+    directory: std::os::fd::BorrowedFd<'_>,
+    families: &[Family],
+) -> Vec<KeptStaging> {
+    match HeldDirectory::duplicate(directory) {
+        Ok(held) => sweep(&held, families),
+        Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
+    }
 }
 
 /// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
@@ -118,7 +120,7 @@ pub(crate) fn swept(
 ) -> Vec<KeptStaging> {
     let names = match directory.names() {
         Ok(names) => names,
-        Err(error) => return vec![KeptStaging::unlisted(error)],
+        Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
     };
     let mut kept = Vec::new();
     let mut removed = false;
@@ -136,14 +138,11 @@ pub(crate) fn swept(
         };
         match judged {
             Ok(()) => removed = true,
-            Err(cause) => kept.push(KeptStaging {
-                name: Some(name),
-                cause,
-            }),
+            Err(cause) => kept.push(KeptStaging(Kept::Entry(name, cause))),
         }
     }
     if removed && let Err(error) = Mappings::sync_in(directory) {
-        kept.push(KeptStaging::unnamed(Keeping::Unsynced(error)));
+        kept.push(KeptStaging(Kept::Sweep(Failure::Unsynced(error))));
     }
     kept
 }
@@ -157,14 +156,14 @@ fn removed_staging(
     family: &Family,
 ) -> Result<(), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
     let file = directory
         .entry(name, flags, 0)
         .map_err(|error| match error.raw_os_error() {
             Some(libc::ELOOP) => Keeping::Type("a symbolic link"),
             _ => Keeping::Unopened(error),
         })?;
-    let meta = file.metadata().map_err(Keeping::Unopened)?;
+    let meta = file.metadata().map_err(Keeping::Unexamined)?;
     let kind = meta.file_type();
     if kind.is_dir() {
         return Err(Keeping::Type("a directory"));
@@ -178,24 +177,30 @@ fn removed_staging(
     if meta.uid() != owner {
         return Err(Keeping::User(meta.uid()));
     }
+    if meta.nlink() != 1 {
+        return Err(Keeping::Linked(meta.nlink()));
+    }
     if meta.len() > family.bound {
         return Err(Keeping::Bound(meta.len()));
     }
-    if meta.len() > 0 && !(family.whole)(&file) {
+    if meta.len() > 0 && !(family.whole)(&file).map_err(Keeping::Unexamined)? {
         return Err(Keeping::Unproved);
     }
     match directory.links(name, &file) {
         Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
         Ok(false) => Err(Keeping::Replaced),
-        Err(error) => Err(Keeping::Unopened(error)),
+        Err(error) => Err(Keeping::Unexamined(error)),
     }
 }
 
 /// The staging sweep reports either a recognized entry it kept or a sweep-level failure.
 #[derive(Debug)]
-pub struct KeptStaging {
-    name: Option<OsString>,
-    cause: Keeping,
+pub struct KeptStaging(Kept);
+
+#[derive(Debug)]
+enum Kept {
+    Entry(OsString, Keeping),
+    Sweep(Failure),
 }
 
 #[derive(Debug)]
@@ -203,55 +208,66 @@ enum Keeping {
     Spelling,
     Type(&'static str),
     User(u32),
+    Linked(u64),
     Bound(u64),
     Unproved,
     Replaced,
     Unopened(io::Error),
+    Unexamined(io::Error),
     Unlinked(io::Error),
+}
+
+#[derive(Debug)]
+enum Failure {
     Listing(io::Error),
     Owner(io::Error),
     Unsynced(io::Error),
 }
 
 impl KeptStaging {
-    fn unnamed(cause: Keeping) -> Self {
-        Self { name: None, cause }
+    /// `StateError::Staging` and `HeldLog::in_dir` share this report format.
+    pub fn joined(kept: &[Self]) -> String {
+        let lines: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        lines.join("; ")
     }
 
-    pub(crate) fn ownerless(error: io::Error) -> Self {
-        Self::unnamed(Keeping::Owner(error))
-    }
-
-    pub(crate) fn unlisted(error: io::Error) -> Self {
-        Self::unnamed(Keeping::Listing(error))
-    }
-
-    /// `name()` returns `None` for a sweep-level failure.
-    pub fn name(&self) -> Option<&OsStr> {
-        self.name.as_deref()
+    pub fn entry(&self) -> Option<&OsStr> {
+        match &self.0 {
+            Kept::Entry(name, _) => Some(name),
+            Kept::Sweep(_) => None,
+        }
     }
 }
 
 impl std::fmt::Display for KeptStaging {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(name) = &self.name {
-            write!(f, "kept the staging entry {name:?}: ")?;
-        }
-        match &self.cause {
+        let (name, cause) = match &self.0 {
+            Kept::Entry(name, cause) => (name, cause),
+            Kept::Sweep(Failure::Listing(error)) => {
+                return write!(f, "the staging sweep listed no entry: {error}");
+            }
+            Kept::Sweep(Failure::Owner(error)) => {
+                return write!(f, "the staging sweep read no owner: {error}");
+            }
+            Kept::Sweep(Failure::Unsynced(error)) => {
+                return write!(
+                    f,
+                    "the directory sync behind the staging sweep's unlinks failed: {error}"
+                );
+            }
+        };
+        write!(f, "kept the staging entry {name:?}: ")?;
+        match cause {
             Keeping::Spelling => f.write_str("another spelling of a record's staging name"),
             Keeping::Type(kind) => f.write_str(kind),
             Keeping::User(user) => write!(f, "a file of user {user}"),
+            Keeping::Linked(names) => write!(f, "a file of {names} names"),
             Keeping::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
             Keeping::Unproved => f.write_str("bytes its record's proof refuses"),
             Keeping::Replaced => f.write_str("its name links another file than the one opened"),
-            Keeping::Unopened(error) => write!(f, "its read failed: {error}"),
+            Keeping::Unopened(error) => write!(f, "its open failed: {error}"),
+            Keeping::Unexamined(error) => write!(f, "its read failed: {error}"),
             Keeping::Unlinked(error) => write!(f, "its unlink failed: {error}"),
-            Keeping::Listing(error) => write!(f, "the staging sweep listed no entry: {error}"),
-            Keeping::Owner(error) => write!(f, "the staging sweep read no owner: {error}"),
-            Keeping::Unsynced(error) => write!(
-                f,
-                "the directory sync behind the staging sweep's unlinks failed: {error}"
-            ),
         }
     }
 }
@@ -380,6 +396,13 @@ impl std::fmt::Display for Unsynced {
 
 impl std::error::Error for Unsynced {}
 
+#[cfg(test)]
+thread_local! {
+    /// Tests use `LINKED` to act once between `Self::linked` and the pre-rename `directory.links` check in
+    /// `installed_in`.
+    pub(crate) static LINKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// The record directory's file system must support `O_TMPFILE`.
 fn unnamed_refused(error: io::Error) -> io::Error {
     let cause = match error.raw_os_error() {
@@ -387,13 +410,37 @@ fn unnamed_refused(error: io::Error) -> io::Error {
         Some(libc::EISDIR) => "the kernel refuses an O_TMPFILE open (EISDIR)",
         _ => return error,
     };
-    io::Error::new(
-        error.kind(),
+    Precondition::error(
         format!(
             "the record's directory took no unnamed staging file: {cause}; a record directory stands on a file \
              system that takes O_TMPFILE"
         ),
+        error,
     )
+}
+
+#[derive(Debug)]
+struct Precondition {
+    text: String,
+    error: io::Error,
+}
+
+impl Precondition {
+    fn error(text: String, error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), Self { text, error })
+    }
+}
+
+impl std::fmt::Display for Precondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Precondition {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
 }
 
 /// The format version of the file this reader and writer understand.
@@ -558,25 +605,21 @@ impl Mappings {
         whole: Self::staged_whole,
     };
 
-    fn staged_whole(file: &File) -> bool {
-        let read = file.try_clone();
-        let Ok(bytes) = read.and_then(|file| Self::read_opened(file, MAPPINGS_BYTES, |_| true))
-        else {
-            return false;
-        };
+    fn staged_whole(file: &File) -> io::Result<bool> {
+        let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
         let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
-            return false;
+            return Ok(false);
         };
         let version = bytes[..end]
             .strip_prefix(b"format=")
             .and_then(canonical_number::<u32>);
-        match version {
+        Ok(match version {
             Some(FORMAT_VERSION) => {
                 std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
             }
             Some(version) => (1..FORMAT_VERSION).contains(&version),
             None => false,
-        }
+        })
     }
 
     /// The first recorded device's address: the controller's, else the ENI's.
@@ -746,7 +789,7 @@ impl Mappings {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
-        Self::read_opened(file, bound, accept)
+        Self::read_opened(&file, bound, accept)
     }
 
     /// Reads the opened regular `file` in full when `accept` admits its metadata.
@@ -756,7 +799,7 @@ impl Mappings {
     /// The metadata and read errors, and `InvalidData` as [`read_bytes`](Self::read_bytes) returns it for the file
     /// it opened.
     pub(crate) fn read_opened(
-        file: File,
+        file: &File,
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
@@ -833,6 +876,10 @@ impl Mappings {
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
         Self::linked(directory, &staging, &file)?;
+        #[cfg(test)]
+        if let Some(act) = LINKED.take() {
+            act();
+        }
         let renamed = match directory.links(&staging, &file) {
             Ok(true) => step(RecordStep::Rename, || directory.rename(&staging, name)),
             Ok(false) => Err(Unconfirmed::Staging.error()),
@@ -851,23 +898,27 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// When the link returns `AlreadyExists` and the identity check returns `Ok(false)` or an error, `linked`
-    /// returns an `AlreadyExists` error naming `staging`. Every other failure returns the link's error.
+    /// When a link fails and the identity check returns `Ok(false)` or an error, `linked` reports the staging name
+    /// for `EEXIST` and the required procfs mount at `/proc` for `ENOENT`. It returns other link errors unchanged.
     fn linked(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
         let Err(error) = step(RecordStep::Link, || directory.link(file, staging)) else {
             return Ok(());
         };
-        match directory.links(staging, file) {
-            Ok(true) => Ok(()),
-            _ if error.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "the staging name {staging:?} holds an entry this write did not make; the write leaves that \
-                     entry and the record as they stand"
-                ),
-            )),
-            _ => Err(error),
+        if directory.links(staging, file).is_ok_and(|own| own) {
+            return Ok(());
         }
+        let text = match error.raw_os_error() {
+            Some(libc::EEXIST) => format!(
+                "the staging name {staging:?} holds an entry this write did not make; the write leaves that entry \
+                 and the record as they stand"
+            ),
+            Some(libc::ENOENT) => format!(
+                "the link at {staging:?} through /proc/thread-self/fd found no file (ENOENT); a record write needs \
+                 procfs mounted at /proc"
+            ),
+            _ => return Err(error),
+        };
+        Err(Precondition::error(text, error))
     }
 
     /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
@@ -1004,7 +1055,7 @@ impl Mappings {
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        Self::read_opened(directory.entry(name, flags, 0)?, bound, accept)
+        Self::read_opened(&directory.entry(name, flags, 0)?, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {

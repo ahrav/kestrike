@@ -62,13 +62,6 @@ fn reports(kept: &[KeptStaging]) -> Vec<String> {
     kept.iter().map(ToString::to_string).collect()
 }
 
-fn fifo(path: &Path) {
-    use std::os::unix::ffi::OsStrExt;
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-}
-
 /// `Foreign` marks an entry outside the owner's records. The sweep skips such entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Swept {
@@ -79,7 +72,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 19] = [
+const ROWS: [(&str, Plant, Swept); 22] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -105,6 +98,21 @@ const ROWS: [(&str, Plant, Swept); 19] = [
         "mappings.tmp",
         |at| private(at, b"format=03\n"),
         Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=0\n"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=1\n"),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| fs::hard_link(at.with_file_name("mappings"), at).unwrap(),
+        Swept::Kept("a file of 2 names"),
     ),
     (
         "authority.tmp",
@@ -137,7 +145,11 @@ const ROWS: [(&str, Plant, Swept); 19] = [
         |at| std::os::unix::fs::symlink("mappings", at).unwrap(),
         Swept::Kept("a symbolic link"),
     ),
-    ("authority.tmp", fifo, Swept::Kept("a FIFO")),
+    (
+        "authority.tmp",
+        super::fixture::make_fifo,
+        Swept::Kept("a FIFO"),
+    ),
     ("mappings.TMP", |at| private(at, b""), Swept::Kept(SPELLING)),
     (
         "authority.tmp.",
@@ -164,7 +176,15 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
         sample(None).write(&dir.join("mappings")).unwrap();
         let record = fs::read(dir.join("mappings")).unwrap();
         plant(&dir.join(name));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
         let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &OWNER_RECORDS);
+        let reached = SCRIPT.take().unwrap().reached;
+        let synced = reached.contains(&(RecordStep::DirectorySync, None));
+        assert_eq!(synced, swept_as == Swept::Removed, "{name}: {reached:?}");
         seen.push((name, listed(&dir), reports(&kept)));
         assert_eq!(fs::read(dir.join("mappings")).unwrap(), record, "{name}");
         fs::remove_dir_all(&dir).unwrap();
@@ -227,7 +247,7 @@ fn a_sweep_whose_listing_fails_reports_it_and_removes_nothing() {
         matches!(&report[..], [line] if line.starts_with("the staging sweep listed no entry: ")),
         "{report:?}"
     );
-    assert_eq!(kept[0].name(), None);
+    assert_eq!(kept[0].entry(), None);
 }
 
 #[test]
@@ -274,8 +294,8 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
     let dir = scratch("crashed");
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     private(&dir.join("authority.tmp"), b"");
-    let lock = OwnerLock::acquire(&dir).unwrap();
-    let (kept, swept_names) = (reports(lock.kept()), listed(&dir));
+    let mut lock = OwnerLock::acquire(&dir).unwrap();
+    let (kept, swept_names) = (reports(&lock.take_kept()), listed(&dir));
     sample(None)
         .write_in(lock.directory(), "mappings".as_ref())
         .unwrap();
@@ -295,4 +315,80 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
             authority
         )
     );
+}
+
+#[test]
+fn an_acquire_the_lock_s_holder_refuses_leaves_the_staging_files_as_they_stand() {
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("held");
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    private(&dir.join("mappings.tmp"), b"");
+    let refused = OwnerLock::acquire(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let names = listed(&dir);
+    drop(holder);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, Err(std::io::ErrorKind::WouldBlock));
+    assert_eq!(names, ["bind.lock", "mappings.tmp"]);
+}
+
+#[test]
+fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("unchecked");
+    drop(OwnerLock::acquire(&dir).unwrap());
+    private(&dir.join("mappings.tmp"), b"");
+    let entry = dir.join("bind.lock");
+    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
+        fs::remove_file(&entry).unwrap();
+        private(&entry, b"");
+    });
+    let refused = OwnerLock::acquire(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let names = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, Err(std::io::ErrorKind::Other));
+    assert_eq!(names, ["bind.lock", "mappings.tmp"]);
+}
+
+thread_local! {
+    static TAKEN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The proof renames another file of the owner over the staging name, as another process could between the
+/// sweep's open and its unlink.
+const TAKEN_BEHIND_THE_OPEN: super::mappings::Family = super::mappings::Family {
+    names: |name| name == b"record",
+    bound: 64,
+    whole: |_| {
+        TAKEN.with_borrow(|dir| {
+            let dir = dir.as_ref().expect("the case's directory");
+            private(&dir.join("other"), b"another file");
+            fs::rename(dir.join("other"), dir.join("record.tmp")).map(|()| true)
+        })
+    },
+};
+
+#[test]
+fn the_sweep_keeps_a_staging_name_that_another_file_took_behind_its_open() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let dir = scratch("taken");
+    private(&dir.join("record.tmp"), b"a whole record");
+    TAKEN.set(Some(dir.clone()));
+    let kept = swept(
+        &HeldDirectory::open(&dir).unwrap(),
+        owner,
+        &[TAKEN_BEHIND_THE_OPEN],
+    );
+    TAKEN.set(None);
+    let left = fs::read(dir.join("record.tmp")).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        reports(&kept),
+        ["kept the staging entry \"record.tmp\": its name links another file than the one opened"]
+    );
+    assert_eq!(left, b"another file");
 }

@@ -218,6 +218,14 @@ const END: &str = "end";
 const FORMAT: &str = "1";
 /// The bytes a record holds at most.
 const RECORD_BYTES: u64 = 1 << 16;
+const RECORDS: crate::bind::Family = crate::bind::Family {
+    names: |name| name == READY.as_bytes() || name == END.as_bytes(),
+    bound: RECORD_BYTES,
+    whole: |file| {
+        let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
+        Ok(String::from_utf8(bytes).is_ok_and(|text| Record::pairs(&text).is_some()))
+    },
+};
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
@@ -704,7 +712,10 @@ impl Record {
         let name = OsStr::new(name);
         let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
         let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
+        Self::pairs(&String::from_utf8(bytes).ok()?)
+    }
+
+    fn pairs(text: &str) -> Option<(BTreeMap<String, String>, String)> {
         let mut pairs = BTreeMap::new();
         let mut last = None;
         // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
@@ -1568,6 +1579,11 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    let kept = crate::bind::sweep(state, &[RECORDS]);
+    if !kept.is_empty() {
+        let kept = crate::bind::KeptStaging::joined(&kept);
+        return Err(format!("the state directory: {kept}"));
+    }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
     for name in [END, READY] {
         Mappings::remove_in(state, OsStr::new(name))

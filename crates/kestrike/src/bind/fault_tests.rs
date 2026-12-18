@@ -600,13 +600,29 @@ fn negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record()
     });
 }
 
+#[test]
+#[should_panic(expected = "the write over a standing staging entry succeeded")]
+fn negative_control_a_writer_that_unlinks_the_staging_name_first_removes_a_standing_entry() {
+    let publication = Publication::new(true);
+    standing_staging_kept(&publication, || {
+        let _ = fs::remove_file(staging(&publication.path));
+        publication.next.write(&publication.path)
+    });
+}
+
 /// Publication treats the planted `mappings.tmp` as a name collision and preserves its contents.
 fn publication_standing_staging() {
     let publication = Publication::new(true);
+    standing_staging_kept(&publication, || publication.next.write(&publication.path));
+}
+
+fn standing_staging_kept(publication: &Publication, write: impl FnOnce() -> io::Result<()>) {
     let planted = b"format=4\ninstance=stale".to_vec();
     fs::write(staging(&publication.path), &planted).unwrap();
-    let (result, reached) = publication.publish(&[]);
-    let error = result.unwrap_err();
+    let (result, reached) = publication.publish_with(&[], write);
+    let Err(error) = result else {
+        panic!("the write over a standing staging entry succeeded");
+    };
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
     assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
     assert_eq!(call_index(&reached, RecordStep::Rename), None);

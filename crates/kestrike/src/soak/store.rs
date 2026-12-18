@@ -43,8 +43,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::bind::{
-    Family, HeldDirectory, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, canonical_number,
-    sweep_owner, swept,
+    Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -87,38 +86,43 @@ const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
 
 const STORE_RECORDS: [Family; 1] = [Family {
-    names: store_record,
+    names: |name| key_of(name).is_some(),
     bound: RECORD_LIMIT,
-    whole: |file| matches!(read_slot(file, 0), Ok(Some(_))),
+    whole: |file| read_slot(file, 0).map(|slot| slot.is_some()),
 }];
 
-fn store_record(name: &[u8]) -> bool {
-    let shard = |digits: &[u8]| canonical_number::<u32>(digits).is_some_and(|shard| shard != 0);
-    let page = |rest: &[u8]| {
-        let mut parts = rest.splitn(2, |&byte| byte == b'-');
-        let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
-            return false;
-        };
-        shard(first) && canonical_number::<u16>(second).is_some()
-    };
-    let volume = |id: &[u8]| {
-        std::str::from_utf8(id)
-            .ok()
-            .and_then(VolumeId::new)
-            .is_some()
-    };
-    let forms: [(&[u8], &dyn Fn(&[u8]) -> bool); 5] = [
-        (b"shard-", &shard),
-        (b"volume-", &volume),
-        (b"page-", &page),
-        (b"standbys-", &|zone| {
-            canonical_number::<u16>(zone).is_some()
-        }),
-        (b"replacement-", &shard),
-    ];
-    forms
-        .iter()
-        .any(|(prefix, rest)| name.strip_prefix(*prefix).is_some_and(rest))
+fn name_of(key: &Key) -> String {
+    match key {
+        Key::Shard(shard) => format!("shard-{}", shard.get()),
+        Key::Volume(volume) => format!("volume-{}", volume.as_str()),
+        Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
+        Key::Standbys(zone) => format!("standbys-{}", zone.0),
+        Key::Replacement(shard) => format!("replacement-{}", shard.get()),
+    }
+}
+
+fn key_of(name: &[u8]) -> Option<Key> {
+    let rest = |prefix: &str| name.strip_prefix(prefix.as_bytes());
+    let shard = |digits: &[u8]| Shard::new(canonical_number(digits)?);
+    if let Some(digits) = rest("shard-") {
+        return shard(digits).map(Key::Shard);
+    }
+    if let Some(digits) = rest("replacement-") {
+        return shard(digits).map(Key::Replacement);
+    }
+    if let Some(digits) = rest("standbys-") {
+        return canonical_number(digits)
+            .map(|zone| Key::Standbys(crate::failover::standbys::Zone(zone)));
+    }
+    if let Some(id) = rest("volume-") {
+        return VolumeId::new(std::str::from_utf8(id).ok()?).map(Key::Volume);
+    }
+    let page = rest("page-")?;
+    let at = page.iter().position(|&byte| byte == b'-')?;
+    Some(Key::Page(
+        shard(&page[..at])?,
+        canonical_number(&page[at + 1..])?,
+    ))
 }
 
 /// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
@@ -159,14 +163,7 @@ pub(super) struct LocalStore {
 
 impl LocalStore {
     fn path(&self, key: &Key) -> PathBuf {
-        let name = match key {
-            Key::Shard(shard) => format!("shard-{}", shard.get()),
-            Key::Volume(volume) => format!("volume-{}", volume.as_str()),
-            Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
-            Key::Standbys(zone) => format!("standbys-{}", zone.0),
-            Key::Replacement(shard) => format!("replacement-{}", shard.get()),
-        };
-        self.dir.at(&name)
+        self.dir.at(&name_of(key))
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
@@ -467,11 +464,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32, Vec<KeptStaging>), Strin
         }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
-    let kept = match (HeldDirectory::duplicate(dir.0.as_fd()), sweep_owner()) {
-        (Ok(held), Ok(user)) => swept(&held, user, &STORE_RECORDS),
-        (Err(error), _) => vec![KeptStaging::unlisted(error)],
-        (_, Err(error)) => vec![KeptStaging::ownerless(error)],
-    };
+    let kept = sweep_at(dir.0.as_fd(), &STORE_RECORDS);
     Ok((dir, owner, kept))
 }
 
@@ -526,8 +519,7 @@ impl HeldLog {
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let kept = FileLog::swept(dir.0.as_fd());
         if !kept.is_empty() {
-            let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-            return Err(io::Error::other(kept.join("; ")));
+            return Err(io::Error::other(KeptStaging::joined(&kept)));
         }
         let log = FileLog::new(dir.at("watermark"))?;
         let _dir = dir.clone();

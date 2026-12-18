@@ -75,6 +75,17 @@ fn a_directory_without_a_watermark_is_uninitialized() {
 }
 
 #[test]
+fn a_busy_open_leaves_a_staged_watermark_as_it_stands() {
+    let scratch = Scratch::new("busy-staged");
+    let path = scratch.path().join("state");
+    let first = State::create(&path).unwrap();
+    fs::write(path.join("watermark.tmp"), b"").unwrap();
+    assert!(matches!(State::open(&path), Err(StateError::Busy)));
+    assert_eq!(fs::read(path.join("watermark.tmp")).unwrap(), b"");
+    drop(first);
+}
+
+#[test]
 fn init_refuses_a_used_directory_without_a_watermark() {
     let scratch = Scratch::new("used");
     let path = scratch.path().join("state");

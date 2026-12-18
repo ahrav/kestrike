@@ -444,6 +444,15 @@ impl Watermark {
 /// The longest watermark file a [`FileLog`] loads, 64 MiB, room for every mark of hundreds of thousands of records.
 pub(crate) const LOAD_LIMIT: u64 = 64 << 20;
 
+const WATERMARK_FAMILY: crate::bind::Family = crate::bind::Family {
+    names: |name| name == b"watermark",
+    bound: LOAD_LIMIT,
+    whole: |file| {
+        let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+        Ok(Watermark::decode(&bytes).is_ok())
+    },
+};
+
 /// The slot holding `entry`'s `mark` at `index`.
 fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
     let (kind, shard, page) = match entry {
@@ -550,25 +559,10 @@ struct Table {
 }
 
 impl FileLog {
+    /// The reconciler's `State::open` and the soak's `HeldLog::in_dir` call `swept`.
+    #[must_use]
     pub fn swept(directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
-        let family = crate::bind::Family {
-            names: |name| name == b"watermark",
-            bound: LOAD_LIMIT,
-            whole: |file| {
-                let bytes = file.try_clone().and_then(|file| {
-                    crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)
-                });
-                bytes.is_ok_and(|bytes| Watermark::decode(&bytes).is_ok())
-            },
-        };
-        let held = match crate::bind::HeldDirectory::duplicate(directory) {
-            Ok(held) => held,
-            Err(error) => return vec![crate::bind::KeptStaging::unlisted(error)],
-        };
-        match crate::bind::sweep_owner() {
-            Ok(owner) => crate::bind::swept(&held, owner, &[family]),
-            Err(error) => vec![crate::bind::KeptStaging::ownerless(error)],
-        }
+        crate::bind::sweep_at(directory, &[WATERMARK_FAMILY])
     }
 
     /// A log at `path`.

@@ -6379,6 +6379,24 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
 }
 
 #[test]
+fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let staged = fixture.state_dir().join("authority.tmp");
+    fs::write(&staged, b"a cut authority record").unwrap();
+    let (released, kept) = binder.release_kept(&[]);
+    released.unwrap();
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+#[test]
 fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() {
     let fixture = Fixture::new(4096);
     let staged = fixture.state_dir().join("mappings.tmp");

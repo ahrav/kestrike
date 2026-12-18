@@ -6095,8 +6095,14 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
     let cut = &record().encode().unwrap()[..100];
     private(&state.join("authority.tmp"), cut);
     let mut lock = OwnerLock::acquire(&state).unwrap();
-    let kept: Vec<String> = lock.kept().iter().map(ToString::to_string).collect();
+    let kept: Vec<String> = lock.take_kept().iter().map(ToString::to_string).collect();
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
     let written = lock.persist_local(&record());
+    let reached = SCRIPT.take().unwrap().reached;
     let left = (
         fs::read(state.join("authority.tmp")).unwrap(),
         state.join("authority").exists(),
@@ -6108,5 +6114,14 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
         ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
     );
     assert_eq!(written, Err(AdmissionError::DurableWrite));
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Link, None)),
+        "{reached:?}"
+    );
+    assert!(
+        !reached.contains(&(RecordStep::Rename, None)),
+        "{reached:?}"
+    );
     assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
 }

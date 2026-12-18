@@ -389,10 +389,10 @@ pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
-    sweep_owner, swept,
+    sweep, sweep_at,
 };
 #[cfg(test)]
-pub(crate) use mappings::{SWEEP_OWNER, Unconfirmed, Unsynced};
+pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};

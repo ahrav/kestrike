@@ -69,12 +69,11 @@ impl fmt::Display for StateError {
                  first initialization an empty directory",
             ),
             Self::Staging(kept) => {
-                let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-                write!(
-                    f,
-                    "{}; remove or restore each kept staging entry by hand, and open the directory again",
-                    kept.join("; ")
-                )
+                let step = match kept.iter().any(|kept| kept.entry().is_some()) {
+                    true => "remove or restore each kept staging entry by hand, and open the directory again",
+                    false => "open the directory again once the step that failed succeeds",
+                };
+                write!(f, "{}; {step}", kestrike::bind::KeptStaging::joined(kept))
             }
         }
     }

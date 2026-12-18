@@ -100,7 +100,7 @@ use std::path::{Path, PathBuf};
 
 use super::held_directory::HeldDirectory;
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep_owner, swept,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -128,12 +128,10 @@ fn authority_record(name: &[u8]) -> bool {
         })
 }
 
-fn whole_authority(file: &File) -> bool {
+fn whole_authority(file: &File) -> io::Result<bool> {
     let bound = crate::failover::record::RECORD_BYTES as u64;
-    let bytes = file
-        .try_clone()
-        .and_then(|file| Mappings::read_opened(file, bound, |_| true));
-    bytes.is_ok_and(|bytes| crate::failover::record::LocalRecord::decode(&bytes).is_ok())
+    let bytes = Mappings::read_opened(file, bound, |_| true)?;
+    Ok(crate::failover::record::LocalRecord::decode(&bytes).is_ok())
 }
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
@@ -251,9 +249,6 @@ impl OwnerLock {
     /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
-    ///
-    /// After the checks pass, `acquire` sweeps staging entries in the held directory, and [`kept`](Self::kept)
-    /// reports what the sweep retained.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None)
     }
@@ -333,10 +328,7 @@ impl OwnerLock {
                 return Err(error);
             }
         };
-        let kept = match sweep_owner() {
-            Ok(user) => swept(&directory, user, &OWNER_RECORDS),
-            Err(error) => vec![KeptStaging::ownerless(error)],
-        };
+        let kept = sweep(&directory, &OWNER_RECORDS);
         Ok(Self {
             _file: file,
             directory,
@@ -475,12 +467,7 @@ impl OwnerLock {
         &self.directory
     }
 
-    /// `kept` reports staging entries the acquisition sweep retained. If `sweep_owner` fails, `kept` reports that
-    /// error.
-    pub fn kept(&self) -> &[KeptStaging] {
-        &self.kept
-    }
-
+    /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
     pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
     }
