@@ -3954,9 +3954,11 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
 /// slot and units that key 1's entry does not name. The landed blocks of its suffix hold those two changes and no
 /// other record, the removal of key 50 and then the insert of the wide fill's key, in the slot and the units the
 /// tenure's pool holds the fill in. A later load, with no fault, excludes key 50's insert by its removal, counts
-/// key 1's entry again and 49 + 16 units against the capacity of 64. In this history the removal and the fill fall
-/// in the tenure whose load found the entry superseded. Where the removal falls in an earlier tenure than the
-/// fill, the later tenure's own conversion sees the entry again, omits it and charges it.
+/// key 1's entry again and 49 + 16 units against the capacity of 64. The fifth tenure is handed the keys as they
+/// stand behind the fourth: without key 50 and with the wide fill's key. Its load refuses the record, so the case
+/// reads no lookup of them. In this history the removal and the fill fall in the tenure whose load found the entry
+/// superseded. Where the removal falls in an earlier tenure than the fill, the later tenure's own conversion sees
+/// the entry again, omits it and charges it.
 #[test]
 fn a_successor_that_found_an_omitted_entry_superseded_acknowledges_a_fill_the_next_load_refuses_for_its_units()
  {
@@ -4039,6 +4041,10 @@ fn a_successor_that_found_an_omitted_entry_superseded_acknowledges_a_fill_the_ne
         members_alone(49, 64),
         "the fourth tenure's pool holds 49 members of 64 units, the unit capacity itself"
     );
+    // The fifth tenure is handed the keys as they stand behind the fourth tenure's removal and fill.
+    let mut seen = seen;
+    seen.judged.retain(|&n| n != 50);
+    seen.judged.push(WIDE_KEY);
     let fifth = further_tenure(&seen, (7, &[1]), Warm::default());
     assert_eq!(
         (fifth.outcome, fifth.report.cause),
