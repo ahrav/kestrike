@@ -218,9 +218,12 @@ statements, and what does not:
   user, in a user namespace and a PID namespace of that user's session, whose `/proc` lists that session's
   processes alone. Over the trees the read printed the line of a descriptor and of a mapping by device number
   behind `device confirmed: `, the line of a mapping by name and of a ring's registered file behind
-  `name match only: `, and a scan's error with no mark. Beside one process that held the namespace's
-  character device by a descriptor and a second whose `maps` named a file of the namespace's name on another
-  device it printed one line of each mark and exited 1, and it exited 1 beside either process alone. From
+  `name match only: `, and a scan's error with no mark. A `maps` line whose name was linked to a node of a
+  looked-for number printed behind `name match only: `, and one whose name held a carriage return and an
+  escape character printed with `?` in their places. In a tree, beside one process's entry with a descriptor
+  on the node whose number the tree's sysfs gives the namespace's character device and a second's whose
+  `maps` named a file of the namespace's name on another
+  device it printed one line of each mark and exited 1, and it exited 1 beside either entry alone. From
   that session's `/proc` it printed the case's own process by its descriptor on `/dev/zero` behind
   `device confirmed: `, and by its mapping and by its ring's registered file behind `name match only: `.
   Before
@@ -240,7 +243,7 @@ statements, and what does not:
   on another file system, and 0 times on a file system that lists its locks under another device number.
   The reads of a client ran 0 times: no run has read a parked client's journal, a unit's `Result` behind a
   stop, or a client's two records behind one.
-- The read of a name match's file (step 2's Deviation): `stat -L -c '%F %t:%T'` ran 7 times on one aarch64
+- The reads of a name match (step 2's Deviation): `stat -L -c '%F %t:%T'` ran 7 times on one aarch64
   host (Linux 6.12), as an unprivileged user. On the node of that host's own NVMe namespace, whose `dev` in
   sysfs reads `259:0`, it printed `block special file 103:0`, the entry the script's second heading holds for
   such a node, and on a loop device's node `block special file 7:0`. On `/dev/zero` and on `/dev/full` it
@@ -248,7 +251,10 @@ statements, and what does not:
   namespace, by a relative path and by a path from `/`, `regular file 0:0`, and on a path that leads to no
   file an error, with exit 1. It ran 0 times as root, 0
   times on a path taken from a line of the read, and 0 times for a file that a process under another root or
-  in another mount namespace holds.
+  in another mount namespace holds. The reads of a task's mount namespace and root ran on that host, as that
+  user, for two tasks of that user's session: each `readlink` of a task's `ns/mnt` printed the value that
+  `readlink /proc/self/ns/mnt` printed, and each `readlink` of a task's `root` printed `/`. They ran 0 times
+  as root and 0 times for a task in another mount namespace or under another root.
 - The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
   the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
   as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
@@ -311,7 +317,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   `device confirmed: `: the descriptor or the mapping is open on one of the device numbers of the second
   heading. A line of the two scans by name, of a thread's mappings and of a ring's registered files, starts
   `name match only: `: the last name of the file is one of the names of the first heading, and the scan
-  compared no device number, so a file of that name on another device prints the same line. The script makes
+  compared no device number, so a file of that name on another device prints the same line. In such a line
+  each byte outside printable ASCII prints as `?`, since a file's name is text that a process chose. The
+  script makes
   no read of its own to confirm a name match, and a line of either mark ends it with exit 1. Behind those it
   prints one line for each error of a scan, which carries no mark and starts with the name of the program that
   failed (`find:`, `stat:`, `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which
@@ -357,17 +365,26 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   `{escalation_owner}`.
   A line that starts `name match only: ` shows a file whose last name is a looked-for name, and no device
   number: a file of that name on another device prints the same line, and a process that holds such a file
-  holds no device of the namespace. Stop nothing on that line alone. Read the device type and number of the
-  file the line names, the path that ends the line, as root in the same shell:
-  `stat -L -c '%F %t:%T' <path>`. Where the read prints one of the entries of the script's second heading, as
-  `block special file 103:7`, the file is a device of the namespace: treat the line as confirmed, and stop its
-  process as a confirmed holder's. Where the read prints anything else, the file is no device of the
-  namespace. The read cannot be made where it prints an error, where the line ends `(deleted)`, as the line
-  of an unlinked file does, where the name that ends the line is no path from `/`, or where the path holds a
-  backslash, which the kernel prints for a character it escapes. In both cases stop nothing, keep the bind
-  blocked and escalate to `{escalation_owner}` with this step's output and the read's output. The read
-  resolves the path in the operator's shell: for a process under another root or in another mount namespace,
-  the path can lead the shell to another file than the one the process holds.
+  holds no device of the namespace. Stop nothing on that line alone. The line names a task, the
+  `/proc/PID/task/TID` behind its mark, and a path: in a line of `maps` the text behind the fifth field that
+  follows `maps:` (the range, the permissions, the offset, the device and the inode), in a line of a ring's
+  `fdinfo` the text behind the slot's number and its colon, each up to the line's end. The path is text that
+  the process chose. Make no read of the file where one of these holds: the path does not start with `/`;
+  the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an unlinked
+  file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does;
+  `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`; or
+  `readlink /proc/PID/task/TID/root` prints anything but `/`. A path with such a character is typed into no
+  shell, and a task in another mount namespace or under another root names another tree than the shell's by
+  the same path. Otherwise read the device type and number of the file the line names, as root in the same
+  shell, with the path between single quotes: `stat -L -c '%F %t:%T' '<path>'`. Where the read prints one
+  of the entries of the script's second heading, as `block special file 103:7`, the file is a device of the
+  namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Where the read
+  prints anything else, the file is no device of the namespace. Where no read is to be made, the read prints
+  an error, or it does not return within `{bind_wait}`, the read cannot be made. In both cases stop nothing,
+  keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads' output.
+  The read shows the file the shell finds at the path: where the file was opened in another mount namespace
+  and then handed to the task, that can be another file than the one the task holds, and no read of this
+  step shows it.
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
@@ -458,8 +475,8 @@ What the read does not see:
   and the device has the block size the tool found. The refusal is not without effect on that holder: the
   tool set the block size twice, and a store the holder made through a mapping meanwhile can be lost with no
   error (What the count costs a holder). Run step 2 again and stop what its Deviation asks a stop of, and have
-  the data of each
-  holder it names checked by the procedure of the service that holder belongs to before the service uses the
+  the data of each confirmed
+  holder checked by the procedure of the service that holder belongs to before the service uses the
   volume again; for a holder whose service has no such procedure, escalate to `{escalation_owner}` with the
   output. Where it prints no
   line behind its headings, the open file is one the read does not see, a program that opened the device
@@ -579,13 +596,17 @@ What the read does not see:
   devices its record names, whichever they are. As root, `cat {bind_state_dir}/mappings` prints the record,
   whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address, and
   `readlink /sys/bus/pci/devices/<address>/driver`, with that address, prints the driver the recorded
-  controller is on now. Where the record names `{volume_id}` at the address step 1's block printed and
-  the driver link ends in `/nvme`, as it did in that block's line, the record is this volume's and its
-  controller was not moved: run the release of this step's Rollback, with the same `--other-state-dir`
+  controller is on now. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
+  and its network state. Where the record names `{volume_id}` at the address step 1's block printed, the
+  driver link ends in `/nvme`, as it did in that block's line, and the record holds no `eni.` line or its
+  `eni.id=` names the ENI this command named, the record is this bind's and its controller is on `nvme`
+  now: keep the record as printed and the link's output in `{evidence_store}`, run the release of this
+  step's Rollback, with the same `--other-state-dir`
   arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
   A release that prints anything else follows the Rollback, and where the Rollback states no path for
   what it printed, escalate to `{escalation_owner}` with the output. Where the record names another
-  volume or another address, holds no `nvme.` line, as the record of an ENI alone does, or cannot be
+  volume or another address, holds no `nvme.` line, as the record of an ENI alone does, names an ENI that
+  this command did not name, or cannot be
   read, or where the driver link reads otherwise than in step 1's line: release nothing, start no bind in
   that directory, and escalate to `{escalation_owner}` with the record, step 1's line and the output.
   Any other refusal, or a failed driver

@@ -120,13 +120,13 @@ pub enum BindError {
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
     /// driver write. `state_dir` is the path the binder was given, and
-    /// `volume` the volume the refused request named, `None` where it named
-    /// none, as a request of an ENI alone does. The refusal reads no record:
-    /// the entry can record another device than the request's, or a bind
-    /// that ended midway.
+    /// `requested_volume` the volume the refused request named, `None`
+    /// where it named none, as a request of an ENI alone does. The refusal
+    /// reads no record: the entry can record another device than the
+    /// request's, or a bind that ended midway.
     AlreadyBound {
         state_dir: PathBuf,
-        volume: Option<String>,
+        requested_volume: Option<String>,
     },
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
     Request,
@@ -197,12 +197,15 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
-            Self::AlreadyBound { state_dir, volume } => {
+            Self::AlreadyBound {
+                state_dir,
+                requested_volume,
+            } => {
                 write!(
                     f,
                     "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
                 )?;
-                if let Some(volume) = volume {
+                if let Some(volume) = requested_volume {
                     write!(f, " of volume {volume:?}")?;
                 }
                 f.write_str(" was not performed")
@@ -803,7 +806,7 @@ impl<K: Kernel> Binder<K> {
                 Ok(_) => {
                     return Err(BindError::AlreadyBound {
                         state_dir: self.state_dir.clone(),
-                        volume: request.device.map(|device| device.volume.to_owned()),
+                        requested_volume: request.device.map(|device| device.volume.to_owned()),
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -25,7 +25,9 @@
 # by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.
 # `name match only: ` starts a line of the scan of a task's `maps` and a line of the scan of a ring's registered
 # files: the last name of the file is one of the looked-for names, and the scan compared no device number, so a
-# file of that name on another device prints the same line. An error's line carries no mark. The script makes no
+# file of that name on another device prints the same line. A file's name is text that a process chose, so in a
+# line of those two scans each byte outside printable ASCII prints as `?`: no carriage return or escape sequence
+# of a name redraws the mark on a terminal. An error's line carries no mark. The script makes no
 # read of its own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the
 # runbook states the read the operator makes of the file such a line names.
 #
@@ -137,7 +139,7 @@ found=$(
         find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \
           -lname 'anon_inode:\[io_uring\]' -print |
           sed 's,/fd/,/fdinfo/,' | xargs -r grep -H -E "^ *[0-9]+: (.*/)?($names)(\\\\040\\(deleted\\))?\$"
-      } | sed 's/^/name match only: /'
+      } | sed 's/[^ -~]/?/g; s/^/name match only: /'
     } 2>&1 >&3 | grep -v -E "/proc/[0-9]+.*: No such (file or directory|process)\$" ); } 3>&1
 [ -z "$errors" ] || printf '%s\n' "$errors"
 )

@@ -195,18 +195,77 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
 }
 
 /// A bind of a state directory that holds a mappings record refuses with
-/// `AlreadyBound`, and the refusal says what it shows: the state directory,
-/// the volume the refused request named, and that the bind was not
-/// performed. The refusal reads no record and writes none: the record's
-/// bytes stand as the first bind wrote them, and no driver file is written.
+/// `AlreadyBound`, and the refusal says what it shows: the state directory
+/// as the binder was given it, the volume the refused request named, and
+/// that the bind was not performed. The second binder names the state
+/// directory through a link, and its requests name the recorded volume,
+/// then another volume, then the ENI alone: the text holds the link's path
+/// and what each request named, and nothing of the record. Each refusal
+/// leaves the record's file and its bytes as the first bind wrote them, and
+/// writes no driver file.
 #[test]
 fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves_the_record() {
+    use std::os::unix::fs::MetadataExt;
+    const OTHER: &str = "vol-0fedcba9876543210";
+    let fixture = Fixture::new(4096);
+    bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let standing = || {
+        (
+            fs::metadata(&record).unwrap().ino(),
+            fs::read(&record).unwrap(),
+        )
+    };
+    let written = standing();
+    let alias = fixture.root.join("run-alias");
+    symlink(fixture.state_dir(), &alias).unwrap();
+    let second = Binder {
+        state_dir: alias.clone(),
+        ..new_binder(&fixture)
+    };
+    for requested in [Some(VOLUME), Some(OTHER), None] {
+        let refusal = match requested {
+            Some(volume) => bind_volume(&second, volume, ALLOWLISTED),
+            None => bind_eni(&second, None, &FakeMetadata::new()),
+        }
+        .unwrap_err();
+        let of_volume = requested.map_or(String::new(), |volume| format!(" of volume {volume:?}"));
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {alias:?}; the requested bind{of_volume} \
+                 was not performed"
+            )
+        );
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == alias && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            standing(),
+            written,
+            "{requested:?}: the record's file and bytes"
+        );
+        assert!(
+            untouched(&second),
+            "{requested:?}: the refusal writes no driver file"
+        );
+    }
+}
+
+/// The refusal looks the record's name up and reads no record: an entry at
+/// that name that no reader takes as a record refuses the same way, ahead of
+/// the resolution of the requested volume, and stands as it stood.
+#[test]
+fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
     let record = mappings_path(&fixture.state_dir());
-    let recorded = fs::read(&record).unwrap();
-    let writes = binder.kernel.writes.borrow().len();
+    fs::write(&record, "no record\n").unwrap();
     let refusal = bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap_err();
     assert_eq!(
         refusal.to_string(),
@@ -216,17 +275,8 @@ fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves
             fixture.state_dir()
         )
     );
-    assert!(matches!(
-        refusal,
-        BindError::AlreadyBound { state_dir, volume }
-            if state_dir == fixture.state_dir() && volume.as_deref() == Some(VOLUME)
-    ));
-    assert_eq!(fs::read(&record).unwrap(), recorded, "the record's bytes");
-    assert_eq!(
-        binder.kernel.writes.borrow().len(),
-        writes,
-        "the refusal writes no driver file"
-    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
 }
 
 #[test]
@@ -1022,7 +1072,10 @@ fn release_restores_the_eni_and_its_network_state() {
     );
     assert!(matches!(
         refusal,
-        BindError::AlreadyBound { volume: None, .. }
+        BindError::AlreadyBound {
+            requested_volume: None,
+            ..
+        }
     ));
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
@@ -1798,7 +1851,7 @@ fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
     let words = runbook_words();
     let refusal = BindError::AlreadyBound {
         state_dir: "<directory>".into(),
-        volume: Some("<volume>".to_owned()),
+        requested_volume: Some("<volume>".to_owned()),
     };
     let printed = format!("`kestrike-bind: {refusal}`");
     let start = printed

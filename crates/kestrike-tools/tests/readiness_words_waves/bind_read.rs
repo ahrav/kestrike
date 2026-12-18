@@ -470,6 +470,8 @@ enum Holder {
     MappedName,
     MappedUnlinked,
     MappedBare,
+    MappedLinked,
+    MappedVeiled,
     Ring,
     Unreadable,
     Ended,
@@ -514,6 +516,27 @@ impl Holder {
             Self::MappedBare => {
                 maps("ffff8000-ffff9000 rw-s 00000000 00:05 12                     nvme7n1")
             }
+            // The file of this name carries a device number the read looks for, and the scan of `maps`
+            // still prints it as a name match: the mark follows the scan, and no second look at the file.
+            Self::MappedLinked => {
+                let named = scratch.join("nvme7n1");
+                symlink("/dev/zero", &named).expect("the name is linked");
+                maps(&format!(
+                    "ffff8000-ffff9000 rw-s 00000000 00:05 12                    {}",
+                    named.display()
+                ))
+            }
+            // A name can hold a carriage return and an escape sequence, which would redraw the line's
+            // start on a terminal: each byte outside printable ASCII prints as `?`.
+            Self::MappedVeiled => {
+                let veiled = format!(
+                    "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/\r{CONFIRMED}\x1b[K/nvme7n1"
+                );
+                maps(&veiled)
+                    .iter()
+                    .map(|line| line.replace(['\r', '\x1b'], "?"))
+                    .collect()
+            }
             Self::Ring => {
                 let slot = "    0: /dev/nvme7n1";
                 symlink("anon_inode:[io_uring]", task.join("fd/3")).expect("the ring is linked");
@@ -553,6 +576,8 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         Holder::MappedName,
         Holder::MappedUnlinked,
         Holder::MappedBare,
+        Holder::MappedLinked,
+        Holder::MappedVeiled,
         Holder::Ring,
         Holder::Unreadable,
         Holder::Ended,
@@ -617,6 +642,18 @@ fn the_bind_read_marks_a_holder_s_line_by_its_scan_and_exits_1_for_either_mark()
         assert_eq!(ran.err, "", "{row}");
         assert_eq!(ran.lines(), printed, "{row}");
         assert_eq!(ran.code, Some(1), "{row}");
+    }
+}
+
+/// Step 2 of the bind runbook routes a holder's line by the mark it starts with, in the words the read
+/// prints: its Deviation opens one path with each of the two marks the cases here compare.
+#[test]
+fn the_bind_runbook_s_step_2_routes_a_holder_s_line_by_each_mark_the_read_prints() {
+    let runbook = read("docs/runbooks/failover/RB-bind-volume.md");
+    let words = runbook.split_whitespace().collect::<Vec<_>>().join(" ");
+    for mark in [CONFIRMED, NAME_ONLY] {
+        let route = format!("A line that starts `{mark}` shows");
+        assert_eq!(words.matches(&route).count(), 1, "{route}");
     }
 }
 
