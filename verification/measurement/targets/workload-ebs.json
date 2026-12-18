@@ -15,7 +15,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/judge.rs",
-   "sha256": "3ea4db37a22e58c691e081cae800638bd190a250d741461c16e7976b36531367"
+   "sha256": "13ec005851b277028127cad86073274ffb8738a2d4426a1ef13cff1e1c404be3"
   },
   {
    "path": "crates/kestrike-tools/src/measure/mod.rs",
