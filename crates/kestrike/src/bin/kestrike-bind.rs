@@ -10,7 +10,6 @@
 use std::ffi::OsString;
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -231,26 +230,17 @@ fn choose_one(given: &Given) -> Option<Slip> {
     Slip::joined(parts)
 }
 
-fn quoted(path: &Path) -> String {
+fn quoted(path: &Path) -> Option<String> {
     let plain = |text: &str| {
         !text.is_empty()
             && (text.bytes())
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
-    match path.to_str() {
-        Some(text) if plain(text) => text.to_owned(),
-        Some(text) => format!("'{}'", text.replace('\'', r"'\''")),
-        None => {
-            let escaped: String = (path.as_os_str().as_bytes().iter())
-                .map(|&byte| match byte {
-                    b'\'' | b'\\' => format!("\\{}", byte as char),
-                    0x20..=0x7e => (byte as char).to_string(),
-                    _ => format!("\\x{byte:02x}"),
-                })
-                .collect();
-            format!("$'{escaped}'")
-        }
-    }
+    let text = path.to_str()?;
+    Some(match plain(text) {
+        true => text.to_owned(),
+        false => format!("'{}'", text.replace('\'', r"'\''")),
+    })
 }
 
 const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory under /run, which the tool creates with mode 0700";
@@ -468,9 +458,9 @@ impl Arguments {
         }
     }
 
-    fn others_given(&self) -> String {
+    fn others_given(&self) -> Option<String> {
         (self.others.iter())
-            .map(|other| format!(" --other-state-dir {}", quoted(other)))
+            .map(|other| Some(format!(" --other-state-dir {}", quoted(other)?)))
             .collect()
     }
 
@@ -479,6 +469,13 @@ impl Arguments {
             .map(|o| o.display().to_string())
             .collect();
         named.join(", ")
+    }
+
+    fn selector(&self) -> &'static str {
+        match self.serial {
+            Some(_) => "--serial",
+            None => "--volume",
+        }
     }
 
     fn looked_up(&self) -> String {
@@ -518,8 +515,10 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         } => Slip::of(
             format!("the controller's model {model:?} is no model of --kind {kind}"),
             format!(
-                "give the --kind whose rows name that model, of these: {}; or the --volume meant",
-                identity_rows(|model, _| format!("{model:?}"))
+                "give the --kind whose rows name that model, of these: {}; or the {} of the \
+                 controller meant",
+                identity_rows(|model, _| format!("{model:?}")),
+                arguments.selector()
             ),
         ),
         IdentityError::KindPci {
@@ -530,8 +529,10 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                 "the controller's PCI pair {vendor:04x}:{device:04x} is no pair of --kind {kind}"
             ),
             format!(
-                "give the --kind whose rows name that pair, of these: {}; or the --volume meant",
-                identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}"))
+                "give the --kind whose rows name that pair, of these: {}; or the {} of the \
+                 controller meant",
+                identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}")),
+                arguments.selector()
             ),
         ),
         IdentityError::SerialStated { kind } => Slip::of(
@@ -618,13 +619,19 @@ fn bind_slip(
             ),
             format!(
                 "where it records this boot's binding of the device meant and that binding's \
-                 dataplane has stopped, release it with kestrike-bind \
-                 --release --state-dir {}{}; where this bind belongs to another directory, give \
-                 that one as --state-dir; where that release refuses it as Mappings(Boot), a \
-                 record of an earlier boot, escalate with this output to the owner of the host's \
+                 dataplane has stopped, release it with {}; where this bind belongs to another \
+                 directory, give that one as --state-dir; where that release refuses it as \
+                 Mappings(Boot), a record of an earlier boot, or where the binding or its stop \
+                 cannot be confirmed, escalate with this output to the owner of the host's \
                  bindings, and leave the file in place",
-                quoted(&arguments.state_dir),
-                arguments.others_given()
+                match (quoted(&arguments.state_dir), arguments.others_given()) {
+                    (Some(state_dir), Some(others)) => {
+                        format!("kestrike-bind --release --state-dir {state_dir}{others}")
+                    }
+                    _ => "kestrike-bind --release and the same --state-dir and \
+                          --other-state-dir arguments this command gave"
+                        .to_owned(),
+                }
             ),
         ),
         BindError::Request if arguments.peers.len() > MAX_PEERS => Slip::of(
@@ -704,8 +711,9 @@ fn module_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
             line.sha256, line.srcversion
         ),
         format!(
-            "install the approved {name} module's file at {file}, or give --wc-manifest the \
-             manifest the approving deployment wrote for the installed file"
+            "install the approving deployment's file of {name}, whose SHA-256 and srcversion match \
+             its line, at {file}, or give --wc-manifest the manifest the approving deployment \
+             wrote for the installed file"
         ),
     )
 }
@@ -841,8 +849,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              and srcversion match its line, unload a VFIO module the manifest approves on no line, \
              or {approving} for the loaded modules"
         ),
-        None => "load the modules that manifest approves, at their recorded srcversion, unload \
-                 every other of vfio, vfio_pci_core and vfio_pci, and run the release again"
+        None => "load the modules that manifest approves from the approving deployment's files, \
+                 whose SHA-256 and srcversion match their lines, unload every other of vfio, \
+                 vfio_pci_core and vfio_pci, and run the release again"
             .to_owned(),
     };
     Slip::of(
@@ -1726,9 +1735,19 @@ mod tests {
     }
 
     #[test]
-    fn a_path_outside_utf_8_is_quoted_byte_for_byte() {
-        let path = Path::new(std::ffi::OsStr::from_bytes(b"/run/a\xffb'c\\d"));
-        assert_eq!(quoted(path), r"$'/run/a\xffb\'c\\d'");
+    fn a_state_directory_outside_utf_8_prints_no_release_command() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut arguments = release_request(&[]);
+        arguments.state_dir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/run/a\xffb"));
+        let lines = bind_lines(&BindError::AlreadyBound, &arguments, None);
+        assert!(
+            lines[2].contains(
+                "release it with kestrike-bind --release and the same --state-dir and \
+                 --other-state-dir arguments this command gave"
+            ),
+            "{lines:#?}"
+        );
+        assert!(!lines[2].contains("--release --state-dir"), "{lines:#?}");
     }
 
     #[test]
@@ -1848,7 +1867,7 @@ mod tests {
                 "not DEF",
             ],
             &[
-                "install the approved vfio module's file at /lib/vfio.ko",
+                "install the approving deployment's file of vfio, whose SHA-256 and srcversion match its line, at /lib/vfio.ko",
                 "the manifest the approving deployment wrote",
             ],
         );
@@ -1908,7 +1927,7 @@ mod tests {
             &[
                 "where it records this boot's binding of the device meant and that binding's dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
                 "where this bind belongs to another directory, give that one as --state-dir",
-                "refuses it as Mappings(Boot), a record of an earlier boot, escalate",
+                "refuses it as Mappings(Boot), a record of an earlier boot, or where the binding or its stop cannot be confirmed, escalate",
             ],
         );
         for word in ["remove", "delete", "rm ", "unlink"] {
