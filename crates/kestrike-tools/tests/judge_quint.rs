@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::judge_quint::{bound_files, minted};
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -46,21 +46,9 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("judge-quint-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// `made` makes a scratch directory of this suite under the scratch root.
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "judge-quint")
 }
 
 struct Ended {
@@ -201,7 +189,7 @@ fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
 
 #[test]
 fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let isolated = [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -240,7 +228,7 @@ fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_wi
 
 #[test]
 fn trees_digests_the_two_staged_trees_and_refuses_another_tree_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let (node, modules) = (scratch.0.join("node"), scratch.0.join("modules"));
     for directory in [&node, &modules] {
         fs::create_dir(directory).expect("the tree is made");
@@ -356,7 +344,7 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
 
 #[test]
 fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).expect("the scratch quint directory is made");
     for entry in fs::read_dir(tree().join("quint")).expect("the models list") {
@@ -500,7 +488,7 @@ fn properties_refuse_missing_and_unreadable_models() {
         matches!(unread.get("unreadable"), Some(Value::String(reason)) if reason.to_string().contains("not-a-model.qnt"))
     );
 
-    let scratch = Scratch::new();
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).unwrap();
     let missing = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
@@ -525,7 +513,7 @@ fn properties_refuse_missing_and_unreadable_models() {
 /// family's committed traces, so a runner that loads is judged with its constants where both stand.
 #[test]
 fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_its_receipt() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let run = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
     let shards: Vec<String> = ["0", "1"]
         .iter()
@@ -689,7 +677,7 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
 
 #[test]
 fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let ended = ran(
@@ -730,7 +718,7 @@ fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence
 
 #[test]
 fn judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let path = evidence.to_str().expect("a UTF-8 path");

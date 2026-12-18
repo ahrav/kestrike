@@ -56,8 +56,8 @@ static REFUSALS: LazyLock<Vec<Value>> =
 #[test]
 fn the_recording_holds_each_case_s_fields_argv_and_input_texts_and_each_control_fails() {
     let generated = cases();
-    assert_eq!(generated.len(), 158);
-    recorded_tests::control(RECORDING, "loss", 158);
+    assert_eq!(generated.len(), 159);
+    recorded_tests::control(RECORDING, "loss", 159);
     let typecheck = forms::typecheck("loss").unwrap();
     assert_eq!(DISPATCH.family_cases(&typecheck, None).unwrap(), generated);
     assert_eq!(
@@ -102,7 +102,7 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
         [&case_row, "", differ],
         [&input_row, "", "the recording holds one input row a case"],
     ];
-    recorded_tests::held(RECORDING, "loss", 158, &planted);
+    recorded_tests::held(RECORDING, "loss", 159, &planted);
     let bare = Scratch::new("loss-bare-top");
     let quint = bare.0.join("quint");
     std::fs::create_dir(&quint).unwrap();
@@ -204,7 +204,7 @@ fn a_table_row_that_names_an_absent_root_or_stand_refuses_the_family() {
     );
     extra.last_mut().unwrap().prefix.clear();
     let cases = generate(&extra, &checkpoints()).unwrap();
-    assert_eq!(cases.len(), 159);
+    assert_eq!(cases.len(), 160);
     let safety = cases
         .iter()
         .find(|c| c.fields().name == "loss-safety-nowhere")
@@ -678,11 +678,10 @@ fn each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_exte
     let statements = statements();
     let guards: Vec<_> = GUARDS.iter().map(|g| g.0).collect();
     assert!(guard_runs().iter().all(|g| !guards.contains(&g.0)));
-    for &(name, statement, root, mutations, refusal) in GUARDS {
+    for &(name, statement, root, mutations, refusals) in GUARDS {
         let mutations = pairs(mutations);
         let (len, bound) = free_bound(find(&roots, root).unwrap());
         let kept = &cases[&format!("loss-guard-{name}")];
-        let reached = &cases[&format!("loss-guard-{name}-reached")];
         assert!(statements.contains(&statement));
         let k = kept.fields();
         assert_eq!(
@@ -699,11 +698,6 @@ fn each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_exte
                 Some("guarded")
             )
         );
-        let r = reached.fields();
-        assert_eq!(
-            (r.expected, r.after.clone(), &r.mutations),
-            (Expected::Violation, Some((len + 1).into()), &mutations)
-        );
         let texts = rendered(kept);
         let stand = stand(root).unwrap();
         assert!(texts["case.qnt"].contains(&format!(
@@ -711,10 +705,25 @@ fn each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_exte
         )));
         assert!(texts["case.qnt"].contains(&format!("all {{ turn >= {len}, step }}")));
         assert_ne!(texts["loss.qnt"], model);
-        assert!(
-            rendered(reached)["case.qnt"]
-                .contains(&format!("\n  val unreached = not({refusal})\n"))
+        assert!(refusals.iter().any(|r| r.0 == format!("{name}-reached")));
+        let distinct: std::collections::BTreeSet<_> = refusals.iter().map(|r| r.1).collect();
+        assert_eq!(
+            distinct.len(),
+            refusals.len(),
+            "{name}: two cases reach one refusal"
         );
+        for &(reached, refusal) in refusals {
+            let reached = &cases[&format!("loss-guard-{reached}")];
+            let r = reached.fields();
+            assert_eq!(
+                (r.expected, r.after.clone(), &r.mutations),
+                (Expected::Violation, Some((len + 1).into()), &mutations)
+            );
+            let texts = rendered(reached);
+            assert!(texts["case.qnt"].contains(&format!("\n  val unreached = not({refusal})\n")));
+            assert!(texts["case.qnt"].contains(&format!("all {{ turn == {len}, {stand}, step }}")));
+            assert_eq!(texts["loss.qnt"], rendered(kept)["loss.qnt"]);
+        }
         assert!(mutants().iter().any(|(_, kind, at, more)| {
             *kind == statement && *at == root && proper_subset(&mutations, more)
         }));
