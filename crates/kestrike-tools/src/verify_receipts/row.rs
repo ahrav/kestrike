@@ -66,8 +66,11 @@ const MISSING: &str = "missing-result";
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// The variables by which a caller's environment, a hook of Git among the callers, names
 /// another work tree or another index than the checkout's own. The command's Git calls and
-/// its children run without them, so the check that the checkout holds no tracked change
-/// reads the files and the index of the checkout that the command judges.
+/// the children it starts in its own copy of the environment run without them, so the check
+/// that the checkout holds no tracked change reads the files and the index of the checkout
+/// that the command judges. A judge that the read-only path of `credit` starts holds this
+/// process's environment, and each of its Git starts removes them with the other variables
+/// that name a repository.
 const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
 /// The target by which a judge names a package's library.
 const LIBRARY: &str = "lib";
