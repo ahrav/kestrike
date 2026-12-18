@@ -563,6 +563,36 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
     Ok((project.to_owned(), items.iter().any(covers)))
 }
 
+/// `unexpected` says why `expect`, the expected text of a row's mutant, is none by which the
+/// command takes a rejection, in the words that follow "a mutant", and `None` for a text it
+/// takes: one that holds a character other than white space, no control character, neither
+/// of the two line separators, at which the reader of a quoted output parts a line and the
+/// arm's own parting of a stream does not, no white space at its ends and no replacement
+/// character, so that a line of a test's output holds it as the detail publishes that line.
+/// [`stated`] refuses a row by it, and the pointer rule of the admission holds a row's
+/// `mutant.expect` to it, so that no row is admitted on which the command ends at exit 2 for
+/// its expected text at every commit.
+pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
+    let parts = |c: char| c.is_control() || is_line_break(u32::from(c));
+    if expect.trim().is_empty() {
+        Some("with no expected text, so no line of its own check rejects it")
+    } else if expect.contains(parts) {
+        Some(
+            "whose expected text holds a control character or a line separator, which no line of a detail holds",
+        )
+    } else if expect != expect.trim() {
+        Some(
+            "whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends",
+        )
+    } else if expect.contains(char::REPLACEMENT_CHARACTER) {
+        Some(
+            "whose expected text, its mutant.expect, holds the replacement character, which the reading of a line that is no UTF-8 writes into it",
+        )
+    } else {
+        None
+    }
+}
+
 /// `stated` reads from `doc`, a verification ledger, the row that `asked` names: its
 /// statement's path, its mutant and the records it assumes.
 ///
@@ -570,10 +600,7 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 ///
 /// The ledger holds no such row; the row's judge is none of [`JUDGE_FORM`] or differs from
 /// `asked`; the row lacks a statement path below the top or a mutant of such a path, an old,
-/// a new and an expected text that holds a character other than white space, no control
-/// character, neither of the two line separators, at which the reader of a quoted output
-/// parts a line and the arm's own parting of a stream does not, no white space at its ends and no replacement character, so that a line of a
-/// test's output holds it as the detail publishes that line; the mutant's old or new text holds a
+/// a new and an expected text that [`unexpected`] takes; the mutant's old or new text holds a
 /// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
 /// record by an id that is none of the form of [`valued`], which a detail would hold as other
 /// than one entry or as an absolute path; or it assumes
@@ -609,26 +636,8 @@ fn stated<'a>(
             "the row {id} holds no statement path below the top with a mutant of such a path, an old, a new and an expected text"
         )));
     };
-    if expect.trim().is_empty() {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant with no expected text, so no line of its own check rejects it"
-        )));
-    }
-    let parts = |c: char| c.is_control() || is_line_break(u32::from(c));
-    if expect.contains(parts) {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose expected text holds a control character or a line separator, which no line of a detail holds"
-        )));
-    }
-    if expect != expect.trim() {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends"
-        )));
-    }
-    if expect.contains(char::REPLACEMENT_CHARACTER) {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose expected text, its mutant.expect, holds the replacement character, which the reading of a line that is no UTF-8 writes into it"
-        )));
+    if let Some(why) = unexpected(expect) {
+        return Err(refusal(format!("the row {id} holds a mutant {why}")));
     }
     if [old, new].iter().any(|text| text.contains('\n')) {
         return Err(refusal(format!(

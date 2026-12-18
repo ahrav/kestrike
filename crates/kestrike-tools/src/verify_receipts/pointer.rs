@@ -27,7 +27,7 @@ use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::Runner;
 use super::report::{Refusal, TOOL};
-use super::row::reported;
+use super::row::{reported, unexpected};
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -173,7 +173,9 @@ fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
 /// for another lane than `workspace` or of a target that the command `row` cannot map: the
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
-/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is not so held. It also says why a row that reads `credited` stands over
+/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is not so held. A row whose
+/// `mutant.expect` is a text is held to the form by which the command takes a rejection,
+/// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
 /// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
@@ -198,12 +200,18 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
     };
     let held = record.and_then(|record| text(record, "job"));
     let credited = job == QUINT && text(row, "status") == Some("credited");
+    let unexpected = match row.get("mutant") {
+        Some(Value::Object(mutant)) => text(mutant, "expect").and_then(unexpected),
+        _ => None,
+    };
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
         format!("its judge names the row {}, not itself", named.row)
     } else if let Some(project) = unfiled {
         format!("its judge names the project file {project}, which is no file of the tree")
+    } else if let Some(why) = unexpected {
+        format!("the command row takes no rejection by its mutant.expect: it holds a mutant {why}")
     } else {
         match named.selection {
             Selection::Record(linked) if held != Some(job) => format!(
