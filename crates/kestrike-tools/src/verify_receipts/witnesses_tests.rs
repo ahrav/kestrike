@@ -64,6 +64,8 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
             ("crates/demo-crate/src/unit.rs", b"mod b;\r\n"),
             ("crates/demo-crate/src/tool.rs", b"mod c;\n"),
             ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
+            ("crates/demo-crate/src/spaced.rs", b"fn main() {}\n"),
+            ("crates/demo-crate/tests/outside.rs", b""),
             (
                 "crates/demo-crate/tests/service.rs",
                 b"mod helper;\r\n#[test]\r\nfn runs() {}\n",
@@ -79,6 +81,11 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
                 b"[package]\nname = \"mainless\"\n\n[[test]]\nname = \"x\"\npath = \"src/main.rs\"\n",
             ),
             ("crates/mainless/src/other.rs", b""),
+            (
+                "crates/sourceless/Cargo.toml",
+                b"[package]\nname = \"sourceless\"\n\n[[test]]\nname = \"spaced\"\nharness = false\npath = \"src/spaced.rs\"\n",
+            ),
+            ("crates/sourceless/src/other.rs", b""),
             ("crates/returned/Cargo.toml", b"[package]\nname = \"returned\"\n"),
             ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
@@ -132,7 +139,7 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("binary", "x", "UnicodeDecodeError"),
         ("rootless", "rootless", "ValueError"),
         ("mainless", "x", "IndexError"),
-        ("demo-crate", "spaced", "IndexError"),
+        ("sourceless", "spaced", "IndexError"),
         ("demo-crate", "returned", "ValueError"),
         ("returned", "returned", "OSError"),
     ] {

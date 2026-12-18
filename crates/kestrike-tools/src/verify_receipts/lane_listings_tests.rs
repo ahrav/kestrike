@@ -114,6 +114,9 @@ fn written(top: &Path, files: &[(&str, &str)]) {
 const MANIFEST: &str = "[package]\nname = \"demo\"\nedition = \"2024\"\n\n\
                         [[test]]\nname = \"bench\"\nharness = false\n";
 
+/// The root of the target `bench` that [`MANIFEST`] writes with no `path`.
+const BENCH: &str = "crates/demo/tests/bench.rs";
+
 const LIBRARY: &str = "\
 mod a {
     #[test]
@@ -144,7 +147,9 @@ const DECLARED: &str = r#"{
 }"#;
 
 fn planted(name: &str, library: &str) -> Scratch {
-    planted_with(name, MANIFEST, library)
+    let scratch = planted_with(name, MANIFEST, library);
+    written(&scratch.0, &[(BENCH, "fn main() {}\n")]);
+    scratch
 }
 
 fn planted_with(name: &str, manifest: &str, library: &str) -> Scratch {
@@ -166,6 +171,7 @@ fn a_required_target_is_skipped_for_a_test_table_with_harness_false_and_for_no_l
     let inventory = json::parse(DECLARED).unwrap();
     let targets = |manifest: &str| {
         let checkout = planted_with("listings-harness", manifest, LIBRARY);
+        written(&checkout.0, &[(BENCH, "fn main() {}\n")]);
         libtest_roots(&checkout.0, &inventory).map(|roots| {
             let named = roots.into_iter();
             named.map(|(_, target, _)| target).collect::<Vec<String>>()

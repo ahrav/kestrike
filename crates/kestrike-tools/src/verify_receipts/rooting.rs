@@ -8,7 +8,10 @@
 //! a `harness` member of `[lib]`, a `[[test]]` or a `[[bin]]` table that is no boolean is a fault.
 //! A table whose `test` member is `false` roots no target for a command that names no kind,
 //! `[lib]` as a `[[test]]` or a `[[bin]]` table, and stays the candidate of the command that
-//! names it.
+//! names it. A manifest roots a target only in a package that Cargo builds: where Cargo
+//! stops on a written `[[test]]`, `[[bin]]`, `[[example]]` or `[[bench]]` table because no
+//! regular file stands for it, the build compiles no target of the package, and a rooting a
+//! reader would take is a refusal that names the table and the place read.
 
 use std::fs;
 use std::path::Path;
@@ -127,6 +130,9 @@ struct Declared {
     /// `[lib]`, `package.autolib = false` yields `None`.
     library: Option<Library>,
     tables: Vec<Table>,
+    /// What [`sought`] returns for each written table of [`KINDS`], in the manifest's order
+    /// within each kind.
+    sought: Vec<Sought>,
     autobins: bool,
     /// The first clause [`featured`] returns for a `[[test]]` or `[[bin]]` table whose name,
     /// with `_` for each `-`, equals the target.
@@ -180,18 +186,22 @@ fn tested(table: &DeTable<'_>) -> Option<bool> {
 /// The editions later than 2015 that Cargo 1.99.0 accepts as `package.edition`.
 const LATER_EDITIONS: [&str; 3] = ["2018", "2021", "2024"];
 
-/// `inferring` returns Cargo's discovery of the targets of `kind`, `test` or `bin`, for a
-/// manifest whose `[package]` omits the member that governs it: on where the manifest
-/// writes no `kind` member, or where `package.edition` is a string of [`LATER_EDITIONS`].
-/// Under the 2015 edition a written `[[kind]]` table, as an empty `kind` array, turns that
-/// discovery off. An `edition` that is absent, inherited from the workspace or any other
-/// value is read as 2015, so a file the build may leave out roots no target.
-fn inferring(tables: &DeTable<'_>, package: &DeTable<'_>, kind: &str) -> bool {
-    let later = match member(package, "edition") {
+/// `later` returns whether `package.edition` is a string of [`LATER_EDITIONS`]. An `edition`
+/// that is absent, inherited from the workspace or any other value is read as 2015.
+fn later(package: &DeTable<'_>) -> bool {
+    match member(package, "edition") {
         Some(DeValue::String(edition)) => LATER_EDITIONS.contains(&&**edition),
         _ => false,
-    };
-    later || member(tables, kind).is_none()
+    }
+}
+
+/// `inferring` returns Cargo's discovery of the targets of `kind`, `test` or `bin`, for a
+/// manifest whose `[package]` omits the member that governs it: on where the manifest
+/// writes no `kind` member, or where [`later`] holds for `package`.
+/// Under the 2015 edition a written `[[kind]]` table, as an empty `kind` array, turns that
+/// discovery off, so a file the build may leave out roots no target.
+fn inferring(tables: &DeTable<'_>, package: &DeTable<'_>, kind: &str) -> bool {
+    later(package) || member(tables, kind).is_none()
 }
 
 /// `discovery` returns whether Cargo discovers the targets that the member `key` of
@@ -220,6 +230,142 @@ fn featured(table: &DeTable<'_>, kind: &str, name: &str, counted: bool) -> Optio
             "gives the {kind} target {name} a required-features member that is no array"
         )),
     }
+}
+
+/// The kinds of target table that Cargo roots at a file of their own, each with the directory
+/// where Cargo looks for the source of a table with no `path`.
+const KINDS: [(&str, &str); 4] = [
+    ("test", "tests"),
+    ("bin", "src/bin"),
+    ("example", "examples"),
+    ("bench", "benches"),
+];
+
+/// A written target table on which Cargo stops where no regular file stands for it.
+struct Sought {
+    /// The package-relative places of the table's source: its `path`, or the places where
+    /// Cargo looks for a table of its name with none. Cargo takes the table where one of them
+    /// holds a regular file.
+    places: Vec<String>,
+    /// The table has no `path`. Cargo resolves such a table while it reads the manifest, for
+    /// every command, and a written `path` only for a target the command builds.
+    inferred: bool,
+    /// The clause of [`Rooting::Unread`] where no place holds a regular file.
+    clause: String,
+}
+
+/// The most characters of a place that a clause of [`sought`] shows.
+const SHOWN: usize = 256;
+
+/// `shown` is `place` as a clause of [`sought`] shows it: whole, or cut behind [`SHOWN`]
+/// characters with the count of the bytes left out, so that a long `path` of a manifest
+/// does not grow each refusal that names it.
+fn shown(place: &str) -> String {
+    let cut: String = place.chars().take(SHOWN).collect();
+    match place.len() - cut.len() {
+        0 => cut,
+        more => format!("{cut} and {more} more bytes"),
+    }
+}
+
+/// `sought` returns the places of the source of the `[[kind]]` table `name` of the package
+/// `package`, with `directory` of [`KINDS`], or `None` for a table that Cargo 1.99.0 takes
+/// for a command of no kind whatever stands there.
+/// A table with no `path` has its source at `<directory>/<name>.rs` or
+/// `<directory>/<name>/main.rs`, and a binary of the package's name also at `src/main.rs`.
+/// Under the 2015 edition Cargo gives a `bin` and a `bench` table with no `path` further
+/// places, so `sought` passes them over unless `later` holds.
+/// A written `path` is resolved for a target that a command of no kind builds: a `test` or
+/// `bin` table whose tests are not off and each `example` table. A `required-features`
+/// member that [`featured`] names may leave the target out of the build, and a `bench`
+/// table is built by no test command, so those are passed over, as a `path` of another
+/// TOML type is.
+fn sought(
+    table: &DeTable<'_>,
+    (kind, directory): (&str, &str),
+    name: &str,
+    package: &str,
+    later: bool,
+) -> Option<Sought> {
+    match written(table) {
+        Written::Text(path) => {
+            let built = match kind {
+                "example" => true,
+                "bench" => false,
+                _ => tested(table) != Some(false),
+            };
+            (built && featured(table, kind, name, true).is_none()).then(|| Sought {
+                clause: format!(
+                    "roots the {kind} target {name} at {}, where no regular file stands",
+                    shown(&path)
+                ),
+                places: vec![path],
+                inferred: false,
+            })
+        }
+        Written::Absent if later || matches!(kind, "test" | "example") => {
+            let mut places = vec![
+                format!("{directory}/{name}.rs"),
+                format!("{directory}/{name}/main.rs"),
+            ];
+            if kind == "bin" && name == package {
+                places.insert(0, "src/main.rs".to_owned());
+            }
+            let listed: Vec<String> = places.iter().map(|place| shown(place)).collect();
+            let listed = listed.join(" or ");
+            Some(Sought {
+                clause: format!(
+                    "gives the {kind} target {name} no path, where no regular file stands at \
+                     {listed}"
+                ),
+                places,
+                inferred: true,
+            })
+        }
+        Written::Absent | Written::Untyped => None,
+    }
+}
+
+/// `regular` returns whether `place` of `package` holds a regular file, behind any link.
+/// A place that names no entry holds none: an absent one, one behind a component that is
+/// no directory, one whose links loop, and one whose name the system takes for too long.
+///
+/// # Errors
+///
+/// `regular` propagates every other status lookup error as `PathError`.
+fn regular(package: &Path, place: &str) -> Result<bool, PathError> {
+    match ownership::is_file(&package.join(place)) {
+        Err(error) if error.error().raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(false),
+        found => found,
+    }
+}
+
+/// `unfound` returns the clause of the first of `sought` that Cargo stops on for a command
+/// of `kind`: a table with no `path` for every command, and a written `path` for a command
+/// that names no kind, where no place of the table holds a regular file of `package` by
+/// [`regular`].
+///
+/// # Errors
+///
+/// `unfound` propagates the errors of [`regular`].
+fn unfound<'s>(
+    sought: &'s [Sought],
+    package: &Path,
+    kind: Kind,
+) -> Result<Option<&'s str>, PathError> {
+    for table in sought {
+        if !table.inferred && kind != Kind::Every {
+            continue;
+        }
+        let mut stands = false;
+        for place in &table.places {
+            stands = stands || regular(package, place)?;
+        }
+        if !stands {
+            return Ok(Some(&table.clause));
+        }
+    }
+    Ok(None)
 }
 
 fn declared(text: &str, target: &str) -> Result<Declared, String> {
@@ -292,11 +438,35 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             });
         }
     }
+    let later = later(package);
+    let mut places = Vec::new();
+    for kind in KINDS {
+        // The loop above refuses a `test` or `bin` member of another shape. An `example` or
+        // `bench` member of another shape holds no table that a place is taken from.
+        let Some(DeValue::Array(items)) = member(tables, kind.0) else {
+            continue;
+        };
+        for item in items {
+            if let DeValue::Table(table) = item.get_ref()
+                && let Some(DeValue::String(name)) = member(table, "name")
+            {
+                // A `test` or `bin` table of the target's key whose tests are not off is the
+                // target's own candidate: `tabled` roots it at its file or refuses it.
+                let own = matches!(kind.0, "test" | "bin")
+                    && name.replace('-', "_") == target
+                    && tested(table) != Some(false);
+                if !own {
+                    places.extend(sought(table, kind, name, &named, later));
+                }
+            }
+        }
+    }
     Ok(Declared {
         package: named,
         automatic,
         library,
         tables: found,
+        sought: places,
         autobins,
         gated,
         untyped,
@@ -919,6 +1089,11 @@ fn candidates(
 /// inferred file then answers alone by its own setting, and it is the candidate for
 /// [`Kind::Library`], since `--lib` builds the library whatever the member says. The
 /// refusals of the library's lookup stand ahead of that, as a table's path is validated.
+/// A root that a reader takes, [`Rooting::First`], [`Rooting::Binary`], [`Rooting::Source`]
+/// or [`Rooting::Tests`], stands only in a package that Cargo builds. Where [`unfound`] names
+/// a written `[[test]]`, `[[bin]]`, `[[example]]` or `[[bench]]` table on which Cargo stops
+/// because no regular file stands for it, `rooting` returns [`Rooting::Unread`] with the
+/// clause that names the table and the place read, and every other answer stands.
 /// Each `rooting` call lists `tests` and `src/bin` at most once each.
 /// `kind` is the kind of target that the asking command builds a test executable for, and
 /// the candidates of that kind alone are counted: every candidate for [`Kind::Every`], the
@@ -933,7 +1108,8 @@ fn candidates(
 /// # Errors
 ///
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
-/// `tests/<target>.rs`, `tests/<target>` or `tests/<target>/main.rs`; a `ValueError` fault that names the
+/// `tests/<target>.rs`, `tests/<target>` or `tests/<target>/main.rs` and of a place that
+/// [`unfound`] reads; a `ValueError` fault that names the
 /// manifest and the line where it holds a carriage return with no line feed behind it, which
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
@@ -1005,6 +1181,14 @@ pub(super) fn rooting_and_harness(
             ))
         }
     };
+    // A build that stops compiles no target, so a root that a reader would take roots none.
+    let read = matches!(
+        rooting,
+        Rooting::First | Rooting::Binary | Rooting::Source(_) | Rooting::Tests
+    );
+    if read && let Some(clause) = unfound(&declared.sought, &package, kind)? {
+        return Ok((Rooting::Unread(clause.to_owned()), false));
+    }
     Ok((rooting, custom))
 }
 
