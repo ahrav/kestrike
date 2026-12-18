@@ -93,7 +93,8 @@ code and reason and exits 0 only where it reads all of these itself: no custody 
 stop met no unit of the cycle, the newest start's open is refused with no clean end record, that start's
 owner left cell-refusal.<ordinal> with local and Retained beside the start record that stands, and the
 device is released, by no mappings record, no cell-release directory and the volume's node on the kernel's
-driver. It does not read why the cell's stop ended 1: that stop's own lines on the error stream say so.";
+driver. It does not read why the cell's stop ended 1: where that stop wrote a line on its error stream,
+the line says so, and the gated guide lists the causes the case so passes over.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

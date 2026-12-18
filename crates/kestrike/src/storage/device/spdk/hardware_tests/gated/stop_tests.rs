@@ -273,6 +273,14 @@ fn a_release_that_did_not_free_the_device_keeps_the_stop_at_1() {
     sample.write(&record).unwrap();
     assert_eq!(stopped(&cycle, released, shown), kept(), "a record stands");
     assert!(record.exists(), "the refused release leaves the record");
+    // A record of an earlier boot stands beside a stop that read the node, and a record that does not
+    // read stands unread: the case takes neither for no record.
+    let mut earlier = crate::bind::mappings_tests::sample(None);
+    earlier.boot = "6f2a9a1c-0000-4000-8000-0000000000e1".to_owned();
+    earlier.write(&record).unwrap();
+    assert_eq!(stopped(&cycle, released, shown), kept(), "another boot's");
+    std::fs::write(&record, "no mappings record\n").unwrap();
+    assert_eq!(stopped(&cycle, released, shown), kept(), "an unread record");
     std::fs::remove_file(&record).unwrap();
     let handoff = cycle.state.join(super::super::cell::binding::HANDOFF);
     std::fs::create_dir(&handoff).unwrap();
@@ -282,7 +290,8 @@ fn a_release_that_did_not_free_the_device_keeps_the_stop_at_1() {
 }
 
 /// A custody mark of this boot keeps the stop at 1: the cell's stop ends 1 by it, and the case reads the
-/// cell's custody rule itself. A mark of an earlier boot holds neither.
+/// cell's custody rule itself. A mark that holds no boot's ID keeps it too. A mark of an earlier boot
+/// holds neither the cell's stop nor the case.
 #[test]
 fn a_custody_mark_of_this_boot_keeps_the_stop_at_1() {
     let cycle = ended_at_the_refusal();
@@ -299,6 +308,8 @@ fn a_custody_mark_of_this_boot_keeps_the_stop_at_1() {
         exit
     };
     assert_eq!(stopped(&cycle, unmarked, shown), kept(), "a later mark");
+    std::fs::write(&mark, "no boot's id").unwrap();
+    assert_eq!(stopped(&cycle, freed(&cycle), shown), kept(), "no boot's");
     let earlier = "6f2a9a1c-0000-4000-8000-0000000000e1";
     assert_ne!(boot, earlier);
     std::fs::write(&mark, earlier).unwrap();
@@ -485,9 +496,29 @@ fn once(source: &str, text: &str) {
     assert_eq!(source.matches(text).count(), 1, "{text}");
 }
 
-/// CELL-FIRST: the gated command hands the cell's stop what the cell's own command hands it, and reads
-/// the custody rule with the boot and the IOMMU word the cell's stop reads it with. The cell's items are
-/// private to its commands file, so this case holds the two texts side by side.
+/// The text of `source` from `opening` to the first `closing` behind it.
+fn body<'s>(source: &'s str, opening: &str, closing: &str) -> &'s str {
+    let from = source.find(opening).unwrap_or_else(|| panic!("{opening}"));
+    let body = &source[from..];
+    &body[..body.find(closing).unwrap_or_else(|| panic!("{closing}"))]
+}
+
+/// Each step stands once in `body`, in the order given.
+fn ordered(body: &str, steps: &[&str]) {
+    for step in steps {
+        once(body, step);
+    }
+    let places: Vec<usize> = steps.iter().map(|step| body.find(step).unwrap()).collect();
+    assert!(places.is_sorted(), "{steps:?}");
+}
+
+/// CELL-FIRST: the gated command hands the cell's stop what the cell's own command hands it, reads its
+/// words and opens its directory as that stop does, reads the custody rule with the boot and the IOMMU word
+/// that stop reads it with, and reads the node with the reader that stop hands its settle step for a
+/// device under no record. The cell's `stop_command` and `boot_id` are private to its commands file, and
+/// `stop_of` makes its own units, so this case holds the cell's texts and the gated command's side by side.
+/// The cases of this file run the cell's `stop_run` as `stop_by` composes it, so the case holds that
+/// composition's steps too, and the methods of the units a watch passes on.
 #[test]
 fn the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does() {
     let cell = include_str!("../cell/commands.rs");
@@ -505,7 +536,45 @@ fn the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does() {
     );
     once(
         cell,
-        "\n    let boot = boot_id();\n    let custody = (boot.as_deref(), no_iommu_allowed());\n",
+        "\nfn binder(base: &Base) -> Binder {\n    Binder::new(Host::system(), base.state.clone())\n}\n",
+    );
+    let stop_as = body(cell, "\npub(crate) fn stop_as<U: Units>(", "\n}\n");
+    ordered(
+        stop_as,
+        &[
+            "let base = match Reader(var).stop_base_by(placed) {",
+            "let mut units = units(&base);",
+            "stop_by(&base, caller, kind, &mut units, clock)",
+        ],
+    );
+    once(
+        include_str!("../cell/inputs.rs"),
+        "    pub(crate) fn stop_base(&self) -> Result<Base, String> {\n        self.stop_base_by(&placed)\n    }\n",
+    );
+    let stop_by = body(cell, "\npub(crate) fn stop_by(", "\n}\n");
+    ordered(
+        stop_by,
+        &[
+            "let held = match state_opened(&base.state, owner) {",
+            "let base = &Base {\n        state: pinned(&held),\n        ..base.clone()\n    };",
+            "let boot = boot_id();\n    let custody = (boot.as_deref(), no_iommu_allowed());",
+            "if let Err(reason) = kind(binder(base), None) {",
+            "let binder = kind(binder(base), None)?;",
+            "released(&*binder, serial, None, (&mut read, limit), base.limit_s)",
+            "stop_run(base, &held, units, &mut waited, own, custody)",
+        ],
+    );
+    once(
+        body(cell, "\npub(crate) fn released(", "\n}\n"),
+        "let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));",
+    );
+    once(
+        body(cell, "\npub(crate) fn settled_on(", "\n}\n"),
+        "None => Ok(unrecorded(binder, serial, &|| inside(tick(), limit_us))),",
+    );
+    once(
+        include_str!("../cell/units.rs"),
+        "\npub(crate) trait Units {\n    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String>;\n\n    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;\n\n    /// `launched_over` returns `Ok(())` when it reads the unit's environment within `limit_us` and [`stated_over`]\n    /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.\n    fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)\n    -> Result<(), String>;\n}\n",
     );
     let gated = include_str!("stop.rs");
     for text in [
@@ -513,39 +582,52 @@ fn the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does() {
         "            commands::ebs_stop(var, binder)\n",
         "        let units = |base: &Base| Watched(Systemd::new(base.limit_s), watch);\n",
         "        commands::stop_as(var, &placed, caller, &kind, units, &mut clock_us)\n",
+        "    let base = Reader(var).stop_base().ok()?;\n    let held = state_opened(&base.state, owner).ok()?;\n",
+        "        state: pinned(&held),\n",
         "    let boot = host.instance_and_boot().map(|(_, boot)| boot);\n",
         "        custody: custody_exit(0, dir, boot.as_deref(), no_iommu_allowed()),\n",
+        "        let binder = Binder::new(host.clone(), base.state.clone());\n",
+        "            unrecorded_read(&binder, serial, &|| inside(clock_us(), limit)).is_some()\n",
         "    stop_under(var, (caller.0, &host), cell, shown, &mut out)\n",
     ] {
         once(gated, text);
     }
 }
 
-/// The case's line is none of the cell's: the cell's commands print their tagged lines from three files,
-/// and none of them holds the tag. The gated module prints it in one place.
+/// The case's line is none of the cell's: no source of the cell holds the tag, its cases among them. The
+/// gated module prints it in one place, and the guide and the usage text name the tag and the handoff
+/// directory by the values the code holds.
 #[test]
 fn no_command_of_the_cell_prints_a_line_of_the_stop_s_tag() {
+    use crate::oracle::guard_tests::sources;
     assert_eq!(AT_REFUSAL_TAG, "STOP-AT-REFUSAL");
     assert!(LINE.starts_with(&format!("\n{AT_REFUSAL_TAG} {{")));
-    let cell = [
-        ("commands", include_str!("../cell/commands.rs")),
-        ("measure", include_str!("../cell/measure.rs")),
-        ("merge", include_str!("../cell/merge.rs")),
-    ];
-    for (file, source) in cell {
-        assert!(source.contains("tagged("), "{file} prints tagged lines");
-        assert!(!source.contains(AT_REFUSAL_TAG), "{file}");
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests");
+    let (mut cell, mut gated) = (Vec::new(), Vec::new());
+    sources(&tests.join("cell"), &tests.join("cell"), &mut cell);
+    sources(&tests.join("gated"), &tests.join("gated"), &mut gated);
+    let printing = |(_, source): &&(String, String)| source.contains("tagged(");
+    assert!(
+        cell.iter().filter(printing).count() >= 3,
+        "the cell's files"
+    );
+    for (path, source) in &cell {
+        assert!(!source.contains(AT_REFUSAL_TAG), "cell/{path}");
     }
-    let gated = [
-        include_str!("authority.rs"),
-        include_str!("check.rs"),
-        include_str!("commands.rs"),
-        include_str!("held.rs"),
-    ];
-    for source in gated {
-        assert!(!source.contains(AT_REFUSAL_TAG));
-    }
+    let mut named: Vec<&str> = (gated.iter())
+        .filter(|(_, source)| source.contains(AT_REFUSAL_TAG))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, ["instant.rs", "stop.rs", "stop_tests.rs"]);
     once(include_str!("stop.rs"), "tagged(out, AT_REFUSAL_TAG, ");
+    let handoff = super::super::cell::binding::HANDOFF;
+    let guide = include_str!("guide.md");
+    assert!(guide.contains(&format!("`{handoff}`")), "the guide's name");
+    assert!(super::instant::WORDS.contains(AT_REFUSAL_TAG));
+    assert!(super::instant::WORDS.contains(handoff));
+    assert!(guide.contains(LINE.trim()), "the guide's line");
 }
 
 /// RELEASED, through the cell's own `stop_by` and its guards, as the command runs it: the owner object's
@@ -612,6 +694,8 @@ fn quoted(text: &str) -> String {
         ("{state:?}", "<state>"),
         ("{step}", "mappings"),
         ("{line}", ""),
+        ("{error:?}", "<error>"),
+        ("{name}", "<record>"),
     ];
     let words = |words: String, (placeholder, name): (&str, &str)| words.replace(placeholder, name);
     named.into_iter().fold(text.to_owned(), words)
@@ -633,6 +717,7 @@ fn the_second_causes_a_gated_stop_passes_over_carry_the_cell_s_own_words() {
         ("cell/device.rs", include_str!("../cell/device.rs")),
         ("cell/owner.rs", include_str!("../cell/owner.rs")),
         ("cell/binding.rs", include_str!("../cell/binding.rs")),
+        ("cell/exercise.rs", include_str!("../cell/exercise.rs")),
         (product, include_str!("../../../../../bind/binder.rs")),
     ];
     let unreturned = "the volume's block node did not return inside the limit";
@@ -642,7 +727,8 @@ fn the_second_causes_a_gated_stop_passes_over_carry_the_cell_s_own_words() {
     let private = "the state directory is no private directory";
     let handoff = "the handoff directory behind the product's release: {kind:?}";
     let unfreed = "window(clock, base.limit_s).map_or((false, None), release)";
-    let rows: [(&str, usize, &str, Option<&str>); 25] = [
+    let unread = "the mappings file: unread, {error:?}";
+    let rows: [(&str, usize, &str, Option<&str>); 29] = [
         ("cell/commands.rs", 101, "cell: {line}", Some("")),
         (
             "cell/units.rs",
@@ -695,8 +781,12 @@ fn the_second_causes_a_gated_stop_passes_over_carry_the_cell_s_own_words() {
             Some("release: "),
         ),
         ("cell/binding.rs", 1289, handoff, Some("release: ")),
+        ("cell/binding.rs", 585, unread, Some("release: ")),
         ("cell/commands.rs", 2625, another, Some("")),
         ("cell/commands.rs", 781, "standard output: {:?}", Some("")),
+        ("cell/units.rs", 982, "the state directory: {:?}", Some("")),
+        ("cell/exercise.rs", 837, "{name}: {:?}", Some("")),
+        ("cell/exercise.rs", 854, "{name}: {:?}", Some("")),
         ("cell/commands.rs", 2621, unfreed, None),
     ];
     for (file, line, text, prefix) in rows {
@@ -755,42 +845,177 @@ fn a_stop_holds_the_lifecycle_lock_from_its_readings_through_its_line() {
 /// the text of its function.
 #[test]
 fn a_record_s_absence_stands_on_the_order_of_the_bind_and_of_the_release() {
-    fn body<'s>(source: &'s str, opening: &str) -> &'s str {
-        let from = source.find(opening).unwrap_or_else(|| panic!("{opening}"));
-        let body = &source[from..];
-        &body[..body.find("\n    }\n").unwrap()]
-    }
-    fn ordered(body: &str, steps: [&str; 2]) {
-        for step in steps {
-            once(body, step);
-        }
-        let places = steps.map(|step| body.find(step).unwrap());
-        assert!(places.is_sorted(), "{steps:?}");
-    }
     let product = include_str!("../../../../../bind/binder.rs");
+    let method = "\n    }\n";
     ordered(
         body(
             product,
             "\n    pub fn bind(&self, request: &BindRequest<'_>)",
+            method,
         ),
-        [
+        &[
             "checkpoint::step(\"publish\", \"\", || {",
             "self.move_recorded(request, controller, eni, &mut moved)",
         ],
     );
     ordered(
-        body(product, "\n    pub fn release(&self, others: &[PathBuf])"),
-        [
+        body(
+            product,
+            "\n    pub fn release(&self, others: &[PathBuf])",
+            method,
+        ),
+        &[
             "self.restore_recorded(&mappings, &on_vfio)?;",
             "Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))",
         ],
     );
     let cell = include_str!("../cell/binding.rs");
     ordered(
-        body(cell, "\n    pub(crate) fn release_under(\n"),
-        [
+        body(cell, "\n    pub(crate) fn release_under(\n", method),
+        &[
+            "let handoff = handed(&lock, &record)",
             "self.product_at(dir.clone(), restoring).release(&[]);",
             "let removed = match released.is_ok() || (unlinked && gone) {\n            true => discarded(&lock, &record),\n            false => Ok(()),\n        };",
+            "let cleared = handoff_cleared(&handoff).map_err(|error| {",
         ],
+    );
+}
+
+/// The guide says what a start does with a mappings record that stands again behind a loss of power, and
+/// the case reads its facts under the lock a start holds. This case holds those sentences to the cell's
+/// text. A start reuses a record only where it is of the start's own boot, beside no live node and a
+/// controller on `vfio-pci`. For a record of an earlier boot it removes the record ahead of a new bind
+/// where the record names the same volume and the controller is on its kernel driver, and is refused
+/// otherwise. A release clears a handoff directory that stands when it begins. And a start takes the
+/// lifecycle lock ahead of its bind and gives it up behind its unit's launch and its unwind.
+#[test]
+fn a_start_reuses_a_record_of_its_own_boot_alone_and_holds_the_lifecycle_lock_across_its_bind() {
+    let (measure, binding) = (
+        include_str!("../cell/measure.rs"),
+        include_str!("../cell/binding.rs"),
+    );
+    let device = body(
+        measure,
+        "\npub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock)",
+        "\n}\n",
+    );
+    ordered(
+        device,
+        &[
+            "if let Some((nvme, true)) = &held {",
+            "\"{namespace} is a live node beside the bound volume\"",
+            "if !host.on_vfio(nvme.bdf()) {",
+            "step: Binding::Reuse,",
+            "Some((nvme, _)) => stale_step(host.on_kernel(controller.bdf()), nvme.serial() == serial),",
+        ],
+    );
+    once(
+        binding,
+        "\npub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Binding {\n    match requested_on_kernel && same_volume {\n        true => Binding::RemoveThenBind,\n        false => Binding::Refuse,\n    }\n}\n",
+    );
+    once(
+        binding,
+        "        Binding::RemoveThenBind => {\n            record_discarded(lock)",
+    );
+    ordered(
+        body(measure, "\npub(crate) fn bind(\n", "\n}\n"),
+        &[
+            "Binding::Refuse => {",
+            "cleared(device.step, &lock)",
+            "binder.bind(&device.serial, manifest, no_iommu_allowed())",
+        ],
+    );
+    once(
+        binding,
+        "    if let Some(stale) = handoff_opened(&state)? {\n        handoff_cleared_with(&state, &stale, &mount_root)?;\n    }\n",
+    );
+    let commands = include_str!("../cell/commands.rs");
+    ordered(
+        body(commands, "\npub(crate) fn launched(\n", "\n}\n"),
+        &[
+            "let cycle = match lifecycle(&within(held)) {",
+            "let bound = bind(&device, manifest, binder, lock, clock, base);",
+            "let unopened = submit_bound(",
+            "    drop(cycle);\n    exit_told(unopened)",
+        ],
+    );
+    // Two causes of one line are joined by a semicolon and a space.
+    once(commands, "format!(\"{first}; {why}\")");
+    once(commands, "format!(\"{why}; {late}\")");
+    once(binding, "failed.join(\"; \")");
+}
+
+/// The case asks the cell's custody rule of a status of 0, where the cell's stop asked it of its own. The
+/// rule holds a status of 0 exactly where it holds another status that is not the usage status, with and
+/// without a boot ID, with and without the word that allows no IOMMU, and beside each mark: so the case's
+/// reading is the one the cell's stop ended 1 under.
+#[test]
+fn the_cell_s_custody_rule_holds_a_status_of_0_where_it_holds_the_stop_s_own() {
+    let cycle = ended_at_the_refusal();
+    let (_, boot) = cycle.host.instance_and_boot().unwrap();
+    let mark = cycle.state.join(UNSTOPPED);
+    let earlier = "6f2a9a1c-0000-4000-8000-0000000000e1";
+    let mut held = 0;
+    for marked in [
+        None,
+        Some(boot.as_str()),
+        Some(earlier),
+        Some("no boot's id"),
+    ] {
+        match marked {
+            Some(text) => std::fs::write(&mark, text).unwrap(),
+            None => assert!(!mark.exists()),
+        }
+        for boot in [Some(boot.as_str()), None] {
+            for no_iommu in [false, true] {
+                let at = |exit| commands::custody_exit(exit, &cycle.state, boot, no_iommu);
+                assert!([0, 1].contains(&at(0)), "{marked:?} {boot:?} {no_iommu}");
+                assert_eq!(at(0) == 0, at(3) == 3, "{marked:?} {boot:?} {no_iommu}");
+                assert_eq!(at(1), 1, "a stop that ended 1 stays there");
+                held += at(0);
+            }
+        }
+    }
+    // Of the sixteen rows the rule holds a stop in eleven: the mark of this boot and the mark of no boot
+    // under each of the four readings, every mark with no boot ID, and the IOMMU word with no boot ID.
+    assert_eq!(held, 11);
+}
+
+/// The guide says that the cell's stop writes no line on its error stream behind the stated end with no
+/// second cause, and quotes the words of each second cause the case passes over. Here the cell's own stop
+/// runs in a child, whose error stream holds the cell's lines. Behind the stated end it holds none. Behind a
+/// node that does not return to the cell's stop it holds that cause's words, and behind an owner lock
+/// another holder keeps it holds the words of both; the case, which is told that the kernel shows the
+/// node, ends 0 behind each.
+#[test]
+fn the_cell_s_stop_tells_nothing_behind_the_stated_end_and_its_own_words_behind_a_second_cause() {
+    use super::super::cell::binding::OwnerLock;
+    use super::instant_tests::heard;
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::stop_tests::the_cell_s_stop_tells_nothing_behind_the_stated_end_and_its_own_words_behind_a_second_cause",
+        std::time::Duration::from_secs(120),
+        || {
+            let cycle = ended_at_the_refusal();
+            let (read, told) = heard(|| stopped(&cycle, freed(&cycle), shown));
+            assert_eq!((read, told.as_str()), (Some(at_the_refusal()), ""));
+            let released = |watch: &Watch| {
+                cell_stop(&cycle, Listed::default(), watch, |binder, serial, limit| {
+                    let limit_s = cycle.base().limit_s;
+                    commands::released(binder, serial, None, (&mut stepping(), limit), limit_s)
+                })
+            };
+            let unreturned = "the volume's block node did not return inside the limit";
+            let (read, told) = heard(|| stopped(&cycle, released, shown));
+            assert_eq!(read, Some(at_the_refusal()));
+            assert_eq!(told, format!("cell: {unreturned}\n"));
+            let lock = OwnerLock::acquire(&cycle.state).unwrap();
+            let (read, told) = heard(|| stopped(&cycle, released, shown));
+            drop(lock);
+            assert_eq!(read, Some(at_the_refusal()));
+            assert_eq!(
+                told,
+                format!("cell: the owner lock: WouldBlock; {unreturned}\n")
+            );
+        },
     );
 }

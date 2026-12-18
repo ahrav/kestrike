@@ -404,9 +404,11 @@ cell's lines. Behind a 1 it exits 0 only where all of these hold. It reads each 
 cell's stop, through the state directory that stop was seen to hold and under that directory's lifecycle
 lock, which it holds through its line, and a reading that fails does not hold:
 
-- no custody mark holds a stop at 1, by the cell's own custody rule: a mark of this boot holds it, and so
-  does a mark that does not read or holds no boot's ID; a well-formed mark of an earlier boot holds neither
-  the cell's stop nor the case;
+- no custody mark holds a stop at 1, by the cell's own custody rule, read with the host's boot ID and the
+  word that allows no IOMMU, as the cell's stop reads it. A mark of this boot holds a stop, and so does a
+  mark that does not read or holds no boot's ID. Where the host's boot ID does not read, every mark holds
+  a stop, and so does that word with no mark. A well-formed mark of an earlier boot, beside a boot ID that
+  reads, holds neither the cell's stop nor the case;
 - the cell's stop listed the cycle's units, each listing answered with none, and it asked for no unit's
   environment and no unit's end: it ended no unit and left none running;
 - the cell's rule of a stop's status gives 1 for the directory's records with no unit ended, the newest
@@ -454,9 +456,11 @@ the name of an I/O error's kind. A line may carry the words of two causes, joine
 | the settle step could not read the host's identity | `the host's identity` | `cell/commands.rs:509` |
 | the release's product step returned its error behind the removal of its copy, a directory sync that failed behind the unlink: every recorded device was restored ahead of that removal, and the cell's own record is removed | `release: mappings failed: <error>; device now <state>` | `cell/binding.rs:1301`, `crates/kestrike/src/bind/binder.rs:178`, for the step of `crates/kestrike/src/bind/binder.rs:1597` |
 | the cell's own record was unlinked and its directory's sync failed | `release: the mappings file: <kind>` | `cell/binding.rs:1301`, `cell/binding.rs:587` |
+| the cell's own record was gone, or did not read, when the release came to discard it | `release: the mappings file: unread, <error>` | `cell/binding.rs:1301`, `cell/binding.rs:585` |
 | the handoff directory's removal failed and left no entry at its name | `release: the handoff directory behind the product's release: <kind>` | `cell/binding.rs:1301`, `cell/binding.rs:1289` |
 | the settle step's owner lock held another directory than the stop's, and the path names the stop's again | `state-directory: the settle step's owner lock holds another directory than stop's` | `cell/commands.rs:2625` |
 | the `RELEASE` line did not print inside the limit, and standard output took the case's line | `standard output: <kind>` | `cell/commands.rs:781` |
+| a read of the directory's records failed in the cell's stop and succeeds in the case's | `the state directory: <kind>`, `<record>: <kind>` | `cell/units.rs:982`, `cell/exercise.rs:837`, `cell/exercise.rs:854` |
 | the clock gave no reading for the release's window | none | `cell/commands.rs:2621` |
 
 In each of them the device is released by the three readings, no custody mark holds a stop and no unit of the
@@ -505,8 +509,10 @@ back into the cell's own constant.
 The gated `stop` composes the cell's stop as the cell's own command does: the caller, the placement, the
 owner object's factory, the units of the host's service manager and the clock of `stop_command` and
 `stop_of` in `cell/commands.rs`, and the boot's ID and the IOMMU word that `stop_by` there reads its custody
-rule with. Those items are private to the cell's commands file, so the gated command names the same values
-in `gated/stop.rs`, and the case `the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does`
+rule with. The cell's `stop_command` and `boot_id` are private to its commands file, and `stop_of` makes
+its own units where the gated stop hands the cell's stop its units behind a watch. So the gated command
+names the same values in `gated/stop.rs`, reads the node and the words as the cell's stop does, and the case
+`the_gated_stop_composes_the_cell_s_stop_as_the_cell_s_own_command_does`
 holds the cell's text and the gated command's side by side. When a later change may edit the cell's files,
 the composition folds back into one function of the cell that takes the units.
 
