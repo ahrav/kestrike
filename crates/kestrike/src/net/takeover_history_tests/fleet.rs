@@ -1349,8 +1349,9 @@ impl Config {
 
     /// `small` where the owner process of H0's first cell, the shard a report prints as shard 1, is killed once
     /// H0's tenures acknowledged, and its supervisor starts
-    /// the next incarnation on H0. The layout's two reconcilers run, and the scenario's settle verdict is not
-    /// judged.
+    /// the next incarnation on H0. The layout's two reconcilers run. The scenario's credit does not require its
+    /// settle verdict to pass; a settle verdict that fails fails the run, apart from the unsettled rule in a run
+    /// whose prober premise failed ([`Report::failures`]).
     pub(crate) fn supervised_kill(root: u64) -> Self {
         Self {
             scenario: Scenario::SupervisedKill,
