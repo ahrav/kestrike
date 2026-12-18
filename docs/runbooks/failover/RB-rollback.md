@@ -164,7 +164,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   in both directions and family by family: the earlier artifact reads every version each present build writes,
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
-  activation, record header, recovery block, watermark, assignment, frame, clock contract, mappings, link, report,
+  activation, record header, recovery block, checkpoint unit, watermark, assignment, frame, clock contract, mappings, link, report,
   status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
   command prints a build's format set). This step uses the earlier artifact's declared set and the reported
   digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The

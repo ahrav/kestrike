@@ -208,7 +208,13 @@ impl Fed {
 
     pub(crate) fn of_sectored(units: usize, capture: u32) -> Self {
         let write = crate::storage::device::BlockWrite::Sealed;
-        Self::reading_under(write, units, (limits(), 0), 4, (SESSION, capture))
+        Self::reading_under(
+            write,
+            units,
+            (limits(), units as u32),
+            4,
+            (SESSION, capture),
+        )
     }
 
     pub(crate) fn in_slot(
@@ -226,7 +232,7 @@ impl Fed {
         reader: (u64, u32),
     ) -> Self {
         let write = crate::storage::device::BlockWrite::Atomic;
-        Self::reading_under(write, units, (limits, 0), destinations, reader)
+        Self::reading_under(write, units, (limits, units as u32), destinations, reader)
     }
 
     fn reading_under(

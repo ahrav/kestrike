@@ -3,10 +3,11 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Counted, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, key, layout, sectored_key, units,
+    Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, key, layout, rows_bound,
+    sectored_key, units,
 };
 use super::checkpoint_tests::{
-    Fed, SESSION, canonical, checkpoint, damaged, entries as varied, whole,
+    Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, whole,
 };
 use super::sector::{WriteId, spread, stamp};
 use crate::storage::device::BlockWrite;
@@ -223,19 +224,11 @@ impl Slot {
     }
 
     fn read_in(&self, slot_units: u32, units: &[Option<&[u8]>]) -> SlotLoad {
-        let place = (units.len(), slot_units);
-        let mut fed = Fed::in_slot(self.write, place, (READER, self.capture));
-        for (at, unit) in units.iter().enumerate() {
-            if let Some(bytes) = unit {
-                fed.land(at, bytes);
-            }
-        }
-        fed.finish()
+        read(self.write, (self.capture, slot_units), units, 1)
     }
 
     fn load(&self) -> SlotLoad {
-        let units: Vec<Option<&[u8]>> = self.units.iter().map(|unit| Some(&unit[..])).collect();
-        self.read(&units)
+        self.read(&every(&self.units))
     }
 
     /// `outside` keeps entries whose row spans are disjoint from data unit `unit`'s span.
@@ -263,16 +256,46 @@ fn twin(write: BlockWrite, entries: &[CaptureEntry]) -> Units {
 }
 
 fn twin_load(write: BlockWrite, entries: &[CaptureEntry], units: &Units) -> SlotLoad {
-    let slot = units_of_rows(entries);
-    let mut fed = Fed::in_slot(write, (units.len(), slot), (READER, CAPTURE));
-    for (at, unit) in units.iter().enumerate() {
-        fed.land(at, &unit[..]);
+    read(write, (CAPTURE, units_of_rows(entries)), &every(units), 1)
+}
+
+fn read(
+    write: BlockWrite,
+    (capture, slot_units): (u32, u32),
+    units: &[Option<&[u8]>],
+    window: usize,
+) -> SlotLoad {
+    let mut fed = Fed::in_slot(write, (units.len(), slot_units), (READER, capture));
+    let mut at = 0;
+    while at < units.len() {
+        let run = (units[at..].iter().take(window)).take_while(|unit| unit.is_some());
+        let run: Units = run
+            .map(|unit| Box::new(unit.unwrap().try_into().unwrap()))
+            .collect();
+        match run.len() {
+            0 => fed.land(at, &[]),
+            held => fed.land_window(at, &run[..held]),
+        }
+        at += run.len().max(1);
     }
     fed.finish()
 }
 
+fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+    let mut whole = Box::new(*unit);
+    if write == BlockWrite::Sealed {
+        super::sector::gather(&mut whole);
+    }
+    let start = layout().1.header_bytes();
+    whole[start..start + room(write)].to_vec()
+}
+
 fn units_of_rows(entries: &[CaptureEntry]) -> u32 {
     units(rows_of(entries).len() as u64) as u32
+}
+
+fn every(units: &Units) -> Vec<Option<&[u8]>> {
+    units.iter().map(|unit| Some(&unit[..])).collect()
 }
 
 const TENURES: [u64; 3] = [(3 << 32) | 2, (3 << 32) | 4, (3 << 32) | 6];
@@ -303,6 +326,36 @@ fn one_tenure(count: usize, tail: fn(usize) -> u16) -> Vec<CaptureEntry> {
         .collect()
 }
 
+fn distinct(count: usize) -> Vec<CaptureEntry> {
+    let mut entries: Vec<CaptureEntry> = (0..count)
+        .map(|at| {
+            let wide = at as u64;
+            let mut entry = entry(
+                at,
+                TENURES[at % 3],
+                0x0001_0000 + 0x0101 * at as u32,
+                sized(at),
+            );
+            entry.version = 0x1122_3344_5566_7700 + wide;
+            entry.deadline_ns = 0x0102_0304_0506_0708 + wide * 0x0001_0000_0001;
+            entry.extents = (0..1 + wide % 3)
+                .map(|extent| {
+                    ExtentLocator::new(64 * wide + 8 * extent, 1)
+                        .unwrap()
+                        .bits()
+                })
+                .collect();
+            entry
+        })
+        .collect();
+    let mut long = entry(count, SESSION, 0x00ab_cdef, 3000);
+    long.extents = (0..300)
+        .map(|extent| ExtentLocator::new(200_000 + 8 * extent, 1).unwrap().bits())
+        .collect();
+    entries.insert(count / 2, long);
+    entries
+}
+
 fn three_tenures(count: usize, run: usize) -> Vec<CaptureEntry> {
     let tenure = |at: usize| at / run % 3;
     let entries = (0..count).map(|at| {
@@ -319,10 +372,35 @@ fn a_compact_unit_holds_48_to_81_rows_and_46_to_79_behind_the_sector_tags() {
         (both(0), both(SHAPE), both(ALL)),
         ([48, 46], [78, 76], [81, 79])
     );
-    for mask in 0..=ALL {
-        for write in BOTH {
+    for write in BOTH {
+        for mask in 0..=ALL {
             let held = capacity(write, mask);
-            assert!(both(0).contains(&held) || held > 41, "{mask:#04x}");
+            let case = format!("{write:?}, mask {mask:#04x}");
+            assert!(
+                capacity(write, 0) <= held && held <= capacity(write, ALL),
+                "{case}"
+            );
+            let entries = one_tenure(held, |_| 2048);
+            let slot = Slot::whole(write, &entries, &[(mask, held)]);
+            let load = whole(slot.load());
+            assert_eq!(
+                load,
+                GuardedLoad::Warm(canonical(entries.clone())),
+                "{case}"
+            );
+            let above = Slot::of(
+                (write, CAPTURE),
+                &entries,
+                &[(mask, held)],
+                |at, payload| {
+                    if at == 1 {
+                        payload[..4].copy_from_slice(&(held as u32 + 1).to_le_bytes());
+                    }
+                },
+            );
+            let (damage, _) = damaged(above.load());
+            let content = UnitDamage::Content { unit: 1 };
+            assert_eq!((damage.first, damage.failed), (content, vec![1]), "{case}");
         }
     }
 }
@@ -331,61 +409,81 @@ fn a_compact_unit_holds_48_to_81_rows_and_46_to_79_behind_the_sector_tags() {
 /// per-unit masks selected by `widened` over three tenures of different lifetimes.
 #[test]
 fn compact_slots_of_both_strides_load_their_form_0_twins_entries() {
+    enum Sessions {
+        EveryUnit,
+        FewerThanUnits,
+        Any,
+    }
     for write in BOTH {
         let shape = one_tenure(2 * capacity(write, SHAPE) + 9, sized);
         let all = one_tenure(2 * capacity(write, ALL) + 3, |_| 2048);
-        let none = varied(66);
+        let (none, wide) = (varied(66), distinct(100));
         let (long, short) = (three_tenures(450, 150), three_tenures(450, 20));
-        let plan = |entries: &[CaptureEntry], mask| fixed(write, rows_of(entries).len(), mask);
-        for (case, entries, plan, full) in [
+        let fixed = |entries: &[CaptureEntry], mask| fixed(write, rows_of(entries).len(), mask);
+        let widened = |entries: &[CaptureEntry]| widened(write, &rows_of(entries));
+        let full = |mask| Some(capacity(write, mask));
+        for (case, entries, plan, full, sessions) in [
             (
                 "the shape's mask",
                 &shape,
-                plan(&shape, SHAPE),
-                capacity(write, SHAPE),
+                fixed(&shape, SHAPE),
+                full(SHAPE),
+                Sessions::Any,
             ),
             (
                 "every field stated",
                 &all,
-                plan(&all, ALL),
-                capacity(write, ALL),
+                fixed(&all, ALL),
+                full(ALL),
+                Sessions::Any,
             ),
-            ("mask 0", &none, plan(&none, 0), capacity(write, 0)),
+            ("mask 0", &none, fixed(&none, 0), full(0), Sessions::Any),
+            (
+                "distinct fields, mask 0",
+                &wide,
+                fixed(&wide, 0),
+                full(0),
+                Sessions::Any,
+            ),
+            (
+                "distinct fields",
+                &wide,
+                widened(&wide),
+                None,
+                Sessions::FewerThanUnits,
+            ),
             (
                 "three tenures, long runs",
                 &long,
-                widened(write, &rows_of(&long)),
-                0,
+                widened(&long),
+                None,
+                Sessions::EveryUnit,
             ),
             (
                 "three tenures, short runs",
                 &short,
-                widened(write, &rows_of(&short)),
-                0,
+                widened(&short),
+                None,
+                Sessions::FewerThanUnits,
             ),
         ] {
             let case = format!("{write:?}, {case}");
             let present = twin(write, entries);
             let twin = whole(twin_load(write, entries, &present));
-            assert_eq!(
-                twin,
-                GuardedLoad::Warm(canonical(entries.clone())),
-                "{case}"
-            );
+            let expected = GuardedLoad::Warm(canonical(entries.clone()));
+            assert_eq!(twin, expected, "{case}");
             let slot = Slot::whole(write, entries, &plan);
             assert_eq!(whole(slot.load()), twin, "{case}");
             assert!(slot.units.len() <= present.len(), "{case}");
+            let fewest = full.unwrap_or(capacity(write, 0));
             let before_last = &plan[..plan.len() - 1];
-            assert!(
-                before_last
-                    .iter()
-                    .all(|&(_, held)| held >= full.max(capacity(write, 0)))
-            );
-            let sessions = plan.iter().filter(|&&(mask, _)| mask & 1 == 1).count();
-            match full {
-                0 if entries == &long => assert_eq!(sessions, plan.len(), "{case}: {plan:?}"),
-                0 => assert!(sessions < plan.len(), "{case}: {plan:?}"),
-                _ => {}
+            let held = before_last.iter().all(|&(_, held)| held >= fewest);
+            assert!(held, "{case}: {plan:?}");
+            let stated = plan.iter().filter(|&&(mask, _)| mask & 1 == 1).count();
+            match sessions {
+                Sessions::EveryUnit => assert_eq!(stated, plan.len(), "{case}: {plan:?}"),
+                Sessions::FewerThanUnits => assert!(stated < plan.len(), "{case}: {plan:?}"),
+                Sessions::Any => {}
             }
         }
     }
@@ -398,17 +496,23 @@ fn cold(load: &GuardedLoad) -> bool {
 
 type Change = (&'static str, fn(&mut Vec<u8>));
 
+type Plant<'a> = (&'a str, &'a dyn Fn(&mut Vec<u8>), u32);
+
 /// Under [`SHAPE`], the stated index follows the form word, session, cache version, deadline and lifetime, and the
 /// stated count follows the index.
 const INDEX: usize = 8 + 8 + 8 + 8 + 4;
 
-const DATA: [Change; 12] = [
+const DATA: [Change; 13] = [
     ("form 2", |payload| payload[4] = 2),
     ("form 255", |payload| payload[4] = 255),
     ("mask bit 7", |payload| payload[5] |= 0x80),
     ("byte 6", |payload| payload[6] = 1),
     ("byte 7", |payload| payload[7] = 0x80),
     ("zero rows", |payload| payload[..4].fill(0)),
+    ("zero rows and none held", |payload| {
+        payload[..4].fill(0);
+        payload.truncate(INDEX + 4);
+    }),
     ("one row above the capacity", |payload| payload[0] += 1),
     ("u32::MAX rows", |payload| payload[..4].fill(0xff)),
     ("one row below its rows", |payload| payload[0] -= 1),
@@ -468,7 +572,7 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 5] = [
+const UNIT_0: [Change; 6] = [
     ("form 2", |payload| payload[20] = 2),
     ("a form word above 1", |payload| payload[23] = 1),
     ("a byte after the form", |payload| payload.push(1)),
@@ -476,6 +580,10 @@ const UNIT_0: [Change; 5] = [
     ("rows that span fewer units", |payload| {
         set(payload, 0, 41);
         set(payload, 8, 41);
+    }),
+    ("more entries than rows", |payload| {
+        let rows = word(payload, 0);
+        set(payload, 8, rows + 1);
     }),
 ];
 
@@ -485,36 +593,49 @@ fn a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold()
         let entries = one_tenure(capacity(write, SHAPE) + 5, sized);
         let plan = fixed(write, entries.len(), SHAPE);
         assert_eq!(plan.len(), 2);
-        let room = u64::from(units_of_rows(&entries) - 1) * 41;
-        let entries_past: &dyn Fn(&mut Vec<u8>) = &|payload: &mut Vec<u8>| {
-            let rows = word(payload, 0);
-            set(payload, 8, rows + 1);
-        };
+        let slot_units = units_of_rows(&entries);
+        let room = u64::from(slot_units - 1) * 41;
         let room_past: &dyn Fn(&mut Vec<u8>) = &|payload: &mut Vec<u8>| set(payload, 0, room + 1);
-        let changes = UNIT_0
-            .iter()
-            .map(|(case, change)| (*case, change as &dyn Fn(&mut Vec<u8>)));
-        let more = [
-            ("more entries than rows", entries_past),
-            ("rows past the slot's room", room_past),
-        ];
-        for (case, change) in changes.chain(more) {
+        let sealed_span: &dyn Fn(&mut Vec<u8>) = &|payload: &mut Vec<u8>| set(payload, 0, 159);
+        let mut changes: Vec<Plant> = (UNIT_0.iter())
+            .map(|(case, change)| (*case, change as &dyn Fn(&mut Vec<u8>), 4 * slot_units))
+            .collect();
+        let mut more: Vec<Plant> = vec![("rows past the slot's room", room_past, slot_units)];
+        if write == BlockWrite::Sealed {
+            more.push((
+                "rows that need more units behind the tags",
+                sealed_span,
+                4 * slot_units,
+            ));
+        }
+        changes.append(&mut more);
+        for (case, change, slot_units) in changes {
             let case = format!("{write:?}, {case}");
             let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
                 if at == 0 {
                     change(payload);
                 }
             });
-            let (damage, load) = damaged(slot.load());
+            let (damage, load) = damaged(slot.read_in(slot_units, &every(&slot.units)));
             assert_eq!(damage.first, UnitDamage::Content { unit: 0 }, "{case}");
             assert_eq!((damage.failed, damage.unread), (vec![0], vec![]), "{case}");
             assert!(cold(&load), "{case}: {load:?}");
         }
+        let counted = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                payload[16] += 1;
+                payload[20] = 2;
+            }
+        });
+        let (damage, load) = damaged(counted.load());
+        let (recorded, named) = (4, 3);
+        assert_eq!(
+            damage.first,
+            UnitDamage::Units { recorded, named },
+            "{write:?}"
+        );
+        assert!(cold(&load), "{write:?}: {load:?}");
     }
-}
-
-fn every(units: &Units) -> Vec<Option<&[u8]>> {
-    units.iter().map(|unit| Some(&unit[..])).collect()
 }
 
 #[test]
@@ -575,8 +696,28 @@ fn compact_units_that_contradict_each_other_or_unit_0_load_the_slot_cold() {
         }
         let mut fed = every(&slot.units);
         fed[0] = None;
-        let past = slot.read_in(2, &fed);
+        let past = slot.read_in(slot.units.len() as u32, &fed);
         cases.push(("rows past the slot's room", past, content(last), vec![0]));
+        let mut compact = present.clone();
+        compact[1] = slot.units[1].clone();
+        let twin_slot =
+            |units: &Units| read(write, (CAPTURE, present.len() as u32), &every(units), 1);
+        cases.push((
+            "a compact unit in a form-0 slot",
+            twin_slot(&compact),
+            content(1),
+            vec![],
+        ));
+        let mut named = present.clone();
+        let mut payload = logical(write, &present[0]);
+        payload[20] = 1;
+        named[0] = sealed(write, CAPTURE, 0, &payload);
+        cases.push((
+            "a form-0 slot whose unit 0 names form 1",
+            twin_slot(&named),
+            content(1),
+            vec![],
+        ));
         for (case, load, first, unread) in cases {
             let case = format!("{write:?}, {case}");
             let (damage, load) = damaged(load);
@@ -699,8 +840,9 @@ fn a_form_0_slot_names_form_0_in_each_unit_and_loads_warm_at_both_strides() {
             if write == BlockWrite::Sealed {
                 super::sector::gather(&mut logical);
             }
+            let written = crate::storage::CHECKPOINT_WRITTEN_FORM.to_le_bytes();
             let form = if at == 0 { 20..24 } else { 4..8 };
-            assert_eq!(logical[start..][form], [0; 4], "{write:?}, unit {at}");
+            assert_eq!(logical[start..][form], written, "{write:?}, unit {at}");
         }
         let load = whole(twin_load(write, &entries, &units));
         assert_eq!(load, GuardedLoad::Warm(canonical(entries)), "{write:?}");
@@ -718,24 +860,159 @@ fn a_torn_or_unread_compact_unit_loses_only_the_entries_with_a_row_on_it() {
         entries.insert(30, long);
         let plan = widened(write, &rows_of(&entries));
         let slot = Slot::whole(write, &entries, &plan);
+        let units = slot.units.len();
         assert!(slot.spans.len() >= 4, "{write:?}: {plan:?}");
         assert_eq!(loaded_len(&slot), entries.len());
-        for unit in 1..slot.units.len() {
+        let place = (CAPTURE, units_of_rows(&entries));
+        for unit in 1..units {
             let mut torn = slot.units.clone();
             torn[unit][UNIT_LEN - 1] ^= 1;
-            let mut unread = every(&slot.units);
-            unread[unit] = None;
             let chunk = UnitDamage::Chunk { unit: unit as u32 };
-            let read = UnitDamage::Unread { unit: unit as u32 };
-            for (case, load, first) in [
-                ("torn", slot.read(&every(&torn)), chunk),
-                ("unread", slot.read(&unread), read),
-            ] {
-                let case = format!("{write:?}, unit {unit} {case}");
-                let (damage, load) = damaged(load);
-                assert_eq!(damage.first, first, "{case}");
+            for window in [1, 2, 3, units] {
+                let case = format!("{write:?}, unit {unit} torn in windows of {window}");
+                let (damage, load) = damaged(read(write, place, &every(&torn), window));
+                assert_eq!(damage.first, chunk, "{case}");
+                assert_eq!(
+                    (&damage.failed, &damage.unread),
+                    (&vec![unit as u32], &vec![]),
+                    "{case}"
+                );
                 assert_eq!(load, GuardedLoad::Warm(slot.outside(unit)), "{case}");
             }
+            for gap in [1, 2].into_iter().filter(|gap| unit + gap <= units) {
+                let lost = unit as u32..(unit + gap) as u32;
+                let mut unread = every(&slot.units);
+                unread[unit..unit + gap].fill(None);
+                let case = format!("{write:?}, units {lost:?} unread");
+                let (damage, load) = damaged(slot.read(&unread));
+                assert_eq!(
+                    damage.first,
+                    UnitDamage::Unread { unit: unit as u32 },
+                    "{case}"
+                );
+                assert_eq!(
+                    (damage.failed, damage.unread),
+                    (vec![], lost.clone().collect()),
+                    "{case}"
+                );
+                let kept = (slot.outside(unit).into_iter()).filter(|entry| {
+                    lost.clone()
+                        .all(|at| slot.outside(at as usize).contains(entry))
+                });
+                assert_eq!(load, GuardedLoad::Warm(kept.collect()), "{case}");
+            }
         }
+    }
+}
+
+#[test]
+fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold() {
+    for write in BOTH {
+        let (least, most) = (capacity(write, 0), capacity(write, ALL));
+        let mut entries = one_tenure(10, sized);
+        let mut long = entry(10, SESSION, 60_000, 2048);
+        long.extents = (0..300)
+            .map(|at| ExtentLocator::new(100_000 + 8 * at, 1).unwrap().bits())
+            .collect();
+        entries.push(long);
+        let plan = fixed(write, rows_of(&entries).len(), 0);
+        let resumed = |index: u16| {
+            Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+                if at == 3 {
+                    payload[8 + 78..8 + 80].copy_from_slice(&index.to_le_bytes());
+                }
+            })
+        };
+        let next = (least - 10) as u16;
+        for (gap, warm) in [(least, true), (least - 1, false), (most + 1, false)] {
+            let slot = resumed(next + gap as u16);
+            let mut fed = every(&slot.units);
+            fed[2] = None;
+            let case = format!("{write:?}, resumed {gap} rows past the cut");
+            let (damage, load) = damaged(slot.read(&fed));
+            assert_eq!(damage.unread, [2], "{case}");
+            match warm {
+                true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
+                false => assert!(cold(&load), "{case}: {load:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_compact_row_whose_own_index_reaches_its_count_adds_no_row() {
+    for write in BOTH {
+        let entries = distinct(100);
+        let plan = fixed(write, rows_of(&entries).len(), 0);
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 2 {
+                let count = [payload[8 + 80], payload[8 + 81]];
+                payload[8 + 78..8 + 80].copy_from_slice(&count);
+            }
+        });
+        let (damage, load) = damaged(slot.load());
+        let content = UnitDamage::Content { unit: 2 };
+        assert_eq!(
+            (damage.first, damage.failed),
+            (content, vec![2]),
+            "{write:?}"
+        );
+        assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{write:?}");
+    }
+}
+
+#[test]
+fn a_compact_slot_read_under_the_other_block_write_fails_every_unit_as_the_other_encoding() {
+    for (write, other) in [
+        (BlockWrite::Sealed, BlockWrite::Atomic),
+        (BlockWrite::Atomic, BlockWrite::Sealed),
+    ] {
+        let entries = one_tenure(2 * capacity(write, SHAPE) + 9, sized);
+        let slot = Slot::whole(write, &entries, &fixed(write, entries.len(), SHAPE));
+        let load = read(
+            other,
+            (CAPTURE, units_of_rows(&entries)),
+            &every(&slot.units),
+            1,
+        );
+        let (damage, _) = damaged(load);
+        let every_unit: Vec<u32> = (0..slot.units.len() as u32).collect();
+        assert_eq!(damage.failed, every_unit, "{write:?}");
+        assert!(damage.other, "{write:?}: {damage:?}");
+        assert_eq!(damage.cause(), super::LoadCause::Limit, "{write:?}");
+    }
+}
+
+#[test]
+fn a_compact_slot_past_its_room_decodes_within_its_charged_bytes() {
+    assert_eq!(
+        (rows_bound(3, 10), rows_bound(10, 10), rows_bound(10, 3)),
+        (162, 369, 82)
+    );
+    let write = BlockWrite::Atomic;
+    let units = 1001;
+    let entries = one_tenure((units - 1) * capacity(write, ALL), |_| 2048);
+    let slot = Slot::whole(write, &entries, &fixed(write, entries.len(), ALL));
+    assert_eq!(slot.units.len(), units, "every data unit full");
+    let named = units as u32;
+    let charged = SlotDecode::bytes((named, named), &limits(), 4, (1, UNIT_LEN)).unwrap();
+    for unread in [false, true] {
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut fed = Fed::in_slot(write, (units, named), (READER, CAPTURE));
+        for at in 0..units {
+            match at == 0 && unread {
+                true => fed.land(at, &[]),
+                false => fed.land(at, &slot.units[at][..]),
+            }
+        }
+        let load = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        let (_, load) = damaged(load);
+        assert!(cold(&load), "unread {unread}");
+        assert!(
+            peak <= charged,
+            "unread {unread}: {peak} heap bytes at the peak beside {charged} charged"
+        );
     }
 }

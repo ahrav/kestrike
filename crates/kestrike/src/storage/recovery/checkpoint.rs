@@ -172,6 +172,14 @@ impl Form {
             _ => None,
         }
     }
+
+    /// The fewest and the most rows a data unit of this form holds when it precedes the last unit.
+    const fn rows(self, write: BlockWrite) -> (usize, usize) {
+        match self {
+            Self::Rows => (ROWS, ROWS),
+            Self::Compact => (least(write), most(write)),
+        }
+    }
 }
 
 pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
@@ -179,11 +187,12 @@ pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 /// The decoder accepts form codes in `0..=READ_FORM`.
 pub(crate) const READ_FORM: u32 = Form::Compact as u32;
 
-const _: () = assert!(WRITTEN_FORM == 0 && READ_FORM == 1);
-
 /// The widths of the fields a compact data unit can state once, in mask-bit order: session, cache version, deadline,
 /// lifetime, tail, the extent's index and the entry's extent count.
 const STATED: [usize; 7] = [8, 8, 8, 4, 2, 2, 2];
+
+const _: () = assert!(STATED[3] == size_of::<u32>() && STATED[4] == size_of::<u16>());
+const _: () = assert!(STATED[5] == size_of::<u16>() && STATED[6] == size_of::<u16>());
 
 /// The mask bits a compact data unit may set, one per field of [`STATED`].
 const MASK: u8 = (1 << STATED.len()) - 1;
@@ -231,6 +240,11 @@ const fn most(write: BlockWrite) -> usize {
 
 /// The most rows a decoded data unit of either form holds under either block-write encoding.
 const MOST: usize = most(BlockWrite::Atomic);
+
+/// Unit 0 stores checkpoint counts; row capacity starts at unit 1.
+const fn slot_rows(slot_units: u32) -> u64 {
+    (slot_units.saturating_sub(1) as u64) * UNIT_ENTRIES
+}
 
 const _: () = {
     let (atomic, sealed) = (BlockWrite::Atomic, BlockWrite::Sealed);
@@ -900,6 +914,30 @@ fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
     })
 }
 
+/// `payload` starts with the shared fields selected by `mask`, followed by `filled` packed row slots. `compact` appends
+/// decoded rows to `rows`. `compact` returns `false` when `mask` sets any bit outside [`MASK`], `filled` lies outside
+/// `1..=capacity`, or a byte after the rows is nonzero. At the first malformed row, `compact` stops appending, retains
+/// the decoded prefix, and returns `true`.
+fn compact(
+    write: BlockWrite,
+    payload: &[u8],
+    (filled, mask): (usize, u8),
+    rows: &mut Vec<Row>,
+) -> bool {
+    if mask & !MASK != 0 || filled == 0 || filled > capacity(write, mask) {
+        return false;
+    }
+    let (mut shared, len) = (Shared::default(), compact_len(mask));
+    // `capacity` keeps the stated fields and the rows inside the unit's room, which `payload` holds.
+    let (packed, unused) = read_fields(payload, mask, &mut shared).split_at(filled * len);
+    if nonzero(unused) {
+        return false;
+    }
+    let decoded = packed.chunks_exact(len);
+    rows.extend(decoded.map_while(|packed| compact_row(packed, mask, &shared)));
+    true
+}
+
 /// The damage of one unit of a slot, or of the slot's counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitDamage {
@@ -1524,8 +1562,7 @@ fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
 /// rows.
 pub(crate) fn rows_bound(units: u32, slot_units: u32) -> u128 {
     let compact = u128::from(units.saturating_sub(1)) * MOST as u128;
-    let room = u128::from(slot_units.saturating_sub(1)) * ROWS as u128;
-    compact.min(room)
+    compact.min(u128::from(slot_rows(slot_units)))
 }
 
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
@@ -1595,7 +1632,7 @@ struct Context {
     slots: u64,
     units: u64,
     /// The slot's row capacity: each slot unit after the first contributes `UNIT_ENTRIES` rows.
-    room: u64,
+    slot_rows: u64,
 }
 
 /// What decoded units add to a decode: unit 0's counts and whether it contradicts them or the named count, the data
@@ -1648,6 +1685,10 @@ impl Tally {
     fn lowest(&mut self, form: usize, unit: u32) {
         let held = &mut self.forms[form];
         *held = Some(held.map_or(unit, |held| held.min(unit)));
+    }
+
+    fn compact(&self) -> bool {
+        self.forms[Form::Compact as usize].is_some()
     }
 
     /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
@@ -1704,6 +1745,13 @@ struct Facts {
     /// only the entries of a session the reader does not admit.
     gone: Gone,
     classified: bool,
+}
+
+impl Facts {
+    fn empty(&mut self) {
+        (self.stitched, self.entries) = (Entries::default(), Chunk::of(Entries::default()));
+        (self.units, self.gone) = (0, Gone::default());
+    }
 }
 
 /// The decode of units `[first, first + count)` from `bytes`, whose missing whole units count as unread, classifying
@@ -1898,7 +1946,7 @@ impl Window {
         let (context, first) = (&self.context, self.first);
         let (mut damage, mut tally) = (Vec::new(), Tally::default());
         // Every decoded unit's rows lie in one vector, each unit's in the range it decoded to.
-        let mut rows: Vec<Row> = Vec::with_capacity(self.count as usize * most(context.write));
+        let mut rows: Vec<Row> = Vec::with_capacity(self.count as usize * MOST);
         let units: Vec<Option<std::ops::Range<usize>>> = (first..first + self.count)
             .map(|unit| {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
@@ -1960,7 +2008,7 @@ impl Window {
             named: context.named as usize,
             chunks: vec![held.unwrap_or_default()],
             places: starts.clone(),
-            compact: (least(context.write), most(context.write)),
+            compact: Form::Compact.rows(context.write),
             ..Regroup::default()
         };
         for (at, unit) in (first as usize..).zip(units).filter(|_| !refused) {
@@ -2090,14 +2138,14 @@ impl SlotDecode {
             destinations,
             slots,
             units: payload,
-            room: u64::from(prefix.slot_units.saturating_sub(1)) * UNIT_ENTRIES,
+            slot_rows: slot_rows(prefix.slot_units),
         };
         let context = Arc::new(context);
         let regroup = Regroup {
             named: units as usize,
             opened: Some(0),
             chunks: zeros(destinations)?,
-            compact: (least(write), most(write)),
+            compact: Form::Compact.rows(write),
             ..Regroup::default()
         };
         let mut lsns = ancestry.iter().map(|suffix| lsns(suffix, cut, &prefix));
@@ -2305,6 +2353,7 @@ impl SlotDecode {
             self.next += out.count;
             self.regroup.append(out.regroup);
             self.tally.add(out.tally);
+            let past_room = self.tally.compact() && self.tally.rows > self.context.slot_rows;
             for (unit, damage) in out.damage {
                 if let Some(damage) = damage {
                     self.failed.push(unit);
@@ -2318,6 +2367,11 @@ impl SlotDecode {
             }
             for (dest, mut facts) in out.facts.into_iter().enumerate() {
                 facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
+                // When a compact slot exceeds `slot_rows`, the whole window contributes zero entries to `self.found`,
+                // even if some rows would fit.
+                if past_room {
+                    facts.empty();
+                }
                 self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;
                 self.queues[dest].push(facts);
             }
@@ -2424,7 +2478,7 @@ impl Context {
                 Some(Form::Rows) => units(rows) == named_units,
                 Some(Form::Compact) => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
-                    rows <= self.room && (fewest..=units(rows)).contains(&named_units)
+                    rows <= self.slot_rows && (fewest..=units(rows)).contains(&named_units)
                 }
                 None => false,
             };
@@ -2439,56 +2493,45 @@ impl Context {
                 return Err(damage);
             }
             tally.counts = Some((rows, entries));
-            tally.form(form.unwrap_or(Form::Rows), 0);
+            if let Some(form) = form {
+                tally.form(form, 0);
+            }
         } else {
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            let (form, mask) = (Form::of(u32::from(payload[4])), payload[5]);
-            if payload[6..ROWS_AT] != [0; 2] {
+            let mask = payload[5];
+            let Some(form) =
+                Form::of(u32::from(payload[4])).filter(|_| payload[6..ROWS_AT] == [0; 2])
+            else {
                 return Err(content);
-            }
-            let from = rows.len();
-            let least = match form {
-                Some(Form::Rows) => {
-                    let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
-                    if filled == 0 || filled > ROWS || mask != 0 || nonzero(unused) {
-                        return Err(content);
-                    }
-                    let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
-                    if write == BlockWrite::Atomic {
-                        rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
-                    } else {
-                        rows.extend(packed.chunks_exact(stride).map_while(|packed| {
-                            let mut whole = [0; ROW_LEN];
-                            whole[..stride].copy_from_slice(packed);
-                            row(&whole)
-                        }));
-                    }
-                    ROWS
-                }
-                Some(Form::Compact) => {
-                    if mask & !MASK != 0 || filled == 0 || filled > capacity(write, mask) {
-                        return Err(content);
-                    }
-                    let mut shared = Shared::default();
-                    let packed = read_fields(&payload[ROWS_AT..], mask, &mut shared);
-                    let (packed, unused) = packed.split_at(filled * compact_len(mask));
-                    if nonzero(unused) {
-                        return Err(content);
-                    }
-                    let len = compact_len(mask);
-                    let decoded = packed.chunks_exact(len);
-                    rows.extend(decoded.map_while(|packed| compact_row(packed, mask, &shared)));
-                    least(write)
-                }
-                None => return Err(content),
             };
-            if rows.len() - from < filled {
+            let from = rows.len();
+            let decoded = match form {
+                Form::Rows => {
+                    let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
+                    let fits = filled > 0 && filled <= ROWS && mask == 0 && !nonzero(unused);
+                    if fits {
+                        let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+                        if write == BlockWrite::Atomic {
+                            rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
+                        } else {
+                            rows.extend(packed.chunks_exact(stride).map_while(|packed| {
+                                let mut whole = [0; ROW_LEN];
+                                whole[..stride].copy_from_slice(packed);
+                                row(&whole)
+                            }));
+                        }
+                    }
+                    fits
+                }
+                Form::Compact => compact(write, &payload[ROWS_AT..], (filled, mask), rows),
+            };
+            if !decoded || rows.len() - from < filled {
                 rows.truncate(from);
                 return Err(content);
             }
             tally.rows += filled as u64;
-            tally.form(form.unwrap_or(Form::Rows), unit);
-            if filled < least && unit + 1 < named {
+            tally.form(form, unit);
+            if filled < form.rows(write).0 && unit + 1 < named {
                 tally.short.get_or_insert(unit as usize);
             }
             if unit + 1 == named {
@@ -2611,7 +2654,7 @@ impl SlotDecode {
         let (held, failed, unread, found) = (self.damage, self.failed, self.unread, self.found);
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
         let mixed = self.tally.mixed().map(|unit| unit as usize);
-        let compact = self.tally.forms[Form::Compact as usize].is_some();
+        let compact = self.tally.compact();
         let whole_slot = failed.is_empty() && unread.is_empty();
         let contradicts = counts.is_some_and(|(counted, whole)| {
             let rows_contradict = match compact {
@@ -2624,12 +2667,15 @@ impl SlotDecode {
                 || whole.saturating_sub(found) > counted.saturating_sub(rows)
                 || rows_contradict
         });
-        let past_room = compact && rows > self.context.room;
+        let past_room = compact && rows > self.context.slot_rows;
         let inconsistent =
             short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
         // An inconsistency among decoded units outranks a failed read; a broken entry may follow the gap an unread
         // unit left.
-        let shows = short.or(mixed);
+        let shows = match (short, mixed) {
+            (Some(short), Some(mixed)) => Some(short.min(mixed)),
+            (short, mixed) => short.or(mixed),
+        };
         let first = match held {
             Some(UnitDamage::Unread { .. }) if inconsistent => {
                 Some(content(shows.or(broken).unwrap_or(last)))
@@ -2815,20 +2861,21 @@ impl Regroup {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
         // For `Form::Rows`, each hidden unit accounts for exactly `ROWS` rows; for `Form::Compact`, `compact` gives the
         // inclusive range per hidden unit.
-        let (fewest, most) = match row.form {
-            Form::Rows => (hidden * ROWS, hidden * ROWS),
-            Form::Compact => (hidden * self.compact.0, hidden * self.compact.1),
+        let (fewest, widest) = match row.form {
+            Form::Rows => (ROWS, ROWS),
+            Form::Compact => self.compact,
         };
+        let (fewest, widest) = (hidden * fewest, hidden * widest);
         let index = row.index;
         let names_cut = cut.as_ref().is_some_and(|(entry, ..)| row.continues(entry));
         let continues = names_cut
             && cut.as_ref().is_some_and(|(_, _, next, count)| {
                 row.count == *count
                     && index >= *next
-                    && (fewest..=most).contains(&usize::from(index - next))
+                    && (fewest..=widest).contains(&usize::from(index - next))
             });
         let rest = cut.map_or(0, |(_, _, next, count)| usize::from(count - next));
-        let fits = continues || (!names_cut && rest + usize::from(index) <= most);
+        let fits = continues || (!names_cut && rest + usize::from(index) <= widest);
         if held || index != 0 || !fits {
             self.broken.get_or_insert(at);
             self.foreign |= held || hidden == 0 || !fits;

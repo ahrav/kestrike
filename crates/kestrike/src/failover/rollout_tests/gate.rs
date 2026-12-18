@@ -566,10 +566,38 @@ fn a_build_of_status_schema_1_is_refused_beside_this_build() {
     );
 }
 
-fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
-    let mut rows = Family::ALL.map(|family| set.versions(family));
-    rows[Family::RecoveryBlock.position()] = versions;
+fn with_family(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+    let mut rows = Family::ALL.map(|at| set.versions(at));
+    rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
+}
+
+fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
+    with_family(set, Family::RecoveryBlock, versions)
+}
+
+fn decided(back: bool, present: FormatSet, target: FormatSet) -> (Vec<Decision>, bool) {
+    let mut world = solo();
+    let mut gate = gate();
+    let mut release = release(2, NEW);
+    release.formats = vec![(OLD, present), (NEW, target)];
+    let command = if !back {
+        start(A, release)
+    } else {
+        Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        }
+    };
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    (outcome.decisions, outcome.admitted.is_empty())
 }
 
 #[test]
@@ -587,33 +615,9 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
         ("back from a writer to a peer", true, writer, peer, no),
         ("back from an atomic peer", true, peer, current, ok),
     ] {
-        let mut world = solo();
-        let mut gate = gate();
-        let mut release = release(2, NEW);
-        release.formats = vec![(OLD, present), (NEW, target)];
-        let command = if !back {
-            start(A, release)
-        } else {
-            Command::Rollback {
-                authorization: Authorization {
-                    wave: Wave {
-                        zone: ZONE,
-                        color: A,
-                    },
-                    target: NEW,
-                    until_us: u64::MAX,
-                },
-                release,
-            }
-        };
-        let outcome = tick(&mut gate, &mut world, vec![command]);
-        assert_eq!(outcome.decisions, [expected], "{what}");
-        assert_eq!(
-            outcome.admitted.is_empty(),
-            expected == no,
-            "{what}: {:?}",
-            outcome.admitted
-        );
+        let (decisions, nothing) = decided(back, present, target);
+        assert_eq!(decisions, [expected], "{what}");
+        assert_eq!(nothing, expected == no, "{what}");
     }
 }
 
@@ -649,10 +653,13 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-fn with_checkpoint_unit(set: FormatSet, versions: Versions) -> FormatSet {
-    let mut rows = Family::ALL.map(|family| set.versions(family));
-    rows[Family::CheckpointUnit.position()] = versions;
-    FormatSet::new(rows).unwrap()
+fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
+    let form_0 = with_family(current, Family::CheckpointUnit, Versions::one(0));
+    let writer = Versions {
+        reads: (0, 1),
+        writes: (1, 1),
+    };
+    (form_0, with_family(current, Family::CheckpointUnit, writer))
 }
 
 #[test]
@@ -661,14 +668,7 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_form
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
     assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
-    let form_0 = with_checkpoint_unit(current, Versions::one(0));
-    let writer = with_checkpoint_unit(
-        current,
-        Versions {
-            reads: (0, 1),
-            writes: (1, 1),
-        },
-    );
+    let (form_0, writer) = checkpoint_builds(current);
     for (what, present, target, expected) in [
         ("this build over a build of form 0", form_0, current, Ok(())),
         (
@@ -710,14 +710,7 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_form
 fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_form_1_writer_is_refused()
  {
     let current = FormatSet::current();
-    let form_0 = with_checkpoint_unit(current, Versions::one(0));
-    let writer = with_checkpoint_unit(
-        current,
-        Versions {
-            reads: (0, 1),
-            writes: (1, 1),
-        },
-    );
+    let (form_0, writer) = checkpoint_builds(current);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     for (what, back, present, target, expected) in [
         ("onto this build", false, form_0, current, ok),
@@ -737,28 +730,9 @@ fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build
             no,
         ),
     ] {
-        let mut world = solo();
-        let mut gate = gate();
-        let mut release = release(2, NEW);
-        release.formats = vec![(OLD, present), (NEW, target)];
-        let command = if !back {
-            start(A, release)
-        } else {
-            Command::Rollback {
-                authorization: Authorization {
-                    wave: Wave {
-                        zone: ZONE,
-                        color: A,
-                    },
-                    target: NEW,
-                    until_us: u64::MAX,
-                },
-                release,
-            }
-        };
-        let outcome = tick(&mut gate, &mut world, vec![command]);
-        assert_eq!(outcome.decisions, [expected], "{what}");
-        assert_eq!(outcome.admitted.is_empty(), expected == no, "{what}");
+        let (decisions, nothing) = decided(back, present, target);
+        assert_eq!(decisions, [expected], "{what}");
+        assert_eq!(nothing, expected == no, "{what}");
     }
 }
 
