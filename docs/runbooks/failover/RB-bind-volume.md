@@ -700,11 +700,18 @@ What the read does not see:
   now: keep the record as printed, the four counts and the link's output in `{evidence_store}`, run the release of this
   step's Rollback, with the same `--other-state-dir`
   arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
-  The compare stands for the record as it was printed and counted, and for no later one: run that release
-  right behind the compare, and ahead of each retry of it, the retries the Rollback states among them,
+  The compare stands for the record as it was printed and counted, and for no later one: a release takes
+  the directory alone, and it reads and restores the record that stands there once it holds the
+  directory's lock,
+  compared or not. So run that release right behind the compare, with no other bind, release or start of a
+  client of `{bind_state_dir}` between the two, as the operator who makes both confirms. Ahead of each
+  retry of it, the retries the Rollback states among them, and wherever another command of that directory
+  ran since the compare,
   print the record, make the four counts and read the driver link again. A record that then reads
-  otherwise licenses no release: release nothing, start no bind in that directory, and escalate to
-  `{escalation_owner}` with both prints of the record and the output.
+  otherwise, or a driver link that then does not end in `/nvme`, licenses no release: release nothing,
+  start no bind in that directory, and escalate to
+  `{escalation_owner}` with both prints of the record and the output. Where it cannot be told whether
+  another command of that directory ran since the compare, release nothing and escalate the same way.
   A release that prints anything else follows the Rollback, and where the Rollback states no path for
   what it printed, escalate to `{escalation_owner}` with the output. Where one of the four counts is not
   `1`, as for a record that names another volume or another address, that names one twice, or that holds
