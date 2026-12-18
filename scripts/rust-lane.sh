@@ -166,7 +166,21 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::the_lab_clock_reads_the_same_trusted_interval_twice
   lab_tests::the_configured_listing_names_the_configuration_s_attachment_for_its_own_volume_alone
   lab_tests::the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory
-  lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal)
+  lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
+  lab_tests::init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte
+  lab_tests::init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read
+  lab_tests::init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was
+  lab_tests::a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock
+  lab_tests::init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock
+  lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
+  lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
+  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
+# The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
+# `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
+# block's passing line, up to its line number, and behind the colon the count of blocks under that head.
+LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
+  "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
+  "crates/kestrike/src/host/lab.rs - host::lab:1")
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -934,7 +948,7 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0 lab lab_flags lab_case
+  local built library tools_library record began status=0 lab lab_flags lab_case lab_doc passed
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -1034,7 +1048,7 @@ workspace() {
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
-  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 10m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
@@ -1083,8 +1097,10 @@ workspace() {
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
   # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
-  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
-  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # constructors of the host gate and the standby gate compile, and runs the kernel crate's documentation cases
+  # that hold the lab items' `compile_fail` blocks. Each of its three commands sets the cfg in its own
+  # RUSTFLAGS and RUSTDOCFLAGS with their encoded forms unset, names its one package with `-p`, and builds into
+  # a target
   # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
   # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
   # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
@@ -1095,28 +1111,45 @@ workspace() {
   # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
   # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
   # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
-  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
-  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
-  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # the flags carry the `lse` target feature. The third command runs the kernel crate's documentation cases whose
+  # names hold `host::lab`, `lab_client` or `LabStop`: the `compile_fail` blocks of the lab door, of the lab
+  # client and of the stop guard, which
+  # compile in no other build. A block there that compiles fails its case and the step. The filter selects none
+  # of the `compile_fail` doctests that name a lab constructor, which pass only where the cfg is unset, and the
+  # pinned stable's rustdoc holds a block to its failure and not to its stated error code. A run that selects
+  # no case exits 0, so the lane also
+  # requires the passing line of each lab case and, of each entry of LAB_DOC_CASES, its count of passing lines.
+  # The line ahead of the step states its flags, its packages and its
   # target and build directory in the lane's output.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
   # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
-  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
+  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
+  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
+  # runner's
+  # cgroup. Its minute comes from `build-storage`, whose ten minutes still hold twice its 281 s.
+  # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
-  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
   # is stated to hold is rebalanced inside the lane's sum.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
-  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
-  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS RUSTFLAGS="$lab_flags" RUSTDOCFLAGS="$lab_flags"
+    CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab" CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, packages kestrike-aws and kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab"
   step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
+  step lab-doc deadline 1m "${lab[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  for lab_doc in "${LAB_DOC_CASES[@]}"; do
+    passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
+    [ "$passed" = "${lab_doc##*:}" ] \
+      || fail "of the lab documentation cases ${lab_doc%:*}, $passed ran and passed where ${lab_doc##*:} are required; see lab-doc.txt in the evidence"
   done
   unheld_kept
 }

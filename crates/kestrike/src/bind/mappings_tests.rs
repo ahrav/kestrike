@@ -1145,3 +1145,166 @@ fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
         (Err(std::io::ErrorKind::InvalidData), Some(10))
     );
 }
+
+/// The create-only write takes a record's name only where it links nothing, by its path and in a held
+/// directory alike. Over an absent name it takes the steps of the replacing write and leaves the written
+/// bytes closed to group and others, with no staging file. Over a name that links an entry, a file, a link or
+/// a directory that stood before the call, or a file that took the name behind the writer's match as the
+/// rename is reached, it refuses with the cause `Taken` at its rename: the entry stands as it stood, the
+/// staging file is gone and no directory sync follows. A rename the file system refuses ends the write with
+/// that error and no second rename, the name linking nothing.
+#[test]
+fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_stood() {
+    use super::Taken;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
+    use std::ffi::OsString;
+    use std::io;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::path::Path;
+    type Write = fn(&Path) -> io::Result<()>;
+    const WRITTEN: &[u8] = b"the written record";
+    const OTHER: &[u8] = b"another writer's file";
+    fn held(dir: &Path) -> HeldDirectory {
+        HeldDirectory::open(dir).unwrap()
+    }
+    // Each form with the replacing write of the same shape, whose steps it takes.
+    let forms: [(&str, Write, Write); 2] = [
+        (
+            "by its path",
+            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN),
+            |dir| Mappings::write_bytes(&dir.join("record"), WRITTEN),
+        ),
+        (
+            "in the held directory",
+            |dir| Mappings::create_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+            |dir| Mappings::write_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+        ),
+    ];
+    let steps =
+        |reached: &Reached| -> Vec<RecordStep> { reached.iter().map(|(step, _)| *step).collect() };
+    let names = |dir: &Path| -> Vec<OsString> {
+        let listed = fs::read_dir(dir).unwrap();
+        let mut names: Vec<OsString> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    // An entry by its kind and what it holds: a file's bytes, a link's text, and nothing for a directory.
+    let entry = |path: &Path| -> (&'static str, Option<Vec<u8>>) {
+        let kind = fs::symlink_metadata(path).unwrap().file_type();
+        match (kind.is_file(), kind.is_symlink()) {
+            (true, _) => ("file", fs::read(path).ok()),
+            (_, true) => {
+                let text = fs::read_link(path).unwrap();
+                ("link", Some(text.into_os_string().into_vec()))
+            }
+            _ => ("directory", None),
+        }
+    };
+    type Plant = fn(&Path);
+    // What stands under the record's name: its kind and what it holds.
+    type Stands = (&'static str, Option<&'static [u8]>);
+    // Each row: the entry under the record's name, whether it takes the name only as the rename is reached,
+    // and what stands there behind the refused write.
+    type Row = (&'static str, bool, Plant, Stands);
+    let rows: [Row; 4] = [
+        (
+            "a file that stood",
+            false,
+            |record| fs::write(record, OTHER).unwrap(),
+            ("file", Some(OTHER)),
+        ),
+        (
+            "a link that stood",
+            false,
+            |record| symlink("nowhere", record).unwrap(),
+            ("link", Some(b"nowhere".as_slice())),
+        ),
+        (
+            "a directory that stood",
+            false,
+            |record| fs::create_dir(record).unwrap(),
+            ("directory", None),
+        ),
+        (
+            "a file that took the name behind the match",
+            true,
+            |record| fs::write(record, OTHER).unwrap(),
+            ("file", Some(OTHER)),
+        ),
+    ];
+    for (form, create, replace) in forms {
+        let dir = scratch("create-absent");
+        let (created, reached) = scripted_run(&[], |_| {}, || create(&dir));
+        let beside = scratch("create-replacing");
+        let (_, replacing) = scripted_run(&[], |_| {}, || replace(&beside));
+        let record = dir.join("record");
+        let mode = fs::metadata(&record).map(|record| record.mode() & 0o7777);
+        let left = (fs::read(&record).ok(), names(&dir));
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(beside).unwrap();
+        assert_eq!(created.map_err(|error| error.kind()), Ok(()), "{form}");
+        assert_eq!(mode.ok(), Some(0o600), "{form}");
+        assert_eq!(
+            left,
+            (Some(WRITTEN.to_vec()), vec![OsString::from("record")]),
+            "{form}: the written bytes and no staging file"
+        );
+        assert_eq!(steps(&reached), steps(&replacing), "{form}");
+        assert!(steps(&reached).contains(&RecordStep::Rename), "{form}");
+
+        for (row, late, plant, stands) in rows {
+            let dir = scratch("create-taken");
+            let record = dir.join("record");
+            if !late {
+                plant(&record);
+            }
+            let taken = record.clone();
+            let observe = move |step| {
+                if late && step == RecordStep::Rename {
+                    plant(&taken);
+                }
+            };
+            let (created, reached) = scripted_run(&[], observe, || create(&dir));
+            let left = (entry(&record), names(&dir));
+            fs::remove_dir_all(dir).unwrap();
+            let refusal = created.err().map(|error| (Taken::of(&error), error.kind()));
+            assert_eq!(
+                refusal,
+                Some((true, io::ErrorKind::AlreadyExists)),
+                "{form}, {row}"
+            );
+            let stands = (stands.0, stands.1.map(<[u8]>::to_vec));
+            assert_eq!(
+                left,
+                (stands, vec![OsString::from("record")]),
+                "{form}, {row}: the entry as it stood and no staging file"
+            );
+            assert_eq!(
+                reached.last(),
+                Some(&(RecordStep::Rename, None)),
+                "{form}, {row}: the write ends at its rename"
+            );
+        }
+
+        let dir = scratch("create-unsupported");
+        let refused = (RecordStep::Rename, Scripted::Errno(libc::EINVAL));
+        let (created, reached) = scripted_run(&[refused], |_| {}, || create(&dir));
+        let left = names(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        let refusal = created
+            .err()
+            .map(|error| (Taken::of(&error), error.raw_os_error()));
+        assert_eq!(refusal, Some((false, Some(libc::EINVAL))), "{form}");
+        assert_eq!(left, Vec::<OsString>::new(), "{form}: nothing stands");
+        let renames = steps(&reached);
+        let renames = renames.iter().filter(|step| **step == RecordStep::Rename);
+        assert_eq!(renames.count(), 1, "{form}: no second rename");
+        assert_eq!(
+            reached.last(),
+            Some(&(refused.0, Some(refused.1))),
+            "{form}"
+        );
+    }
+}

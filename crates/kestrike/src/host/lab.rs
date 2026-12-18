@@ -14,6 +14,24 @@
 //!   last release has ended: the drop tries to put back the action the install replaced and reports no
 //!   failure, and where that took effect a SIGTERM sets no flag and can end the process where it stands.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
+//! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
+//!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
+//!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
+//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
+//!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
+//!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
+//!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
+//!   provision holds the admitted
+//!   state directory by a descriptor from its admission on and compares the lock's directory with it, so no
+//!   item of the door writes or resets under another state directory's lock. Where a store directory stood
+//!   at the admission, a reset compares the directory under the store's name with the identity the admission
+//!   read of it and removes nothing under another one; a store directory made where none stood was judged
+//!   against no place. In either, and among the local records, a reset removes no entry that is the
+//!   configuration or the key file under another name: it compares each entry it is about to remove with
+//!   both, by device and inode, ahead of its first removal. The store directory and the key
+//!   file's directory are resolved by name at
+//!   the reset, so a move of either behind the reset's comparison, which the same user or root can make, is
+//!   not seen.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
@@ -50,8 +68,28 @@
 //! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
 //!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
+//!
+//! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
+//! such a value, to no cycle, and a record made behind a reset starts again at its first version, so a
+//! value read ahead of a reset can match a record of the next cycle. The caller's duty follows: it discards
+//! every value read through a client, and every witness built on one, ahead of the reset, and uses none
+//! behind it. No code holds a caller to that duty. What the types hold is the client itself: the client
+//! holds its lock's exclusive borrow for its life and the reset takes the lock exclusively, so a reset under
+//! a lock whose client still lives does not compile:
+//!
+//! ```compile_fail,E0499
+//! fn live(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+//!     let host = kestrike::bind::Host::system();
+//!     let config = std::path::Path::new("owner.conf");
+//!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
+//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+//!     let removed = provision.reset(&mut lock);
+//!     drop((client, removed));
+//! }
+//! ```
 
 pub use super::config::LabListing;
+pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
 pub use crate::storage::portable::scripted::lab_clock;

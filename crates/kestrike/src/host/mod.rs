@@ -73,6 +73,8 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+#[cfg(any(test, kestrike_lab))]
+mod provision;
 pub mod recover;
 pub mod renewal;
 pub mod serve;

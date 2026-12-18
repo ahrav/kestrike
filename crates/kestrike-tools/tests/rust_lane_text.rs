@@ -1328,6 +1328,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "contract",
             "lab-clippy",
             "lab-test",
+            "lab-doc",
         ]
     );
     let recorded = |name| {
@@ -1508,16 +1509,20 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
     }
 }
 
-/// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
-/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own
-/// directory as Cargo's target directory and as its build directory, and names the owner binary's package with
-/// `-p`; the flags deny warnings and carry `lse` on
-/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
+/// The lab step is the lane's last and sets the lab cfg in the flags of its three commands alone. Each command
+/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` and `CARGO_ENCODED_RUSTDOCFLAGS` unset, the step's flags
+/// as `RUSTFLAGS` and as `RUSTDOCFLAGS` and the step's own
+/// directory as Cargo's target directory and as its build directory, and names one package with
+/// `-p`: the owner binary's for the lint and for the binaries' tests, and the kernel crate's for its
+/// documentation cases, selected by the three names that hold the lab items' `compile_fail` blocks; the flags
+/// deny warnings and carry `lse` on aarch64. The lane prints the step's flags
 /// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
-/// the binary's lab cases in their file's order. The script's text holds the cfg's name once, in the flags of
+/// the binary's lab cases in their file's order, and of each entry of `LAB_DOC_CASES` its count of passing
+/// lines, which is the count of `compile_fail` blocks in the file the entry names. The script's text holds the
+/// cfg's name once, in the flags of
 /// that step; the case reads the script's text and no value the shell could assemble.
 #[test]
-fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_and_block() {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
     let (_, lab) = lane
@@ -1526,14 +1531,20 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
     let step = concat!(
         "\"--cfg kestrike_lab -D warnings\"\n",
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
-        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
-        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
-        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS RUSTFLAGS=\"$lab_flags\" RUSTDOCFLAGS=\"$lab_flags\"\n",
+        "    CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\" CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  echo \"lab: RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, packages kestrike-aws and kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  step lab-doc deadline Nm \"${lab[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n",
+        "  for lab_doc in \"${LAB_DOC_CASES[@]}\"; do\n",
+        "    passed=$(grep -F \"test ${lab_doc%:*} (line \" \"$EVIDENCE/lab-doc.txt\" | grep -cE '\\) - compile fail \\.\\.\\. ok$' || true)\n",
+        "    [ \"$passed\" = \"${lab_doc##*:}\" ] \\\n",
+        "      || fail \"of the lab documentation cases ${lab_doc%:*}, $passed ran and passed where ${lab_doc##*:} are required; see lab-doc.txt in the evidence\"\n",
         "  done\n",
         "  unheld_kept",
     );
@@ -1556,6 +1567,34 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         .collect();
     assert!(!declared.is_empty(), "{cases}");
     assert_eq!(listed, declared);
+    // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
+    // passing lines as that source holds `compile_fail` blocks.
+    let blocks = matched(r"(?m)^LAB_DOC_CASES=\(([^()]+)\)$", &script);
+    let blocks = find_all(
+        r#""([^"]+)""#,
+        blocks.get(1).expect("group 1 matched").as_str(),
+    );
+    let held: Vec<(&str, usize)> = blocks
+        .iter()
+        .map(|entry| {
+            let (head, count) = entry.rsplit_once(':').expect("a head and a count");
+            let (source, _) = head.split_once(" - ").expect("a source and a path");
+            assert_eq!(
+                read(source).matches("```compile_fail").count(),
+                count.parse::<usize>().expect("a count"),
+                "{entry}"
+            );
+            (source, count.parse().expect("a count"))
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("crates/kestrike/src/soak/store.rs", 3),
+            ("crates/kestrike/src/net/serving.rs", 1),
+            ("crates/kestrike/src/host/lab.rs", 1)
+        ]
+    );
     let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
     assert!(
         main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
