@@ -31,7 +31,7 @@ use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
 use super::pointer_links::{
-    JUDGE_FORM, Judge, Selection, assumed, judge, record, text, texts, valued,
+    JUDGE_FORM, Judge, Selection, assumed, judge, record, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
@@ -500,7 +500,7 @@ fn stated<'a>(
             "the row {id} assumes a record whose id is no word of [A-Za-z0-9_./:-], which a detail holds as one entry: {named:?}"
         )));
     }
-    if !assumed.is_empty() && text(row, "strength") != Some("sampled") {
+    if !assumed.is_empty() && !sampled(row) {
         return Err(refusal(format!(
             "the row {id} assumes a record, which a row of strength sampled alone may"
         )));

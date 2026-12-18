@@ -480,6 +480,10 @@ fn ran(case: &Case) -> Ran {
     for directory in [&top, &work, &out, &tmp, &home, &work.join("bin")] {
         fs::create_dir(directory).expect("a scratch directory is made");
     }
+    // The temporary directory is the caller's alone whatever umask the cases run under, as the
+    // command asks of the directory it makes its scratch copies in.
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    fs::set_permissions(&tmp, private).expect("the temporary directory is made private");
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
     if case.standin == "shared-tmp" {

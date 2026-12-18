@@ -21,7 +21,7 @@ use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
     HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, assumed, check, judge, linked,
-    names_catalog, reference, text, texts,
+    names_catalog, reference, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
@@ -129,23 +129,32 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
 
 /// `assumed_gap` says why a record that the `assumptions` of `row` name does not resolve in
 /// the working tree's catalog, for a row whose judge's own link resolves: the member is no list
-/// of texts, so the rule reads no record of it, the catalog lacks a record it names, the
-/// first such in the member's order, or the row names a record and is not of strength
-/// `sampled`, the one strength under which a row may assume one. The command `row` gives no
-/// verdict on such a row, so no credit stands over one.
+/// of texts, so the rule reads no record of it; it names a record by an id that is no word of
+/// a judge's values, which the command's detail would hold as other than one entry; the
+/// catalog lacks a record it names, the first such in the member's order; or the row names a
+/// record and is not of strength `sampled`, the one strength under which a row may assume
+/// one. The command `row` gives no verdict on such a row, by the same two readings
+/// ([`valued`], [`sampled`]), so no credit stands over one.
 fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
     let Some(assumed) = assumed(row) else {
         let reason = "its assumptions are no list of texts, so the rule reads no record they name";
         return Ok(Some(Gap::Refused(NO_LINK, reason.into())));
     };
     for id in &assumed {
+        if !valued(id) {
+            let id = shown(id);
+            let reason = format!(
+                "its assumptions name a record by the id {id}, which is no word of [A-Za-z0-9_./:-], so the rule reads no record of it"
+            );
+            return Ok(Some(Gap::Refused(NO_LINK, reason)));
+        }
         if tree.record(id)?.is_none() {
             let id = shown(id);
             let reason = format!("its assumptions name the record {id}, which {CATALOG} lacks");
             return Ok(Some(Gap::Refused(LINK, reason)));
         }
     }
-    if !assumed.is_empty() && text(row, "strength") != Some("sampled") {
+    if !assumed.is_empty() && !sampled(row) {
         let reason = "its assumptions name a record, which a row of strength sampled alone may";
         return Ok(Some(Gap::Refused(LINK, reason.into())));
     }

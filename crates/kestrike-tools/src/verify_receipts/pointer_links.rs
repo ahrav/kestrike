@@ -162,9 +162,17 @@ fn worded(word: &str, marks: &str) -> bool {
 
 /// `valued` holds where `id` is a record's id in the form a judge names one by, a word of
 /// `[A-Za-z0-9_./:-]+`: such an id is one entry of a detail line, which parts its entries at
-/// `; ` and holds no control character.
+/// `; ` and holds no control character. The pointer rule and the command `row` both hold an
+/// assumed record's id to it.
 pub(super) fn valued(id: &str) -> bool {
     worded(id, VALUE_MARKS)
+}
+
+/// `sampled` holds where `row` is of strength `sampled`, the one strength under which a row
+/// may name a record among its `assumptions`. The pointer rule and the command `row` both ask
+/// it, so the two hold one rule.
+pub(super) fn sampled(row: &Object) -> bool {
+    text(row, "strength") == Some("sampled")
 }
 
 /// `judge_of` reads `written` where it has [`JUDGE_FORM`], its words one space apart, and is
