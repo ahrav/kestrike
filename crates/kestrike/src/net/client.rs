@@ -83,7 +83,7 @@ pub struct ClientConfig {
     pub caps: Caps,
     pub fetch: FetchConfig,
     pub upload: UploadConfig,
-    /// Microseconds between bootstrap resends. The interval must exceed the slowest time from a bootstrap frame's send to this client's read of its reply, the owner's answering turn within it: a CHALLENGE or an activating READY that a poll reads behind the draw of the next bootstrap frame is stale. The module text of the request driver's session policy (`net/driver/policy.rs`) states that limit and what a service reads beyond it.
+    /// Microseconds between bootstrap resends. The interval must be at or above the slowest time from a bootstrap frame's send to this client's read of its reply, the owner's answering turn within it: a poll receives ahead of its own bootstrap resend, so a reply read in the poll at which that resend falls due still answers the frame it echoes, and a CHALLENGE or an activating READY that a poll reads behind the draw of the next bootstrap frame cannot change the handshake. The module text of the request driver's session policy (`net/driver/policy.rs`) states that limit and what a service reads beyond it.
     pub bootstrap_retry_us: u64,
     /// Bootstrap resends per opening or accepted CHALLENGE before the opening fails. The first [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) resends after a CHALLENGE repeat its CONFIRM and later ones send a fresh HELLO, so a restart needs a limit above that bound.
     pub bootstrap_attempts: u32,
