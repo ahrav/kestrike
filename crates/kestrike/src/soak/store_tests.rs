@@ -492,6 +492,32 @@ fn a_rolled_back_shard_record_refuses() {
     remove(&state);
 }
 
+/// Reusing a loadable shard record isolates the effect of file length.
+#[test]
+fn a_record_file_one_byte_past_its_two_slots_refuses() {
+    let state = state("past-slots");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let shard = state.join("soak-store/shard-1");
+    let held = fs::read(&shard).unwrap();
+    let bound = SECOND as usize + SLOT_HEAD + ITEM_LIMIT;
+    let mut longer = held.clone();
+    longer.resize(bound + 1, 0);
+    Mappings::write_bytes(&shard, &longer).unwrap();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(error.starts_with("soak store: "), "{error}");
+    assert_eq!(
+        fs::read(&shard).unwrap(),
+        longer,
+        "the refusal writes nothing"
+    );
+    longer.truncate(bound);
+    Mappings::write_bytes(&shard, &longer).unwrap();
+    volume_session(&mut lock, "vol-0a").unwrap();
+    drop(lock);
+    remove(&state);
+}
+
 /// A FIFO, a symbolic link or an oversized file at the shard record's path refuses the run, the FIFO without
 /// blocking, and a store directory open to its group or replaced by a symbolic link refuses.
 #[test]
