@@ -9,14 +9,15 @@
 //! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
 //! the next trial, no sooner than the window and five seconds later and only behind the issuer's word on the
-//! trial just ended. Its stop follows its last meeting by no less than the window and five seconds as well, on
-//! the holder's own clock. The stop writes a controller disable, and a reset of the deposed host inside the
-//! issuer's window would be a second act on the write attempts the fence is to end, so a run with no landing
-//! would speak for the fence and the reset together. The wait is counted from the holder's meeting and not from
-//! the fence's end, which the issuer alone sees: it keeps the stop out of the issuer's window only where the
-//! fence ended within five seconds of the meeting. The holder's record shows the wait alone, on that side's one
-//! clock: its end line, written ahead of the stop of the driver, holds `end.clocks.monotonic_ns`, and the last
-//! trial's line holds the meeting as `writes.fence_met.at`.
+//! trial just ended. Its stop follows its last trial the same way: no sooner than the window and five seconds
+//! behind its last meeting, and only behind the issuer's word on that trial, or behind the word's margin where
+//! none comes. The stop writes a controller disable, and a reset of the deposed host inside the issuer's window
+//! would be a second act on the write attempts the fence is to end, so a run with no landing would speak for
+//! the fence and the reset together. The issuer saves its word behind its window's scans, so a stop behind the
+//! word follows the issuer's window, whenever the issuer saw its fence end. The word stands ahead of the
+//! issuer's closing scans, and nothing is claimed of them. The holder's record shows the order on that side's
+//! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
+//! the driver.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -100,7 +101,10 @@
 //! empty, cut short, or of another run, seed or trial holds no word and is read again at the next look. With a
 //! word the holder's record takes an `admitted` line ahead of the next trial's first Report. Without one it
 //! takes an `unadmitted` line, the holder starts no further trial and sends no command, and its side ends at a
-//! status other than 0: a word that is lost or late costs the rest of the run and never starts a trial. A
+//! status other than 0: a word that is lost or late costs the rest of the run and never starts a trial. Behind
+//! its last trial the holder looks for that trial's word the same way ahead of its stop: with the word its
+//! record takes a `word_ahead_of_stop` line, and without one an `unadmitted` line that names the trial past the
+//! plan's last, behind which the holder still takes its stop and its side ends at a status other than 0. A
 //! trial whose last image holds no stamp of the trial, as one whose fence met the holder ahead of its first
 //! served write, has no word, and the issuer's record says why in its `handoff` line. Both sides' lines hold
 //! both clocks, so the time from the word's save to the holder's admission reads from the two records.

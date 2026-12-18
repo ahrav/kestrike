@@ -248,8 +248,9 @@ fn an_issuer_that_read_a_failure_hands_no_word_and_the_holder_starts_no_further_
 /// newline, says the line, and writes a `handoff` line with the file's name and both clocks. The holder finds
 /// trial 0's word at its first look, the window and five seconds behind its meeting, and writes an `admitted`
 /// line with the word whole, the file's name and both clocks ahead of trial 1's first Report. It then takes the
-/// reservation back by the hand-back. The time from the word's save to the holder's admission reads from the
-/// two lines, which stand here on the one clock of the rig.
+/// reservation back by the hand-back. Behind trial 1, its last, it finds that trial's word ahead of its stop and
+/// writes a `word_ahead_of_stop` line with it. The time from the word's save to the holder's admission reads
+/// from the two lines, which stand here on the one clock of the rig.
 #[test]
 fn behind_the_issuers_word_on_the_trial_before_the_holder_takes_its_next_trial() {
     let ran = ran(60_000 * MS, |_, _, _| {});
@@ -263,12 +264,19 @@ fn behind_the_issuers_word_on_the_trial_before_the_holder_takes_its_next_trial()
     let file = |trial: u32| format!("fence-premise.issuer.{issuer:016x}.word-{trial}");
     let saved = |trial: u32| (file(trial), format!("{}\n", word(trial)).into_bytes());
     assert_eq!(ran.words, [saved(0), saved(1)]);
-    let [_, first, admitted, second, _] = ran.holder.as_slice() else {
+    let [_, first, admitted, second, found, _] = ran.holder.as_slice() else {
         panic!(
-            "a header, a trial, an admitted line, a trial and an end: {:?}",
+            "a header, a trial, an admitted line, a trial, the word ahead of the stop and an end: {:?}",
             ran.holder
         );
     };
+    assert_eq!(
+        (
+            &found["word_ahead_of_stop"]["trial"],
+            &found["word_ahead_of_stop"]["word"]
+        ),
+        (&json!(1), &json!(word(1)))
+    );
     assert_eq!(
         [&first["word"], &second["word"]],
         [&json!("counted"), &json!("counted")]
@@ -313,6 +321,92 @@ fn behind_the_issuers_word_on_the_trial_before_the_holder_takes_its_next_trial()
     let said = &ran.said;
     let lines = said.contains(&format!("\n{}\n", word(0))) && said.contains("READY other-keys 1\n");
     assert!(lines, "{said}");
+}
+
+/// The holder's stop follows the issuer's word on its last trial, wherever the issuer saw its fence end. In a
+/// run of one trial the holder's writes end with the preempt's abort status past the twentieth millisecond, as
+/// the fence met them, and the issuer takes its steps only 5.6 seconds on: it sees its fence end more than five
+/// seconds behind the holder's meeting, so its window is still open where the holder's wait of the window and
+/// five seconds ends. The holder does not go on to its stop there. It looks for the word until the issuer has
+/// scanned its window and saved it, and its record takes a `word_ahead_of_stop` line with that word whole. The
+/// loop's return, behind which the case's stop writes its controller disable, and the holder's end line come no
+/// earlier than the issuer's save, and both sides end at status 0.
+#[test]
+fn the_holders_stop_follows_the_issuers_word_where_its_fence_ended_late() {
+    const LATE: u64 = 5_600 * MS;
+    let (rig, [holder, issuer]) = Rig::new();
+    let issuing = rig.side(2, 7, PLAN);
+    let inputs = issuing.inputs.clone();
+    let state = RefCell::new((issuing, Some(issuer)));
+    let (device, mut met) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if now > 20 * MS && !met && ready.len() == 2 {
+            met = true;
+            for write in ready {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+        }
+    });
+    let play = || {
+        let mut state = state.borrow_mut();
+        let (side, disk) = &mut *state;
+        let Some(driver) = disk.take_if(|_| rig.pace.now() >= LATE) else {
+            return;
+        };
+        // SAFETY: as for `fenced` in the fencing cases; no read of this run's scans fails, and the case calls
+        // neither the double nor the rig's controls of the issuer's device again.
+        let (_, trial) = unsafe { fence(side, driver, &rig.arenas[1], 0, pair(1)) };
+        assert_eq!(recorded(side, &trial), Word::Counted);
+    };
+    let paired = Paired {
+        clock: &rig.pace,
+        play: RefCell::new(Box::new(play)),
+    };
+    let (steps, about) = (
+        Steps::new(pair(1), limits(), &paired),
+        ("boot", &[("holder", pair(1))][..]),
+    );
+    let lines = Box::new(rig.lines.clone());
+    let mut writing = Side::open((Form::OtherKeys, "holder"), inputs, steps, about, lines);
+    let mut table = rig.table(holder, 2);
+    let owed = holding(&mut writing, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of the holder has its terminal"
+    );
+    let returned = rig.pace.now();
+    let clean = [writing.end(), state.borrow_mut().0.end()];
+    let (held, issued) = (rig.record("holder").1, rig.record("issuer").1);
+    let time = |line: &Value| line["clocks"]["monotonic_ns"].as_u64();
+    let handed = issued.iter().find_map(|line| time(&line["handoff"]));
+    let Some(handed) = handed else {
+        panic!(
+            "the holder went on to its stop {} ms into the run, ahead of the issuer's fence and its word",
+            returned / MS
+        );
+    };
+    let met = held[1]["writes"]["fence_met"]["at"].as_u64();
+    let met = met.expect("the holder's meeting");
+    let fenced = issued[1]["fence"]["end"].as_u64().expect("the fence's end");
+    assert!(
+        fenced > met + 5_000 * MS && met + PLAN.0 + 5_000 * MS < handed,
+        "the premise: a fence that ended at {fenced}, and a word saved at {handed}, behind {met}"
+    );
+    let [_, _, found, end] = held.as_slice() else {
+        panic!("a header, one trial, the word ahead of the stop and an end: {held:?}");
+    };
+    let word = &found["word_ahead_of_stop"];
+    assert_eq!(
+        (&word["trial"], &word["word"]),
+        (&json!(0), &issued[2]["handoff"]["word"])
+    );
+    let (found, ended) = (time(word), time(&end["end"]));
+    assert!(
+        found >= Some(handed) && ended >= found && returned >= handed,
+        "the word found at {found:?} and the end at {ended:?}, behind the save at {handed}"
+    );
+    assert_eq!(clean, [true, true]);
 }
 
 /// A word on trial 0 of the run of seed 9 that lists `nonce` beside another run's nonce, from the issuer 0x15.

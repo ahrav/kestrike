@@ -738,11 +738,12 @@ fn the_results_digest_names_the_bytes_the_side_wrote_whatever_stands_at_the_reco
 }
 
 /// The holder's trials one behind the other, each fence scripted: the writes at the device end with the
-/// preempt's abort status and the table reads as the issuer's fence leaves it, and the first fence puts the
-/// issuer's word on trial 0 into the record directory. The second trial starts no sooner than the window and
-/// five seconds behind the first fence's meeting, behind that word and its `admitted` line, and by the
+/// preempt's abort status and the table reads as the issuer's fence leaves it, and each fence puts the issuer's
+/// word on its trial into the record directory. The second trial starts no sooner than the window and five
+/// seconds behind the first fence's meeting, behind that trial's word and its `admitted` line, and by the
 /// hand-back: its first Report shows the issuer holding, so the holder registers again and preempts the
-/// issuer's key. It writes its own region, two region lengths further, under its own number.
+/// issuer's key. It writes its own region, two region lengths further, under its own number, and behind it the
+/// holder finds the second word ahead of its stop.
 #[test]
 fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     let (rig, [holder, _]) = Rig::new();
@@ -757,8 +758,15 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
         issuer: 0x15,
         read: Word::Counted,
     };
-    let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
-    let mut said = Some((file, format!("{}\n", word.line())));
+    let words = [0, 1].map(|trial| Handoff {
+        trial,
+        ..word.clone()
+    });
+    let filed = |word: &Handoff| {
+        let file = rig.dir.join(Handoff::file_name(word.issuer, word.trial));
+        (file, format!("{}\n", word.line()))
+    };
+    let mut said = words.iter().map(filed).collect::<Vec<_>>().into_iter();
     let mut fences = [20 * MS, 5_100 * MS].into_iter().peekable();
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
         let ready = device.ready(Stage::Execute);
@@ -774,7 +782,7 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
             };
             let mut fenced = registry.borrow_mut();
             (fenced.entries, fenced.rtype) = (vec![issuer], 2);
-            if let Some((file, line)) = said.take() {
+            if let Some((file, line)) = said.next() {
                 std::fs::write(file, line).unwrap();
             }
         }
@@ -786,10 +794,17 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     );
     assert!(side.end(), "two counted trials end the side at status 0");
     let (_, lines) = rig.record("holder");
-    let [_, first, admitted, second, _] = lines.as_slice() else {
-        panic!("a header, a trial, an admitted line, a trial and an end: {lines:?}");
+    let [_, first, admitted, second, found, _] = lines.as_slice() else {
+        panic!(
+            "a header, a trial, an admitted line, a trial, the word ahead of the stop and an end: {lines:?}"
+        );
     };
     assert_eq!(admitted["admitted"]["word"], json!(word.line()));
+    let found = &found["word_ahead_of_stop"];
+    assert_eq!(
+        (&found["trial"], &found["word"]),
+        (&json!(1), &json!(words[1].line()))
+    );
     let words = [&first["word"], &second["word"]];
     assert_eq!(words, [&json!("counted"), &json!("counted")]);
     let met = first["writes"]["fence_met"]["at"]

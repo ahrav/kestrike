@@ -487,13 +487,15 @@ pub(super) fn hold<'a, D: Disk>(
 
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting and only behind the issuer's word on the trial just ended,
-/// as [`admitted`] reads it, and none follows a landing, a failure or a line the record refused. The loop
-/// returns no sooner than the window and five seconds behind the last meeting either, on the holder's own
-/// clock. The case's stop, which follows the loop, writes a controller disable, and a reset of the deposed host
-/// inside the issuer's window would be a second act on the write attempts the fence is to end. The wait starts
-/// at the holder's first refused completion and not at the issuer's end of its fence, which the holder does not
-/// see: it keeps the stop out of that window only where the fence ended within five seconds of the meeting. A
-/// trial that stopped the run is followed by the stop at once.
+/// as [`admitted`] reads it, and none follows a landing, a failure or a line the record refused. Behind its last
+/// trial the loop waits and looks for the issuer's word the same way, and returns only behind that word or the
+/// look's deadline. The case's stop, which follows the loop, writes a controller disable, and a reset of the
+/// deposed host inside the issuer's window would be a second act on the write attempts the fence is to end. The
+/// issuer saves its word behind its window's scans, so a stop behind the word follows the issuer's window,
+/// whenever the issuer saw its fence end; the word stands ahead of the issuer's closing scans, and nothing is
+/// claimed of them. Where no word comes by the deadline the loop returns all the same, with an `unadmitted`
+/// line in the record: the stop follows, and the side ends at a status other than 0. A trial that stopped the
+/// run is followed by the stop at once.
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop
@@ -523,7 +525,7 @@ pub(super) fn holding<'a, D: Disk>(
         };
         let pace = side.steps.pace;
         pace.until(met.at + side.inputs.window + 5_000_000_000);
-        if number + 1 < side.inputs.trials && !admitted(side, number, met.at) {
+        if !admitted(side, number, met.at) {
             break;
         }
     }
@@ -533,21 +535,24 @@ pub(super) fn holding<'a, D: Disk>(
 /// The nanoseconds between two looks of a holder that waits for the issuer's word.
 const LOOK_GAP: u64 = 10_000_000;
 
-/// Whether the holder may start the trial behind `number`, whose fence met its writer at `met`: it may only
-/// behind the issuer's word on trial `number`, for this run. A landing or a failure stops the issuer and not
-/// its peer, and a holder that went on alone would take the reservation back and write the next trial's region
-/// behind a landing the issuer read. So the holder looks into its own record directory for a word of the
-/// issuer that names trial `number`, the run's seed and its own nonce, every 10 ms from this call until the
-/// window and the inputs' margin behind the meeting, and at least once. It sends no command and reads nothing
-/// of the device while it looks. A file that is empty, cut short, of another run, seed or trial holds no word
-/// and is looked at again at each look.
+/// Whether the holder may go on behind trial `number`, whose fence met its writer at `met`: to the next trial,
+/// or, behind the run's last trial, to its stop. It may only behind the issuer's word on trial `number`, for
+/// this run. A landing or a failure stops the issuer and not its peer, and a holder that went on alone would
+/// take the reservation back and write the next trial's region behind a landing the issuer read; and the stop
+/// of a holder that did not wait would write its controller disable inside a window the issuer still scans. So
+/// the holder looks into its own record directory for a word of the issuer that names trial `number`, the
+/// run's seed and its own nonce, every 10 ms from this call until the window and the inputs' margin behind the
+/// meeting, and at least once. It sends no command and reads nothing of the device while it looks. A file that
+/// is empty, cut short, of another run, seed or trial holds no word and is looked at again at each look.
 ///
-/// With a word the record takes an `admitted` line, with the word whole, ahead of the next trial's first
-/// Report, and the word admits only where the record's file took that line: a word whose line the file refused
-/// starts no trial, and the side then ends at a status other than 0 by the record's refusal. Without a word the
-/// record takes an `unadmitted` line with the trial the holder does not start and why: the side starts no
-/// further trial and ends at a status other than 0. A word that comes late or is lost so costs the rest of the
-/// run, and never starts a trial.
+/// With a word the record takes a line with the word whole: an `admitted` line ahead of the next trial's first
+/// Report, or, behind the last trial, a `word_ahead_of_stop` line, which admits no trial and shows that the
+/// issuer's window had ended ahead of the holder's stop. The word counts only where the record's file took that
+/// line: a word whose line the file refused starts no trial, and the side then ends at a status other than 0
+/// by the record's refusal. Without a word the record takes an `unadmitted` line with the trial the holder does
+/// not start, behind the last trial the one past the plan's last, and why: the side starts no further trial and
+/// ends at a status other than 0. A word that comes late or is lost so costs the rest of the run, and never
+/// starts a trial.
 pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
     let pace = side.steps.pace;
     let margin = side.inputs.window.saturating_add(side.inputs.word);
@@ -556,7 +561,12 @@ pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
         let looked = handoff::look(&side.inputs.record, own, number);
         let at = clocks(pace, realtime());
         if let Some((file, word)) = looked.word {
-            side.record.admitted(number + 1, (&file, &word.line()), &at);
+            let word = word.line();
+            if number + 1 < side.inputs.trials {
+                side.record.admitted(number + 1, (&file, &word), &at);
+            } else {
+                side.record.word_ahead_of_stop(number, (&file, &word), &at);
+            }
             return side.record.refused().is_none();
         }
         if pace.now() > deadline {

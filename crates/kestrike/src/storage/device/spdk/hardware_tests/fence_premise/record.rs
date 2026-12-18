@@ -22,13 +22,16 @@
 //! so no count of `RESULT` credits a trial whose final comparison was not taken. A landing and a failure keep
 //! their counts. A side that took no scans says no such count.
 //!
-//! In the other keys' form three more lines stand between two trials' lines. An issuer's record holds a
+//! In the other keys' form further lines stand between two trials' lines and behind the last. An issuer's
+//! record holds a
 //! `handoff` line behind the line of each trial that read `counted` or `apart`: the word it saved for the
 //! holder as a file beside the record, or why it withheld one, with both clocks read behind the save. A
 //! holder's record holds, ahead of the line of each trial behind its first, an `admitted` line with the
-//! issuer's word whole, the name of the file it stood in and both clocks; or, where no such word came, one
-//! `unadmitted` line with the trial the holder did not start and why. An `unadmitted` line ends the side's
-//! trials, and the side then ends at a status other than 0.
+//! issuer's word whole, the name of the file it stood in and both clocks, and behind its last trial's line a
+//! `word_ahead_of_stop` line of the same members, which names that last trial and admits none; or, where no
+//! such word came, one `unadmitted` line with the trial the holder did not start and why, behind the last trial
+//! the one past the plan's last. An `unadmitted` line ends the side's trials, and the side then ends at a
+//! status other than 0.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -322,8 +325,22 @@ impl Record {
         self.append(&json!({"admitted": line}));
     }
 
-    /// Writes the holder's `unadmitted` line, synced: `trial` is not started, and why, at `clocks`. The side
-    /// then ends at a status other than 0.
+    /// Writes the holder's `word_ahead_of_stop` line, synced: the issuer's `word` on `trial`, the run's last,
+    /// stood in `file` of the record directory at `clocks`, ahead of the holder's stop. The line admits no
+    /// trial: it shows that the issuer's window of `trial` had ended when the holder went on to its stop.
+    pub(super) fn word_ahead_of_stop(
+        &mut self,
+        trial: u32,
+        (file, word): (&str, &str),
+        clocks: &Value,
+    ) {
+        let line = json!({"clocks": clocks, "file": file, "trial": trial, "word": word});
+        self.append(&json!({"word_ahead_of_stop": line}));
+    }
+
+    /// Writes the holder's `unadmitted` line, synced: `trial` is not started, and why, at `clocks`. Behind the
+    /// run's last trial `trial` is the one past the plan's last, and the line says that no word of the issuer
+    /// came ahead of the holder's stop. The side then ends at a status other than 0.
     pub(super) fn unadmitted(&mut self, trial: u32, why: &str, clocks: &Value) {
         self.unadmitted = true;
         let line = json!({"clocks": clocks, "trial": trial, "why": why});
