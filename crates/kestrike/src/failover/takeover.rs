@@ -143,6 +143,8 @@ use crate::storage::page_coverage::FenceRefused;
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
 
+type StepOne = (Read<ShardRecord>, Read<VolumeRecord>, (u32, InstanceId));
+
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
 pub trait Device {
@@ -447,7 +449,7 @@ impl<'a> Takeover<'a> {
     fn records<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>, (u32, InstanceId)), Check> {
+    ) -> Result<StepOne, Check> {
         #[cfg(test)]
         if tests::volume_first() {
             let volume = client
@@ -472,7 +474,7 @@ impl<'a> Takeover<'a> {
         &self,
         shard: Read<ShardRecord>,
         volume: Read<VolumeRecord>,
-    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>, (u32, InstanceId)), Check> {
+    ) -> Result<StepOne, Check> {
         let record = shard.value();
         if record.active == self.restart.holder.volume && record.owner == self.restart.holder.host {
             return Err(Check::Restart);
