@@ -4257,9 +4257,26 @@ fn modified(path: &Path) -> SystemTime {
 /// The bytes of the soft file size limit the tool runs under in the case of that limit.
 const FILE_LIMIT: u64 = 1 << 16;
 
+/// The two actions that a case sets for a signal. Neither is a handler, so no caller of
+/// [`dispose`] can hand `signal` the address of code.
+#[derive(Clone, Copy)]
+enum Action {
+    /// The signal's default action, `SIG_DFL`.
+    Default,
+    /// No action: the signal is ignored, `SIG_IGN`.
+    Ignore,
+}
+
 /// Sets the disposition of the signal `number` to `action` in the process that calls it.
-fn dispose(number: i32, action: libc::sighandler_t) -> io::Result<()> {
+fn dispose(number: i32, action: Action) -> io::Result<()> {
+    let action = match action {
+        Action::Default => libc::SIG_DFL,
+        Action::Ignore => libc::SIG_IGN,
+    };
     // SAFETY: `signal` takes two integers and changes one disposition of the calling process.
+    // `action` is `SIG_DFL` or `SIG_IGN` and no other value: neither is the address of a handler,
+    // so the call lays down no code for a signal to run, and `signal` refuses a `number` that
+    // names no signal whose disposition can be set.
     if unsafe { libc::signal(number, action) } == libc::SIG_ERR {
         return Err(io::Error::last_os_error());
     }
@@ -4272,28 +4289,28 @@ fn dispose(number: i32, action: libc::sighandler_t) -> io::Result<()> {
 fn default_stop_signals() -> io::Result<()> {
     [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
         .into_iter()
-        .try_for_each(|number| dispose(number, libc::SIG_DFL))
+        .try_for_each(|number| dispose(number, Action::Default))
 }
 
 /// Ignores SIGCHLD in the process that calls it.
 fn ignore_sigchld() -> io::Result<()> {
-    dispose(libc::SIGCHLD, libc::SIG_IGN)
+    dispose(libc::SIGCHLD, Action::Ignore)
 }
 
 /// Ignores SIGINT in the process that calls it.
 fn ignore_sigint() -> io::Result<()> {
-    dispose(libc::SIGINT, libc::SIG_IGN)
+    dispose(libc::SIGINT, Action::Ignore)
 }
 
 /// Ignores SIGXFSZ in the process that calls it.
 fn ignore_sigxfsz() -> io::Result<()> {
-    dispose(libc::SIGXFSZ, libc::SIG_IGN)
+    dispose(libc::SIGXFSZ, Action::Ignore)
 }
 
 /// Sets SIGXFSZ to its default action in the process that calls it, whatever disposition the test
 /// runner inherited.
 fn default_sigxfsz() -> io::Result<()> {
-    dispose(libc::SIGXFSZ, libc::SIG_DFL)
+    dispose(libc::SIGXFSZ, Action::Default)
 }
 
 /// Unblocks the signal `number` in the thread that calls it, which may have inherited it blocked.
@@ -4316,7 +4333,7 @@ fn unblock(number: i32) -> io::Result<()> {
 /// pipe with no reader then ends a process that does not ignore the signal, whatever disposition
 /// and mask the test runner inherited.
 fn default_sigpipe() -> io::Result<()> {
-    dispose(libc::SIGPIPE, libc::SIG_DFL)?;
+    dispose(libc::SIGPIPE, Action::Default)?;
     unblock(libc::SIGPIPE)
 }
 
@@ -4324,7 +4341,7 @@ fn default_sigpipe() -> io::Result<()> {
 /// limit, with SIGXFSZ at its default action and unblocked: a write past the limit then ends a process
 /// that does not catch the signal, whatever disposition and mask the test runner inherited.
 fn limit_file_size() -> io::Result<()> {
-    dispose(libc::SIGXFSZ, libc::SIG_DFL)?;
+    dispose(libc::SIGXFSZ, Action::Default)?;
     unblock(libc::SIGXFSZ)?;
     let mut limit = libc::rlimit64 {
         rlim_cur: 0,
@@ -5009,8 +5026,10 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
         };
         command.arg(text).arg(&record);
         if let Some(setup) = setup {
-            // SAFETY: `setup` is `default_sigxfsz` or `ignore_sigxfsz` of this file, each of which
-            // makes one async-signal-safe system call and touches no memory the parent shares.
+            // SAFETY: `setup` is `default_sigxfsz` or `ignore_sigxfsz` of this file. Each sets
+            // one disposition through `dispose`, to the default action or to ignore and to no
+            // handler: one async-signal-safe system call, which touches no memory the parent
+            // shares.
             unsafe { command.pre_exec(setup) };
         }
         let (status, printed, errors) = ran(command, "the program did not end");
