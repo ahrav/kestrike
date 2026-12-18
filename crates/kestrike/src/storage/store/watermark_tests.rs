@@ -22,7 +22,7 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
     let marked = |key, version| {
         let mut mark = Watermark::default();
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -111,7 +111,7 @@ fn a_rename_over_the_path_during_the_reload_refuses_the_reload() {
         let mut mark = Watermark::default();
         let key = Key::Page(Shard::new(shard).unwrap(), 0);
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -157,7 +157,7 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
     let marked = |version| {
         let mut mark = Watermark::default();
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -212,7 +212,7 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
     let mut mark = Watermark::default();
     let key = Key::Page(Shard::new(1).unwrap(), 0);
     assert_eq!(
-        mark.observe(key, (Version::new(1).unwrap(), (7, 7))),
+        mark.observe(key, (Version::new(1).unwrap(), (7, 0))),
         Ok(true)
     );
     FileLog::new(path.clone()).unwrap().record(&mark).unwrap();
@@ -259,7 +259,7 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
 fn marked(key: Key, version: u64) -> Watermark {
     let mut mark = Watermark::default();
     assert_eq!(
-        mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+        mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
         Ok(true)
     );
     mark
@@ -379,7 +379,7 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
     let mut raised = first.clone();
     for key in [new, newer] {
         assert_eq!(
-            raised.observe(key, (Version::new(1).unwrap(), (7, 7))),
+            raised.observe(key, (Version::new(1).unwrap(), (7, 0))),
             Ok(true)
         );
     }
@@ -641,4 +641,63 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
     assert_eq!(left, Some(marks));
     let refused = Some(Err(std::io::ErrorKind::InvalidData));
     assert_eq!((loaded, reloaded), (refused, refused));
+}
+
+#[test]
+fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_one() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use sha2::{Digest, Sha256};
+
+    let mut zero_slots = b"WMRK".to_vec();
+    zero_slots.extend(super::WATERMARK_FORMAT.to_be_bytes());
+    zero_slots.resize(32, 0);
+    let digest = Sha256::digest(&zero_slots);
+    zero_slots.extend_from_slice(&digest);
+    assert_eq!(
+        Watermark::decode(&zero_slots),
+        Err(crate::failover::records::CodecError::Length)
+    );
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for (staged, published) in [(&marks, Some(&zero_slots)), (&zero_slots, None)] {
+        let directory =
+            crate::scratch::own_dir(&std::env::temp_dir(), "watermark-zero-slots", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, staged);
+        if let Some(published) = published {
+            put(&log_path, published);
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        seen.push((kept.len(), left.as_ref() == Some(staged)));
+    }
+    assert_eq!(
+        seen,
+        [(1, true), (1, true)],
+        "(the kept entries, the stage's bytes stand)"
+    );
 }

@@ -396,11 +396,13 @@ impl Watermark {
     ///
     /// - [`CodecError::Checksum`] for a header or slot whose digest does not match its bytes and index, a torn,
     ///   zeroed or moved slot included. The header's digest is checked before any header field is read.
-    /// - `Length` for input shorter than the header, or other than the header's slot count of whole slots.
+    /// - `Length` for input shorter than the header, a header that declares fewer than `MIN_SLOTS` slots, or input
+    ///   whose byte count after the header differs from the declared slot count times `SLOT`.
     /// - `Magic` or `Version` for a header of another magic or format version.
     /// - `Flag` for nonzero header padding, a mark after a free slot, a free slot with nonzero bytes, a kind or flag
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part.
-    /// - `Field` for a zero shard or version, an adopted checkpoint at generation zero, or two slots of one key.
+    /// - `Field` for a zero shard or version, a page's value whose second word is nonzero, an adopted checkpoint at
+    ///   generation zero, or two slots of one key.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         Self::decode_slots(bytes).map(|(mark, _, _)| mark)
     }
@@ -419,7 +421,7 @@ impl Watermark {
             return Err(CodecError::Flag);
         }
         let (slots, rest) = slots.as_chunks::<SLOT>();
-        if slots.len() != count || !rest.is_empty() {
+        if count < MIN_SLOTS || slots.len() != count || !rest.is_empty() {
             return Err(CodecError::Length);
         }
         let mut mark = Self::default();
@@ -506,6 +508,9 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
     };
     let version = Version::new(r.u64()?).ok_or(CodecError::Field)?;
     let value = (r.u64()?, r.u32()?);
+    if matches!(entry, Entry::Page(..)) && value.1 != 0 {
+        return Err(CodecError::Field);
+    }
     let (named, generation) = (r.checkpoint()?, r.u32()?);
     let adopted = match (named, ShardGeneration::new(generation.into())) {
         (Some(ck), Some(generation)) => Some((generation, ck)),
