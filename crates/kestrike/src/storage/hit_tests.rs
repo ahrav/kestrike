@@ -145,8 +145,10 @@ const HELD_READ_UNITS: usize = 7 + 3 * 2 + 1;
 /// storage refuses one share no unit with it, the refusal is the one for
 /// want of units, and fewer units stay free than the extent holds, so an
 /// extent returned early would have been granted in part wherever the
-/// allocator places a grant; the right is released once, at the read's last
-/// terminal, and service then returns the slot.
+/// allocator places a grant; the terminal of the read's first command, with
+/// more of the object to read and no further command granted, leaves the
+/// right counted; the right is released once, at the read's last terminal,
+/// and service then returns the slot.
 #[test]
 fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
     let storage = wide_over(2, 8, HELD_READ_UNITS);
@@ -216,9 +218,46 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         "the held read command is still pending"
     );
     dev.control.release(token);
-    let delivered = drive(&mut dev.volume, &dev.control, op);
+    // The terminal of the read's first command is not its last: it delivers a part of the object, no further
+    // command is granted, and the right stays counted behind it.
+    let mut out = Vec::with_capacity(8);
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op: of, chunk, .. } => {
+                    assert_eq!(of, op);
+                    seen.extend_from_slice(chunk.bytes());
+                }
+                ReadEvent::Done { .. } => {
+                    panic!("premise: the read's first command is not its last")
+                }
+            }
+        }
+        if !seen.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !seen.is_empty() && seen.len() < payload.len(),
+        "premise: the first command's terminal delivers a part of the object"
+    );
+    assert_eq!(
+        refs(&storage, slot),
+        1,
+        "the right stays counted behind a terminal that is not the read's last"
+    );
+    assert_eq!(
+        dev.volume.grant_read(op),
+        Ok(super::Grant::Added),
+        "premise: the read has more to read and held no grant behind its first terminal"
+    );
+    let delivered =
+        super::volume_fixture::drive_from(&mut dev.volume, &dev.control, op, seen.len() as u64);
     assert_eq!(delivered.status, ReadStatus::Complete);
-    assert_eq!(delivered.bytes, payload);
+    seen.extend_from_slice(&delivered.bytes);
+    assert_eq!(seen, payload);
     assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
     drain(&storage);
     assert_eq!(
