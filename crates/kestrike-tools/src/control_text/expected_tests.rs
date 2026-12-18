@@ -214,10 +214,12 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[r#should_panic]\n#[test]\nfn t() {}\n",
             Unreadable,
         ),
-        // A row that plants a proof attribute parts it into two literals. The census of the Kani
-        // subject list reads each tracked source as text, a string literal included, and takes
-        // a file as a harness file by one line that spells the attribute whole; this file holds
-        // no harness and no such line.
+        // A row that plants a proof attribute parts it into two literals, behind the tool's name.
+        // The census of the Kani subject list reads each tracked source as text, a string
+        // literal included: it takes a file as a harness file by one line that spells the
+        // attribute through the last word of its path, the closing bracket or not, and refuses
+        // a file where a line spells the tool's name, the separator and that word with spaces
+        // or tabs alone between them. This file holds no harness and no such line.
         (
             "a tool's path with white space behind its separator",
             concat!("#[kani", "::proof]\n#[kani:: should_panic]\nfn t() {}\n"),
@@ -311,6 +313,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         (
             "below `pub` on a line of its own that a comment of the interpreter line hides from the reader",
             "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n#[test]\npub // */\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "behind the end of a comment of the interpreter line, on a line the compiler reads as a comment, above a function under a text",
+            "#!/usr/bin/env tool \"\n// \" /*\n#[should_panic(expected = \"other\")]\n#[test]\n// */ fn t() {}\nfn u() {}\n",
+            Unreadable,
+        ),
+        (
+            "behind the end of a literal of the interpreter line, on a line the compiler reads as a comment",
+            "#!/usr/bin/env tool \"\n// \" fn t() {}\n",
             Unreadable,
         ),
         (
@@ -639,6 +651,15 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             ],
             text("a text"),
         ),
+        (
+            "below the interpreter line of a module file that a `#[path]` attribute names, which the compiler discards with the comment it opens",
+            "m::t",
+            vec![
+                ("k/src/lib.rs", "#[path = \"other.rs\"]\nmod m;\n"),
+                ("k/src/other.rs", headed),
+            ],
+            text("a text"),
+        ),
     ];
     for (what, id, files, expected) in of_a_module {
         let top = checkout(&files);
@@ -761,9 +782,10 @@ fn path_overrides(source: &str) -> Vec<&str> {
 /// directory of the source or to one below it, so a path that stays below from the source's own
 /// directory stays below from either; below an inline module whose own `#[path]` names a
 /// directory the reader joins it elsewhere, which this test does not judge. A path that holds a
-/// backslash names no such file, in a raw literal as well: the
-/// compiler decodes an escape of the literal where the reader takes the path as it is spelled,
-/// so the two can open two files.
+/// backslash is refused whatever its literal: in a cooked literal the compiler decodes an
+/// escape where the reader takes the path as it is spelled, so the two can open two files, and
+/// a raw literal, which holds no escape, is refused with it. A true answer judges the spelling
+/// alone and does not say that the named file stands.
 fn stays_below(depth: usize, path: &str) -> bool {
     let mut depth = Some(depth);
     for part in Path::new(path).components() {
@@ -906,12 +928,15 @@ fn spliced_root(path: &Path) -> Option<String> {
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
 /// A line also names each `include!` call of a source whose literal holds a backslash, with the
 /// literal: the compiler decodes an escape of the literal where the reader splices the file
-/// that the literal spells, so the two can read two files. The line refuses such a call in
+/// that the literal spells, where that file stands as a sibling, so the two can read two files. The line refuses such a call in
 /// these sources and changes nothing of the reader, which still splices the spelled file.
 /// A line names each `#[path]` attribute whose value is a raw literal, whatever the literal
-/// holds, with the attribute's offset: the walk's pattern can end such a literal ahead of its
+/// holds, in the spelling the walk's pattern takes, with white space alone between its tokens,
+/// with the attribute's offset: the walk's pattern can end such a literal ahead of its
 /// end, where the walk follows a shorter path than the compiler's. The line refuses the
-/// attribute in these sources, and the walk still reads a raw literal by its pattern.
+/// attribute in these sources, and the walk still reads a raw literal by its pattern. A
+/// `#[path]` attribute whose tokens a comment parts is not named: the walk's pattern does not
+/// match it, and the walk gives its module the empty scope.
 /// A line names each attribute whose `#` white space or a comment parts from its
 /// `[`, with the offset of the `#`: the compiler reads the attribute and the walk's patterns
 /// do not, so where it is a `#[path]` in any spelling, or stands between an adjacent `#[path]`
@@ -1000,7 +1025,8 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// walk takes the path of a `#[path]` attribute up to the first quote that a `]` follows, and a
 /// raw literal can hold such a quote ahead of its end: the walk still follows that shorter
 /// path, another file than the compiler's, so the case holds that no `#[path]` attribute of
-/// those sources has a raw literal. The walk's patterns ask the `[` of an attribute
+/// those sources that the walk's pattern can match, with white space alone between its tokens,
+/// has a raw literal. The walk's patterns ask the `[` of an attribute
 /// directly behind its `#`, where the compiler takes white space and comments between the
 /// two: for such a `#[path]` attribute, in any spelling of its name, and for an adjacent one
 /// above such an attribute, the walk still opens the module's conventional file, another
