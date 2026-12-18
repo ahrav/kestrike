@@ -946,3 +946,42 @@ fn a_survey_that_shows_a_bound_instance_drops_the_first_listing() {
     assert!(flip_at > at + SETTLE_US, "{flip_at} {at}");
     generation_once(&cell, &lost);
 }
+
+#[test]
+fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let owner = instance(lost.owner.get());
+    let record = cell.shard(1);
+    let gate = StandbyGate::qualified();
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer(&cell)
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let seq = (witness.entries().iter())
+        .find(|entry| entry.2 == Some(owner))
+        .map(|entry| entry.1)
+        .unwrap();
+    let other = instance(9);
+    cell.zone.keep_clean((lost.active, seq), shard(1), owner);
+    cell.zone
+        .keep_clean((lost.active, seq + 100), shard(1), other);
+    cell.zone.fence_sent(&witness, owner, cell.now_us);
+    assert!(!cell.zone.clean.contains_key(&(lost.active, seq)));
+    assert!(cell.zone.clean.contains_key(&(lost.active, seq + 100)));
+    let sent = cell.zone.detached.get(&(lost.active, owner)).copied();
+    assert!(sent.is_some_and(|sent| sent.returned_us.is_none()));
+}
+
+#[test]
+fn a_directory_that_omits_the_shard_drops_its_fence() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    super::list_shard_1(&mut cell, false);
+    turn(&mut cell);
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    assert!(!cell.zone.fences.contains_key(&shard(1)));
+    super::list_shard_1(&mut cell, true);
+    let turns = turns_to_flip(&mut cell, &lost);
+    assert!(turns.len() > 1, "the returning shard keeps a new pair");
+    generation_once(&cell, &lost);
+}

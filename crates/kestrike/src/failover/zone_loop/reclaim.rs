@@ -627,4 +627,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let fencing = self.fences.get(&shard)?;
         fencing.kept.as_ref().map(|(at, _)| *at)
     }
+
+    pub(crate) fn keep_clean(
+        &mut self,
+        (volume, seq): (VolumeId, u32),
+        shard: Shard,
+        instance: InstanceId,
+    ) {
+        let kept = Kept {
+            shard,
+            at: 0,
+            instance,
+            ids: Vec::new(),
+        };
+        self.clean.insert((volume, seq), kept);
+    }
 }
