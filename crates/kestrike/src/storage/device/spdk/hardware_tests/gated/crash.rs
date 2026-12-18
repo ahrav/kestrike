@@ -509,6 +509,27 @@ pub(crate) fn filling<C: Call>(
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
+    let system: Spawner = |scope, watcher| std::thread::Builder::new().spawn_scoped(scope, watcher);
+    filling_with(exercise, owner, given, connect, (clock, pause), out, system)
+}
+
+/// `Spawner` starts the fill's watcher on a thread of the fill's scope, or returns the system's refusal.
+type Spawner =
+    for<'s> fn(
+        &'s std::thread::Scope<'s, '_>,
+        Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
+    ) -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>;
+
+/// `filling_with` is [`filling`] with the spawner handed in: it calls `spawn` once, where the watcher starts.
+pub(super) fn filling_with<C: Call>(
+    exercise: &Exercise,
+    owner: u32,
+    given: &Given,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    (clock, pause): Timing<'_>,
+    out: &mut (impl Write + Send),
+    spawn: Spawner,
+) -> i32 {
     let hold = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
         if let Some((open, ledger)) = &exercise.peer {
@@ -612,7 +633,7 @@ pub(crate) fn filling<C: Call>(
         let ended = Ended(done);
         let watcher = (given.instant).map(|instant| {
             let (asks, ends) = ((asking, sent), (done, flushed));
-            std::thread::Builder::new().spawn_scoped(threads, move || {
+            Box::new(move || {
                 let relayed = watched(at, (instant, session), asks, ends, out);
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
@@ -620,7 +641,7 @@ pub(crate) fn filling<C: Call>(
         });
         // A watcher that the system gave no thread ends the fill ahead of the standing fill, which sends the
         // pattern: the error stands in the slot of the relay, and the fill exits 1 behind it.
-        let watcher = match watcher.transpose() {
+        let watcher = match watcher.map(|body| spawn(threads, body)).transpose() {
             Ok(watcher) => watcher,
             Err(error) => {
                 let unstarted = format!("the fill's watcher: no thread: {:?}", error.kind());

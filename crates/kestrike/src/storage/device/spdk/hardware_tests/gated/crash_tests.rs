@@ -29,7 +29,8 @@ use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
     Interrupted, Lacking, Noted, Reused, Signals, Stream, Timing, checking, filled, filling,
-    kill_run, kill_words, misses, owing, reusing, ruled, settled, streamed, unreached,
+    filling_with, kill_run, kill_words, misses, owing, reusing, ruled, settled, streamed,
+    unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -6668,6 +6669,55 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
             "a record that stands while the fill waits behind its last act is relayed"
         );
     }
+}
+
+/// The system can refuse the fill's watcher its thread. No watcher then relays the owner's record, so the fill
+/// ends ahead of the standing fill, which sends the pattern: it asks for no connection to an owner, writes no
+/// pattern record, prints no line and exits 1. The spawner here returns the refusal of a system that has no
+/// thread to give.
+#[test]
+fn a_fill_whose_watcher_gets_no_thread_exits_1_unconnected() {
+    let (held, unheld) = (
+        Given {
+            instant: Some(Instant::PayloadWrite),
+            ..Given::default()
+        },
+        Given::default(),
+    );
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, filled, parks) = tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+        assert_eq!(super::commands::armed(exercise, &held), 0);
+        let (made, sent, mut out) = (Cell::new(false), Cell::new(0), Vec::new());
+        let counting = |_: &Exercise, _: &Acts, opening: &Opening| {
+            made.set(true);
+            let session = opening.session.ok_or("the open record names no session")?;
+            Ok(Counting(&sent, session))
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exit = filling_with(
+            exercise,
+            own_euid(),
+            &held,
+            counting,
+            timing,
+            &mut out,
+            |_, _| Err(std::io::ErrorKind::WouldBlock.into()),
+        );
+        let (_, stands) = commands::patterned(exercise, WORKLOAD).unwrap();
+        kill.store(true, Ordering::Release);
+        (exit, made.get(), stands, String::from_utf8(out).unwrap())
+    });
+    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+    assert_eq!(
+        filled,
+        (1, false, false, String::new()),
+        "a fill whose watcher is given no thread exits 1, asks for no connection to an owner, writes no \
+         pattern record and prints no line"
+    );
 }
 
 #[test]
