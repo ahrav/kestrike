@@ -14,14 +14,14 @@ pub(super) enum Word {
     Failure,
     /// The device served a write set up behind the writer's first refused completion.
     Landing,
-    /// No landing, and no write in flight when the fence met the writer, or no write that ended with success ahead
-    /// of it, or every write in flight then ended with a reservation conflict or has no end: the trial is counted
-    /// apart.
+    /// No landing, and no write that ended with success ahead of the fence's meeting, or no write in flight at the
+    /// meeting that the fence aborted: the trial is counted apart. Its meeting's counts say what the writes in
+    /// flight ended with: conflicts alone, a success with no abort, no end, or none in flight.
     Apart,
     /// This host's word alone: on the side's own record it places a success ahead of the round that met the
-    /// fence and a witness among the writes in flight at the meeting. It is needed for a counted trial and does
-    /// not make one: whether a stamped write of the trial completed ahead of the fence's start is read over both
-    /// sides' records.
+    /// fence, and a write in flight at the meeting that the fence aborted. It is needed for a counted trial and
+    /// does not make one: whether a stamped write of the trial completed ahead of the fence's start is read over
+    /// both sides' records.
     Counted,
 }
 
