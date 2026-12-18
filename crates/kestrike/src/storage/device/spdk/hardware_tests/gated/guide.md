@@ -301,8 +301,16 @@ sized. A store that an earlier cycle left with a longer prefix puts the payload 
 into its delta region would count as a payload write; over such a store the arming is void. The owner tells
 the wrapper the layout of the volume record its sizing read, ahead of the tenure's first driver, and where
 that is not the sized layout the hold takes no write: the first write it would take passes on behind an
-`unheld` line that says so, and the tenure runs on as one that holds nothing. The two segment states and the
-two header states need a fill of more than one write command.
+`unheld` line that says so, and the tenure runs on as one that holds nothing. The two segment states hold
+the tenure's first payload write, so they need every class of the workload to give a record longer than the
+shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
+held as a later segment. The two header states need a fill of more than one write command. No command of
+this tree refuses a workload that falls short of either: the refusal at `start` comes with the held start.
+
+At this tree no command waits for `cell-trip` or prints a line for a hold. A cycle armed under an instant
+holds its write, and its owner's unit then stays at the hold with nothing printed: a state that stands in
+the first `start` and a state of the fill both end at the cell's limit, or at the interruption. The held
+start and the case that runs the fill beside the trip record come with the change on top of this one.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
@@ -762,12 +770,14 @@ The report's line is a JSON object:
 | `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB, or its last line with no line feed passes 1 MiB; a write's line names no attach's line ahead of it, names an attach whose line states no facts, or states another `qualified` than the profile derived from its attach's facts gives; a read's line has no attach's line ahead of it; a refusal's line names another write than the one stated just ahead of it; a write's or a read's line states a byte past `KESTRIKE_CELL_BYTES`; on the second road it is not the record the first road's report states, or the entry at the name of `cell-trip` is not the one that report found; it states more than 1,048,576 pieces of writes, a write the driver refused not counted, more than 65,536 attaches or more than 1,048,576 write lines, the most the replay retains; a shorter piece lies over a settled one, or over an unresolved write's longer one, at the record's end, with no later whole write over the piece; a later write took a piece out from under an unresolved qualified write that another piece still lies under; an unresolved qualified write of more than one piece over a settled piece shares a piece with another unresolved write, where that piece need not hold what it stood as; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read. A report that was cut to its readers' bound states the cut here, ahead of the reason its reads ended where they gave one |
 
 A record that settles no piece gives the reading no piece to compare, and leaves a report whose `settled` is
-0. The check passes such a report where every piece the record names was read: the record gives the reading
-no piece to judge. That is so for a record that states no
+0. Such a report fails neither `check:reading` nor `check:completed-write` where every piece the record
+names was read: the record gives the reading no piece to judge. That is so for a record that states no
 completed write, and also for one whose completed writes all lie under an unqualified write that failed and
 opened their pieces, or under two unresolved writes of differing images, which take their pieces out of the
 compared ones; the report's `unjudged` and `overlapped` count those pieces, and `due` and `touched` state
-that they were read. A record that names no piece at all is read by neither road.
+that they were read. A record that names no piece at all is read by neither road for its writes. The held
+unit is judged apart: under an instant, a cycle with no `cell-trip` reads `check:held-unit`, and a held
+range is read where the record names no write.
 
 The reading reads the unit a hold left behind the record's pieces, by the same road and the same function.
 It takes `cell-trip` only as the hold of the tenure the record states: a trip record that does not read, that
