@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -108,7 +108,75 @@ pub(super) struct Fixture {
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
 /// while it holds it.
+///
+/// Memberships live beside each other, and a call of [`spawn_quiet`] excludes them all. While such a call
+/// waits, [`Live::enter`] holds the memberships of other threads off in one [`Window`] for them all, so the
+/// count falls to zero without new memberships beside the ones that live. The memberships a window held off
+/// begin together at its end, and the next window starts [`ADMITTED`] behind them, so a waiting call sees a
+/// count of zero once the memberships that lived at a window's start have ended inside it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Calls of [`spawn_quiet`] that wait now for the last membership of [`LIVE`] to end. Every change is made
+/// with the lock of [`LIVE`] held, so a membership that reads it under that lock and then waits on [`ADMIT`]
+/// misses no wake.
+pub(super) static WAITING: AtomicU32 = AtomicU32::new(0);
+
+/// Wakes the memberships [`Live::enter`] holds off, once no call of [`spawn_quiet`] waits and at each
+/// window's end.
+static ADMIT: Condvar = Condvar::new();
+
+/// The length of a [`Window`]: the longest [`Live::enter`] holds one membership off for the waiting calls of
+/// [`spawn_quiet`]. A membership held off to a window's end begins beside the waiting calls, which then wait
+/// for it as for any other, so a thread that a member waits on enters after this bound at the latest.
+pub(super) const HELD_OFF: Duration = Duration::from_millis(500);
+
+/// The stretch in which [`Live::enter`] holds memberships off for the waiting calls of [`spawn_quiet`]: its
+/// start, its number, and the instant at which the count of waiting calls last fell to zero. A window opens
+/// when a call begins to wait beside no other, and again behind the end of the window before it while a call
+/// still waits; in both cases it starts [`ADMITTED`] behind the instant that let the held-off memberships in,
+/// and until its start every membership begins at once. Read and written with the lock of [`LIVE`] held.
+struct Window {
+    opened: Option<Instant>,
+    number: u64,
+    released: Option<Instant>,
+}
+
+static WINDOW: Mutex<Window> = Mutex::new(Window {
+    opened: None,
+    number: 0,
+    released: None,
+});
+
+/// How long memberships begin at once behind the instant that let a window's held-off memberships in, beside
+/// calls of [`spawn_quiet`] that wait: a case that begins one membership after another makes several of them
+/// in this stretch, where it would wait a window for each.
+pub(super) const ADMITTED: Duration = Duration::from_millis(100);
+
+impl Window {
+    fn current() -> MutexGuard<'static, Self> {
+        WINDOW.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens the next window, to start [`ADMITTED`] behind `let_in`, or now where that is later.
+    fn open(&mut self, let_in: Option<Instant>) {
+        let now = Instant::now();
+        self.opened = Some(let_in.map_or(now, |let_in| now.max(let_in + ADMITTED)));
+        self.number += 1;
+    }
+
+    /// What is left of [`HELD_OFF`] in this window, or none where the window has not started.
+    fn left(&self) -> Option<Duration> {
+        let opened = self.opened?;
+        let now = Instant::now();
+        (now >= opened).then(|| HELD_OFF.saturating_sub(now - opened))
+    }
+}
+
+thread_local! {
+    /// Memberships this thread began and has not ended itself. A membership that another thread ends stays
+    /// counted here for the life of this thread.
+    static BEGUN_HERE: Cell<u32> = const { Cell::new(0) };
+}
 
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
@@ -144,14 +212,46 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
-/// value's drop ends a membership that `enter` began.
+/// value's drop ends a membership that `enter` began. The value holds the thread that began it.
 #[must_use = "the membership ends when the value drops"]
-pub(crate) struct Live(());
+pub(crate) struct Live(std::thread::ThreadId);
 
 impl Live {
+    /// Begins a membership. While a call of [`spawn_quiet`] waits for the last membership to end, a thread
+    /// with no membership of its own beginning waits here from the start of the [`Window`] it met until no
+    /// such call waits or that window has ended, so for at most [`HELD_OFF`]. The first thread to find a
+    /// window at its end opens the next one and wakes the others the window held off, and they begin
+    /// together; ahead of a window's start a membership begins at once.
+    /// A thread that began a membership and has not ended it enters at once: the waiting call cannot return
+    /// before that membership ends, so holding its thread off would only lengthen the call's wait.
     pub(crate) fn enter() -> Self {
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if WAITING.load(Ordering::Relaxed) > 0 && BEGUN_HERE.try_with(Cell::get).unwrap_or(1) == 0 {
+            let met = Window::current().number;
+            while WAITING.load(Ordering::Relaxed) > 0 {
+                let mut window = Window::current();
+                if window.number != met {
+                    break;
+                }
+                let Some(left) = window.left() else {
+                    break;
+                };
+                if left.is_zero() {
+                    window.open(Some(Instant::now()));
+                    ADMIT.notify_all();
+                    break;
+                }
+                drop(window);
+                live = ADMIT
+                    .wait_timeout(live, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        *live += 1;
+        drop(live);
+        let _ = BEGUN_HERE.try_with(|begun| begun.set(begun.get() + 1));
+        Self(std::thread::current().id())
     }
 }
 
@@ -159,13 +259,42 @@ impl Drop for Live {
     fn drop(&mut self) {
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
+        if std::thread::current().id() == self.0 {
+            let _ = BEGUN_HERE.try_with(|begun| begun.set(begun.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// One call of [`spawn_quiet`] counted in [`WAITING`], from [`Waiting::counted`] to the value's drop. Both run
+/// with the lock of [`LIVE`] held. The call that begins to wait beside no other opens a [`Window`].
+struct Waiting;
+
+impl Waiting {
+    fn counted() -> Self {
+        if WAITING.fetch_add(1, Ordering::Relaxed) == 0 {
+            let mut window = Window::current();
+            let released = window.released;
+            window.open(released);
+        }
+        Self
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
+            Window::current().released = Some(Instant::now());
+            ADMIT.notify_all();
+        }
     }
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
-/// [`spawn_quiet`] calls [`quiet_within`] with [`QUIET`] and the process-wide [`EXPIRED`] latch.
+/// [`spawn_quiet`] waits as [`quiet_within`] does with [`QUIET`] and the process-wide [`EXPIRED`] latch, and
+/// counts in [`WAITING`] while it waits, so [`Live::enter`] holds other threads' new memberships off until the
+/// call has its guard or fails.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    quiet_within(QUIET, &EXPIRED)
+    quiet_counted(QUIET, &EXPIRED, || (), true)
 }
 
 pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
@@ -199,11 +328,22 @@ pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<
 /// time the wait finds the count above zero. The first call follows the read
 /// of `expired` as unset and precedes the wait's first release of the lock.
 /// A call that reads `expired` as set and finds the count above zero calls `waiting` once, with the lock held, ahead
-/// of its panic.
+/// of its panic. The call stays outside [`WAITING`], so it holds no membership off.
 pub(crate) fn quiet_noting(
     bound: Duration,
     expired: &AtomicBool,
+    waiting: impl FnMut(),
+) -> MutexGuard<'static, u32> {
+    quiet_counted(bound, expired, waiting, false)
+}
+
+/// [`quiet_noting`]; where `counted` is set, the call counts in [`WAITING`] from its first sight of a count
+/// above zero until it holds the guard or its bound passes.
+fn quiet_counted(
+    bound: Duration,
+    expired: &AtomicBool,
     mut waiting: impl FnMut(),
+    counted: bool,
 ) -> MutexGuard<'static, u32> {
     let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
     let latched = expired.load(Ordering::Relaxed);
@@ -213,6 +353,8 @@ pub(crate) fn quiet_noting(
         }
     } else {
         let entered = Instant::now();
+        // Dropped at the block's end with the lock held, so its wake finds every held-off membership waiting.
+        let _counted = (counted && *live > 0).then(Waiting::counted);
         while *live > 0 {
             waiting();
             let Some(left) = bound.checked_sub(entered.elapsed()) else {

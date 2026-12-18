@@ -694,6 +694,18 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// What a case holds across the stretch in which it opens lock files, so that no start of another thread
+/// overlaps the stretch: in the head form a membership of the crate's lock holders, which lives beside the
+/// memberships of other cases, and in the start form the spawn guard, since the start commit's bind module
+/// gives the cell no membership.
+pub(crate) type LockHeld = MutexGuard<'static, u32>;
+
+/// Begins what a case holds while it opens lock files. The case starts no process and takes no spawn guard
+/// until the value drops: a call of [`spawn_quiet`] waits for the value's end in both forms.
+pub(crate) fn lock_held() -> LockHeld {
+    bind::fixture::spawn_quiet()
+}
+
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
 pub(crate) fn serial_admitted(serial: &str) -> bool {
     bind::is_volume_id(serial)

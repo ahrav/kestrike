@@ -675,7 +675,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 48] = [
+const REPLACEMENTS: [(&str, &str, &str); 50] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1043,6 +1043,16 @@ const REPLACEMENTS: [(&str, &str, &str); 48] = [
             "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
             "}\n",
         ),
+    ),
+    (
+        ADAPTER,
+        "pub(crate) type LockHeld = bind::fixture::Live;\n",
+        "pub(crate) type LockHeld = MutexGuard<'static, u32>;\n",
+    ),
+    (
+        ADAPTER,
+        "    bind::fixture::Live::enter()\n",
+        "    bind::fixture::spawn_quiet()\n",
     ),
     (
         ADAPTER,

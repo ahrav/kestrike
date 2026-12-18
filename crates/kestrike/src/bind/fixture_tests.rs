@@ -17,8 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
-    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
+    ADMITTED, EXPIRED, HELD_OFF, LIVE, Live, QUIET, REQUIRE_BODY, WAITING, body_ran,
+    inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
+    status_quiet, tools_from,
 };
 use crate::exact_child::{self, ExactChild, Outcome};
 
@@ -950,6 +951,167 @@ fn a_wait_on_a_poisoned_lock_returns_the_guard_once_the_last_membership_ends() {
         assert!(
             !EXPIRED.load(Ordering::Relaxed),
             "a wait that returned the guard set the latch"
+        );
+    });
+}
+
+/// Waits until `count` calls of [`spawn_quiet`] wait for the last membership to end.
+fn waiting_reaches(count: u32) {
+    let until = Instant::now() + LET_IN;
+    while WAITING.load(Ordering::Relaxed) != count {
+        assert!(
+            Instant::now() < until,
+            "{count} calls of the spawn guard waited at no time within the limit"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A call of [`spawn_quiet`] on a thread of its own, which waits behind the caller's membership. The thread
+/// sends the instant it has its guard, keeps the guard for [`HELD`] and returns the count the guard held.
+fn a_waiting_spawn_guard() -> (thread::JoinHandle<u32>, mpsc::Receiver<Instant>) {
+    let (granting, granted) = mpsc::channel();
+    let spawner = thread::spawn(move || {
+        let quiet = spawn_quiet();
+        let _ = granting.send(Instant::now());
+        thread::sleep(HELD);
+        *quiet
+    });
+    waiting_reaches(1);
+    (spawner, granted)
+}
+
+/// While a call of [`spawn_quiet`] waits for a membership to end, a membership that another thread begins is
+/// held off: it begins behind the call's guard, so the count falls to zero with no new membership beside it.
+/// The first membership ends [`BRIEF`] into the call's wait, well inside the window of [`HELD_OFF`].
+#[test]
+fn a_membership_another_thread_begins_beside_a_waiting_spawn_guard_begins_behind_the_guard() {
+    let id = "bind::fixture_tests::a_membership_another_thread_begins_beside_a_waiting_spawn_guard_begins_behind_the_guard";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let (spawner, granted) = a_waiting_spawn_guard();
+        let (entering, entered) = mpsc::channel();
+        let member = thread::spawn(move || {
+            let live = Live::enter();
+            let _ = entering.send(Instant::now());
+            drop(live);
+        });
+        let early = entered.recv_timeout(BRIEF).is_ok();
+        drop(live);
+        let granted = granted.recv_timeout(LET_IN);
+        let began = entered.recv_timeout(LET_IN);
+        assert_eq!(
+            spawner.join().unwrap(),
+            0,
+            "the guard holds a count of zero"
+        );
+        member.join().unwrap();
+        assert!(
+            !early,
+            "a membership began beside a waiting call of the spawn guard"
+        );
+        let granted = granted.expect("the waiting call had no guard within its limit");
+        let began = began.expect("the membership held off began at no time within its limit");
+        assert!(
+            began.duration_since(granted) >= HELD,
+            "the membership began {:?} behind the grant of a guard held for {HELD:?}",
+            began.duration_since(granted)
+        );
+        assert_eq!(
+            WAITING.load(Ordering::Relaxed),
+            0,
+            "the count of waiting calls"
+        );
+    });
+}
+
+/// A thread that holds a membership it began begins another at once beside a waiting call of [`spawn_quiet`]:
+/// the call cannot return before the first membership ends.
+#[test]
+fn a_thread_that_holds_a_membership_begins_another_beside_a_waiting_spawn_guard() {
+    let id = "bind::fixture_tests::a_thread_that_holds_a_membership_begins_another_beside_a_waiting_spawn_guard";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let (spawner, _granted) = a_waiting_spawn_guard();
+        let began = Instant::now();
+        let second = Live::enter();
+        let took = began.elapsed();
+        let waiting = WAITING.load(Ordering::Relaxed);
+        drop(second);
+        drop(live);
+        assert_eq!(
+            spawner.join().unwrap(),
+            0,
+            "the guard holds a count of zero"
+        );
+        assert_eq!(
+            waiting, 1,
+            "the call waited while the second membership began"
+        );
+        assert!(
+            took < HELD_OFF / 2,
+            "the second membership of one thread began after {took:?}"
+        );
+    });
+}
+
+/// A membership held off to the end of its window, [`HELD_OFF`] behind the start of the call's wait, begins
+/// beside the call that still waits, which then waits for it as for any other membership. The memberships one
+/// window held off begin together. The next window starts [`ADMITTED`] behind their start, and a membership
+/// that another thread begins inside it is held off to that window's end.
+#[test]
+fn a_membership_held_off_to_its_window_s_end_begins_beside_the_waiting_spawn_guard() {
+    let id = "bind::fixture_tests::a_membership_held_off_to_its_window_s_end_begins_beside_the_waiting_spawn_guard";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let before = Instant::now();
+        let (spawner, _granted) = a_waiting_spawn_guard();
+        let held_off = || {
+            thread::spawn(|| {
+                let live = Live::enter();
+                (Instant::now(), WAITING.load(Ordering::Relaxed), live)
+            })
+        };
+        let (first, other) = (held_off(), held_off());
+        let (first_began, first_waiting, first) = first.join().unwrap();
+        let (other_began, other_waiting, other) = other.join().unwrap();
+        // The next window has started once twice its lead has passed.
+        thread::sleep(ADMITTED * 2);
+        let (next_began, next_waiting, next) = held_off().join().unwrap();
+        let returned = spawner.is_finished();
+        drop((live, first, other));
+        thread::sleep(HELD);
+        let beside = spawner.is_finished();
+        drop(next);
+        assert_eq!(
+            spawner.join().unwrap(),
+            0,
+            "the guard holds a count of zero"
+        );
+        for (began, bound) in [
+            (first_began, HELD_OFF),
+            (other_began, HELD_OFF),
+            (next_began, HELD_OFF * 2 + ADMITTED),
+        ] {
+            let took = began.duration_since(before);
+            assert!(
+                took >= bound,
+                "a membership began {took:?} behind the wait's start, inside {bound:?}"
+            );
+        }
+        let apart = first_began.max(other_began) - first_began.min(other_began);
+        assert!(
+            apart < HELD_OFF / 2,
+            "the two memberships of one window began {apart:?} apart"
+        );
+        assert_eq!(
+            (first_waiting, other_waiting, next_waiting),
+            (1, 1, 1),
+            "the call waited when each membership began"
+        );
+        assert!(
+            !returned && !beside,
+            "the call returned beside a live membership"
         );
     });
 }

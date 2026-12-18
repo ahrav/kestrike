@@ -122,13 +122,13 @@ struct Cycle {
     clock: Rc<Cell<u64>>,
     ahead: Cell<(Option<u64>, Option<u64>)>,
     pattern: super::pattern::Pattern,
-    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    _held: Option<super::binding::LockHeld>,
 }
 
 impl Cycle {
     fn new() -> Self {
         Self {
-            _quiet: Some(super::binding::spawn_quiet()),
+            _held: Some(super::binding::lock_held()),
             ..Self::beside()
         }
     }
@@ -144,7 +144,7 @@ impl Cycle {
             clock: Rc::new(Cell::new(1_000_000)),
             ahead: Cell::new((None, None)),
             pattern: pattern(),
-            _quiet: None,
+            _held: None,
         }
     }
 

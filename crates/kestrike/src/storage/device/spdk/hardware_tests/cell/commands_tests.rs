@@ -6965,14 +6965,14 @@ fn opened(open: Opened) -> OpenRecord {
 struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
-    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    _held: Option<super::binding::LockHeld>,
     connects: std::cell::Cell<u32>,
 }
 
 impl Cell {
     fn new(open: Opened) -> Self {
         Self {
-            _quiet: Some(super::binding::spawn_quiet()),
+            _held: Some(super::binding::lock_held()),
             ..Self::beside(open)
         }
     }
@@ -7013,7 +7013,7 @@ impl Cell {
         Self {
             _scratch: scratch,
             exercise,
-            _quiet: None,
+            _held: None,
             connects: std::cell::Cell::new(0),
         }
     }
@@ -7150,7 +7150,7 @@ fn fill_then_check_run_over_a_record_of_kind_nvme_that_names_the_identity_record
 fn fill_and_check_take_a_punctuated_identity_serial_with_no_mappings_record() {
     let serial = "SN_0.1/a";
     let cell = Cell {
-        _quiet: Some(super::binding::spawn_quiet()),
+        _held: Some(super::binding::lock_held()),
         ..Cell::identified(Opened::Refused, serial)
     };
     let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {

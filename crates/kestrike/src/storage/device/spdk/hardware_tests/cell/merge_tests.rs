@@ -173,12 +173,12 @@ struct Pair {
     run: Scratch,
     units: [Scratch; 2],
     records: [Value; 2],
-    quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    quiet: Option<super::binding::LockHeld>,
 }
 
 impl Pair {
     fn golden() -> Self {
-        let quiet = super::binding::spawn_quiet();
+        let quiet = super::binding::lock_held();
         let units = [Scratch::new(), Scratch::new()];
         let records = [
             planted(units[0].path(), SAMPLES, "vol0a", 0),
@@ -192,7 +192,8 @@ impl Pair {
         }
     }
 
-    /// `rows` releases the spawn guard after setup so other fixtures can start between calls to `merged`.
+    /// `rows` ends the pair's membership of the lock holders after setup, so each call of `merged` holds one of its own
+    /// and another case's start can run between two calls.
     fn rows() -> Self {
         let mut pair = Self::golden();
         pair.quiet = None;
@@ -202,7 +203,7 @@ impl Pair {
     fn merged(&self, bound: Option<&str>) -> (i32, Value) {
         let _quiet = match self.quiet {
             Some(_) => None,
-            None => Some(super::binding::spawn_quiet()),
+            None => Some(super::binding::lock_held()),
         };
         let units = [self.units[0].path(), self.units[1].path()];
         merging(self.run.path(), &units, bound)
