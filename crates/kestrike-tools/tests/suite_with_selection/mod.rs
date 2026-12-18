@@ -2486,8 +2486,11 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
 /// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's
 /// standard-error file. The words are five; the first is the tools binary the case was built with,
 /// by its resolved path; the second is `top`, the top level the case gave the tool; the third and
-/// the fourth are the tool's name and its entry word; and the last is `expected`, the file the case
-/// itself names beside the file that the stand-in recorded as its call's two streams. That
+/// the fourth are the tool's name and its entry word; and the last is `expected`, byte for byte, the
+/// file the case
+/// itself names beside the file that the stand-in recorded as its call's two streams: a spelling of
+/// it that ends in a separator, or in a separator and a dot, is another word, as it is one that the
+/// entry refuses. That
 /// recorded path is one the tool under test chose, so the guard holds `expected` to the name
 /// `tools.err` in a directory that stands directly under `tmp`, the `TMPDIR` the case gave the
 /// tool, and that no link names. The guard opens the file for appending, makes none, follows no link and waits for no
@@ -2519,7 +2522,7 @@ fn guarded(
     if (name.as_str(), entry.as_str()) != ("suite-with-selection", "--test-program-runner") {
         return Err(format!("the word's entry is {name} {entry}"));
     }
-    if Path::new(file) != expected {
+    if OsStr::new(file) != expected.as_os_str() {
         return Err(format!("the word names the file {file}"));
     }
     let home = expected.parent().and_then(Path::parent);
@@ -2639,6 +2642,14 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
             with(2, "another-tool"),
             "the word's entry is another-tool --test-program-runner".to_owned(),
         ),
+        (
+            with(4, &format!("{}/", text(&expected))),
+            format!("the word names the file {}/", expected.display()),
+        ),
+        (
+            with(4, &format!("{}/.", text(&expected))),
+            format!("the word names the file {}/.", expected.display()),
+        ),
     ];
     let stood = entries();
     let (top, tmp) = (tree(), case.tmp.clone());
@@ -2713,7 +2724,7 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     let opening = std::thread::spawn(move || {
         let _ = done.send(guarded(&words, &top, &tmp, &file, line));
     });
-    let unread = answered(&wait, &expected);
+    let unread = answered(&wait, &expected, LIMIT);
     let unread = unread.expect_err("a FIFO takes no line");
     assert!(unread.contains("No such device or address"), "{unread}");
     opening.join().expect("the guard's thread ends");
@@ -2725,14 +2736,14 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     untouched("the case's own word");
 }
 
-/// What the guard's thread sent on `wait` within [`LIMIT`], for the row of a FIFO at `fifo`. The
+/// What the guard's thread sent on `wait` within `bound`, for the row of a FIFO at `fifo`. The
 /// row fails at once where that thread ended with no answer: no writer then waits in an open of the
 /// FIFO, so nothing opens it, and an open for reading would wait for a writer that never comes.
 /// Where the bound passes, the thread may wait in an open of the FIFO for a reader: one open for
 /// reading that waits for no writer lets such an open end, and the row fails without waiting for
 /// the thread.
-fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path) -> T {
-    match wait.recv_timeout(LIMIT) {
+fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path, bound: Duration) -> T {
+    match wait.recv_timeout(bound) {
         Ok(answer) => answer,
         Err(RecvTimeoutError::Disconnected) => {
             panic!("the guard's thread ended with no answer for a FIFO at the expected file's name")
@@ -2753,6 +2764,11 @@ fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path) -> T {
 /// is gone and a FIFO that no process has open: it fails inside the bound of the cases. A wait
 /// that opens the FIFO for reading there waits for a writer that never comes, and this case then
 /// fails at that bound.
+///
+/// Where the bound passes, the wait fails and lets a thread end that waits in an open of the FIFO
+/// for a reader, as a guard that opens with a wait does. A thread opens the FIFO for writing and
+/// sends nothing; with a bound of one second the wait fails, and that thread's open ends, which
+/// the case reads inside its own bound and with no reader of its own.
 #[test]
 fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answer() {
     let case = Case::new();
@@ -2761,12 +2777,33 @@ fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answ
     // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
     let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
     assert_eq!(fifo_made, 0, "the FIFO is made");
+    let fails = |wait: mpsc::Receiver<()>, fifo: PathBuf, bound: Duration| {
+        within("the wait for the guard's answer did not end", move || {
+            let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound));
+            std::panic::catch_unwind(wait).is_err()
+        })
+    };
     let (done, wait) = mpsc::channel::<()>();
     drop(done);
-    let failed = within("the wait for the guard's answer did not end", move || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&wait, &fifo))).is_err()
+    assert!(
+        fails(wait, fifo.clone(), LIMIT),
+        "the wait took an answer from a thread that sent none"
+    );
+    let (held, wait) = mpsc::channel::<()>();
+    let path = fifo.clone();
+    let opening = std::thread::spawn(move || {
+        let opened = OpenOptions::new().write(true).open(&path);
+        drop(held);
+        opened.is_ok()
     });
-    assert!(failed, "the wait took an answer from a thread that sent none");
+    assert!(
+        fails(wait, fifo, Duration::from_secs(1)),
+        "the wait took an answer from a thread that waits in its open"
+    );
+    let opened = within("the open that waited for a reader did not end", move || {
+        opening.join()
+    });
+    assert!(matches!(opened, Ok(true)), "{opened:?}");
 }
 
 /// The made program of the runner's case. By the path its first argument gives, it records its
