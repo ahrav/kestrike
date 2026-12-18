@@ -898,7 +898,7 @@ pub(crate) fn awaited_by(
     }
 }
 
-/// `ended` sends one stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
+/// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
 /// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
