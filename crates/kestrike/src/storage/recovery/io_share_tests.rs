@@ -1,7 +1,9 @@
 //! The recovery I/O share's split of a host share over its owners and each owner's bucket and report windows under
 //! demand above the share, stalled time, refused charges and the suffix reserve.
 
-use super::io_share::{HostLend, HostShare, IoClass, IoShare, LendRefused, MAX_OWNERS, RESERVE};
+use super::io_share::{
+    HostLane, HostLend, HostShare, IoClass, IoShare, LaneRefused, LendRefused, MAX_OWNERS, RESERVE,
+};
 use crate::storage::seeded::SplitMix64;
 
 fn host(bytes: u64, interval: u64, owners: u32) -> HostShare {
@@ -548,4 +550,311 @@ fn a_lend_whose_word_cannot_hold_the_time_lends_nothing() {
         !owners[0].admit(late, RESERVE, IoClass::Bulk),
         "the tick is past the word's range"
     );
+}
+
+/// A lane of its own, which lives as long as the process.
+fn lane() -> &'static HostLane {
+    Box::leak(Box::default())
+}
+
+/// The eight owners of [`eight`] in one lend, lined up in `lane` when it is given.
+fn lined(lane: Option<&'static HostLane>) -> Vec<IoShare> {
+    let mut owners = eight(Some(lend()));
+    for owner in &mut owners {
+        if let Some(lane) = lane {
+            owner.line_up(lane).unwrap();
+        }
+    }
+    owners
+}
+
+/// Charges blocks of `owner`'s stated recovery at `now` until one is refused or `left` blocks are charged, at most
+/// eight a tick, above the three a bucket and its room hold. Returns the blocks charged.
+fn charge(owner: &mut IoShare, now: u64, left: &mut u64) -> u64 {
+    let before = *left;
+    for _ in 0..8 {
+        if *left == 0 || !owner.admit(now, RESERVE, IoClass::Bulk) {
+            break;
+        }
+        *left -= 1;
+    }
+    before - *left
+}
+
+/// Two owners of eight state recoveries of 256 and 128 blocks at one tick and charge as fast as they are admitted,
+/// the longer one offered first at every tick, while the six others charge nothing. The host share is 512 blocks
+/// per 1,024 ticks. In one lend with no lane the first to ask takes what the lend holds, so the shorter recovery
+/// charges its own part until the longer one ends, and ends after it. Lined up in one lane the shorter recovery
+/// ends first, in the time the host share takes for its 128 blocks, and the longer one ends in the time the host
+/// share takes for both.
+#[test]
+fn the_recovery_with_the_fewest_bytes_left_takes_the_lend_s_bytes_first() {
+    let run = |lane: Option<&'static HostLane>| -> (u64, u64) {
+        let mut owners = lined(lane);
+        let (mut long, mut short) = (256u64, 128u64);
+        owners[0].recover(long * RESERVE);
+        owners[1].recover(short * RESERVE);
+        let (mut long_done, mut short_done) = (0u64, 0u64);
+        for now in 1..=4 * 1_024u64 {
+            if long > 0 && charge(&mut owners[0], now, &mut long) > 0 && long == 0 {
+                long_done = now;
+            }
+            if short > 0 && charge(&mut owners[1], now, &mut short) > 0 && short == 0 {
+                short_done = now;
+            }
+        }
+        (long_done, short_done)
+    };
+    let (long, short) = run(None);
+    assert!(
+        (575..=590).contains(&long) && (755..=770).contains(&short),
+        "with no lane the first to ask ends first, at 448 blocks per 1,024 ticks: {long} and {short}"
+    );
+    let (lined_long, lined_short) = run(Some(lane()));
+    assert!(
+        (240..=258).contains(&lined_short),
+        "128 blocks at 512 per 1,024 ticks: {lined_short}"
+    );
+    assert!(
+        (750..=770).contains(&lined_long),
+        "384 blocks at 512 per 1,024 ticks: {lined_long}"
+    );
+}
+
+/// The recovery that holds the lane offers one block every four ticks, half the host share's rate, and is admitted
+/// every time. A longer recovery that waits charges as fast as it is admitted and takes the other half. Once the
+/// holder charges as fast as it is admitted, the waiting recovery charges nothing more until the holder's ends.
+#[test]
+fn a_waiting_recovery_charges_what_the_holder_leaves_of_the_host_share() {
+    let mut owners = lined(Some(lane()));
+    owners[0].recover(400 * RESERVE);
+    owners[1].recover(4_096 * RESERVE);
+    let (mut holder, mut waiter) = (400u64, 4_096u64);
+    let mut paced = 0u64;
+    for now in 1..=1_024u64 {
+        if now.is_multiple_of(4) {
+            assert!(
+                owners[0].admit(now, RESERVE, IoClass::Bulk),
+                "tick {now}: the holder's block"
+            );
+            (holder, paced) = (holder - 1, paced + 1);
+        }
+        charge(&mut owners[1], now, &mut waiter);
+    }
+    assert_eq!(paced, 256);
+    let backfilled = 4_096 - waiter;
+    assert!(
+        (240..=258).contains(&backfilled),
+        "the waiting recovery takes the half the holder leaves: {backfilled} blocks"
+    );
+    let mut ended = 0u64;
+    for now in 1_025..=2_048u64 {
+        let before = waiter;
+        if holder > 0 {
+            charge(&mut owners[0], now, &mut holder);
+            if holder == 0 {
+                ended = now;
+            }
+        }
+        charge(&mut owners[1], now, &mut waiter);
+        assert!(
+            ended != 0 || before - waiter == 0 || now == 1_025,
+            "tick {now}: the waiting recovery charged beside a holder that takes the whole share"
+        );
+    }
+    assert!(
+        (1_300..=1_330).contains(&ended),
+        "the holder's last 144 blocks at the host share's rate: {ended}"
+    );
+    assert!(
+        waiter < 4_096 - backfilled - 300,
+        "the waiting recovery holds the lane behind it"
+    );
+}
+
+/// A claim stands until its time. An owner states 64 blocks and charges one at tick 1, so its claim ends at tick
+/// 129, the 128 ticks the host share takes for 64 blocks past its charge. A longer recovery that waits is admitted
+/// one block into the empty lend at tick 128, and three blocks at tick 129, where the claim's time has passed and
+/// it holds the lane: two in its bucket and one in the lend's room. Where the first owner ends its recovery at tick
+/// 1, the second holds the lane at tick 2.
+#[test]
+fn a_claim_stands_until_its_time_or_until_its_recovery_ends() {
+    let offered = |at: u64, ends: bool| -> u64 {
+        let mut owners = lined(Some(lane()));
+        owners[0].recover(64 * RESERVE);
+        owners[1].recover(4_096 * RESERVE);
+        assert!(owners[0].admit(1, RESERVE, IoClass::Bulk));
+        if ends {
+            owners[0].recovered();
+        }
+        charge(&mut owners[1], at, &mut 4_096)
+    };
+    assert_eq!(offered(128, false), 1, "the claim stands at tick 128");
+    assert_eq!(
+        offered(129, false),
+        3,
+        "the claim's time has passed at tick 129"
+    );
+    assert_eq!(offered(128, true), 3, "the ended recovery freed the lane");
+}
+
+/// A share lines up in a lane once it records in a lend, and a share with no stated recovery passes the lane: its
+/// charges are the ones it makes with no lane.
+#[test]
+fn a_lane_takes_a_share_that_records_in_a_lend_and_passes_a_share_with_no_stated_recovery() {
+    let share = host(8 * 64 * RESERVE, 1_024, 8);
+    let mut owner = IoShare::of(share, RESERVE).unwrap();
+    assert_eq!(owner.line_up(lane()), Err(LaneRefused));
+    owner.enter(lend()).unwrap();
+    assert_eq!(owner.line_up(lane()), Ok(()));
+    let mut owners = lined(Some(lane()));
+    owners[0].recover(64 * RESERVE);
+    assert!(owners[0].admit(1, RESERVE, IoClass::Bulk), "the holder");
+    assert_eq!(
+        charge(&mut owners[1], 2, &mut 8),
+        2,
+        "an owner with no stated recovery charges its bucket's two blocks beside the holder's claim"
+    );
+    assert_eq!(
+        charge(&mut owners[0], 3, &mut 8),
+        1,
+        "the holder keeps the lane beside a charge outside every recovery"
+    );
+    owners[2].recover(4_096 * RESERVE);
+    assert!(
+        owners[2].admit(40, RESERVE, IoClass::Suffix),
+        "a suffix block of a waiting recovery"
+    );
+    assert!(
+        owners[2].admit(40, RESERVE, IoClass::Suffix),
+        "a second suffix block in the bucket"
+    );
+}
+
+/// A refunded charge counts against its recovery once. An owner states two blocks, charges one, has it refunded and
+/// charges it again: one block is left, so its claim stands and a longer recovery that waits is admitted one block
+/// into the empty lend. Once the owner charges its second block the lane is free, and the longer recovery takes
+/// three blocks at one tick as its holder.
+#[test]
+fn a_refunded_charge_counts_against_its_recovery_once() {
+    let mut owners = lined(Some(lane()));
+    owners[0].recover(2 * RESERVE);
+    owners[1].recover(4_096 * RESERVE);
+    assert!(owners[0].admit(1, RESERVE, IoClass::Bulk));
+    owners[0].refund(RESERVE);
+    assert!(owners[0].admit(1, RESERVE, IoClass::Bulk), "offered again");
+    assert_eq!(
+        charge(&mut owners[1], 3, &mut 4_096),
+        1,
+        "one block of the first recovery is left, and its claim stands"
+    );
+    assert!(owners[0].admit(4, RESERVE, IoClass::Bulk), "the last block");
+    assert_eq!(
+        charge(&mut owners[1], 40, &mut 4_096),
+        3,
+        "the first recovery is over and the second holds the lane"
+    );
+}
+
+/// Every owner of a host records in one lend and lines up in one lane, states recoveries at random steps and draws
+/// under random charges and tick steps whose demand is far above the share. At every step the charges all owners
+/// made in the last interval stay within the bound HOST-LEND states, a refusal charges nothing, and every stated
+/// recovery whose bytes the run offers is charged to its end.
+#[test]
+fn the_owners_of_one_lane_stay_within_the_lend_s_bound_and_every_stated_recovery_ends() {
+    const OWNERS: u32 = 4;
+    const INTERVAL: u64 = 16;
+    const LARGEST: u64 = 6_000;
+    let share = host(4 * 10_000 + 4 * RESERVE, INTERVAL, OWNERS);
+    let part = share.part(LARGEST).unwrap();
+    let capacity = (LARGEST + RESERVE + part.div_ceil(INTERVAL)).min(part);
+    let room = capacity.min(share.bytes - u64::from(OWNERS) * capacity);
+    let bound = share.bytes + u64::from(OWNERS) * capacity + room;
+    let (shared, queue) = (lend(), lane());
+    let mut rng = SplitMix64::new(0x1450);
+    let mut owners: Vec<(IoShare, u64)> = (0..OWNERS)
+        .map(|_| {
+            let mut owner = IoShare::of(share, LARGEST).unwrap();
+            owner.enter(shared).unwrap();
+            owner.line_up(queue).unwrap();
+            (owner, 0)
+        })
+        .collect();
+    let (mut now, mut admitted) = (0u64, Vec::new());
+    let (mut stated, mut ended) = (0u64, 0u64);
+    for step in 0..50_000 {
+        now += rng.next_u64() % 3;
+        for (at, (owner, left)) in owners.iter_mut().enumerate() {
+            if *left == 0 && rng.next_u64().is_multiple_of(64) {
+                *left = 1 + rng.next_u64() % 200_000;
+                owner.recover(*left);
+                stated += 1;
+            }
+            let bytes = 1 + rng.next_u64() % LARGEST;
+            let class = if rng.next_u64().is_multiple_of(4) {
+                IoClass::Suffix
+            } else {
+                IoClass::Bulk
+            };
+            let (peak, saturated) = (owner.peak(), owner.saturated());
+            if owner.admit(now, bytes, class) {
+                admitted.push((now, bytes));
+                if class == IoClass::Bulk && *left > 0 {
+                    *left = left.saturating_sub(bytes);
+                    ended += u64::from(*left == 0);
+                }
+            } else {
+                assert!(
+                    owner.peak() == peak && owner.saturated() <= saturated + 1,
+                    "step {step}: owner {at}'s refusal charged bytes or counted twice"
+                );
+            }
+        }
+        let span = last_span(&admitted, INTERVAL);
+        assert!(
+            span <= bound,
+            "step {step}: the host holds {span} bytes in one interval"
+        );
+    }
+    assert!(
+        stated >= 100 && ended + u64::from(OWNERS) >= stated,
+        "{ended} of {stated} stated recoveries ended"
+    );
+    for (owner, _) in &mut owners {
+        owner.recovered();
+    }
+    assert!(
+        !queue.claimed(),
+        "the lane is free once every stated recovery ended"
+    );
+}
+
+/// A charge whose drain time is above its share's room passes the lane. Eight owners whose capacities are their
+/// parts fill the host share, so each share's room is zero and its lend lends nothing. Two of them state
+/// recoveries in one lane, and the longer one's bucket admits its block at the tick the shorter one charged, as it
+/// does with no lane.
+#[test]
+fn a_charge_above_its_share_s_room_passes_the_lane() {
+    let share = host(8 * 2 * RESERVE, 1_024, 8);
+    let (shared, queue) = (lend(), lane());
+    let mut owners: Vec<IoShare> = (0..2)
+        .map(|_| {
+            let mut owner = IoShare::of(share, RESERVE).unwrap();
+            owner.enter(shared).unwrap();
+            owner.line_up(queue).unwrap();
+            owner
+        })
+        .collect();
+    owners[0].recover(4 * RESERVE);
+    owners[1].recover(64 * RESERVE);
+    assert!(owners[0].admit(1, RESERVE, IoClass::Bulk));
+    assert!(
+        owners[1].admit(1, RESERVE, IoClass::Bulk),
+        "the longer recovery's own bucket holds its block"
+    );
+    assert!(
+        !owners[1].admit(1, RESERVE, IoClass::Bulk),
+        "the bucket's bulk room is one block and the lend lends nothing"
+    );
+    assert!(!queue.claimed(), "no share claimed the lane");
 }

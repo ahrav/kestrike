@@ -67,6 +67,22 @@
 //! owner's report windows, which count the charges its own bucket admitted, and a window is saturated only by a
 //! charge that both buckets refused. A lend whose word cannot hold a tick, or a capacity's drain time, lends
 //! nothing, and its owners then charge as HOST-SHARE states.
+//!
+//! HOST-LANE: a [`HostLane`] orders the stated recoveries of the owners that record in one lend. A warm load states
+//! the slot and suffix bytes it has to read ([`IoShare::recover`]), and each bulk charge the share admits counts
+//! against them until they are charged or the load's read ends ([`IoShare::recovered`]). At each bulk charge a
+//! stated recovery claims the lane with the time at which it ends if the host's whole share reads its remaining
+//! bytes. The claim holds where the lane is free, holds the owner's own claim, holds a claim whose time has
+//! passed, or holds a later time, so the recovery with the fewest bytes left holds the lane. The holder charges as
+//! HOST-LEND states. A recovery that waits charges, from its own bucket or from the lend, while the lend's balance
+//! with that charge is at most half its room, or the charge's own drain time where that is more, so it takes the
+//! bytes the holder leaves and charges below its part while the holder takes the lend's bytes. A charge the lane
+//! refuses leaves the bucket and the report windows' counts as they were. Every charge the lane admits is one
+//! HOST-LEND admits, so the bound HOST-LEND states holds with it. A holder that stops charging keeps its claim
+//! until the claim's time, which its last offered bulk charge set to that charge's tick and the time the host share
+//! takes for the bytes it then had left; the lend drains meanwhile and the waiting recoveries charge into it. A
+//! charge whose drain time is above the share's room, a suffix block and a charge outside a stated recovery pass
+//! the lane as HOST-LEND alone decides them.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -167,6 +183,54 @@ impl HostLend {
     }
 }
 
+/// The host's recovery lane; HOST-LANE states what the owners that line up in one keep.
+///
+/// The lane is one word: the time at which the recovery that holds it ends if the host's whole share reads it, in
+/// [`PARTS`] of a tick, and zero for a free lane. A claim is one compare-and-swap of the word, and a
+/// claim whose time has passed is free. The type is `repr(transparent)` over the word.
+#[derive(Debug, Default)]
+#[repr(transparent)]
+pub struct HostLane {
+    ends_at: AtomicU64,
+}
+
+impl HostLane {
+    /// A free lane.
+    pub const fn new() -> Self {
+        Self {
+            ends_at: AtomicU64::new(0),
+        }
+    }
+
+    /// Claims the lane at time `now` for a recovery that ends at `ends`, both in [`PARTS`] of a tick, for an owner
+    /// whose standing claim wrote `held`, or zero. The claim is taken where the word is the owner's own, where
+    /// its time has passed, or where `ends` is before it, and the return says whether the owner then holds the lane.
+    fn claim(&self, now: u64, ends: u64, held: u64) -> bool {
+        // The word is the lane's whole state, so its update needs no ordering with any other memory.
+        let claimed = self
+            .ends_at
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                (word == held || word <= now || ends < word).then_some(ends)
+            });
+        claimed.is_ok()
+    }
+
+    /// Frees the lane where the word is still `held`, the claim its owner last wrote.
+    fn release(&self, held: u64) {
+        let _ = self
+            .ends_at
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                (word == held).then_some(0)
+            });
+    }
+
+    /// Whether a claim stands in the lane's word, whatever its time.
+    #[cfg(test)]
+    pub(crate) fn claimed(&self) -> bool {
+        self.ends_at.load(Ordering::Relaxed) != 0
+    }
+}
+
 /// The time `bytes` take to drain from a lend that drains `host.bytes` over each `host.interval` ticks, in
 /// [`PARTS`] of a tick and rounded up, or `None` for a time past the word's range.
 fn drain_time(bytes: u64, host: HostShare) -> Option<u64> {
@@ -179,6 +243,10 @@ fn drain_time(bytes: u64, host: HostShare) -> Option<u64> {
 /// A share was offered a charge before it was asked to record in a lend, so the lend would miss that charge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LendRefused;
+
+/// [`IoShare::line_up`] requires the share to record its charges in a lend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneRefused;
 
 /// One owner's recovery I/O accounting; see the module documentation.
 #[derive(Debug)]
@@ -209,6 +277,14 @@ pub(crate) struct IoShare {
     /// The lend the owner records in, and whether the lend alone admitted the last admitted charge.
     lend: Option<&'static HostLend>,
     lent: bool,
+    /// The lane the owner's stated recoveries line up in.
+    lane: Option<&'static HostLane>,
+    /// The bulk bytes the stated recovery has left to charge.
+    left: u64,
+    /// The word of the owner's standing claim on the lane, zero otherwise.
+    claim: u64,
+    /// The bytes the last admitted charge took off `left`.
+    took: u64,
 }
 
 impl IoShare {
@@ -244,6 +320,10 @@ impl IoShare {
             room,
             lend: None,
             lent: false,
+            lane: None,
+            left: 0,
+            claim: 0,
+            took: 0,
         })
     }
 
@@ -260,6 +340,60 @@ impl IoShare {
         }
         self.lend = Some(lend);
         Ok(())
+    }
+
+    /// The owner's stated recoveries line up in `lane`. The caller gives every owner of the lend the same lane.
+    ///
+    /// # Errors
+    ///
+    /// [`LaneRefused`] until [`Self::enter`] has entered the share in a lend; the share then stays as it was.
+    pub(in crate::storage) fn line_up(
+        &mut self,
+        lane: &'static HostLane,
+    ) -> Result<(), LaneRefused> {
+        if self.lend.is_none() {
+            return Err(LaneRefused);
+        }
+        self.lane = Some(lane);
+        Ok(())
+    }
+
+    /// States a recovery with `bytes` of bulk charges to make. Each bulk charge the share admits counts against
+    /// them, and the recovery ends once they are charged or at [`Self::recovered`]. A later statement replaces it.
+    pub(crate) fn recover(&mut self, bytes: u64) {
+        (self.left, self.took) = (bytes, 0);
+        if bytes == 0 {
+            self.leave_lane();
+        }
+    }
+
+    /// Ends the stated recovery and frees its claim on the lane.
+    pub(crate) fn recovered(&mut self) {
+        self.recover(0);
+    }
+
+    /// HOST-LANE: whether the owner may offer a bulk charge at `now`. A share in a lane with a stated recovery
+    /// claims the lane for the time its recovery ends at the host's whole share and may charge while it holds the
+    /// claim. Every other share may charge, and so may one whose claim's time exceeds the word's range.
+    fn holds_lane(&mut self, now: u64) -> bool {
+        let Some(lane) = self.lane.filter(|_| self.left > 0) else {
+            return true;
+        };
+        let ends = (now.checked_mul(PARTS).zip(drain_time(self.left, self.host)))
+            .and_then(|(now, drain)| Some((now, now.checked_add(drain)?)));
+        let Some((now, ends)) = ends else {
+            return true;
+        };
+        let held = lane.claim(now, ends, self.claim);
+        self.claim = if held { ends } else { 0 };
+        held
+    }
+
+    /// Frees the lane where this owner's claim stands in it.
+    fn leave_lane(&mut self) {
+        if let Some(lane) = self.lane.filter(|_| self.claim != 0) {
+            lane.release(std::mem::take(&mut self.claim));
+        }
     }
 
     /// Charges `bytes` of `class` at `now` and returns whether the owner's bucket holds them or, for an owner that
@@ -293,16 +427,40 @@ impl IoShare {
             room
         };
         let fits = held <= room;
+        let drain = drain_time(bytes, self.host);
+        self.took = 0;
+        // HOST-LANE: a stated recovery that waits for the lane charges while the lend holds at most half its
+        // room, so the lend's bytes go first to the recovery that holds the lane and the rest to the ones that wait.
+        let waits = class == IoClass::Bulk
+            && drain.is_some_and(|drain| drain <= self.room)
+            && !self.holds_lane(now);
         // HOST-LEND: the owner's own charge enters the lend whatever it holds, and a refused one only into the room.
-        self.lent = (self.lend.zip(drain_time(bytes, self.host))).is_some_and(|(lend, drain)| {
-            lend.enter(now, drain, (!fits).then_some(self.room)) && !fits
+        let entered = (self.lend.zip(drain)).is_some_and(|(lend, drain)| {
+            let room = match (waits, fits) {
+                (true, _) => Some(drain.max(self.room / 2)),
+                (false, false) => Some(self.room),
+                (false, true) => None,
+            };
+            lend.enter(now, drain, room)
         });
+        if waits && !entered {
+            self.lent = false;
+            return false;
+        }
+        self.lent = entered && !fits;
         if fits {
             self.held = held;
             self.used = self.used.saturating_add(bytes);
         } else if !self.lent && !self.refused {
             self.refused = true;
             self.saturated += 1;
+        }
+        if (fits || self.lent) && class == IoClass::Bulk && self.left > 0 {
+            self.took = bytes.min(self.left);
+            self.left -= self.took;
+            if self.left == 0 {
+                self.leave_lane();
+            }
         }
         fits || self.lent
     }
@@ -314,6 +472,8 @@ impl IoShare {
         if let Some((lend, drain)) = self.lend.zip(drain_time(bytes, self.host)) {
             lend.leave(drain);
         }
+        // The volume offers the refunded charge again, so the stated recovery has its bytes left once more.
+        self.left = self.left.saturating_add(std::mem::take(&mut self.took));
         if std::mem::take(&mut self.lent) {
             return;
         }

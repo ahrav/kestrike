@@ -1406,6 +1406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
             .expect("the reader checked its estimate against this budget");
+        self.recovery_io.recover(reader.unread());
         if self.start_helpers(self.storage.recovery).is_err() {
             return self.end(MetadataOutcome::MetadataFailed);
         }
@@ -1475,6 +1476,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(reading) = self.metadata.reading.take() else {
             return;
         };
+        self.recovery_io.recovered();
         let Read { reader, source, .. } = *reading;
         let Some(load) = reader.finish() else {
             return self.end(MetadataOutcome::MetadataFailed);

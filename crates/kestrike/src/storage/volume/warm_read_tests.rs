@@ -2110,6 +2110,116 @@ fn a_warm_load_recording_in_the_host_s_lend_issues_the_slot_read_its_own_bucket_
     );
 }
 
+/// A warm load lined up in the host's lane holds it from its first slot read to its last. The volume's share
+/// records in a lend and lines up in a lane; a volume outside every lend is refused the lane. Another owner of the
+/// lend charges two units at tick 1, which fill the lend's room, so the load's first slot read goes in the
+/// volume's own bucket and its second waits for the lend to drain. Between the two reads the load's claim stands
+/// in the lane, and once the second read is issued the lane is free. The load installs every captured entry.
+#[test]
+fn a_warm_load_lined_up_in_the_host_s_lane_holds_it_from_its_first_slot_read_to_its_last() {
+    use super::super::super::recovery::{IoClass, IoShare};
+    const INTERVAL: u64 = 40;
+    let (store, entries, named, layout, _, writer) = checkpointed(3);
+    assert_eq!(named.units, 2, "the slot spans two one-unit reads");
+    let share = super::super::super::recovery::HostShare {
+        bytes: 16 * IO_UNIT as u64,
+        interval: INTERVAL,
+        owners: 4,
+    };
+    let storage = storage_with(|volume| {
+        volume.metadata_commands = 2;
+        volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
+        volume.recovery.adopt = volume.recovery.jobs;
+        volume.recovery.io = share;
+    });
+    let source = |session: &crate::storage::Session| {
+        WarmSource::new(
+            &manifest(named, 0, &[], session.generation().get()),
+            layout,
+            session,
+            &fenced(&[]),
+        )
+    };
+    relaunched(
+        storage,
+        (&store, 2, false),
+        source,
+        |storage, volume, control| {
+            let lend = Box::leak(Box::<crate::storage::HostLend>::default());
+            let lane = Box::leak(Box::<crate::storage::HostLane>::default());
+            assert_eq!(
+                volume.line_up_recovery_io(lane),
+                Err(crate::storage::LaneRefused),
+                "the share records in no lend yet"
+            );
+            assert_eq!(volume.lend_recovery_io(lend), Ok(()));
+            assert_eq!(volume.line_up_recovery_io(lane), Ok(()));
+            let mut other = IoShare::of(share, IO_UNIT as u64).unwrap();
+            other.enter(lend).unwrap();
+            for _ in 0..2 {
+                assert!(
+                    other.admit(1, IO_UNIT as u64, IoClass::Bulk),
+                    "the other owner's unit"
+                );
+            }
+            to_the_root_gate(volume, control);
+            assert!(!lane.claimed(), "no slot read was offered yet");
+            let (mut ticks, mut between) = (Vec::new(), 0u64);
+            for now in 1..=2_000u64 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+                if let Some((ran, released)) = volume
+                    .metadata
+                    .helpers
+                    .as_mut()
+                    .and_then(|helpers| helpers.parked())
+                {
+                    released.extend(ran.drain(..));
+                }
+                for _ in ticks.len()..prefix_reads(control).len() {
+                    ticks.push(now);
+                }
+                match ticks.len() {
+                    1 => {
+                        assert!(
+                            lane.claimed(),
+                            "tick {now}: one unit of the slot is left to read"
+                        );
+                        between += 1;
+                    }
+                    2 => assert!(
+                        !lane.claimed(),
+                        "tick {now}: the slot's last read was issued"
+                    ),
+                    _ => {}
+                }
+            }
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert!(
+                between >= 2 && ticks[1] - ticks[0] >= 2,
+                "the second read waited for the lend's room: {ticks:?}"
+            );
+            let mut reads = prefix_reads(control);
+            reads.dedup();
+            assert_eq!(
+                reads.len(),
+                named.units as usize,
+                "each slot unit is read once"
+            );
+            assert_eq!(units(storage), writer);
+            assert_eq!(
+                resident(storage),
+                entries.len(),
+                "every captured entry installs"
+            );
+            assert!(!lane.claimed(), "the lane is free behind the load");
+        },
+    );
+}
+
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
 /// refusal returns its charge, so both cells' submits reach the device at every tick of the span. The tick after the

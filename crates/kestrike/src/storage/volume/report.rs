@@ -6,7 +6,7 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
-use super::super::recovery::{HostLend, LendRefused, LoadCause};
+use super::super::recovery::{HostLane, HostLend, LaneRefused, LendRefused, LoadCause};
 use super::attach::Volume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,6 +459,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// stays outside the lend.
     pub fn lend_recovery_io(&mut self, lend: &'static HostLend) -> Result<(), LendRefused> {
         self.recovery_io.enter(lend)
+    }
+
+    /// Has the volume's warm loads line up in `lane`, the host's recovery lane: the load with the fewest slot and
+    /// suffix bytes left to read takes the lend's bytes first, and the loads that wait take what it leaves.
+    /// HOST-LANE in the `recovery::io_share` module states the rule. The caller gives every owner of the host the
+    /// same lane beside the same lend.
+    ///
+    /// # Errors
+    ///
+    /// [`LaneRefused`] until [`Self::lend_recovery_io`] has entered the share in a lend; the share then stays
+    /// outside the lane.
+    pub fn line_up_recovery_io(&mut self, lane: &'static HostLane) -> Result<(), LaneRefused> {
+        self.recovery_io.line_up(lane)
     }
 
     /// Whether the recovery I/O share's report window open at `now`, a tick of the poll clock, refused a charge. The

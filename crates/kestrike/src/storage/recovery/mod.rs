@@ -109,7 +109,7 @@ mod guarded_load_cold_tests;
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
-pub use io_share::{HostLend, HostShare, LendRefused};
+pub use io_share::{HostLane, HostLend, HostShare, LaneRefused, LendRefused};
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
 #[cfg(test)]

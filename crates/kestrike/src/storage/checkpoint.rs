@@ -1508,6 +1508,13 @@ impl SlotReader {
         self.bytes
     }
 
+    /// The device bytes the reader has yet to issue reads for: the slot's bytes from the next read's first byte and
+    /// the blocks of the suffix runs.
+    pub fn unread(&self) -> u64 {
+        let blocks = (self.runs.iter()).fold(0u64, |sum, (lsn, end)| sum.saturating_add(end - lsn));
+        (self.end.saturating_sub(self.next)).saturating_add(blocks.saturating_mul(IO_UNIT as u64))
+    }
+
     /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than [`WINDOWS`] windows are
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
