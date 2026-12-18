@@ -1821,19 +1821,29 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let kernel = procfs_root(Path::new("/proc")).and_then(|root| {
         let file = beneath(root, &["sys", "kernel", "overflowuid"])?;
         let status = file.metadata().ok()?;
-        (status.is_file() && on_procfs(&file)).then_some(status)
+        (status.is_file() && served(&file)).then_some((file, status))
     });
-    assert_eq!(root_id(), kernel.map_or(0, |status| status.uid()));
+    if let Some((file, _)) = &kernel {
+        assert!(
+            on_procfs(file),
+            "the kernel's file reads as one on a procfs"
+        );
+    }
+    assert_eq!(root_id(), kernel.map_or(0, |(_, status)| status.uid()));
 }
 
 /// `beneath` opens `names` one by one beneath the held directory `root`, each for reading with
 /// no link followed and no wait for a writer, as `kernel_owner` opens its names, and returns the
-/// last one it opened. A link or an absent name on the way gives `None`.
+/// last one it opened. A link or an absent name on the way gives `None`. Each name is one plain
+/// name, which the function asserts: a name of more components would follow a link above its
+/// last.
 fn beneath(root: fs::File, names: &[&str]) -> Option<fs::File> {
     use rustix::fs::{Mode, OFlags, openat};
     let plain = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     let mut held = std::os::fd::OwnedFd::from(root);
     for name in names {
+        let one = !name.is_empty() && !name.contains('/') && ![".", ".."].contains(name);
+        assert!(one, "{name:?} is no single plain name");
         held = openat(&held, *name, plain | OFlags::CLOEXEC, Mode::empty()).ok()?;
     }
     Some(fs::File::from(held))
