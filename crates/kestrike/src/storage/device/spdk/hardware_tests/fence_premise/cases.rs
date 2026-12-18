@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
+use super::super::super::native::Native;
 use super::super::{AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound};
 use super::pace::Wall;
 use super::reserve::Steps;
@@ -78,15 +79,43 @@ fn writing<'a, 'l>(
     (own, limits): (Pair, ReservationLimits),
 ) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), String> {
     let config = SpdkConfig {
-        queue_depth: DEPTH + limits.commands(),
+        queue_depth: DEPTH.saturating_add(limits.commands()),
         ..CONFIG
     };
     let refused = Refused::Stops(STOP);
     let (registration, disk) =
         attach_as(lock, env, arena, (config, POLICY), (own, limits), refused)?;
     let granted = disk.geometry().queue_depth.min(config.queue_depth);
+    tabled(
+        (registration, disk),
+        arena,
+        (granted, limits.commands()),
+        refused,
+    )
+}
+
+/// The table of a writer's attached driver, `granted` commands deep, and the count of writes it keeps in flight
+/// beside the `commands` the reservation steps take.
+///
+/// # Errors
+///
+/// In words, behind the stop of `refused`: the table's own refusal, whose driver the table hands back. A grant
+/// that leaves no write beside the reservation commands is such a refusal, so no writer starts over it.
+pub(super) fn tabled<'a, 'l, N: Native>(
+    (registration, disk): (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    arena: &'a BufferArena<TestPlatform>,
+    (granted, commands): (u32, u32),
+    refused: Refused,
+) -> Result<
+    (
+        ArenaRegistration<'a>,
+        CommandTable<'a, SpdkDisk<'l, N>>,
+        usize,
+    ),
+    String,
+> {
     let depth = u16::try_from(granted).unwrap_or(u16::MAX);
-    let in_flight = usize::from(depth).saturating_sub(limits.commands() as usize);
+    let in_flight = usize::from(depth).saturating_sub(commands as usize);
     match CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX)) {
         Ok(table) => Ok((registration, table, in_flight)),
         Err((refusal, disk)) => {

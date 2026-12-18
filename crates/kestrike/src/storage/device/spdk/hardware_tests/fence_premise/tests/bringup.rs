@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::super::cases::tabled;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::spdk::attach_tests::{configure, script};
@@ -182,6 +183,32 @@ fn a_stop_that_stays_unproven_parks_the_failed_bring_up_with_its_controller() {
                 "the bring-up returned with its disable unproven"
             );
             assert!(attached().contains(BDF));
+        },
+    );
+}
+
+/// An attach whose grant leaves no write beside the reservation commands ends through the table's refusal and
+/// the proven stop, and no writer starts over it: four commands granted beside four of the reservation steps
+/// are refused by the table for its reservation share, the table hands its driver back, and the controller is
+/// detached behind its proven disable.
+#[test]
+fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop() {
+    in_child(
+        "a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop",
+        || {
+            const BDF: &str = "0000:ab:0f.0";
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let disk = scripted(BDF)(&mut registration).unwrap();
+            let held = (registration, disk);
+            let Err(reason) = tabled(held, &arena, (4, 4), Refused::Stops(WITHIN)) else {
+                panic!("a grant that leaves no write is refused");
+            };
+            assert_eq!(reason, "the table: ReservationReserve");
+            assert!(
+                !attached().contains(BDF),
+                "the proven stop detached the controller"
+            );
         },
     );
 }
