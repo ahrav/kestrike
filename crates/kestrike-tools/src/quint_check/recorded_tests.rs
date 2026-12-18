@@ -103,7 +103,8 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
+    let path = file.to_str().expect("a UTF-8 path");
+    let found = super::sweep_tests::read_blob(Path::new(""), path, |_| None).unwrap();
     (found != id).then_some(found)
 }
 
@@ -665,7 +666,7 @@ fn keyops_source_blob(top: &Path, path: &str) -> Result<String, String> {
 
 #[test]
 fn keyops_checks_the_frozen_module_identity_after_the_script_leaves() {
-    let model = fs::read(top().join("quint/keyops.qnt")).unwrap();
+    let model = super::sweep_tests::read_bytes(&top(), "quint/keyops.qnt").unwrap();
     let scratch = Scratch::new("keyops-frozen-module");
     let path = "quint/keyops_check.py";
     fs::create_dir(scratch.0.join("quint")).unwrap();
@@ -718,8 +719,7 @@ fn model_matches(pairs: &[(String, String)], name: &str, top: &Path) -> Result<b
     let mut same = false;
     for (path, id) in pairs {
         if *path == model_path {
-            let bytes = fs::read(top.join(path)).map_err(|error| format!("{path}: {error}"))?;
-            same = blob_id::<sha1::Sha1>(&bytes) == *id;
+            same = super::sweep_tests::read_blob(top, path, |_| None)? == *id;
             continue;
         }
         let found = module_blob(name, path, top)?;
@@ -750,7 +750,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let source = top.join("quint");
-    let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
+    let read = |path: &str| super::sweep_tests::read_bytes(top, path);
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
     let runner = runner_blob(document)?;
@@ -1049,7 +1049,7 @@ enum Held {
 
 pub(super) fn control(document: &str, name: &str, count: usize) {
     let model_path = format!("quint/{name}.qnt");
-    let tree_model = blob_id::<sha1::Sha1>(&fs::read(top().join(&model_path)).unwrap());
+    let tree_model = super::sweep_tests::read_blob(&top(), &model_path, |_| None).unwrap();
     let recorded = blobs(document).unwrap();
     let (_, id) = recorded
         .iter()
@@ -1521,7 +1521,8 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
         let pairs = blobs(document).unwrap();
         let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
         assert_eq!(recorded(&module), frozen, "{name}");
-        let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
+        let same = super::sweep_tests::read_blob(&dir.0, &model_path, |_| None).unwrap()
+            == *recorded(&model_path);
         let passed = compare(document, name, &dir.0).unwrap();
         assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
         let other = flipped(document, &format!("\"{module}\": \""));
@@ -1532,7 +1533,8 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let tree = fs::read_to_string(&model).unwrap();
+        let tree = super::sweep_tests::read_bytes(&dir.0, &model_path).unwrap();
+        let tree = String::from_utf8(tree).unwrap();
         fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
@@ -1544,7 +1546,8 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = modelled(&dir.0, &[]);
     let document = include_str!("burst_recorded.json");
-    let model = fs::read_to_string(tree().join("burst.qnt")).unwrap();
+    let model = super::sweep_tests::read_bytes(&tree(), "burst.qnt").unwrap();
+    let model = String::from_utf8(model).unwrap();
     let mutant = DISPATCH
         .cases(&tree())
         .unwrap()

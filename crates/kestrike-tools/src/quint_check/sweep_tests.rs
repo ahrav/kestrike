@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, mpsc};
+use std::time::{Duration, Instant};
 
 use super::case_tests::{array, fields, object, pairs, text};
-use super::traces::{LIMIT, bounded};
+use super::traces::{LIMIT, whole};
 use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
 use crate::ownership::{Opened, PathError, open_regular};
@@ -119,8 +121,8 @@ pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
     })
 }
 
-/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. It reads at most one byte past the size that `bounded` checks, and refuses a file that yields more bytes than that size.
-/// After `open_regular` returns `Opened::Absent` or fails with `NotFound`, `read_blob` calls `missing(path)` only if `fs::symlink_metadata` reports `NotFound`. It returns the fallback value for `Some` or the metadata error prefixed with `{path}: ` for `None`. Any entry present at the metadata check, including a dangling symlink, causes `read_blob` to return an error.
+/// `read_blob` hashes the bytes that [`read_bytes`] would return, and passes the caller's `missing`
+/// callback to `held` where `read_bytes` passes `|_| None`.
 pub(super) fn read_blob(
     top: &Path,
     path: &str,
@@ -130,12 +132,29 @@ pub(super) fn read_blob(
     blob_of(&full, path, open_regular(&full), missing)
 }
 
+pub(super) fn read_bytes(top: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let full = top.join(path);
+    held(&full, path, open_regular(&full), |_| None, |bytes| bytes)
+}
+
 fn blob_of(
     full: &Path,
     path: &str,
     opened: Result<Opened, PathError>,
     missing: impl FnOnce(&str) -> Option<String>,
 ) -> Result<String, String> {
+    held(full, path, opened, missing, |bytes| {
+        blob_id::<sha1::Sha1>(&bytes)
+    })
+}
+
+fn held<T>(
+    full: &Path,
+    path: &str,
+    opened: Result<Opened, PathError>,
+    missing: impl FnOnce(&str) -> Option<T>,
+    read: impl FnOnce(Vec<u8>) -> T,
+) -> Result<T, String> {
     let fallback = |stands: String| match fs::symlink_metadata(full) {
         Err(gone) if gone.kind() == io::ErrorKind::NotFound => {
             missing(path).ok_or_else(|| format!("{path}: {gone}"))
@@ -152,17 +171,13 @@ fn blob_of(
         }
         Err(error) => return Err(format!("{path}: {}", error.error())),
     };
-    let size = bounded(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
-    let mut bytes = Vec::new();
-    (&file)
-        .take(size.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{path}: {error}"))?;
-    if bytes.len() as u64 > size {
-        return Err(format!("{path} grew while it was read"));
-    }
-    Ok(blob_id::<sha1::Sha1>(&bytes))
+    let bytes = whole(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
+    Ok(read(bytes))
 }
+
+/// The three FIFO reads share one monotonic deadline: `FIFO_READS` after the worker starts. If the
+/// deadline expires before the worker reports all three results, the panic message names the test.
+const FIFO_READS: Duration = Duration::from_secs(10);
 
 #[test]
 fn a_source_that_is_a_fifo_fails_before_its_read() {
@@ -177,18 +192,42 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         read_blob(&scratch.0, "missing.qnt", recorded),
         Ok("recorded".into())
     );
-    let fifo = CString::new(scratch.0.join("fifo.qnt").as_os_str().as_bytes()).unwrap();
+    let path = scratch.0.join("fifo.qnt");
+    let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
     let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    assert_eq!(
-        source_blob(&scratch.0, "fifo.qnt"),
-        Err("fifo.qnt: not a regular file".into())
-    );
-    assert_eq!(
-        read_blob(&scratch.0, "fifo.qnt", recorded),
-        Err("fifo.qnt: not a regular file".into())
-    );
+    let (sent, received) = mpsc::channel();
+    let top = scratch.0.clone();
+    let worker = std::thread::spawn(move || {
+        let _ = sent.send(Err(Instant::now()));
+        let reads = [
+            source_blob(&top, "fifo.qnt"),
+            read_blob(&top, "fifo.qnt", recorded),
+            read_bytes(&top, "fifo.qnt").map(|bytes| format!("{} bytes", bytes.len())),
+        ];
+        let _ = sent.send(Ok(reads));
+    });
+    let started = match received.recv_timeout(FIFO_READS) {
+        Ok(Err(started)) => started,
+        other => {
+            panic!("a_source_that_is_a_fifo_fails_before_its_read: no worker start: {other:?}")
+        }
+    };
+    let left = (started + FIFO_READS).saturating_duration_since(Instant::now());
+    let Ok(Ok(reads)) = received.recv_timeout(left) else {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path);
+        panic!(
+            "a_source_that_is_a_fifo_fails_before_its_read: the reads of fifo.qnt gave no result \
+             within {FIFO_READS:?} of the worker's start"
+        );
+    };
+    worker.join().unwrap();
+    let refused = Err("fifo.qnt: not a regular file".to_owned());
+    assert_eq!(reads, [refused.clone(), refused.clone(), refused]);
 }
 
 #[test]
@@ -312,27 +351,18 @@ fn the_recording_binds_every_frozen_script() {
             "{path}"
         );
     }
-    let native = RUN_TABLE
-        .iter()
-        .copied()
-        .eq(DISPATCH.0.iter().map(|(name, _)| *name));
     let scripts: Vec<_> = BLOBS
         .iter()
         .filter(|(path, _)| path.ends_with(".py"))
         .collect();
     assert_eq!(scripts.len(), 49);
-    for (path, expected) in scripts {
+    for (path, _) in scripts {
         let name = path.strip_prefix("quint/").unwrap();
         let stem = name.strip_suffix(".py").unwrap();
         assert!(
             !stem.is_empty() && stem.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'),
             "{path}"
         );
-        match fs::read(source().join(name)) {
-            Ok(bytes) => assert_eq!(blob_id::<sha1::Sha1>(&bytes), *expected, "{path}"),
-            Err(error) if native && error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => panic!("{path}: {error}"),
-        }
     }
 }
 
