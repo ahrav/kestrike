@@ -17,7 +17,8 @@
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
 //! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
-//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value.
+//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
+//! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -25,6 +26,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
+//! reaches beside the gates' lab constructors.
 //!
 //! Invariants:
 //!
@@ -66,6 +69,8 @@ pub mod gate;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
+#[cfg(kestrike_lab)]
+pub mod lab;
 pub mod lane;
 pub mod link;
 pub mod recover;
