@@ -75,7 +75,8 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
 /// accepts the spelling.
 pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
     let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    (number.to_string().as_bytes() == digits).then_some(number)
+    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
+    (spelled && number.to_string().as_bytes() == digits).then_some(number)
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents.
@@ -899,7 +900,8 @@ impl Mappings {
     /// # Errors
     ///
     /// When a link fails and the identity check returns `Ok(false)` or an error, `linked` reports the staging name
-    /// for `EEXIST` and the required procfs mount at `/proc` for `ENOENT`. It returns other link errors unchanged.
+    /// for `EEXIST`, and for `ENOENT` a missing procfs at `/proc` or a removed record directory. It returns other
+    /// link errors unchanged.
     fn linked(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
         let Err(error) = step(RecordStep::Link, || directory.link(file, staging)) else {
             return Ok(());
@@ -913,8 +915,8 @@ impl Mappings {
                  and the record as they stand"
             ),
             Some(libc::ENOENT) => format!(
-                "the link at {staging:?} through /proc/thread-self/fd found no file (ENOENT); a record write needs \
-                 procfs mounted at /proc"
+                "the link at {staging:?} through /proc/thread-self/fd found no entry (ENOENT): procfs is missing at \
+                 /proc, or the record's directory was removed"
             ),
             _ => return Err(error),
         };

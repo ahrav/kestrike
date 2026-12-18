@@ -72,7 +72,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 22] = [
+const ROWS: [(&str, Plant, Swept); 24] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -103,6 +103,16 @@ const ROWS: [(&str, Plant, Swept); 22] = [
         "mappings.tmp",
         |at| private(at, b"format=0\n"),
         Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=3"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "authority.tmp",
+        |at| drop(std::os::unix::net::UnixListener::bind(at).unwrap()),
+        Swept::Kept("its open failed: No such device or address (os error 6)"),
     ),
     (
         "mappings.tmp",
@@ -371,6 +381,34 @@ const TAKEN_BEHIND_THE_OPEN: super::mappings::Family = super::mappings::Family {
         })
     },
 };
+
+const UNREAD: super::mappings::Family = super::mappings::Family {
+    names: |name| name == b"record",
+    bound: 64,
+    whole: |_| Err(std::io::Error::from_raw_os_error(libc::EIO)),
+};
+
+#[test]
+fn the_sweep_keeps_a_staging_file_whose_read_fails_and_reports_the_failed_read() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let dir = scratch("unread");
+    private(&dir.join("record.tmp"), b"a whole record");
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &[UNREAD]);
+    let reached = SCRIPT.take().unwrap().reached;
+    let names = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        reports(&kept),
+        ["kept the staging entry \"record.tmp\": its read failed: Input/output error (os error 5)"]
+    );
+    assert_eq!(names, ["record.tmp"]);
+    assert_eq!(reached, [], "no unlink and no directory sync");
+}
 
 #[test]
 fn the_sweep_keeps_a_staging_name_that_another_file_took_behind_its_open() {

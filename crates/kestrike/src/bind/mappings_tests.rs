@@ -1196,6 +1196,31 @@ fn a_write_whose_staging_name_is_a_record_with_a_trailing_period_refuses_and_kee
     assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
 }
 
+#[test]
+fn a_link_that_answers_enoent_names_procfs_and_the_record_s_directory_and_keeps_the_record() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("link-enoent");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::ENOENT))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    SCRIPT.take();
+    let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+    let error = written.unwrap_err();
+    let text = error.to_string();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        text.contains("/proc") && text.contains("directory was removed"),
+        "{text}"
+    );
+    assert_eq!(left, (b"the earlier record".to_vec(), false));
+}
+
 /// After `EINTR` at `RecordStep::Link`, the write proceeds to rename if `record.tmp` names the write's unnamed file.
 #[test]
 fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_record() {

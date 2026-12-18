@@ -2453,13 +2453,22 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     let refused = HeldLog::in_dir(&dir).err().map(|error| error.to_string());
     let kept = fs::read(&staging).unwrap();
     fs::remove_file(&staging).unwrap();
-    staged(&staging, &Watermark::default().encode());
-    let log = HeldLog::in_dir(&dir).map(drop);
-    let removed = !staging.exists();
+    let mut loaded = Vec::new();
+    for whole in [Watermark::default().encode(), Vec::new()] {
+        staged(&staging, &whole);
+        let mut log = HeldLog::in_dir(&dir).unwrap();
+        let removed = !staging.exists();
+        log.record(&Watermark::default()).unwrap();
+        loaded.push((removed, log.load().unwrap() == Watermark::default()));
+    }
     drop(lock);
     remove(&state);
     let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
     assert_eq!(refused.as_deref(), Some(named));
     assert_eq!(kept, b"a cut watermark");
-    assert!(log.is_ok() && removed, "{log:?} {removed}");
+    assert_eq!(
+        loaded,
+        [(true, true), (true, true)],
+        "(removed, the next record loads)"
+    );
 }
