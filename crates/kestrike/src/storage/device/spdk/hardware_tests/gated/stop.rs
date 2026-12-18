@@ -110,7 +110,8 @@ impl<U: Units> Units for Watched<'_, U> {
 /// What a gated stop reads behind a cell's stop that ended 1. Each member is one reading, as it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Facts {
-    /// The cell's custody rule over a status of 0: 0 where no custody mark holds a stop at 1.
+    /// The cell's custody rule over a status of 0, read with the host's boot ID and the word that allows no
+    /// IOMMU as the cell's stop reads it: 0 where the rule holds no stop at 1.
     pub(crate) custody: i32,
     /// Whether the cell's stop found no unit of the cycle ([`Watch`]): it listed them, each listing
     /// answered with none, and it asked for no unit's environment and no unit's end.
@@ -119,7 +120,8 @@ pub(crate) struct Facts {
     pub(crate) ruled: Result<i32, String>,
     /// The open the newest start's open record states. `None` where no such record reads.
     pub(crate) open: Option<Opened>,
-    /// Whether the newest start's end record claims a clean stop. `None` where the record does not read.
+    /// Whether the newest start's end record claims a clean stop: `Some(false)` for a failed end record
+    /// and beside none. `None` where the record does not read.
     pub(crate) clean: Option<bool>,
     /// The refusal the owner of the newest start recorded beside the start record that stands.
     pub(crate) refusal: Option<Refusal>,
@@ -133,10 +135,10 @@ pub(crate) struct Facts {
 
 impl Facts {
     /// `stated_end` is the judgment: the refusal the cycle ended at, where the cell's 1 is the status of
-    /// that end alone. That is where no custody mark holds a stop; the stop found no unit; the cell's own rule
-    /// gives 1 for the records; the newest start's open is refused with no clean end record; that start's
-    /// owner recorded [`RETAINED`]; and the device is released: no binding record and no handoff directory
-    /// stand, and the kernel shows the volume. `None` in every other state.
+    /// that end alone. That is where the custody rule holds no stop; the stop found no unit; the cell's own
+    /// rule gives 1 for the records; the newest start's open is refused with no clean end record; that
+    /// start's owner recorded [`RETAINED`]; and the device is released: no binding record and no handoff
+    /// directory stand, and the kernel shows the volume. `None` in every other state.
     pub(crate) fn stated_end(&self) -> Option<&Refusal> {
         let ended =
             self.ruled == Ok(1) && self.open == Some(Opened::Refused) && self.clean == Some(false);
@@ -235,7 +237,8 @@ pub(crate) fn stop_under(
 /// with the same caller, placement, owner object and clock, and with the host's service manager behind a
 /// [`Watched`]. The owner object's factory notes the directory the cell's stop holds. The kernel's node is
 /// read once, as the cell's stop reads a device that stands under no binding, inside one window of the
-/// command's limit. The line waits for a writable standard output no longer than that limit.
+/// command's limit. The line waits for a writable standard output no longer than that limit, and not at
+/// all where the limit's word does not read, which the cell's stop has by then refused.
 pub(crate) fn stop_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (0, (own_euid(), &host));
