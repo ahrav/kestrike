@@ -331,8 +331,20 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
     });
-    // A result published behind a cancel is the table's own late result.
-    let ticket = get(&handle);
+    late_result(&shell, &handle);
+    let counters = handle.counters();
+    assert_eq!(counters.fetch, Some(FetchReport::default()));
+    assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(
+        counters.late_results, 3,
+        "the driver's two and the table's one"
+    );
+    assert_eq!(counters.entries_in_use, 0);
+}
+
+/// The table's own late result: the result of a get published behind its cancel, which is dropped and counted.
+fn late_result(shell: &Shell, handle: &Handle) {
+    let ticket = get(handle);
     let (mut work, mut reports) = (Vec::new(), Vec::new());
     let (now_us, _) = shell.lock.drain(&mut work);
     let Some(Work::Start { started, submit }) = work.pop() else {
@@ -349,14 +361,27 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         0,
         "a result behind a cancel is dropped and counted late, not refused"
     );
-    let counters = handle.counters();
-    assert_eq!(counters.fetch, Some(FetchReport::default()));
-    assert_eq!(counters.refusals, Some(refusals));
+}
+
+/// The late count saturates: with one late result of the table's beside a driver's report at the largest count, the sum of the two reads the largest count. A plain sum would pass it there, and a counter read neither panics nor wraps.
+#[test]
+fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_the_largest_count() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    late_result(&shell, &handle);
+    shell.report(driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: u64::MAX,
+        failed_polls: 0,
+        last_failure: None,
+    });
     assert_eq!(
-        counters.late_results, 3,
-        "the driver's two and the table's one"
+        handle.counters().late_results,
+        u64::MAX,
+        "the table's one and the driver's largest count"
     );
-    assert_eq!(counters.entries_in_use, 0);
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
