@@ -2308,3 +2308,53 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
         }
     }
 }
+
+/// A trip record whose publish fails has no park behind it, and none is left at its name. The cell's
+/// publish renames ahead of its directory sync: where that sync fails the record stands whole behind the
+/// rename, and the wrapper cuts it to no byte and removes its name. Where the removal's own directory
+/// sync fails as well, what stands at the name, if anything stands, is no trip record. In both rows the
+/// hold's line stands, the record is latched and no park is called.
+#[test]
+fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    for removal_fails in [false, true] {
+        let mut case = holding(Instant::ActivationWrite);
+        let syncs = 1 + usize::from(removal_fails);
+        // The script stands only behind the record's creation, so its steps are the trip record's.
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, eio); syncs],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "the write is kept behind the hold's line");
+        let at = |step: (RecordStep, Option<Scripted>)| reached.iter().position(|met| *met == step);
+        let (renamed, failed) = (
+            at((RecordStep::Rename, None)),
+            at((RecordStep::DirectorySync, Some(eio))),
+        );
+        assert!(
+            renamed.is_some() && renamed < failed,
+            "premise: the directory sync fails behind the rename: {reached:?}"
+        );
+        let stands = super::hold::Trip::standing(case.scratch.path());
+        assert!(!matches!(stands, Ok(Some(_))), "{stands:?}");
+        if !removal_fails {
+            assert_eq!(stands, Ok(None), "the record's name is removed");
+        }
+        let stood = {
+            let record = case.writes.borrow();
+            (record.latched(), record.parked(), case.parks.get())
+        };
+        assert_eq!(stood, (true, false, 0), "removal fails {removal_fails}");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        case.stopped();
+    }
+}

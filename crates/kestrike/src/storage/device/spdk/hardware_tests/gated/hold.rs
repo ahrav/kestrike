@@ -49,7 +49,8 @@
 //! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, replaces `cell-trip` in one
 //!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
-//!   park that returns, as a case's does. A read at the hold that the driver refuses or fails, an earlier
+//!   park that returns, as a case's does. A trip record whose publish fails has no park behind it, and the
+//!   wrapper leaves none at its name ([`unpublished`]). A read at the hold that the driver refuses or fails, an earlier
 //!   write over the held range that a driver still holds, a held write the
 //!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
 //!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
@@ -681,6 +682,67 @@ impl Trip {
     }
 }
 
+/// `unpublished` leaves no trip record behind a publish of one that failed with `error`, and tells what
+/// each step gave. A park is called only behind a published trip record, and the owner that meets this
+/// failure calls none, so a trip record that stood on would state a hold whose owner did not stay at it.
+/// The cell's publish renames ahead of its directory sync: behind any failure but the ones below, the
+/// record may stand at its name, whole. The entry there is first cut to no byte, in place, so that it is
+/// no trip record whatever the removal of its name then gives; an entry cut and not removed is a refused
+/// input of the next start and of the reading. Where the failure shows that the entry at the name is not
+/// the file this publish wrote, an entry of another kind that the publish refused ahead of its write, a
+/// foreign entry at the staging name or another file behind the rename, that entry stays as it stands.
+///
+/// A reader that looks between the rename and this removal sees the record: its name alone is no proof
+/// of a synced publish.
+fn unpublished(dir: &Path, error: &io::Error) {
+    let kind = error.kind();
+    let foreign = state::replaced(error) || state::foreign_staging(error);
+    if foreign || kind == io::ErrorKind::AlreadyExists {
+        told(format_args!(
+            "{TRIP} did not publish: {kind:?}; the owner does not park, and the entry at the record's \
+             name, which is not this publish's, stays"
+        ));
+        return;
+    }
+    let cut = cut(dir, TRIP).map_err(|error| error.kind());
+    let removed = state::remove(dir, TRIP).map_err(|error| error.kind());
+    told(format_args!(
+        "{TRIP} did not publish: {kind:?}; the owner does not park; the cut of the entry at the record's \
+         name gave {cut:?} and the removal of the name {removed:?}"
+    ));
+}
+
+/// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: behind it the entry is
+/// no record of its form, whatever a removal of the name then gives. The cut is made only of a regular
+/// file that the name holds alone, by the opened descriptor's own kind and link count: a file that
+/// another name holds too is not the caller's alone to empty.
+///
+/// # Errors
+///
+/// The error of the open, other than that no entry stands, of the look at the opened file, of the cut or
+/// of the file's sync; and `InvalidInput`, with nothing cut, for an opened entry that is no regular file
+/// of exactly one link.
+fn cut(dir: &Path, name: &str) -> io::Result<()> {
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(name));
+    match opened {
+        Ok(file) => {
+            let held = file.metadata()?;
+            if !held.is_file() || held.nlink() != 1 {
+                let links = held.nlink();
+                let why =
+                    format!("{name} is no regular file of one link, and is not cut: {links} links");
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+            }
+            file.set_len(0).and_then(|()| file.sync_all())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// The hold a recorded tenure arms: the first write of the tenure that the record's instant names, by the
 /// regions of the tenure's layout and the writes stated ahead of it.
 pub(crate) struct Hold {
@@ -1141,8 +1203,9 @@ impl<D: Disk> HoldAt<D> {
     /// cell's publish, and calls the park. The record is latched from the hold's line on, so no later
     /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
     /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
-    /// latched record and no park: the tenure ends as one whose record lacks a line. A publish that fails
-    /// behind its rename may leave the trip record standing, of the hold the record's last line states.
+    /// latched record and no park: the tenure ends as one whose record lacks a line. The cell's publish
+    /// renames ahead of its directory sync, so behind a failure the trip record may stand at its name,
+    /// whole, with no park behind it: the wrapper then leaves none ([`unpublished`]).
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -1158,10 +1221,7 @@ impl<D: Disk> HoldAt<D> {
             }
             writes.latched = true;
             if let Err(error) = state::publish(&hold.dir, TRIP, trip.line().as_bytes()) {
-                let kind = error.kind();
-                told(format_args!(
-                    "{TRIP} did not publish: {kind:?}; the hold has no trip record"
-                ));
+                unpublished(&hold.dir, &error);
                 return;
             }
             writes.parked = true;

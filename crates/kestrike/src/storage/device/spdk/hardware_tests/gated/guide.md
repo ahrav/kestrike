@@ -320,7 +320,12 @@ counts for nothing, and a first slot's write that the cache submits again at its
 a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
 of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
 its unit. A trip record that does not
-publish leaves the latched record and no park: the owner ends 1.
+publish leaves the latched record and no park: the owner ends 1. The cell's publish renames ahead of its
+directory sync, so behind a failure the record may stand at its name, whole, with no park behind it: the
+wrapper cuts the entry there to no byte, in place, removes the name and tells what each step gave. An entry
+that is cut and not removed is no trip record: `start` and the owner refuse it as an input, exit 2, and the
+reading refuses the record. Where the failure shows that the entry at the name is not the file this publish
+wrote, that entry stays as it stands.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,

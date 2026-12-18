@@ -1060,7 +1060,10 @@ fn tenure(
         None => {}
     }
     if latched {
-        told(format_args!("{WRITES} latched: the record lacks a line"));
+        told(format_args!(
+            "{WRITES} latched with no hold standing: the record lacks a line, or its hold's trip record \
+             did not publish"
+        ));
     }
     parted && served && !latched
 }
