@@ -1272,7 +1272,9 @@ pub(crate) use recovery::checkpoint::{
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
+pub(crate) use recovery::delta_replay::{
+    CLOSED_TAIL as DELTA_REPLAY_CLOSED_TAIL, PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant,
+};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

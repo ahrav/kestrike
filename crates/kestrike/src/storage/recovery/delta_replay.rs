@@ -445,6 +445,13 @@ fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `CLOSED_TAIL` is set and another session has a later suffix in `ancestry`, replay stops scanning the
+    /// earlier suffix at the first `lsn >= suffix.certified`.
+    pub(crate) static CLOSED_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The LSNs of `suffix` a replay from `cut` reads over the delta region of `layout`: from the later of its start and
 /// the cut to the earlier of its end and the region's end, `start + J`.
 pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> {
@@ -577,7 +584,28 @@ fn records(
         let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
+        #[cfg(test)]
+        let closed = CLOSED_TAIL.with(std::cell::Cell::get) && {
+            let at = ancestry
+                .iter()
+                .position(|other| std::ptr::eq(other, suffix));
+            let later = &ancestry[at.map_or(ancestry.len(), |at| at + 1)..];
+            later.iter().any(|later| later.session != session)
+        };
         for lsn in lsns(suffix, cut, layout) {
+            #[cfg(test)]
+            if closed && lsn >= suffix.certified {
+                let hole = Hole {
+                    lsn,
+                    cause: BlockHole::Unread,
+                };
+                first.get_or_insert(FirstHole {
+                    hole,
+                    damaged: false,
+                    limited: false,
+                });
+                break;
+            }
             let block = Block {
                 shard,
                 session,
