@@ -147,7 +147,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   directory or `status.json` omits among them, and note each record's format. A listing that fails or stops
   short of its last page counts as a record that cannot be read. A shard of the directory with no stored
   record is no unread record where a strongly consistent read shows no item under its key and the standby
-  census holds no slot for the shard: record that absence. For such a shard, a missing record under a census slot and a census that cannot be read count as a record that cannot be read. A shard's census slot is the `slot:` line of `kestrike-record 'standbys#<zone>'` ([reading a store record](README.md#reading-a-store-record)) whose `shard` is the shard's number, and a census that cannot be read or decoded counts as one that cannot be read.
+  census holds no slot for the shard: record that absence. For such a shard, a missing record under a census slot and a census that cannot be read count as a record that cannot be read. A shard's census slot is the `slot:` line of `kestrike-record 'standbys#<zone>'` ([reading a store record](README.md#reading-a-store-record)) whose `shard` is the shard's number, and a census that cannot be read or decoded counts as one that cannot be read. A census whose read prints `no item` holds no slot: the reconciler reads an absent census as empty (`Census::empty` in `failover/reconcile.rs`).
   The stop on retained shard format 4: where a retained shard record is stored in format 4,
   as every record of `Instance` or `Attached` reach is, and shard format 4 lies outside the shard record read
   range the earlier artifact's set declares, as it does for a set that reads shard formats 2 to 3, the artifact

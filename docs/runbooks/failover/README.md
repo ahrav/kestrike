@@ -399,8 +399,10 @@ IFS= read -r pk
 (
   LC_ALL=C
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
+  expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) ;; 0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
+    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
   esac
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
@@ -448,10 +450,11 @@ coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 Six outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key the decoder
 refuses prints `key refused`, and a decoder that does not run, or whose key
-check ends with another status, prints `no decoder`, each ahead of the read; a
-read that fails prints `read failed`; a reply that is not the one line of a
-version, a value and a 16-byte write ID the store writes prints `item
-unreadable`; a value that names another shard, volume or zone than the key
+check ends with another status or another message than its refusal of the
+one byte it is given, prints `no decoder`, each ahead of the read; a read that
+fails prints `read failed`; a reply that is not the one line of a
+version, a value and a 16-byte write ID the store writes prints
+`item unreadable`; a value that names another shard, volume or zone than the key
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
@@ -466,8 +469,8 @@ message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
 deadline. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
-escalation owner with the printed lines. A reply that holds no item prints `no
-item`: the strongly consistent read shows that no item stands under the key as
+escalation owner with the printed lines. A reply that holds no item prints
+`no item`: the strongly consistent read shows that no item stands under the key as
 written. A step that states a rule for that absence follows it, and every
 other step takes the reply as it takes a record that cannot be read. The read
 ignores the endpoint URLs that the shell's environment and the profile's

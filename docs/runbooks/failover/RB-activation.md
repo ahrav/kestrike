@@ -53,51 +53,54 @@ what it waits for, with the step and the line of this revision that hold it. The
 itself or another step's mark: the two of the Global abort, the one of the paragraph above, the two of step 5,
 the one of step 8's Action, the one of step 11's Target proof that names its Action's read, the one of step 11's
 Deviation and the one of step 13's Target proof. While a row stands, a change for which the row's step holds its
-Precondition cannot pass this procedure: no gate opens, no owner process or supervisor ships or is enabled, no
+Precondition and whose take of that step owes the row's read cannot pass this procedure: no gate opens, no owner process or supervisor ships or is enabled, no
 reconciler service, caller of `ZoneLoop::open_deploy` or request transport is wired or enabled, no build that
 seals a host report ships, no ungated pairing write gains a caller, no release passes step 11's per-release
 entry, and, behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host
-that a change of an input of step 12's retake rule bears on.
+that a change of an input of step 12's retake rule bears on. A take owes a row's read only on the path that
+reads it: a source read of checks 12.7 to 12.9 that a recorded decision of the maintainers stands for is no
+blocked read of a take that holds the decision, and the row of check 12.12 blocks a take only where a host of
+the deployment runs on AArch64.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Steps 7, 9 and 10's conditions | Step 7 | 303 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 476 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 502 | a fallback handed the checkpoint its load refused as a value of its own |
-| Steps 7, 9 and 10's conditions | Step 9 | 520 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 570 | the stated rollout of a change of the report schema |
+| Steps 7, 9 and 10's conditions | Step 7 | 306 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 479 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 505 | a fallback handed the checkpoint its load refused as a value of its own |
+| Steps 7, 9 and 10's conditions | Step 9 | 523 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 573 | the stated rollout of a change of the report schema |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 614 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 617 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 680 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 683 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 617 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 671 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 712 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 739 | the evidence of the acceptance that installed each host's release set |
-| Step 11's gate and controller evidence | Step 11 | 766 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 774 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 776 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 783 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 725 | the read that binds a deployed build's digest to its source revision |
-| Step 11's descriptor reads | Step 11 | 787 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 861 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 971 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 620 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 674 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 715 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 742 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 769 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 777 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 779 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 786 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 728 | the read that binds a deployed build's digest to its source revision |
+| Step 11's descriptor reads | Step 11 | 790 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 864 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 974 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
-| Step 12's clock contract | Step 12 | 965 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 986 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 999 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1013 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 921 | the probe's command of the three reads (check 12.2) |
-| Step 12's preflight reads | Step 12 | 935 | the read of an owner reader's own reading (check 12.3) |
-| Step 12's preflight reads | Step 12 | 1159 | the bound of read 3's wait, which the Timeout names |
+| Step 12's clock contract | Step 12 | 968 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 989 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1002 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1016 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 924 | the probe's command of the three reads (check 12.2) |
+| Step 12's preflight reads | Step 12 | 938 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's preflight reads | Step 12 | 1162 | the bound of read 3's wait, which the Timeout names |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1025 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1030 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1044 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1065 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1075 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1028 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1033 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1047 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1068 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1078 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
