@@ -27,7 +27,7 @@ use super::super::bringup::{
 use super::super::burst::BurstReport;
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
-use super::config::{Config, ConfigError, Valid};
+use super::config::{Charged, Config, ConfigError};
 use super::handle::{Handle, Shell};
 use super::lock::Report;
 use crate::bind::{Mappings, OwnerLock};
@@ -343,15 +343,18 @@ where
     S: Stages<P>,
     P: Platform,
 {
-    // THE TABLE'S BUFFERS ARE CHARGED FIRST: the checks charged them to the budget this value carries, and the table is built from the same value.
+    // THE TABLE'S ENTRIES ARE CHARGED FIRST: the checks debited them to the budget the validated value carries, and its one consuming call builds the table from the same entries and caps and hands on what was charged.
     let valid = config.validate().map_err(StartError::Config)?;
-    let shell = Shell::new(valid.table());
-    spawn(shell, move |shell, tell| polling(&valid, shell, tell, rig))
+    let (table, charged) = valid.table();
+    let shell = Shell::new(table);
+    spawn(shell, move |shell, tell| {
+        polling(&charged, shell, tell, rig)
+    })
 }
 
 /// The polling thread: builds the rig, runs the bring-up with the runtime's body, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device.
 fn polling<S, P>(
-    valid: &Valid,
+    charged: &Charged,
     shell: &Shell,
     tell: &mpsc::Sender<Told>,
     rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError>,
@@ -362,7 +365,7 @@ where
 {
     // A starter that is gone has no use for what the thread tells.
     let tell = |told: Told| drop(tell.send(told));
-    let mut rig = match rig(&valid.config) {
+    let mut rig = match rig(&charged.config) {
         Ok(rig) => rig,
         Err(error) => {
             tell(Err(error));
@@ -374,8 +377,8 @@ where
         times: Vec::new(),
         observer: rig.observer,
     };
-    // The one budget of the one build of the runtime's life: it holds the table's buffers, and the stages, the client's memory and the driver charge it behind them.
-    let mut budget = valid.budget;
+    // The one budget of the one build of the runtime's life: it holds the table's entries, and the stages, the client's memory and the driver charge it behind them.
+    let mut budget = charged.budget;
     #[cfg(test)]
     let (mut between, mut crossed) = (rig.between, rig.crossed);
     #[cfg(not(test))]
@@ -383,7 +386,7 @@ where
     let wire = rig.wire;
     let Ended { body, release } = run(
         &mut rig.stages,
-        &valid.config.dataplane.config(),
+        &charged.config.dataplane.config(),
         &rig.mappings,
         rig.supervisor,
         rig.platform,
@@ -398,7 +401,7 @@ where
                 ..
             } = dataplane;
             // The release board is made here for this one driver, so it carries no lease of an earlier client, and it stands in this frame, which outlives the driver that borrows it.
-            let releases = Releases::new(valid.config.clients[0].caps.slots, budget);
+            let releases = Releases::new(charged.config.clients[0].caps.slots, budget);
             // THE TRANSPORT IS ON LOAN: it stays this frame's, and its port goes back to the release whatever the driver's construction answers.
             let mut burst = transport;
             let served = match &releases {
@@ -414,7 +417,7 @@ where
                     match wire {
                         Wire::Port => {
                             let served = serve(
-                                valid, shell, &mut burst, parts, budget, nonce, lent, between,
+                                charged, shell, &mut burst, parts, budget, nonce, lent, between,
                             );
                             #[cfg(test)]
                             crossed(burst.report(), None);
@@ -427,7 +430,7 @@ where
                             #[cfg(test)]
                             let mut silent = Tallied::over(Silent);
                             let served = serve(
-                                valid,
+                                charged,
                                 shell,
                                 &mut silent,
                                 parts,
@@ -458,7 +461,7 @@ where
         }
         // The inventory is the mappings' own content, judged ahead of every stage and of the start's reservation.
         Err(bringup::StartError::Inventory(error)) => {
-            let refusal = format!("{:?}: {error:?}", valid.config.mappings);
+            let refusal = format!("{:?}: {error:?}", charged.config.mappings);
             tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
             None
         }
@@ -655,7 +658,7 @@ pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
     reason = "what the transport's owner lends, the boot nonce's source, the starter's signal and the hook between two turns"
 )]
 pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
-    valid: &Valid,
+    charged: &Charged,
     shell: &Shell,
     transport: &mut D,
     parts: Parts<'m, P>,
@@ -664,7 +667,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     lent: impl FnOnce(),
     mut between: impl FnMut(u64),
 ) -> Result<(), (Stage, Failure)> {
-    let config = &valid.config;
+    let config = &charged.config;
     // The configuration's checks leave exactly one client.
     let client = config.clients[0];
     let memory = |cause| (Stage::Memory, cause);
@@ -677,14 +680,14 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         DriverConfig {
             client,
             entries: config.entries,
-            limits: valid.limits(),
+            limits: config.limits(),
             slots: &[&[0]],
             key_function: one_slot,
         },
         DriverMemory {
             receive: parts.view,
             releases: parts.releases,
-            endpoint: valid.endpoint,
+            endpoint: charged.endpoint,
             sources,
             routes: Arc::new(routes),
         },

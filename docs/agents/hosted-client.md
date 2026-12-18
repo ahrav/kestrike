@@ -39,6 +39,14 @@ The hosted client opens no production gate, constructs none and adds none of its
 
 To check the first two: `grep -n 'cfg(test)\|cfg(kestrike_lab)' crates/kestrike/src/host/gate.rs crates/kestrike/src/failover/reconcile.rs`. The source rule in `crates/kestrike/src/gates_closed_tests.rs` holds those attributes.
 
+### What a linking build needs, and what a service's tests have
+
+A service that links the hosted client builds for 64-bit Linux, also for a test that opens no device: `kestrike::native` is compiled for that target alone (`crates/kestrike/src/mod.rs`), and on it the crate links its native bindings, `spdk-sys`, whatever the service calls.
+
+- The build needs the pinned SPDK install with the project's native patches applied, its bundled DPDK static archives, the matching headers and the install's static pkg-config metadata, read from `SPDK_PKG_CONFIG_PATH`. The pinned versions are the ones `crates/spdk-sys/src/lib.rs` states under "Prerequisite install" and `crates/spdk-sys/build.rs` checks; this guide repeats no figure of them. The build script fails, naming the prerequisite, where the metadata, an archive, the pinned version, a patch or the headers are missing or differ.
+- On aarch64 the consuming build's flags carry the LSE target feature (`-C target-feature=+lse`), as the crate's own check in `crates/kestrike/src/mod.rs` asks: the repository's Cargo configuration sets it for builds started inside the repository, and a build that sets its own `RUSTFLAGS` carries the flag itself.
+- The loopback is for this crate's own tests. The entry that runs the polling thread over a simulated link and the bring-up's scripted stages are visible in the crate alone, so off the lab pair the hosted client offers no seam for a service's own tests. This is a stated limit: a service tests its own code against its own stand-in for the handle's calls.
+
 ## `start`, `stop` and the drop
 
 ```rust
@@ -50,11 +58,13 @@ impl Runtime {
 }
 ```
 
-`start` checks `Config`, charges the completion table's buffers, spawns the polling thread and returns once the bring-up has lent that thread its transport and receive view and the driver is built. It waits for no session: with no owner reachable, `start` still returns, and a request then ends `OwnerUnavailable`.
+`start` checks `Config`, charges the completion table's entries, spawns the polling thread and returns once the bring-up has lent that thread its transport and receive view and the driver is built. It waits for no session: with no owner reachable, `start` still returns, and a request then ends `OwnerUnavailable`.
 
 `Runtime` is the one owner and is not `Clone`. `Runtime::stop` closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`. It then ends the polling thread's loop, which returns from the bring-up's body so that the ordered release runs, joins the thread, ends each request that has no terminal behind the proven port stop, as `Stopped`, or as `NotStarted` for a put that still waits in its entry, and returns the report. The driver has no closing call of its own and needs none: the transport is lent to the driver by a mutable borrow, so the port goes back to the bring-up's release whatever the driver holds or answers.
 
 An orderly stop proves the port's stop and releases locally, and it gives the owner no notice: the turn that reads the close runs the driver no more and the driver is dropped with no closing call, so no frame goes out for a request the stop ends, neither a CANCEL for a get nor a frame of an upload. Each such request ends in the table alone, as `Stopped` or `NotStarted`, and the owner learns nothing of that ending from the stop.
+
+So a stop proves and releases on the client host alone. It sends nothing for a put it ends, and the owner can hold that put until the deadline its BEGIN named ([A put whose client has gone](#a-put-whose-client-has-gone)). The stop's report is read for stages still held, not for a verdict from the owner. A cancel around a stop is best effort: a service that wants a cancel sent cancels the ticket before it stops and gives up its answer, and a cancel that the polling thread has not handed to the driver when it reads the close, one behind the start of the stop among them, sends nothing.
 
 Dropping a `Runtime` stops it the same way and discards the report. A service that wants to see the report calls `stop`. `stop` resumes a panic of the polling thread on its caller; the drop leaves it with that thread.
 
@@ -111,7 +121,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 
 ## `Config`
 
-`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`) and the engine's endpoint validator (`EndpointConfig::validate`) and copy neither. They add only the bounds no validator holds.
+`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`), the engine's endpoint validator (`EndpointConfig::validate`) and the engine's check of the fetch ladder (`FetchConfig::check_ladder`) and copy none of them. They add only the bounds no validator holds.
 
 ### Fields
 
@@ -128,22 +138,22 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `dataplane.dma` | Whether this host may run with no IOMMU (`allow_no_iommu`). | |
 | `dataplane.recovery` | The deadline of each in-place recovery of the port: the time after which the recovery's watchdog asks for containment, not the time by which the polling thread polls again ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)). | `dataplane.recovery`: a deadline of zero, which the watchdog reads as one already passed. |
 | `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | `dataplane.teardown`: a deadline of zero, with which a release that runs as it should would be held at its first watched stage and containment asked for. A positive deadline is no promise that a release ends within it. |
-| `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `clients`: any count of peers but one. |
-| `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. | `dataplane.engine_bytes`: a budget the entry buffers pass, with the bytes needed, the limit and the first part past the limit, which reads `entries` ([The table's memory](#the-tables-memory)). |
+| `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `dataplane.peers`: any count of peers but one. |
+| `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. It limits what the runtime charges, not the memory of the process. | `dataplane.engine_bytes`: a budget that is short for the entries' one debit, their buffers and their fixed bytes together, with the bytes needed, the limit and the first part past the limit, which reads `entries` ([The table's memory](#the-tables-memory)). |
 | `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start holds that directory's lock while the dataplane is up. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the lock could not be taken, the file could not be read, or it records another host's or another boot's devices. |
 | `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its key and the key's epoch. The key stays out of every printed form of `Config`. | `principal`: the client's own `principal` differs from it. |
 | `clients` | The engine's `ClientConfig`, one for every peer in the dataplane's order. This runtime takes one. | `clients`: any count but one. |
 | `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names. | |
 | `clients[0].caps` | This end's request-slot cap (`slots`) and window cap (`window`), met against the owner's at the handshake. | `clients.caps`: `slots` of zero or above 65,536. |
-| `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | None ahead of a native step; see below. |
+| `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)), for which the engine states the two values a product ships (`FetchConfig::DEFAULT_RETRY_US`, `FetchConfig::DEFAULT_ATTEMPTS`); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | `clients.fetch.retry_us`: a retry time under the engine's low end (`FetchConfig::MIN_RETRY_US`). `clients.fetch.attempts`: a count of resends under the engine's low end (`FetchConfig::MIN_ATTEMPTS`). Both by the engine's own check, the retry time first. For `window` and `boxes`, none ahead of a native step; see below. |
 | `clients[0].upload` | `retry_us` and `attempts`: the wait before a put's control frame is sent again, and the resends before a silent owner ends the put. | |
 | `clients[0].bootstrap_retry_us`, `bootstrap_attempts` | The wait between handshake resends, and the resends per opening or accepted CHALLENGE. Under the session policy as drafted, allow more than the time from send to your client's read of its CHALLENGE or activating READY, including both paths and both ends' turns. A late poll can read before its next draw; the last HELLO's CHALLENGE can reopen an exhausted opening. Set the interval to at least twice the largest such time observed on your cell under your run's load; name its floor only from a recorded handshake exchange there. The opening time is no allowance for a reply; do not count on recovery after restart or takeover while replies stay late. | `clients.bootstrap_attempts`: a count not above the engine's 2 CONFIRM repeats (`CONFIRM_REPEATS`), with which a handshake that an owner's restart interrupted could never start afresh. |
 | `clients[0].batch` | Datagrams one poll receives at most, and request frames one poll stages at most: 1 through 64, the INVALIDATED frames the engine keeps between two turns. | `clients.batch`: zero, above 64, or above `dataplane.reserve`. |
-| `entries` | Requests the handle holds at once: the entries of the completion table and of the driver's. | `entries`: fewer than `clients[0].caps.slots`; or the checked product of the entry buffers' bytes overflows, and nothing else. |
+| `entries` | Requests the handle holds at once: the entries of the completion table and of the driver's. | `entries`: fewer than `clients[0].caps.slots`; or the entries' debit cannot be formed, where the buffers' product, the entries' fixed bytes or their sum overflows, and nothing else. |
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
-The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
+The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients, the count of peers, the principal, the client's batch, the endpoint's shape, the fetch ladder, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
 
 Two of these checks read the pools ahead of any native step, and each names `dataplane.pools`.
 
@@ -169,9 +179,13 @@ A host supplies that backing and, apart from it, room in the hugepage pool under
 
 ### The table's memory
 
-The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. `start` charges that product, `entries × (metadata_cap + body_cap)` bytes, first, to its one budget of `dataplane.engine_bytes`, ahead of the table's allocation and of any native step. A product that overflows is refused as `Config` naming `entries`, and `entries` is named for nothing else of the budget. A budget that the entry buffers pass is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit, which reads `entries`. Nothing is allocated and no stage is called either way. The bring-up's stages, the client's memory and the driver charge the same budget behind it. Nothing charges the buffers a second time, on a lend or elsewhere.
+The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock. `start` charges the total to its one budget of `dataplane.engine_bytes` in one debit, first, ahead of any allocation of the table or its lock and of any native step. The debit is formed in this order, each step checked: the buffers' product, `entries × (metadata_cap + body_cap)` bytes, exact; then the entries' fixed bytes; then their sum. The bring-up's stages, the client's memory and the driver charge the same budget behind it. The build sizes a record and a waiter from its own types, and this guide gives no number for either.
 
-**Stated ahead of its code.** Every shortage of the budget is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit. At this head the entry buffers alone are held against the budget at load. A budget that holds them and is short behind them is refused at the stage whose charge passes it, as `StartError::Stage`: a stage of the bring-up, `Memory` or `Driver`.
+A debit that cannot be formed is refused as `Config` naming `entries`, and `entries` is named for nothing else of the budget. A budget that is short for the debit is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit, which reads `entries`, also where the buffers fit and the fixed bytes do not. So a count of entries is held to the stated budget also where both caps are small or zero. The budget's use is unchanged, nothing is allocated and no stage is called either way. Nothing charges an entry's bytes a second time, on a lend or elsewhere, and the request driver's own records stay the driver's charge.
+
+The budget limits what the runtime charges, not the memory of the process: the debit is no bound on the heap. The block that a runtime and its handles share for each start is outside it.
+
+**Stated ahead of its code.** Every shortage of the budget is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit. At this head the entries' debit alone is held against the budget at load. A budget that holds it and is short behind it is refused at the stage whose charge passes it, as `StartError::Stage`: a stage of the bring-up, `Memory` or `Driver`.
 
 ### The two byte limits
 
@@ -453,11 +467,12 @@ Two of the driver's cases hold a get parked behind an upload that stays one frag
 
 A failed get returns no bytes. Its status is the engine's retained reason, and its endpoint is present only where the owner's own error decided it.
 
-- A get that was sent can end `Failed` with status 19 (`OwnerUnavailable`) or status 20 (`SessionMismatch`) ahead of its deadline while its owner lives. In the first case the get's retries were spent, as they can be behind another peer's open fill of the key. In the second a new session replaced the one the get went out on, the session's send sequence was spent, or the route stopped admitting its tenure. A service treats either as a miss and reads neither status as the owner's health.
-- **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment that moves the receipt base or a grant advance restarts the count; any other fragment the window holds restarts the wait and leaves the count. A full ladder with no such progress, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
+- A get that was sent can end `Failed` with status 19 (`OwnerUnavailable`) or status 20 (`SessionMismatch`) ahead of its deadline while its owner lives. In the first case the get's retries were spent with no answer of the owner between them. In the second a new session replaced the one the get went out on, the session's send sequence was spent, or the route stopped admitting its tenure. A service treats either as a miss and reads neither status as the owner's health.
+- **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment that moves the receipt base or a grant advance restarts the count, and so does, ahead of the START, the owner's answer that it holds the get parked; any other fragment the window holds restarts the wait and leaves the count. A full ladder with no such progress and no such answer, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
+- **The ladder's two values are held to the engine's low ends.** `start` calls the engine's own check of them (`FetchConfig::check_ladder`) ahead of any native step and refuses a retry time under `FetchConfig::MIN_RETRY_US` as `Config` naming `clients.fetch.retry_us`, and a count of resends under `FetchConfig::MIN_ATTEMPTS` as `Config` naming `clients.fetch.attempts`. The check sets no upper end: the request's deadline bounds every ladder. The engine states the two values a product ships as `FetchConfig::DEFAULT_RETRY_US` and `FetchConfig::DEFAULT_ATTEMPTS`; `Config` holds the engine's `ClientConfig` as a value and has no default of its own.
 - An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no bytes, lengths or allocation; the owner's refusal names its endpoint, and the client's own refusal of an oversized START names none ([The two byte limits](#the-two-byte-limits)).
 
-**A get parked behind a fill, stated ahead of its code.** The rules below are the contract's. In this engine the owner sends no answer to the resent GET frames of a parked get, so a parked get can spend its ladder as the first bullet above says, and `start` passes `fetch.retry_us` and `fetch.attempts` to the engine with no check of their own.
+**A get parked behind a fill.** The engine this runtime turns holds a get parked behind a fill by the rules below: its owner answers the GET frames of a parked get, and its client restarts the count of unanswered resends on such an answer.
 
 - A get can park only behind an already open fill of the same key. On absence, an owner with joins off answers `Missing` at once. Until it ends, a parked get holds its entry, its session slot, one request place in the owner's share for that peer and one follower place.
 - At the fill's end the get reads the object (`Complete` with the bytes on success), receives the producer's failure with its status, or ends `Missing`. Parking does not promise publication.
@@ -520,6 +535,14 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 - `Unknown` carries no status or endpoint, even when the owner answers that it has no evidence of the outcome.
 - Do not read `Unknown` as permission to retry blindly. The service orders a fresh put with the key's other writers. A get completion carries no cache version, so a get does not tell which write it read.
 - "This attempt may have published; the runtime never restarts it, and a new submit is a new write, not a receipt lookup or conditional replace."
+
+### A put whose client has gone
+
+The owner keeps no clock on a put's client frames. A put whose client has gone, by a stop, a crash or a link that stays dark, can remain held at the owner until the deadline its BEGIN named, capped by the owner's longest wait counted from the put's admission, or until that principal's next session confirms and retires the old session's requests.
+
+- Meanwhile the owner can refuse a fresh put from this client, on that peer's share of puts; one for the key from any client, on the key's open attempt; or one from any client once the owner's total of puts is full. A fresh put is a new write and no query of the first.
+- The product's longest wait and the service's put deadline are unspecified until named: this guide states no value for either.
+- `Expired` on a put says nothing of what its owner settled, and `Unknown` is not read as a release of what the owner holds.
 
 ### What `Published` confirms
 
@@ -676,6 +699,7 @@ The client's own port recovers in place on the polling thread, at the end of a t
 
 - "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
 - The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
+- A cancelled put's `Published` or `Failed` answer that arrives later counts as a late result; its `Unknown` does not. There is no final take behind a discard: a service that needs the answer keeps the ticket. The sum of the table's count and the driver's saturates at the largest value.
 - The snapshot holds no row for a peer, no report of the native transport, no key epoch and no count of decided rekeys.
 
 ### What the native transport's report counts
