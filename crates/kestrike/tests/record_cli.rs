@@ -871,6 +871,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "key refused\n".to_owned(),
         ),
         (
+            "",
+            "-h",
+            "echo None".to_owned(),
+            2,
+            "key refused\n".to_owned(),
+        ),
+        (
             "DECODER=/nonexistent",
             "shard#7",
             VALID.to_owned(),
