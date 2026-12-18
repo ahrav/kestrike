@@ -774,19 +774,18 @@ fn a_binding_the_displaced_record_gains_ahead_of_the_flip_s_own_read_writes_no_f
 }
 
 #[test]
-fn a_binding_the_displaced_record_gains_in_the_flip_s_tick_writes_no_flip() {
+fn a_binding_the_displaced_record_gains_between_the_two_listings_restarts_the_pair() {
     let (mut cell, lost) = flip_tick();
-    let spare = cell.shard(1).spare.unwrap().0;
     let gained = rebound(cell.store().clone(), lost.active);
-    cell.faults.borrow_mut().before = Some((Key::Volume(spare), gained));
+    gained();
     let refused = turn(&mut cell);
-    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert_ne!(
         refused.step.and_then(|step| step.replaced),
         Some(Replaced::Flipped)
     );
     assert!(cell.store().0.borrow().flips.is_empty());
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(refused.at));
 }
 
 #[test]
