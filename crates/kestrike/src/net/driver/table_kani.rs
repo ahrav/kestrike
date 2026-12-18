@@ -413,7 +413,8 @@ mod verification {
             match driven {
                 Some(live) => live.stage = Stage::Ended { outcome, end_us },
                 None => {
-                    let counted = matches!(outcome, Outcome::Complete | Outcome::Failed);
+                    // Each request here is a get and no terminal names a deciding endpoint, so a dropped `Failed` is no late result: of the outcomes this call publishes, `Complete` alone counts.
+                    let counted = outcome == Outcome::Complete;
                     self.late_results += u64::from(counted);
                 }
             }
