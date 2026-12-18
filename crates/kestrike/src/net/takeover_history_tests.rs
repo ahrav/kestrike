@@ -70,15 +70,16 @@
 //! points are those between the earliest start of the pass and the observation, and a cut that is the tenure's
 //! entries at none of them joins [`World::off_walk`], which the fleet's retention check reads.
 //!
-//! When the client judgment and every group's judgment pass, `World::judged` returns the ownership monitor's verdict
-//! over the volume's steps: each takeover and restart that returns its capability emits `Fenced`, each owner turn
+//! When the client judgment and every group's judgment pass, `World::judged` runs the ownership monitor over the
+//! volume's steps and returns its verdict where it fails: each takeover and restart that returns its capability
+//! emits `Fenced`, each owner turn
 //! emits `Commands`, the first turn whose authority reads `Withdrawn` emits `Withdrawn`, as does a stale-owner
 //! history after a coverage call that withdrew the tenure between turns, and each activation emits
 //! `Recovered`.
 //!
 //! When the monitor passes as well, `World::judged` holds each load's own report to the rows by the two legs of
 //! [`report_match`]: the `installed` count against the tenure's `Restore` rows, and `failed_units` against the
-//! damaged units of the loaded checkpoint. [`activate`] notes each load with its report for them. The legs run in
+//! damaged units the load read of its checkpoint. [`activate`] notes each load with its report for them. The legs run in
 //! `World::judged` alone, so a history judged by `World::judged_history` or `World::judged_group` is not held to
 //! them.
 
@@ -2630,10 +2631,10 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         ),
     }
     let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
-    // No slot the load installed was retired ahead of the look at the resident slots below: between its open and
-    // this call a tenure takes the turns of its bootstrap alone, and a bootstrap takes no INVALIDATE.
+    // No slot the load installed is retired ahead of the look at the resident slots below: an INVALIDATE reaches
+    // the owner through a client's session, and the tenure's client asks for its session only behind this call.
     let retired = 0;
-    let rows = (world.events.len(), lied.len());
+    let rows = (world.events.len(), lied.as_slice());
     (world.loads).push(report_match::Load::noted(serving, cut, rows, retired));
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
