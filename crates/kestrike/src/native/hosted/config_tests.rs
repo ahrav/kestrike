@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 
 use super::super::bringup_tests;
-use super::config::{Charged, Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
+use super::config::{
+    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Valid,
+};
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
-    FetchLadderError, PacketPool, PacketPoolError, UploadConfig,
+    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -66,7 +68,7 @@ pub(super) fn config() -> Config {
         },
         mappings: PathBuf::from("/var/lib/kestrike/bind/mappings"),
         principal: PRINCIPAL,
-        key: [0x5A; 32],
+        key: PrincipalKey::from_bytes([0x5A; 32]),
         key_epoch: 1,
         clients: vec![client()],
         entries: 4,
@@ -189,6 +191,16 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| roomy(config, INVALIDATED_INBOX + 1),
     },
     RESERVE,
+    Row {
+        bound: "a session window of no fragment",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = 0,
+    },
+    Row {
+        bound: "a session window one above the engine's largest",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = MAX_WINDOW + 1,
+    },
     Row {
         bound: "a fetch retry time under the engine's low end",
         field: "clients.fetch.retry_us",
@@ -336,6 +348,20 @@ const _: () = {
     impl<T: ?Sized> AmbiguousIfClone<()> for T {}
     impl<T: Clone> AmbiguousIfClone<u8> for T {}
     let _ = <Valid as AmbiguousIfClone<_>>::item;
+};
+
+/// THE CREDENTIAL IS NO OBJECT KEY, held at build time: if [`PrincipalKey`] implements `PartialEq` or `Hash`, or converts from or into the array of its bytes, or if [`Config`] implements `PartialEq` or `Hash`, two `AmbiguousIfOpen` implementations apply and the lookup becomes ambiguous. `Eq`, `PartialOrd` and `Ord` each need `PartialEq`, so none of them is implemented either. That an object key's place takes no credential is held by the type's own `compile_fail` blocks.
+const _: () = {
+    trait AmbiguousIfOpen<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfOpen<()> for T {}
+    impl<T: ?Sized + PartialEq> AmbiguousIfOpen<u8> for T {}
+    impl<T: ?Sized + std::hash::Hash> AmbiguousIfOpen<u16> for T {}
+    impl<T: From<[u8; 32]>> AmbiguousIfOpen<u32> for T {}
+    impl<T: Into<[u8; 32]>> AmbiguousIfOpen<u64> for T {}
+    let _ = <PrincipalKey as AmbiguousIfOpen<_>>::item;
+    let _ = <Config as AmbiguousIfOpen<_>>::item;
 };
 
 /// The start's first charge holds the bytes of the buffers the table allocates from the same values: with every entry lent, the lent buffers' lengths sum to the buffers' product, and the budget's use is that sum and the entries' fixed bytes.
@@ -523,14 +549,72 @@ fn each_refusal_carries_the_validator_s_own_error() {
     assert_eq!(refused, None, "buffers of one fragment pass");
 }
 
+/// A session window outside the range the engine negotiates is refused as the caps' own kind, which names the client's caps, with every other bound met, and both ends of the range pass. The ends are the engine's constants, 1 and `MAX_WINDOW`, and the refusal is the engine's own range check, called behind the endpoint's validator: a slot cap that validator refuses keeps the validator's error, whatever the window.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
-fn a_configuration_s_printed_form_holds_no_key() {
-    let printed = format!("{:?}", config());
-    assert!(
-        printed.contains("principal") && !printed.contains("key:"),
-        "{printed}"
+fn a_session_window_outside_the_engine_s_range_is_refused_as_the_caps_and_both_ends_pass() {
+    let windowed = |window: u32| {
+        let mut config = config();
+        config.clients[0].caps.window = window;
+        config.validate().map(drop)
+    };
+    for window in [1, MAX_WINDOW] {
+        assert_eq!(windowed(window), Ok(()), "a window of {window} passes");
+    }
+    for window in [0, MAX_WINDOW + 1] {
+        let refused = windowed(window).expect_err("a window outside the range is refused");
+        assert_eq!(refused, ConfigError::Caps, "a window of {window}");
+        assert_eq!(refused.field(), "clients.caps");
+    }
+    let mut slotless = config();
+    slotless.clients[0].caps = Caps {
+        slots: 0,
+        window: 0,
+    };
+    assert_eq!(
+        slotless.validate().err(),
+        Some(ConfigError::Endpoint(EndpointConfigError::RequestSlots)),
+        "the endpoint's validator decides ahead of the range check"
     );
-    assert!(!printed.contains("90, 90"), "{printed}");
+}
+
+/// No printed form holds a byte of the key. The credential prints as its type's name alone, in the plain and the alternate form, whatever its bytes, and a configuration prints the same text for two credentials that differ in every byte, with no `key` field. The constructor changes no byte and refuses no value, the least and the largest among them, and the type is the array's size and alignment.
+#[test]
+fn the_credential_s_and_a_configuration_s_printed_forms_hold_no_byte_of_the_key() {
+    let keys = [
+        [0x00; 32],
+        [0x5A; 32],
+        [0xFF; 32],
+        std::array::from_fn(|at| at as u8),
+    ];
+    for bytes in keys {
+        let key = PrincipalKey::from_bytes(bytes);
+        assert_eq!(key.bytes(), &bytes, "the constructor changes no byte");
+        assert_eq!(format!("{key:?}"), "PrincipalKey { .. }");
+        assert_eq!(format!("{key:#?}"), "PrincipalKey { .. }");
+    }
+    assert_eq!(
+        (size_of::<PrincipalKey>(), align_of::<PrincipalKey>()),
+        (size_of::<[u8; 32]>(), align_of::<[u8; 32]>())
+    );
+    let printed = |bytes: [u8; 32]| {
+        let mut config = config();
+        config.key = PrincipalKey::from_bytes(bytes);
+        (format!("{config:?}"), format!("{config:#?}"))
+    };
+    let [first, second] = [[0x5A; 32], [0xA5; 32]].map(printed);
+    assert_eq!(
+        first, second,
+        "a configuration prints the same text whatever its key"
+    );
+    let (plain, _) = first;
+    assert!(
+        plain.contains("principal") && !plain.contains("key:"),
+        "{plain}"
+    );
 }
 
 /// A watched deadline of zero is refused by its own error, the recovery's ahead of the teardown's as the error's variants stand, and the least positive deadlines pass: the bring-up's watchdogs read a zero deadline as one already passed, and the check holds the zero value alone. The polling thread's idle period stays free to be zero.

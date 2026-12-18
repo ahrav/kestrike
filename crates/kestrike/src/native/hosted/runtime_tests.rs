@@ -12,7 +12,7 @@ use super::super::bringup_tests::{self, hosted_start, process_latch};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::mempool::mbuf_room;
-use super::config::{Charged, Config, ConfigError};
+use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
@@ -232,7 +232,8 @@ fn link_config() -> Config {
     ];
     config.dataplane.reserve = client.batch;
     config.dataplane.engine_bytes = 1 << 26;
-    (config.principal, config.key, config.key_epoch) = (client.principal, key, key_epoch);
+    config.principal = client.principal;
+    (config.key, config.key_epoch) = (PrincipalKey::from_bytes(key), key_epoch);
     config.clients = vec![client];
     config.entries = 8;
     (config.metadata_cap, config.body_cap) = (64, 26 * FRAGMENT_LEN);

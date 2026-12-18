@@ -17,6 +17,7 @@ This runtime serves one owner endpoint: one peer, one engine client, one slot. E
 | Value | Width |
 | --- | --- |
 | A key | `[u8; 32]` |
+| The principal's credential | `PrincipalKey`: the same 32 bytes, as a type of its own ([The principal's credential](#the-principals-credential)) |
 | An instant | `u64` microseconds on the runtime's one monotonic clock |
 | A length, a time to live, a key epoch, an endpoint's index | `u32` |
 | A cache version, a generation, a count: of refusals, of late results, of the entries in use | `u64` |
@@ -120,7 +121,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 
 ## `Config`
 
-`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`), the engine's endpoint validator (`EndpointConfig::validate`) and the engine's check of the fetch ladder (`FetchConfig::check_ladder`) and copy none of them. They add only the bounds no validator holds.
+`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`), the engine's endpoint validator (`EndpointConfig::validate`), the engine's range check of the session caps (`Caps::in_range`) and the engine's check of the fetch ladder (`FetchConfig::check_ladder`) and copy none of them. They add only the bounds no validator holds.
 
 ### Fields
 
@@ -140,10 +141,10 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `dataplane.peers`: any count of peers but one. |
 | `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. It limits what the runtime charges, not the memory of the process. | `dataplane.engine_bytes`: a budget that is short for the entries' one debit, their buffers and their fixed bytes together, with the bytes needed, the limit and the first part past the limit, which reads `entries` ([The table's memory](#the-tables-memory)). |
 | `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start holds that directory's lock while the dataplane is up. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the lock could not be taken, the file could not be read, or it records another host's or another boot's devices. |
-| `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its key and the key's epoch. The key stays out of every printed form of `Config`. | `principal`: the client's own `principal` differs from it. |
+| `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its credential and the credential's epoch. The credential is a `PrincipalKey`, built by `PrincipalKey::from_bytes` ([The principal's credential](#the-principals-credential)). It stays out of every printed form of `Config`, and `Config` implements no equality. | `principal`: the client's own `principal` differs from it. No value of the credential is refused. |
 | `clients` | The engine's `ClientConfig`, one for every peer in the dataplane's order. This runtime takes one. | `clients`: any count but one. |
 | `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names. | |
-| `clients[0].caps` | This end's request-slot cap (`slots`) and window cap (`window`), met against the owner's at the handshake. | `clients.caps`: `slots` of zero or above 65,536. |
+| `clients[0].caps` | This end's request-slot cap (`slots`) and window cap (`window`), met against the owner's at the handshake. | `clients.caps`: `slots` of zero or above 65,536, by the endpoint's validator; then a cap outside the engine's range, `slots` in `1..=MAX_SLOT_CAP` and `window` in `1..=MAX_WINDOW` (4,096), by the engine's own range check, as `ConfigError::Caps` ([A session cap outside the engine's range](#a-session-cap-outside-the-engines-range)). |
 | `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)), for which the engine states the two values a product ships (`FetchConfig::DEFAULT_RETRY_US`, `FetchConfig::DEFAULT_ATTEMPTS`); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | `clients.fetch.retry_us`: a retry time under the engine's low end (`FetchConfig::MIN_RETRY_US`). `clients.fetch.attempts`: a count of resends under the engine's low end (`FetchConfig::MIN_ATTEMPTS`). Both by the engine's own check, the retry time first. For `window` and `boxes`, none ahead of a native step; see below. |
 | `clients[0].upload` | `retry_us` and `attempts`: the wait before a put's control frame is sent again, and the resends before a silent owner ends the put. | |
 | `clients[0].bootstrap_retry_us`, `bootstrap_attempts` | The wait between handshake resends, and the resends per opening or accepted CHALLENGE. Under the session policy as drafted, allow more than the time from send to your client's read of its CHALLENGE or activating READY, including both paths and both ends' turns. A late poll can read before its next draw; the last HELLO's CHALLENGE can reopen an exhausted opening. Set the interval to at least twice the largest such time observed on your cell under your run's load; name its floor only from a recorded handshake exchange there. The opening time is no allowance for a reply; do not count on recovery after restart or takeover while replies stay late. | `clients.bootstrap_attempts`: a count not above the engine's 2 CONFIRM repeats (`CONFIRM_REPEATS`), with which a handshake that an owner's restart interrupted could never start afresh. |
@@ -152,13 +153,27 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
-The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients, the count of peers, the principal, the client's batch, the endpoint's shape, the fetch ladder, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
+The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients, the count of peers, the principal, the client's batch, the endpoint's shape, the session caps' range, the fetch ladder, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
 
 Two of these checks read the pools ahead of any native step, and each names `dataplane.pools`.
 
 - Give the hosted client at least one `read-response` buffer with room for a whole 8,192-byte fragment, even if you only get or invalidate. Size that pool in the arena you lend: the engine gets one source slot per buffer up to 65,536, not a separate slot setting or a reservation per put. An arena with no such buffer is refused as `Sources`. The engine and the request driver themselves admit a client with no source slot, which can only read; a hosted client puts.
 - Allow at least 9,015 usable bytes per native receive buffer and at most 65,535 bytes including headroom. On a build with 336 bytes outside the usable room, including 128 bytes of headroom, receive strides of 16, 32 and 64 KiB fit; these are strides of that build's layout alone. Keep each `packet-header` buffer within the same upper bound including headroom; the check at load applies it to both packet kinds. A buffer outside these bounds is refused as `PacketRoom`, with the pool's kind. The check reads the native pool's and the port's own predicates and copies no number, and both native refusals stay in place behind it. A receive stride of 8 KiB is refused one check earlier, by the endpoint's own validator, whose frame it cannot hold.
 - If start refuses your put source or receive room at load, correct `dataplane.pools` and start again in the same process: no stage ran and the start was not spent.
+
+### A session cap outside the engine's range
+
+After the engine's endpoint check passes, the configuration calls the engine's own range check of both caps, `client.caps.in_range()`, and copies no comparison of it: "Slots must be in `1..=MAX_SLOT_CAP` and the window in `1..=MAX_WINDOW`. With the other bounds met, windows of 1 and `MAX_WINDOW` pass; 0 and `MAX_WINDOW + 1` return `ConfigError::Caps`, a variant with no field whose `field()` reads `clients.caps`." A value the earlier endpoint check refuses keeps that check's kind.
+
+"At `start` the service receives `StartError::Config` for this refusal. No native stage has run and no start is spent; the service can correct the caps and start in the same process. The engine client keeps its own range check."
+
+Passing the caps' check promises neither bound that stays on the polling thread ([Refusals behind the reservation](#refusals-behind-the-reservation)): the reserve against the port's effective receive ring plus the client's batch, and `fetch.boxes` against the clamped fetch window and the receive pool's data capacity.
+
+### The principal's credential
+
+"Build `Config.key` with `PrincipalKey::from_bytes`, its one public constructor, from exactly `[u8; 32]`. The constructor changes no byte and rules out no 32-byte value. The credential itself is not an object key: passing it to `Handle::get`, `Handle::invalidate` or `Lent::put` is a type error, not a runtime refusal. Those calls still take ordinary 32-byte object keys."
+
+"`PrincipalKey` is `#[repr(transparent)]` over `[u8; 32]`. Only this crate can borrow its bytes; there is no public conversion back. Its `Debug` is redacted, no printed form shows a byte, and the type derives no `PartialEq`, `Eq`, `Hash` or `Ord`. `Config` does not derive equality over the secret." A service that compares two configurations compares their members and not the credential. No refusal of a credential comes from the polling thread.
 
 ### Refusals behind the reservation
 
@@ -168,7 +183,7 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 - **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
 - **A client's batch outside 1 through 64** is refused as `Config` naming `clients.batch`, ahead of any native step. A zero batch was refused there before; the upper bound stands beside it, read from the request driver's own constant and never from a copied number. The driver's build keeps its own refusal of a larger batch, behind the stages.
 - **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** and **a packet buffer whose room the native code does not take** are refused as `Config` naming `dataplane.pools`, ahead of any native step. The first was refused where the source slots are taken, at `Memory`, and the second at the bring-up's pool and port stages; those checks stay in place, behind a configuration that passed both.
-- **The engine client's own checks** refuse at `Driver`: a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
+- **The engine client's own checks** refuse at `Driver`, with the start spent: a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's effective receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client. The engine states no check of the fetch boxes that a start can call, and the ring is read from the started port: no line of the configuration's check reads `fetch.window` or `fetch.boxes`; the fetch core refuses boxes below its window and the client refuses boxes above the receive pool's data capacity, both inside the client's construction at the start's driver stage. A `caps.window` outside its range does not reach this stage: it is refused at load ([A session cap outside the engine's range](#a-session-cap-outside-the-engines-range)), and the engine client keeps its own range check behind that.
 
 ### The arena's extent and what a host supplies
 
@@ -328,7 +343,7 @@ An unread completion stays readable through any handle of the runtime, one obtai
 
 An entry's first generation is 1. "No issued ticket is all zero. Taking or waiting on it returns `Gone`; cancelling it returns false. No real request changes. The pair names no request, validates no other value, proves no runtime identity and marks no absent field."
 
-A ticket is valid with the runtime that issued it alone. Another runtime's handle looks the ticket up in its own table: where that table's entry stands at another generation the ticket reads `Gone` and cancels nothing, and where it stands at the same generation the ticket names that runtime's own request. A process starts one runtime, so no handle in it meets another runtime's ticket.
+A ticket is valid with the runtime that issued it alone, and the runtime does not enforce that. The handle tells no issuer and looks a ticket up by its entry and generation alone. Every table starts at generation 1, so the first tickets of any two runs are equal pairs, and a carried ticket matches as a rule, not by chance. `take` and `wait` then hand over that request's completion, another key's bytes among them, and its rightful ticket then reads `Gone`; `cancel` ends it unread. The runtime neither detects nor refuses it, and `Gone` is certain only where the generations differ. A service that names requests outside the owning process gives them names of its own, bound to its run, and keeps the ticket inside: a ticket is not restored behind a restart and not passed to another process.
 
 ### Cancel
 
