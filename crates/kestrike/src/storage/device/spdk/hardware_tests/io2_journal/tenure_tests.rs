@@ -17,11 +17,12 @@ use super::super::io2::tenure::held_path;
 pub(super) use super::super::io2::tenure_tests::Dir;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::ops_tests::{Ends, drain_under};
+use super::ops_tests::{Ends, drain_under, ready_reads};
 use super::tenure::{
     Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
 };
 use crate::failover::records::{ShardRecord, VolumeId};
+use crate::storage::device::sim::Fault;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -263,9 +264,11 @@ impl Drop for Unwinds {
     }
 }
 
-/// Fills key 0 of the small class through the module's operations, holds the fill to `Acked` and seals its record's block, with no poll behind the seal: the log reads one record, one block sealed and none written, and the block's write is not yet staged.
-pub(super) fn sealed<'a, R: CellRig<'a>>(rig: &mut R, tenure: &mut Tenure<'_, 'a, R::Disk>) {
-    let storage = tenure.volume.storage();
+/// Fills key 0 of the small class through the module's operations and returns the fill's end under its id, or nothing where 65,536 steps ended none.
+fn filled<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: &mut Tenure<'_, 'a, R::Disk>,
+) -> Vec<(u64, Outcome)> {
     let mut ops = Journaled::new(rig, tenure, 6).unwrap();
     let request = Request {
         op: Op::Fill,
@@ -281,8 +284,13 @@ pub(super) fn sealed<'a, R: CellRig<'a>>(rig: &mut R, tenure: &mut Tenure<'_, 'a
         }
         ops.step(&mut ended);
     }
-    assert_eq!(ended, [(0, Outcome::Acked)]);
-    drop(ops);
+    ended
+}
+
+/// Fills key 0 of the small class through the module's operations, holds the fill to `Acked` and seals its record's block, with no poll behind the seal: the log reads one record, one block sealed and none written, and the block's write is not yet staged.
+pub(super) fn sealed<'a, R: CellRig<'a>>(rig: &mut R, tenure: &mut Tenure<'_, 'a, R::Disk>) {
+    let storage = tenure.volume.storage();
+    assert_eq!(filled(rig, tenure), [(0, Outcome::Acked)]);
     storage.with_suffix(|log| log.seal_cut()).unwrap();
     let unwritten = Logged {
         records: 1,
@@ -1380,6 +1388,46 @@ fn a_unit_command_ends_over_a_volume_that_admits_none_again() {
     let (ended, called, driver) = framed(entered);
     assert_eq!((ended.exit(), ended.ran, called), (1, None, false));
     assert_eq!((ended.cut, driver), (Some(read), (false, 1)));
+}
+
+/// A read-back that ends with other bytes ends the opening at its unit, ahead of the cut's proof. The device changes the bytes of the first read it is sent, which is the read-back of unit 0, and ends it as a success: the opening's cut names that unit and `read back other bytes`, the pass is ended, the record names no checkpoint and no suffix, and the log never opened. Nothing requires the suffix, so the next fill reads `Acked`, where a walk that left the mismatch to the Publish would be refused behind the proof and every later fill with it.
+#[test]
+fn a_read_back_of_other_bytes_ends_the_opening_ahead_of_the_proof() {
+    let dir = Dir::new();
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut sim, None, dir.path(), &plan, &holder, &mut admitted);
+    let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
+    let control = sim.control().expect("the tenure's driver").clone();
+    // The first read the opening sends the device is the read-back of unit 0.
+    let changed = Cell::new(false);
+    let mut changes = |_: usize| {
+        if !changed.get()
+            && let Some(&first) = ready_reads(&control).first()
+        {
+            control.fault(first, Fault::CorruptSuccess);
+            changed.set(true);
+        }
+    };
+    let mut rig = Latching::<0>::over(&mut sim);
+    rig.each = Some(&mut changes);
+    let cut = tenure.log(&mut rig, &mut admitted);
+    drop(rig);
+    assert!(changed.get(), "premise: a read-back reached the device");
+    let other = Cut::new("checkpoint-unit 0: read back other bytes");
+    assert_eq!(cut, Err(other));
+    assert_eq!(storage.capture_side_len(1), Err(CaptureError::Idle));
+    let record = *tenure.record().unwrap();
+    assert_eq!(
+        (record.checkpoint, record.ancestry.as_slice()),
+        (None, &[][..])
+    );
+    assert_eq!(journal(storage), Some(Journal::Unopened));
+    assert_eq!(filled(&mut sim, &mut tenure), [(0, Outcome::Acked)]);
+    shut(&mut sim, tenure.volume).unwrap();
 }
 
 /// The frame's check reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the check's first step and counted on its second, a rig with a patience of one poll ends the check with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.

@@ -315,6 +315,24 @@ fn tight() -> Shape {
     }
 }
 
+/// The read commands that stand ready to execute at `control`'s device, in the device's order: the ready commands whose submission the capture records as a read.
+pub(super) fn ready_reads(control: &SimControl) -> Vec<CommandToken> {
+    let submitted = control.capture().events;
+    let read = |token: &CommandToken| {
+        let of = |event: &Captured| match *event {
+            Captured::Submitted {
+                token: at,
+                operation,
+                ..
+            } => at == *token && operation == Operation::Read,
+            Captured::Delivered { .. } => false,
+        };
+        submitted.iter().any(of)
+    };
+    let ready = control.ready(Stage::Execute).into_iter();
+    ready.filter(read).collect()
+}
+
 /// Operations whose poll, while `fails`, fails one read at the device, once: the first read command that stands ready to execute. The last other read that stands ready with it is held in the device through four polls more, so the failed command's end arrives while a command of its get is outstanding. Every other call is `ops`'s own.
 struct Failing<'c, O> {
     ops: O,
@@ -339,19 +357,7 @@ impl<O: Ops> Ops for Failing<'_, O> {
             None => {}
         }
         if self.fails {
-            let submitted = self.control.capture().events;
-            let read = |token: &CommandToken| {
-                let of = |event: &Captured| match *event {
-                    Captured::Submitted {
-                        token: at,
-                        operation,
-                        ..
-                    } => at == *token && operation == Operation::Read,
-                    Captured::Delivered { .. } => false,
-                };
-                submitted.iter().any(of)
-            };
-            let mut reads = (self.control.ready(Stage::Execute).into_iter()).filter(read);
+            let mut reads = ready_reads(self.control).into_iter();
             if let Some(first) = reads.next() {
                 (self.control).fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
                 self.held = reads.next_back().map(|last| (last, 4));

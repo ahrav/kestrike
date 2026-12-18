@@ -471,7 +471,7 @@ pub(super) fn first_pass(
     Ok(policy)
 }
 
-/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it.
+/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back that ends with other bytes than the unit's ends the walk at that unit with `read back other bytes`: the Publish refuses such a stage itself, but only behind the cut's proof, which leaves the suffix required. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it.
 fn published<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
@@ -516,6 +516,9 @@ fn published<'a, R: CellRig<'a>>(
         });
         if !matches!(read, Ok(UnitDone::Read { .. })) {
             return Err(unit("read", read));
+        }
+        if !staged.unit_verified(at) {
+            return Err(unit("read back", Err("other bytes".to_owned())));
         }
         if spent(volume) {
             return Err(unit("read", Err(SPENT.to_owned())));
