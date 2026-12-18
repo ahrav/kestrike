@@ -1789,13 +1789,14 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// with every assertion: where the owner could not be set, the two readings of the id do not
 /// differ, and the case shows nothing of the stand-in's reading in that state. An absent name
 /// gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of a
-/// procfs, which the case takes from readings that call nothing of the helper, and the file
-/// opens on it as a regular file, `root_id` is that file's owner, and in every other case
-/// `root_id` is 0. That last assertion has two limits. The case reads the file by its names
-/// beneath the root it holds, each with no link followed, a lookup of its own beside the
-/// helper's, so the two can read different files where a name changes between them. And where
-/// the file belongs to the id 0, as on a host outside a user
-/// namespace, a `root_id` that returned a constant 0 would pass it.
+/// procfs, whatever process that procfs numbers as its own, which the case takes from readings
+/// of its own that call nothing of the helper, and the file opens beneath it as a regular file
+/// on that procfs, `root_id` is that file's owner; where the case's readings find no such root
+/// or no such file, `root_id` is 0. That last assertion has two limits. The case reads the file
+/// by its names beneath the root it holds, each with no link followed, a lookup of its own
+/// beside the helper's, so the two can read different files where a name changes between them.
+/// And where the file belongs to the id 0, as on a host outside a user namespace, a `root_id`
+/// that returned a constant 0 would pass it.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let scratch = Scratch::new("paths-root-id");
@@ -1839,19 +1840,18 @@ fn beneath(root: fs::File, names: &[&str]) -> Option<fs::File> {
 }
 
 /// `procfs_root` returns `root`, opened as `kernel_owner` opens its root, as a directory with no
-/// link followed and no wait, where that descriptor is the root of a procfs that numbers this
-/// process by its own id: the state in which `kernel_owner` reads this process's files beneath
-/// it. It opens first and gives `None` where the open fails, as it does for a link, a FIFO or a
-/// directory this process may not read. It then takes the state from readings of that descriptor
-/// that call nothing of the helper: its inode is 1, its file system's type is the procfs's, by
-/// [`served`], and its link `self`, read beneath it, spells this process's id. In that state the
-/// helper's predicate must read the root as a procfs, so a predicate that read none fails the
-/// case that asks and does not skip its reading. Another file system or a procfs of another
-/// process namespace at that name gives `None`, and no name holds the caller. The readings stand
-/// for the descriptor at the call: `kernel_owner` opens the name again by itself.
+/// link followed and no wait, where that descriptor is the root of a procfs: the state in which
+/// `kernel_owner` reads beneath it, whatever process that procfs numbers as its own. It opens
+/// first and gives `None` where the open fails, as it does for a link, a FIFO or a directory
+/// this process may not read. It then takes the state from readings of that descriptor that
+/// call nothing of the helper: its inode is 1 and its file system's type is the procfs's, by
+/// [`served`]. In that state the helper's predicate must read the root as a procfs, so a
+/// predicate that read none fails the case that asks and does not skip its reading. Another
+/// file system at that name gives `None`, and no name holds the caller. The readings stand for
+/// the descriptor at the call: `kernel_owner` opens the name again by itself.
 #[cfg(target_os = "linux")]
 fn procfs_root(root: &Path) -> Option<fs::File> {
-    use rustix::fs::{Mode, OFlags, open, readlinkat};
+    use rustix::fs::{Mode, OFlags, open};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let held = open(
         root,
@@ -1861,9 +1861,7 @@ fn procfs_root(root: &Path) -> Option<fs::File> {
     .ok()?;
     let held = fs::File::from(held);
     let top = held.metadata().is_ok_and(|status| status.ino() == 1);
-    let id = std::process::id().to_string();
-    let own = readlinkat(&held, "self", Vec::new()).is_ok_and(|to| to.as_bytes() == id.as_bytes());
-    if !(top && served(&held) && own) {
+    if !(top && served(&held)) {
         return None;
     }
     assert!(on_procfs(&held), "the root of a procfs reads as one");
@@ -1876,11 +1874,27 @@ fn procfs_root(_: &Path) -> Option<fs::File> {
     None
 }
 
+/// `numbered` holds where the procfs whose root `root` is spells this process's id at its link
+/// `self`, read beneath the descriptor: that procfs then numbers this process by the id the
+/// process reads of itself, and the directory of that number beneath the root is this
+/// process's. It matches a spelling and authenticates no process namespace.
+fn numbered(root: &fs::File) -> bool {
+    let id = std::process::id().to_string();
+    let named = rustix::fs::readlinkat(root, "self", Vec::new());
+    named.is_ok_and(|to| to.as_bytes() == id.as_bytes())
+}
+
 /// `served` holds where `file` lies on a procfs, by the cases' own reading of its file system's
 /// type, which calls nothing of the helper.
 #[cfg(target_os = "linux")]
 fn served(file: &fs::File) -> bool {
     rustix::fs::fstatfs(file).is_ok_and(|system| system.f_type == rustix::fs::PROC_SUPER_MAGIC)
+}
+
+/// Where the system is not Linux no file reads as one on a procfs.
+#[cfg(not(target_os = "linux"))]
+fn served(_: &fs::File) -> bool {
+    false
 }
 
 /// The cases' own gate takes a name for the root of a procfs by no open that follows a link or
@@ -1943,7 +1957,7 @@ fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
 fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
     let id = std::process::id().to_string();
     let own = PathBuf::from(format!("/proc/{id}"));
-    if procfs_root(Path::new("/proc")).is_some() {
+    if procfs_root(Path::new("/proc")).is_some_and(|root| numbered(&root)) {
         let plain = kernel_owner(Path::new("/proc"), &[id.as_str(), "status"]);
         assert_eq!(plain, real_uid(), "this process's file beneath the root");
     }
