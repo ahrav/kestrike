@@ -71,7 +71,7 @@
 //! ahead of its activation where a row the count reads, a damage row of a unit the load read or a whole-volume
 //! row, stands between the places a record could stand, a warm read under another layout than the fixture's,
 //! under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's units, a
-//! checkpoint whose range of units ends past the last unit a `u32` names, a capture of its device that passed its
+//! checkpoint the exclusive end of whose range of units no `u32` holds, a capture of its device that passed its
 //! bound before `activate` noted the load, which shows no delivery behind the bound and so proves no unit unread,
 //! or other damage rows behind its `Activate` row than those of its lies, which `activate` wrote there first: the
 //! first damage rows, a whole-volume row among them, ahead of the next `Activate`, `Restore` or `Read` row of any
@@ -112,10 +112,10 @@ const NO_UNITS: &str =
 /// another than the fixture's, the one the harness writes those rows under.
 const OTHER_LAYOUT: &str =
     "the report match lacks Captured rows under a noted load's layout, which is not the fixture's";
-/// What a note lacks when the judgment stops on it: a `u32` for the end of its checkpoint's range of units, which
-/// ends past the last unit a `u32` names.
+/// What a note lacks when the judgment stops on it: a `u32` for the exclusive end of its checkpoint's range of
+/// units, which no `u32` holds.
 const PAST_UNITS: &str =
-    "the report match lacks a noted load's checkpoint units past the last unit a u32 names";
+    "the report match lacks a u32 for the exclusive end of a noted load's checkpoint units";
 /// What a note lacks when the judgment stops on it: the damage rows of its lies as the first damage rows behind
 /// its `Activate` row.
 const NO_LIE_ROWS: &str =
@@ -169,8 +169,9 @@ pub(super) struct Load {
 /// # Errors
 ///
 /// The sentence of what a note of the checkpoint lacks: [`NO_UNITS`] where the layout does not hold the slot, and
-/// where the checkpoint names no unit or more units than a slot holds, and [`PAST_UNITS`] for a range that ends
-/// past the last unit a `u32` names, whose end no `Range<u32>` holds: a damage row names its unit in a `u32`, and
+/// where the checkpoint names no unit or more units than a slot holds, and [`PAST_UNITS`] for a range whose
+/// exclusive end no `u32` holds, so that no `Range<u32>` names it, as the range of the checkpoint whose one unit
+/// is the last a `u32` names: a damage row names its unit in a `u32`, and
 /// no world of the harness holds a device of that many units.
 fn named_units(named: NamedCheckpoint, layout: &Layout) -> Result<Range<u32>, &'static str> {
     if !(1..=layout.slot_units).contains(&named.units) {
@@ -180,6 +181,23 @@ fn named_units(named: NamedCheckpoint, layout: &Layout) -> Result<Range<u32>, &'
     let first = u32::try_from(first).map_err(|_| PAST_UNITS)?;
     let end = first.checked_add(named.units).ok_or(PAST_UNITS)?;
     Ok(first..end)
+}
+
+/// The device units a load of `named` read, by the layout of the warm read its attach began: the units the
+/// checkpoint names in its slot under that layout, and none where the attach began no warm read.
+///
+/// # Errors
+///
+/// [`OTHER_LAYOUT`] for a warm read under another layout than the fixture's, whatever the checkpoint names: the
+/// harness writes its `Captured` rows under the fixture's layout, so such a load has no rows to be held to. For
+/// a warm read under the fixture's layout, as [`named_units`] states.
+fn read_units(named: NamedCheckpoint, layout: Option<Layout>) -> Result<Range<u32>, &'static str> {
+    let fixture = crate::storage::warm_sim::layout();
+    match layout {
+        Some(layout) if layout != fixture => Err(OTHER_LAYOUT),
+        Some(layout) => named_units(named, &layout),
+        None => Ok(0..0),
+    }
 }
 
 /// The units of `slot` of which the device delivered no read with success, by the commands and deliveries of a
@@ -232,15 +250,8 @@ impl Load {
         repairs: &[(u32, usize)],
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
-        let fixture = crate::storage::warm_sim::layout();
-        let slot = loaded.map_or(Err(NO_UNITS), |named| match serving.owner.warm_layout() {
-            // The harness writes its `Captured` rows under the fixture's layout, so a warm read under another
-            // layout has no rows to be held to, and the judgment stops on its note.
-            Some(layout) if layout != fixture => Err(OTHER_LAYOUT),
-            Some(layout) => named_units(named, &layout),
-            // The attach began no warm read, so the load read no unit of the checkpoint.
-            None => Ok(0..0),
-        });
+        let layout = serving.owner.warm_layout();
+        let slot = loaded.map_or(Err(NO_UNITS), |named| read_units(named, layout));
         let device = serving.control.capture();
         let complete = !device.overflow;
         let capture = crate::net::adapters::boundary(&device);
@@ -500,7 +511,9 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
 /// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`],
 /// [`OTHER_LAYOUT`], [`PAST_UNITS`], [`NO_CAPTURE`] or
 /// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
-/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge.
+/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge. The
+/// first pass reads the row of every note before it returns, so a note with no one row stops the judgment ahead
+/// of any leg's violation, an earlier load's broken installed leg included.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     let judged = loads.iter().filter_map(|load| load.broken(events));
     let judged: Vec<_> = judged.collect();
@@ -1530,10 +1543,16 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
 /// more units than a slot holds and one in a slot past the layout name no range, so the failed-units leg judges no
 /// load against the units of a neighbouring slot.
 ///
-/// The unit numbers end at the last one a `u32` names. Under a layout of one-unit slots, the checkpoint whose
-/// range ends at that unit is the last that fits: it names its unit, and a load of it is judged and passes. The
-/// checkpoint one slot on, whose range ends past that unit, and the one whose range starts past it name no
-/// range, and the judgment of a load of the first stops with the sentence that says so.
+/// A load read the units its checkpoint names under the layout of its warm read where that layout is the
+/// fixture's, and none where its attach began no warm read. Under the wider layout, which is another than the
+/// fixture's, a checkpoint of one unit, one of a whole slot and one of no unit each give the sentence of the other
+/// layout, ahead of what the checkpoint names there.
+///
+/// A range of units is held by its exclusive end, and the last number a `u32` holds is the last such end. Under
+/// a layout of one-unit slots, the checkpoint whose range ends there is the last that fits: it names its unit,
+/// and a load of it is judged and passes. The checkpoint one slot on, whose one unit is the last a `u32` names
+/// and whose range would end one past it, and the checkpoint a further slot on name no range, and the judgment
+/// of a load of the first stops with the sentence that names the end.
 #[test]
 fn a_checkpoint_names_units_of_its_own_slot_alone() {
     let fixture = crate::storage::warm_sim::layout();
@@ -1559,6 +1578,13 @@ fn a_checkpoint_names_units_of_its_own_slot_alone() {
         }
         let past = named_units(named(layout.slots, 1), &layout);
         assert_eq!(past, Err(NO_UNITS), "a slot past the layout");
+    }
+    let read = |units, layout| read_units(named(0, units), layout);
+    assert_eq!(read(1, Some(fixture)), Ok(9..10), "the fixture's layout");
+    assert_eq!(read(1, None), Ok(0..0), "no warm read");
+    for units in [1, wider.slot_units, 0] {
+        let other = read(units, Some(wider));
+        assert_eq!(other, Err(OTHER_LAYOUT), "the wider layout: {units}");
     }
 
     // Slot `s` of this layout is device unit 9 + s.
@@ -2016,9 +2042,10 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
 ///   report of no failed unit fails by the leg.
 /// - The first unit and a row unit left flipped: the load counts both, and a report of one failed unit fails by
 ///   the leg.
-/// - Both row units flipped and one landed again by a write attempt that covers both, which the case adds to A's
-///   by hand since each write of the capturing tenure covers one unit: the note holds a repair of each unit, the
-///   load counts no failed unit, and a report of one fails by the leg.
+/// - The first unit and the first row unit flipped, and the row unit landed again by a write attempt that covers
+///   both, which the case adds to A's by hand since each write of the capturing tenure covers one unit: the note
+///   holds a repair of each unit, the load counts no failed unit, and a report of one fails by the leg. No restore
+///   shows the first unit whole, so the load's own report passes by the repair noted for that unit.
 ///
 /// A landing records no repair of a unit that it leaves with other bytes than A's last write of it: an attempt
 /// of two units that A's own write of the first unit followed leaves that unit stale.
@@ -2116,7 +2143,7 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
         bytes: [world.unit(row - 1), world.unit(row)].concat(),
     };
     let wide = |world: &mut World| {
-        let (row, _) = last_row(world);
+        let row = header(world) + 1;
         let attempt = two_units(world, row);
         world.a.attempts.push(attempt);
         world.corrupt(row - 1);
@@ -2124,7 +2151,7 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
         assert_eq!(world.land_again(row), 2, "A's write and the wide one");
     };
     let (world, counts) = loaded(World::new(50, false), &wide, name);
-    let ((row, _), at) = (last_row(&world), world.loads[0].at);
+    let (row, at) = (header(&world) + 1, world.loads[0].at);
     assert_eq!(world.loads[0].repairs, [(row - 1, at), (row, at)], "{name}");
     assert_eq!(counts, (50, 0), "{name}");
     wrong(world, 1, name);
