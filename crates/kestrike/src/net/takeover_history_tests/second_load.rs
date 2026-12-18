@@ -23,17 +23,18 @@
 //! no cause. C's allocator then lists free the payload unit of each lost entry and of no other object of the cut,
 //! which the history requires from the allocator's free set and which leaves those units to C's fills. C opens its
 //! suffix and publishes a fill of [`FILLED`], the key of no object of the cut, and the history requires from C's
-//! resident set that the fill's record took the payload unit of a lost entry. C is lost with its device idle. The
-//! reconciler designates a fresh host D, which takes the shard over and loads warm with every read honest, and a
-//! client asks D for the lost entry's key.
+//! resident set that the fill's record took the payload unit of a lost entry. C is lost while its simulated medium
+//! holds no command that it accepted and has not yet posted. The reconciler designates a fresh host D, which takes
+//! the shard over and loads warm with every read honest, and a client asks D for the lost entry's key.
 //!
 //! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
 //! behind C's end:
 //!
 //! - `Unwritten`: C ends at the fill's publication. The fill's payload unit is written, and each unit that C's
 //!   suffix reserves for a block holds, behind C's end, the bytes it held ahead of C's tenure.
-//! - `Removed`: C runs a capture pass, whose start seals its suffix records, until its device is quiet, takes an
-//!   acknowledged INVALIDATE of the filled key and does the same again, so D's replay finds the insert whole and a
+//! - `Removed`: C runs a capture pass, whose start seals its suffix records, and serves 400 rounds, behind which its
+//!   simulated medium holds no command of its own and no completion that it has not delivered; it takes an
+//!   acknowledged INVALIDATE of the filled key and does the same again. The media then hold the insert whole and a
 //!   whole removal of the same entry behind it.
 //! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record,
 //!   and the units of C's reserved blocks keep their bytes as in `Unwritten`.
@@ -60,9 +61,11 @@
 //! behind it the entry's slot names the unit with a length of one unit and D's allocator holds the unit, absent from
 //! the allocator's free set. The arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the
 //! control, the suffix's first block is a hole that ends its unflushed tail, which the report counts, and the load
-//! raises no certified end. In `Removed` the report counts no tail and the load raises one certified end, C's
-//! suffix through the block of the removal: the blocks below a certified end are those the load read whole and
-//! replayed.
+//! raises no certified end. In `Removed` the report counts no tail, D's device delivers a read of the unit of each
+//! of C's two whole blocks, and the load raises one certified end, C's suffix through the block of the removal. That
+//! end shows that D read C's two blocks whole and certified C's suffix through the removal. The final set does not
+//! show apart that the load applied both records: a load that applies the insert and its removal and a load that
+//! applies neither leave the same entries, the same allocator and the same GET.
 //!
 //! In both fill arms the client's outcome is `Missing`, and over the GET the owner's count of lookup false positives
 //! rises by one. The owner answers a first header that names another key `Missing`, as a lookup's fingerprint false
@@ -233,11 +236,12 @@ fn extent_of(serving: &Serving<'_>, n: u8) -> Option<(u64, u32)> {
 ///   volume's root pair;
 /// - when C's allocator lists free the payload units of other objects of the cut than those the load lost;
 /// - in a fill arm, when the fill's unit is the payload unit of no lost object;
-/// - when a command waits on C's device at the tenure's end.
+/// - when, at the tenure's end, C's simulated medium holds a command that it accepted and has not yet posted.
 ///
 /// Each premise of the arm panics where it fails to form: an object of the cut has its row off the faulted unit,
 /// C's suffix opens, the fill publishes and is resident, the INVALIDATE removes the filled entry and is
-/// acknowledged, and the control's object is one that the load lost.
+/// acknowledged, C's simulated medium holds no command and no undelivered completion behind the rounds that follow
+/// each capture pass of `Removed`, and the control's object is one that the load lost.
 fn first_successor(world: &mut World, arm: Arm) -> u8 {
     let faulted = row_unit(world.a.named, 0);
     // A load checks a unit's record header first at its magic word, the unit's first eight bytes, so the header of
@@ -492,7 +496,9 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
              whole: its key, its allocation word, its session and its cache version"
         );
     }
-    // A load certifies a suffix through the blocks it read whole and replayed: here to the LSN past the removal.
+    // In `Removed` the end the case expects is the LSN past the removal's block. A load that raises it, and whose
+    // device read both blocks' units, read C's two blocks whole and certified C's suffix through the removal. The
+    // final set does not show apart that the load applied both records.
     let certified: Vec<(u64, u64)> = match (arm, whole.last()) {
         (Arm::Removed, Some(&(removal, _))) => vec![(suffix.session, removal + 1)],
         _ => Vec::new(),
