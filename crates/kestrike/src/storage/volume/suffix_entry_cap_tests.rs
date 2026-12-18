@@ -67,7 +67,10 @@
 //!   the store step of the tenure's own checkpoint the bound charges nothing. It charges until that step: a fill
 //!   of one unit behind a removal and the fill at the capacity is refused, and so is the fill attempted behind the
 //!   tenure's Publish and ahead of the step. An opening of the suffix over the record of that Publish returns the
-//!   charge to zero as the step does. The bound counts units and neither
+//!   charge to zero as the step does. A read of a record that names the slot the tenure started from under the
+//!   tenure's own session returns no unit while the tenure's set still fences that slot: no path of the program
+//!   writes such a record, one history forges it, and the tenure refuses the fill behind a store step over it and
+//!   behind an opening over it. The bound counts units and neither
 //!   extent rows nor entries: a tenure that restored the wide fill refuses a fill of one unit, a refill at the
 //!   bound leaves its incumbent's unit, a refill that grows its member by a unit past the bound is refused, a
 //!   removal lowers the membership by the removed member's units, and a
@@ -129,7 +132,9 @@
 
 use super::super::sim_tests::{PREFIX, placed, storage, storage_changed, storage_of};
 use super::super::tests::{live, tick, units};
-use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
+use crate::failover::records::{
+    Ancestry, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord,
+};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
 use crate::failover::takeover::tests::{c_host, with_c};
@@ -840,6 +845,13 @@ struct Warm {
     reopen: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
     foreign_step: bool,
+    /// The tenure's store client replaces the stored record with the one a Publish of the tenure would write, with
+    /// the slot the tenure started from in the place of a slot the tenure reserved: the checkpoint the tenure
+    /// started from under the tenure's own session, at a cut that stands at the start of the tenure's suffix, with
+    /// that suffix alone. The store's successor rules admit that record and no path of the program writes it. The
+    /// tenure then runs one store step of its suffix over it, or with `reopen` the opening in the step's place. A
+    /// plan that sets it publishes no checkpoint.
+    forged: bool,
     /// The tenure invalidates this key.
     remove: Option<u8>,
     /// The tenure removes this key by `Storage::remove`, which tells no client and adds no coverage, after `remove`.
@@ -1130,6 +1142,58 @@ fn warm_tenure_on(
                 suffix_step(&mut host, &mut possible, (committed, own), storage, bounds);
             stepped.expect("premise: the suffix's store step");
         }
+    }
+    if plan.forged {
+        assert!(
+            !plan.checkpoint,
+            "premise: a tenure that forges its record publishes no checkpoint of its own"
+        );
+        let chain = read.value().ancestry;
+        let own_suffix = *(chain.as_slice().last()).expect("premise: the record names a suffix");
+        assert!(
+            named.session != session && own_suffix.session == session,
+            "premise: the tenure started from a checkpoint of another session, and the record's last suffix is \
+             the tenure's own"
+        );
+        // The record a Publish of the tenure would write, with the slot the tenure started from in the place of a
+        // slot the tenure reserved: its checkpoint under the tenure's session, its cut at the start of the tenure's
+        // suffix, and that suffix alone.
+        let forged = ShardRecord {
+            checkpoint: Some(NamedCheckpoint { session, ..named }),
+            cut: own_suffix.start,
+            ancestry: Ancestry::new(&[own_suffix]).expect("premise: a chain of one suffix"),
+            ..*read.value()
+        };
+        let forged = host
+            .replace(&read, forged)
+            .expect("premise: the store takes the forged record");
+        let charged = || storage.with_suffix(|log| log.past_unit_capacity(|| 0, 0));
+        assert_eq!(
+            (charged(), possible.fenced()),
+            (Ok(true), Some(named.slot)),
+            "premise: ahead of the read of the forged record the log charges the units the tenure's load omitted, \
+             and the tenure's set fences the slot it started from"
+        );
+        if plan.reopen {
+            let again = (forged, own);
+            let (_, opened) =
+                open_suffix(&mut host, &mut possible, again, (storage, &ends), bounds)
+                    .expect("premise: the opening over the forged record");
+            assert!(
+                !opened,
+                "premise: the opening finds the tenure's log open and opens none"
+            );
+        } else {
+            let (stepped, _) =
+                suffix_step(&mut host, &mut possible, (forged, own), storage, bounds);
+            stepped.expect("premise: the suffix's store step over the forged record");
+        }
+        assert_eq!(
+            (charged(), possible.fenced()),
+            (Ok(true), Some(named.slot)),
+            "the log charges the omitted units behind the read of a record that names the tenure's starting slot \
+             under the tenure's own session, while the set fences that slot"
+        );
     }
     if plan.foreign_step {
         let foreign = client(&fresh_records())
@@ -3804,6 +3868,59 @@ fn a_successor_charges_no_omitted_unit_behind_an_opening_over_the_record_of_its_
     );
     judge_acknowledged(&seen, 1);
     judge_kept(&seen);
+}
+
+/// The omitted units stay charged behind a read of a record that names the tenure's starting slot under the
+/// tenure's own session, while the tenure's set still fences that slot. Premise: each history forges that record,
+/// which no path of the program writes: the second tenure's store client replaces the stored record with the one a
+/// Publish of that tenure would write, with the slot the tenure started from in the place of a slot the tenure
+/// reserved, so it names a checkpoint of the tenure's session and the tenure's suffix alone. The second tenure's
+/// load omits the covered entry of one unit, and the tenure opens its suffix and publishes no checkpoint, so its
+/// set still fences the slot of the first tenure's checkpoint, whose rows hold the omitted entry. In the first
+/// history the tenure runs one store step of its suffix over the forged record, and in the second it opens its
+/// suffix again over it. Behind either the log charges the omitted unit as it did, and the tenure refuses the wide
+/// fill `History` at 48 + 16 + 1 units ahead of its acknowledgement; the refused fill returns every claim. A third
+/// tenure is no part of either history: no load reads the forged record's checkpoint, whose units stand under the
+/// first tenure's session.
+#[test]
+fn a_successor_charges_its_omitted_units_behind_a_read_that_names_its_starting_slot_under_its_own_session()
+ {
+    for reopen in [false, true] {
+        let read = match reopen {
+            true => "an opening over the forged record",
+            false => "a store step over the forged record",
+        };
+        ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+        let (records, medium, kept) = first_tenure_on(&capacity_storage(), 49, First::default());
+        super::super::sim_tests::acknowledged_invalidation(&records, key(1));
+        let judged: Vec<u8> = kept.into_iter().filter(|&n| n != 1).collect();
+        let plan = Warm {
+            forged: true,
+            reopen,
+            ..wide()
+        };
+        let storage = capacity_storage();
+        let second = warm_tenure_on(&storage, (&records, &medium), (4, &[1]), &judged, plan);
+        let held = claims(&storage);
+        ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+        assert_eq!(
+            (second.outcome, &second.lost, second.report.omitted),
+            (MetadataOutcome::Open, &Vec::new(), 1),
+            "{read}: premise: the second tenure's load ends Open, omits the covered entry and serves every other \
+             key the first tenure acknowledged"
+        );
+        assert_eq!(
+            (second.published, second.refusal, second.unserviced),
+            (false, Some(FillPublishError::History), Some((0, 0))),
+            "{read}: the tenure refuses the wide fill ahead of its acknowledgement, and the refused publication \
+             returned the fill's lease credits and its additional-key claim under its own hold"
+        );
+        assert_eq!(
+            held,
+            members_alone(48, 48),
+            "{read}: the refused fill returned every claim: the pool holds its 48 members' and no other"
+        );
+    }
 }
 
 /// The history that ends at the unit capacity beside an omitted entry, of

@@ -313,19 +313,21 @@ impl SuffixLog {
         self.required
     }
 
-    /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. `named` says
-    /// whether the record names a checkpoint at all; the log reads it at this call and does not keep it. The
+    /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. `replaced`
+    /// says whether the record names a checkpoint and the tenure's set no longer holds the slot it fenced at the
+    /// tenure's start; the log reads it at this call and does not keep it. The
     /// membership of a tenure that loaded such a record warm is what one load restored, and a later load of the
     /// record can rebuild other entries: those the conversion omitted, those of a checkpoint unit that failed its
     /// checks, and those of a suffix block the load took for the unflushed tail. While `inherited`,
     /// [`past_entry_cap`](Self::past_entry_cap) bounds the replayed set by the pool's slot count. For a record
     /// that names a checkpoint and suffixes of this tenure alone the bound is the membership: a replay of it keeps
     /// only entries that were members, and the tenure's next checkpoint holds every member at its cut. Such a
-    /// record, `named` and not `inherited`, also returns the omitted units of [`omits`](Self::omits) to zero, since
-    /// its replay rebuilds no entry the tenure's load omitted; a record that names no checkpoint leaves them.
-    pub fn inherits(&mut self, inherited: bool, named: bool) {
+    /// record, `replaced` and not `inherited`, also returns the omitted units of [`omits`](Self::omits) to zero,
+    /// since its replay rebuilds no entry the tenure's load omitted; a record that names no checkpoint leaves
+    /// them, and so does a record read while the set still fences the slot it fenced at the tenure's start.
+    pub fn inherits(&mut self, inherited: bool, replaced: bool) {
         self.inherited = inherited;
-        if named && !inherited {
+        if replaced && !inherited {
             self.omitted_units = 0;
         }
     }

@@ -3928,6 +3928,43 @@ struct Flags {
     recorded: Suffix,
 }
 
+/// A set of `tenure` whose starting slot left it, and the read its settling write committed. The set starts over a
+/// checkpoint of an earlier session at slot 1 and takes the acknowledged success of the tenure's own exact-version
+/// write of `read` (`confirm`). Behind that write the set holds the slot `read` names alone, or no slot where
+/// `read` names no checkpoint, and fences none: slot 1 went free, as the slot a tenure started from does behind
+/// that tenure's settled Publish.
+fn set_behind_its_own_write(
+    host: &mut super::super::super::store::Client<Shared, crate::storage::store::sim::MemLog>,
+    tenure: (crate::net::ownership::Shard, u64),
+    (read, own): (&super::super::super::store::Read<ShardRecord>, Own),
+) -> (PossiblyNamed, super::super::super::store::Read<ShardRecord>) {
+    let started = NamedCheckpoint {
+        slot: 1,
+        session: tenure.1 - 4,
+        ..named()
+    };
+    let mut possible = PossiblyNamed::new(tenure, layout(), Some(started));
+    assert_eq!(
+        possible.fenced(),
+        Some(1),
+        "premise: the set starts with the slot its tenure started from fenced"
+    );
+    let read = super::super::super::checkpoint::confirm(host, &mut possible, read, own)
+        .expect("premise: the tenure's own write of its read commits");
+    let named = Vec::from_iter(read.value().checkpoint.map(|named| named.slot));
+    assert_eq!(
+        (
+            possible.slots(),
+            possible.quarantined().to_vec(),
+            possible.fenced()
+        ),
+        (named, Vec::new(), None),
+        "premise: behind its own settled write the set holds the slot its read names alone, and the slot its \
+         tenure started from went free"
+    );
+    (possible, read)
+}
+
 #[test]
 fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no_signal() {
     use super::super::super::device::BlockWrite;
@@ -3974,12 +4011,16 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    for ((write, (attached, logged), seeded), (source, committed, derived)) in
+    // The control's pair runs each arm under two sets: the set of every other pair, which still fences the slot its
+    // tenure started from, and under `left` a set whose starting slot left it.
+    for (((write, (attached, logged), seeded), (source, committed, derived)), left) in
         [BlockWrite::Atomic, BlockWrite::Sealed]
             .into_iter()
             .flat_map(|write| pairs.map(|pair| (write, pair)))
             .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
             .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
+            .flat_map(|arm| [false, true].map(|left| (arm, left)))
+            .filter(|&(((_, pair, _), _), left)| !left || pair == (tenure, tenure))
     {
         let arm = format!(
             "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
@@ -4002,6 +4043,15 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         host.create_shard(second).unwrap();
         let own = Own::of(read.value());
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+        let read = match left {
+            true => {
+                let (replaced, committed) =
+                    set_behind_its_own_write(&mut host, tenure, (&read, own));
+                possible = replaced;
+                committed
+            }
+            false => read,
+        };
         storage
             .with_suffix(|log| {
                 log.append(1, &remove).unwrap();
@@ -4073,16 +4123,22 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
             assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
             let floor = earlier.map_or(4, |earlier| earlier.start);
-            // The step tells the log what the record names: the charge stays over a record that names another
-            // tenure's checkpoint or suffix and returns to zero over the tenure's own checkpoint and suffix.
+            // The step tells the log what the record names. The charge stays over a record that names another
+            // tenure's checkpoint or suffix. Over the tenure's own checkpoint and suffix it returns to zero under a
+            // set whose starting slot left it, and stays under a set that still fences the slot its tenure started
+            // from.
             let after = Flags {
                 inherited: derived,
-                charged: derived,
+                charged: derived || !left,
                 capacity: 22 + floor,
                 recorded: committed_suffix,
                 ..premise
             };
-            assert_eq!(state(), after, "{arm}");
+            assert_eq!(
+                state(),
+                after,
+                "{arm}, under a set whose starting slot left it: {left}"
+            );
             continue;
         }
         assert_eq!(
@@ -4098,10 +4154,14 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
 }
 
 /// A store step returns the units its tenure's warm load omitted to zero only over a held read that names a
-/// checkpoint and suffixes of the tenure alone (REFUSE-BEFORE-ACK of `storage::recovery::suffix`). The log of each
-/// arm is open under the set's tenure and charges one omitted unit, and the set holds the arm's read, whose one
-/// suffix is the tenure's own. Over the read that names the tenure's own checkpoint the step returns the charge to
-/// zero. Over the read that names no checkpoint the step leaves the charge: the step tells the log whether its read
+/// checkpoint and suffixes of the tenure alone, under a set whose starting slot left it (REFUSE-BEFORE-ACK of
+/// `storage::recovery::suffix`). The log of each arm is open under the set's tenure and charges one omitted unit,
+/// and the set holds the arm's read, whose one suffix is the tenure's own. A set whose starting slot left it
+/// stands behind its own settled write of the arm's record ([`set_behind_its_own_write`]); the other set starts over
+/// the checkpoint at slot 0 and still fences it. Over the read that names the tenure's own checkpoint the step
+/// returns the charge to zero under the first set and leaves it under the second: while the set fences the slot its
+/// tenure started from, the checkpoint the load read may still be the one a later load reads. Over the read that
+/// names no checkpoint the step leaves the charge under both sets: the step tells the log whether its read
 /// names a checkpoint, and a record that names none is no record of the tenure's own checkpoint. The step tells the
 /// log ahead of its writes, so the charge is judged where the step's extension commits and where `reserve_suffix`
 /// refuses it `Chain` for a record that names no checkpoint.
@@ -4122,13 +4182,18 @@ fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_unit
         step: 6,
         margin: 21,
     };
-    // The checkpoint the stored record names, how the step's extension ends, and whether the charge stays.
+    // The checkpoint the stored record names, whether the set's starting slot left it, how the step's extension
+    // ends, and whether the charge stays.
     let arms = [
-        (Some(named()), Ok(10), false),
-        (None, Err(WriteRefused::Chain), true),
+        (Some(named()), true, Ok(10), false),
+        (Some(named()), false, Ok(10), true),
+        (None, true, Err(WriteRefused::Chain), true),
+        (None, false, Err(WriteRefused::Chain), true),
     ];
-    for (checkpoint, extended, charged) in arms {
-        let arm = format!("a read that names the checkpoint {checkpoint:?}");
+    for (checkpoint, left, extended, charged) in arms {
+        let arm = format!(
+            "a read that names the checkpoint {checkpoint:?}, under a set whose starting slot left it: {left}"
+        );
         let (storage, _) =
             open_below_the_cut(BlockWrite::Atomic, mine, (tenure, tenure), (named(), None));
         let records = restart_tests::store(
@@ -4152,7 +4217,10 @@ fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_unit
             .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
             .unwrap();
         let own = Own::of(read.value());
-        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        let (mut possible, read) = match left {
+            true => set_behind_its_own_write(&mut host, tenure, (&read, own)),
+            false => (PossiblyNamed::new(tenure, layout(), Some(named())), read),
+        };
         let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
         assert!(
             due.is_some(),
@@ -4168,7 +4236,8 @@ fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_unit
         assert_eq!(
             charge(),
             charged,
-            "{arm}: the step returns the omitted units to zero only over a read that names a checkpoint"
+            "{arm}: the step returns the omitted units to zero only over a read that names a checkpoint, under a \
+             set whose starting slot left it"
         );
     }
 }
