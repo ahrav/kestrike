@@ -68,21 +68,30 @@ fn reaped_through(child: &mut Child, descriptor: &OwnedFd) {
     }
 }
 
+fn held_through(descriptor: &OwnedFd) -> io::Result<Held> {
+    let through = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
+    process::answered(libc::P_PIDFD, through, libc::WNOHANG)
+}
+
 /// A case's start pins its child by opening a process descriptor while it holds the child
 /// unreaped. The descriptor names that child after its reap, when the kernel can reuse its id.
 #[derive(Clone, Default)]
-struct Made(Arc<OnceLock<io::Result<OwnedFd>>>);
+struct Made(Arc<OnceLock<(u32, io::Result<OwnedFd>)>>);
 
 impl Made {
     /// The caller holds `child` unreaped across the call.
     fn pin(&self, child: &Child) {
-        let opened = self.0.set(process::pidfd(child.id()));
+        let opened = self.0.set((child.id(), process::pidfd(child.id())));
         assert!(opened.is_ok(), "a case pins one child");
+    }
+
+    fn id(&self) -> Option<u32> {
+        self.0.get().map(|(id, _)| *id)
     }
 
     /// `reap` has the holder of the pinned `child` reap it at its end.
     fn reap(&self, child: &mut Child) {
-        if let Some(Ok(descriptor)) = self.0.get() {
+        if let Some((_, Ok(descriptor))) = self.0.get() {
             reaped_through(child, descriptor);
         }
     }
@@ -94,16 +103,14 @@ impl Made {
     ///
     /// `held` reports pidfd open errors saved by `pin` and errors from `waitid`.
     fn held(&self) -> io::Result<Option<Held>> {
-        let descriptor = match self.0.get() {
-            None => return Ok(None),
-            Some(Ok(descriptor)) => descriptor,
-            Some(Err(error)) => {
+        match self.0.get() {
+            None => Ok(None),
+            Some((_, Ok(descriptor))) => held_through(descriptor).map(Some),
+            Some((_, Err(error))) => {
                 let text = format!("the child's process descriptor did not open: {error}");
-                return Err(io::Error::new(error.kind(), text));
+                Err(io::Error::new(error.kind(), text))
             }
-        };
-        let through = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
-        process::answered(libc::P_PIDFD, through, libc::WNOHANG).map(Some)
+        }
     }
 }
 
@@ -737,10 +744,14 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
 ///
 /// If SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `held_true` returns an error before spawning.
 fn held_true(made: &Made, gate: &mpsc::Receiver<()>) -> io::Result<Child> {
+    held_true_at(made, || released(gate))
+}
+
+fn held_true_at(made: &Made, gate: impl FnOnce() -> io::Result<()>) -> io::Result<Child> {
     process::refuse_ignored_sigchld().map_err(io::Error::other)?;
     let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
     made.pin(&child);
-    if let Err(error) = released(gate) {
+    if let Err(error) = gate() {
         made.reap(&mut child);
         return Err(error);
     }
@@ -867,6 +878,12 @@ fn a_bystander_starts_no_child_under_a_sigchld_action_that_reaps_it() {
 
 #[test]
 fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
+    one_waiter(|_, _| ());
+}
+
+/// `one_waiter` calls `reused` with the id of the start's child once the case has opened the
+/// gate, ahead of the last wait, and returns what `reused` gives.
+fn one_waiter<T>(reused: impl FnOnce(&Starts, u32) -> T) -> T {
     let made = Made::default();
     let opened = Arc::new(AtomicBool::new(false));
     let (seen, passed) = (made.clone(), Arc::clone(&opened));
@@ -906,6 +923,7 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     .expect_err("the start is out at the bound");
     assert!(out.starts_with(STILL_OUT), "{out}");
     let _ = release.send(());
+    let planted = reused(&starts, made.id().expect("the start pinned its child"));
     let mut wait = || {
         assert!(!starts.out(), "a wait ran with the start out");
         match made.held()? {
@@ -937,6 +955,133 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
         made.held().expect("the kernel answers"),
         Some(Held::Gone),
         "the thread reaped the child it held"
+    );
+    planted
+}
+
+const PARENT_NS: &str = "KESTRIKE_MEASURE_RAW_CHILDREN_PARENT_NS";
+
+fn renumbered(name: &str) -> bool {
+    const UNSHARE: &str = "unshare -Urpf --kill-child --mount-proc --";
+    let here = fs::read_link("/proc/self/ns/pid").expect("the pid namespace has a link");
+    if let Some(parent) = std::env::var_os(PARENT_NS) {
+        assert_ne!(
+            here.as_os_str(),
+            parent,
+            "the case runs in a pid namespace of its own"
+        );
+        return true;
+    }
+    let mut probe = Command::new("sh");
+    let written = format!("exec {UNSHARE} sh -c 'echo 1 > /proc/sys/kernel/ns_last_pid'");
+    probe.args(["-c", &written]);
+    let probe = crate::restart::bounded(probe, Duration::from_secs(30));
+    if !probe.status.success() {
+        eprintln!(
+            "skipped: {name}: the host gave no user and pid namespace whose next id a case \
+             sets: {}",
+            String::from_utf8_lossy(&probe.stderr).trim()
+        );
+        return false;
+    }
+    let test = crate::restart::case_id(module_path!(), name);
+    let mut words = UNSHARE.split(' ');
+    let mut run = Command::new(words.next().expect("the program"));
+    run.args(words)
+        .arg(std::env::current_exe().expect("the test executable has a path"))
+        .args(["--exact", &test, "--nocapture"])
+        .env(PARENT_NS, &here);
+    let run = crate::restart::bounded(run, Duration::from_secs(120));
+    let output = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && output.contains("1 passed"),
+        "{output}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    false
+}
+
+/// `decoy_at` starts `program` as a child at `id`, an id the kernel has released, in the pid
+/// namespace of a process that `renumbered` started.
+fn decoy_at(id: u32, program: &str, arguments: &[&str]) -> Bystander {
+    let last = id.checked_sub(1).expect("a child's id is above 0");
+    fs::write("/proc/sys/kernel/ns_last_pid", last.to_string())
+        .expect("the namespace sets its last id");
+    let spawned = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .spawn();
+    let decoy = spawned.expect("the decoy starts");
+    assert_eq!(decoy.id(), id, "the kernel gives the released id again");
+    let descriptor = process::pidfd(id).expect("the decoy's descriptor opens");
+    Bystander(decoy, descriptor)
+}
+
+#[test]
+fn the_last_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped() {
+    const NAME: &str =
+        "the_last_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_thread_reaped";
+    if !renumbered(NAME) {
+        return;
+    }
+    let mut decoy = one_waiter(|starts, id| {
+        settled(starts);
+        let decoy = decoy_at(id, "true", &[]);
+        let ended = || Ok(matches!(held_through(&decoy.1)?, Held::Ended(_)).then_some(()));
+        let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
+        assert_eq!(ended.expect("the poll runs"), Some(()), "the decoy ends");
+        decoy
+    });
+    let status = decoy.0.wait();
+    let status = status.expect("the last wait left the decoy to its holder");
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_gate_error_leaves_a_child_that_took_the_id_of_the_start_s_reaped_child() {
+    const NAME: &str = "a_gate_error_leaves_a_child_that_took_the_id_of_the_start_s_reaped_child";
+    if !renumbered(NAME) {
+        return;
+    }
+    let made = Made::default();
+    let mut decoy = None;
+    let gate = || {
+        let id = made.id().expect("the start pinned its child");
+        reaped(id);
+        decoy = Some(decoy_at(id, "sleep", &["600"]));
+        Err(io::Error::from(io::ErrorKind::ConnectionAborted))
+    };
+    let refused = held_true_at(&made, gate).expect_err("the gate errs");
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
+    let decoy = decoy.expect("the gate ran");
+    assert_eq!(
+        held_through(&decoy.1).expect("the kernel answers"),
+        Held::Running,
+        "the gate error left the decoy running"
+    );
+    assert_eq!(made.held().expect("the kernel answers"), Some(Held::Gone));
+}
+
+#[test]
+fn a_bystander_s_drop_leaves_a_child_that_took_its_reaped_id() {
+    const NAME: &str = "a_bystander_s_drop_leaves_a_child_that_took_its_reaped_id";
+    if !renumbered(NAME) {
+        return;
+    }
+    let bystander = Bystander::sleeping();
+    let id = bystander.0.id();
+    process::killed_through(&bystander.1).expect("a stop ends the bystander");
+    reaped(id);
+    assert_eq!(
+        held_through(&bystander.1).expect("the kernel answers"),
+        Held::Gone
+    );
+    let decoy = decoy_at(id, "sleep", &["600"]);
+    drop(bystander);
+    assert_eq!(
+        held_through(&decoy.1).expect("the kernel answers"),
+        Held::Running,
+        "the drop left the decoy running"
     );
 }
 
