@@ -812,17 +812,25 @@ pub(crate) const STRANDED: &str = "an entry stands or may stand at the name of c
                                    cycle's hold: remove cell-trip from the state directory ahead of the \
                                    next start";
 
-/// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: behind it the entry is
-/// no record of its form, whatever a removal of the name then gives. The cut is made only of a regular
-/// file that the name holds alone, by the opened descriptor's own kind and link count: a file that
-/// another name holds too is not the caller's alone to empty.
+/// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: it opens the entry
+/// through its name, creating nothing and following no link, looks at what it opened, cuts the file to
+/// no byte and syncs it. Behind it the entry is no record of its form, whatever a removal of the name
+/// then gives, and whichever publish wrote it. The cut is the file's own, and needs no sync of the
+/// directory to hold. No entry at the name needs nothing. It is the one cut behind a failed publish of
+/// the gated module's records: of the trip record ([`unpublished`]) and of the reading's report.
+///
+/// The cut is made only of a regular file that the name holds alone, by the opened descriptor's own kind
+/// and link count. A file that another name holds too is not the caller's alone to empty: a record that
+/// an operator kept by a hard link would lose its bytes under the kept name. Such an entry, and one of
+/// another kind, stays as it stands, and the caller rests on the removal of the name, as it does where
+/// the open fails.
 ///
 /// # Errors
 ///
 /// The error of the open, other than that no entry stands, of the look at the opened file, of the cut or
 /// of the file's sync; and `InvalidInput`, with nothing cut, for an opened entry that is no regular file
 /// of exactly one link.
-fn cut(dir: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn cut(dir: &Path, name: &str) -> io::Result<()> {
     let opened = std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

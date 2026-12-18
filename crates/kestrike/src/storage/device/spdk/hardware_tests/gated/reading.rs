@@ -2558,8 +2558,10 @@ pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
 /// the removal of the report's name behind it gave. The name is away, by a removal the directory's sync
 /// confirmed, where `removed` is `Ok`; every error of the removal, a `NotFound` of the directory's open or
 /// sync among them, is a removal that failed. Ahead of the removal the reading makes the entry that stands at
-/// the name no report ([`voided`]), so that an entry the removal leaves, or one that comes back where the
-/// removal's own sync did not return, is none; `voided` holds what that gave.
+/// the name no report, by the cut the gated module's publishers share ([`super::hold::cut`]), so that an
+/// entry the removal leaves, or one that comes back where the
+/// removal's own sync did not return, is none; `voided` holds what that cut gave. The entry it cuts is
+/// this reading's report, renamed with its directory's sync not returned, or an earlier reading's.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) publish: io::Error,
@@ -2574,47 +2576,6 @@ impl Unpublished {
     /// road, and the owner's process ends on the attached one.
     pub(crate) fn stands(&self) -> bool {
         self.voided.is_err() && self.removed.is_err()
-    }
-}
-
-/// `voided` makes the entry at the report's name in `dir` no report, in place: it opens the entry through
-/// its name, creating nothing and following no link, looks at what it opened, cuts the file to no byte and
-/// syncs it. A reader then finds no report's line there, whichever report the entry was: this reading's,
-/// renamed with its directory's sync not returned, or an earlier reading's. The cut is the file's own, and
-/// needs no sync of the directory to hold. No entry at the name needs nothing.
-///
-/// The cut is made only of a regular file that the name holds alone, by the opened descriptor's own kind
-/// and link count. A file that another name holds too is not this reading's alone to empty: a report that
-/// an operator kept by a hard link would lose its bytes under the kept name. Such an entry, and one of
-/// another kind, stays as it stands, and the reading rests on the removal of the name, as it does where
-/// the open fails.
-///
-/// # Errors
-///
-/// The error of the open, other than that no entry stands, of the look at the opened file, of the cut or of
-/// the file's sync; and `InvalidInput`, with nothing cut, for an opened entry that is no regular file of
-/// exactly one link.
-fn voided(dir: &Path) -> io::Result<()> {
-    let opened = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(READING));
-    match opened {
-        Ok(file) => {
-            let held = file.metadata()?;
-            if !held.is_file() || held.nlink() != 1 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "{READING} is no regular file of one link, and is not cut: {} links",
-                        held.nlink()
-                    ),
-                ));
-            }
-            file.set_len(0).and_then(|()| file.sync_all())
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
     }
 }
 
@@ -2851,7 +2812,7 @@ pub(crate) fn taken(
         // entry as removed by itself, behind the directory's sync, so a `NotFound` it returns is that
         // directory's open or sync failing behind the unlink: a removal no sync confirmed, and no removal done.
         // Where the cut and the removal both fail, the caller ends the start.
-        let voided = voided(dir);
+        let voided = super::hold::cut(dir, READING);
         let removed = state::remove(dir, READING);
         return Err(Unpublished {
             publish,
