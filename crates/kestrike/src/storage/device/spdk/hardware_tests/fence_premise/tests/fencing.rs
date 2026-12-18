@@ -1,7 +1,7 @@
 //! The cases without hardware that need a fence: the issuer's trial against a holder's kept write, its scans,
 //! its closing scan and its record.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -19,9 +19,13 @@ use super::super::writer::Class;
 use super::{MS, PLAN, Rig, drained, kept, status};
 use crate::failover::evidence::{Holding, PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
 use crate::host::fencer::Release;
-use crate::storage::Operation;
 use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::gate_fixture::{Control, Reserving};
+use crate::storage::{
+    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
+    LossWord, Operation, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
+    SingleReach, SubmitRefusal,
+};
 
 /// The issuer's trial `number` over its host double, and the double back where its table ended idle.
 fn fenced(
@@ -801,12 +805,19 @@ fn a_confirming_report_behind_the_windows_end_leaves_a_window_with_no_scan_that_
 
 /// The rig's clock for a side whose waits behind its fence return late: `slips` names such a wait by its ordinal
 /// among the waits the side makes once the issuer holds, and the nanoseconds it overshoots by. A wait that
-/// returns late is time that passed between a slot's planning and the start a scan samples.
+/// returns late is time that passed between a slot's planning and the start a scan samples. `prepares` names a
+/// wait the same way, and the nanoseconds the scan behind it takes to prepare its ranges: that wait returns on
+/// its time, and the time passes between the wake and the start the scan samples.
 struct Late<'a> {
     clock: &'a super::Stepped,
     registry: Control,
     slips: Vec<(u32, u64)>,
+    prepares: Vec<(u32, u64)>,
     waits: Cell<u32>,
+    /// The nanoseconds the next preparation of a scan takes; [`Preparing`] lets them pass.
+    due: Cell<u64>,
+    /// The clock's reading at the return of each wait behind the fence.
+    woke: RefCell<Vec<u64>>,
 }
 
 impl Pace for Late<'_> {
@@ -820,27 +831,133 @@ impl Pace for Late<'_> {
 
     fn until(&self, at: u64) {
         let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        let behind = self.registry.borrow().entries.iter().any(holds);
         let mut by = 0;
-        if self.registry.borrow().entries.iter().any(holds) {
+        if behind {
             let ordinal = self.waits.replace(self.waits.get() + 1);
-            let slip = self.slips.iter().find(|(wait, _)| *wait == ordinal);
-            by = slip.map_or(0, |(_, by)| *by);
+            let named = |waits: &[(u32, u64)]| {
+                let named = waits.iter().find(|(wait, _)| *wait == ordinal);
+                named.map_or(0, |(_, by)| *by)
+            };
+            by = named(&self.slips);
+            self.due.set(named(&self.prepares));
         }
         self.clock.until(at + by);
+        if behind {
+            self.woke.borrow_mut().push(self.clock.now());
+        }
+    }
+}
+
+/// The issuer's double for a side whose scans take time to prepare. Every call passes to the rig's double
+/// unchanged. A scan reads the device's geometry ahead of its ranges, and that read first lets the time pass
+/// that the side's clock holds due: time between the scan's wake and the start it samples.
+struct Preparing<'p> {
+    disk: Reserving,
+    clock: &'p super::Stepped,
+    due: &'p Cell<u64>,
+}
+
+// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. `geometry` only turns the rig's clock first, which runs the simulated devices as every turn of a case does.
+unsafe impl Disk for Preparing<'_> {
+    fn geometry(&self) -> DeviceGeometry {
+        let due = self.due.take();
+        if due > 0 {
+            self.clock.until(self.clock.now() + due);
+        }
+        self.disk.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the range and the memory unchanged.
+        unsafe { self.disk.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the range and the memory unchanged.
+        unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.disk.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.disk.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the command and the memory unchanged.
+        unsafe { self.disk.submit_reservation(token, command, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.pick_completions(sink);
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.disk.admit_medium(gate);
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        self.disk.quiesce()
+    }
+
+    fn service(&mut self) {
+        self.disk.service();
+    }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.disk.attach_facts()
     }
 }
 
 /// The issuer's trial 0 on the window and interval `plan`, over a table in which the holder holds, on a clock
-/// whose waits behind the fence slip as `slips` says; where `change` is given, [`PLANTED`] lands that many
-/// nanoseconds behind the fence's end. The trial's line, its closing scan and the side's end follow. Returns the
-/// record's lines: the header, the trial, its closing scan and the end.
-fn slipped(plan: (u64, u64), slips: &[(u32, u64)], change: Option<u64>) -> Vec<Value> {
+/// whose waits behind the fence slip as `slips` says and whose scans take the time to prepare that `prepares`
+/// says; where `change` is given, [`PLANTED`] lands that many nanoseconds behind the fence's end. The trial's
+/// line, its closing scan and the side's end follow. Returns the record's lines, the header, the trial, its
+/// closing scan and the end, and the clock's reading at the return of each wait behind the fence.
+fn watched(
+    plan: (u64, u64),
+    (slips, prepares): (&[(u32, u64)], &[(u32, u64)]),
+    change: Option<u64>,
+) -> (Vec<Value>, Vec<u64>) {
     let (rig, [holder, issuer]) = Rig::new();
     let late = Late {
         clock: &rig.pace,
         registry: Rc::clone(&rig.registry),
         slips: slips.to_vec(),
+        prepares: prepares.to_vec(),
         waits: Cell::new(0),
+        due: Cell::new(0),
+        woke: RefCell::new(Vec::new()),
     };
     let mut holding = rig.side(1, 7, PLAN);
     let inputs = Inputs {
@@ -868,13 +985,27 @@ fn slipped(plan: (u64, u64), slips: &[(u32, u64)], change: Option<u64>) -> Vec<V
             plant(&device);
         }
     });
-    let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
+    let preparing = Preparing {
+        disk: issuer,
+        clock: &rig.pace,
+        due: &late.due,
+    };
+    // SAFETY: as for `fenced`: the wrapper passes every call to the issuer's double.
+    let fenced = unsafe { fence(&mut issuing, preparing, &rig.arenas[1], 0, pair(1)) };
+    let (Release::Driver(mut disk), mut trial) = fenced else {
+        panic!("the issuer's idle table released its driver");
+    };
     issuing.record.trial(&trial);
-    let mut disk = driver.expect("the issuer's idle table released its driver");
     let scans = trial.scans.take().expect("the trial's scans");
-    closed(&rig, &mut issuing, &mut disk, (0, scans));
+    // SAFETY: as for `closed`.
+    unsafe { close(&mut issuing, &mut disk, &rig.arenas[1], &[(0, scans)]) };
     issuing.end();
-    rig.record("issuer").1
+    (rig.record("issuer").1, late.woke.take())
+}
+
+/// [`watched`] on a clock whose waits alone slip: the record's lines.
+fn slipped(plan: (u64, u64), slips: &[(u32, u64)], change: Option<u64>) -> Vec<Value> {
+    watched(plan, (slips, &[]), change).0
 }
 
 /// The slots of a trial's window scans, from the rows of its line.
@@ -965,6 +1096,85 @@ fn a_scan_is_credited_by_its_sampled_start_and_a_start_behind_the_window_is_no_s
         (vec![0, 2], &json!([1, 3]))
     );
     assert_eq!(line["word"], json!("counted"));
+}
+
+/// A watched trial whose scans take time to prepare behind the waits `prepares` names: the slot and the start
+/// of each window scan of its line, and the reading of the wait `woke` at its return, both in milliseconds
+/// behind the fence's end; the slots its line holds as missed; and its word.
+fn prepared(plan: (u64, u64), prepares: &[(u32, u64)], woke: usize) -> Prepared {
+    let (lines, wakes) = watched(plan, (&[], prepares), None);
+    let line = &lines[1];
+    let end = line["fence"]["end"].as_u64().expect("the fence's end");
+    let behind = |at: &Value| (at.as_u64().expect("a time of the record") - end) / MS;
+    let rows = line["scans"]["rows"].as_array().expect("the scans' rows");
+    let row = |row: &Value| {
+        (
+            row[0].as_u64().expect("a window scan's slot"),
+            behind(&row[1]),
+        )
+    };
+    Prepared {
+        rows: rows.iter().map(row).collect(),
+        woke: (wakes[woke] - end) / MS,
+        missed: line["scans"]["missed"].clone(),
+        word: line["word"].clone(),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Prepared {
+    rows: Vec<(u64, u64)>,
+    woke: u64,
+    missed: Value,
+    word: Value,
+}
+
+impl Prepared {
+    /// Whether each row's slot is the slot its recorded start falls on, on an interval of 100 ms, and each start
+    /// lies inside the window of `window` milliseconds.
+    fn by_its_start(&self, window: u64) -> bool {
+        let on_its_slot = |(slot, start): &(u64, u64)| *slot == start / 100 && *start <= window;
+        self.rows.iter().all(on_its_slot)
+    }
+}
+
+/// Time that passes between a scan's wake and the start it samples is the scan's own: the scan is admitted,
+/// credited and recorded by the one reading it takes, whatever slot its wait aimed at. The wait returns on its
+/// slot's time, which the clock's reading at the wake shows, and the preparation of the scan's ranges then
+/// takes 110 ms, so the start the scan samples lies 110 ms behind its wake.
+///
+/// Crossing a slot inside the window: on a window of 400 ms and an interval of 100 ms the wake for slot 1 comes
+/// at 100 ms and the scan samples 210 ms. It is credited to slot 2, the slot of its start, with that start, and
+/// slot 1 is missed. Each row's slot is the slot its recorded start falls on.
+#[test]
+fn time_between_a_wake_and_the_sampled_start_credits_the_slot_the_start_falls_on() {
+    let crossed = prepared((400 * MS, 100 * MS), &[(0, 110 * MS)], 0);
+    let expected = Prepared {
+        rows: vec![(0, 0), (2, 210), (3, 300), (4, 400)],
+        woke: 100,
+        missed: json!([1]),
+        word: json!("counted"),
+    };
+    assert_eq!(crossed, expected);
+    assert!(crossed.by_its_start(400));
+}
+
+/// Time that passes between a scan's wake and the start it samples can carry the start behind the window's
+/// end, and the scan is then no scan: on a window of 300 ms and an interval of 100 ms the wake for slot 2 comes
+/// on its time, at 200 ms, the preparation of the scan's ranges takes 110 ms, and the scan samples 310 ms. No
+/// read is submitted: no row holds slot 2, the stale one, or a start behind the window, and slots 2 and 3 are
+/// missed.
+#[test]
+fn time_between_a_wake_and_a_start_behind_the_window_credits_no_slot_and_reads_nothing() {
+    let expired = prepared((300 * MS, 100 * MS), &[(1, 110 * MS)], 1);
+    let expected = Prepared {
+        rows: vec![(0, 0), (1, 100)],
+        woke: 200,
+        missed: json!([2, 3]),
+        word: json!("counted"),
+    };
+    assert_eq!(expired, expected);
+    assert!(expired.by_its_start(300));
 }
 
 /// The holder's take of trial 0 and the issuer's counted trial 0 over it: the rig, both sides, the holder's
