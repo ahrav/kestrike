@@ -883,7 +883,8 @@ pub(crate) struct Retained {
 }
 
 /// Why a replay takes a line no further: it is no line of the record; it states a write that names no
-/// attach's line ahead of it, or a read with no attach's line ahead of it, a write of an attach whose line
+/// attach's line ahead of it, or a read, a hold or the end of an arming with no attach's line ahead of it,
+/// a write of an attach whose line
 /// states no facts, or a write whose `qualified`
 /// is not what its attach's facts derive; it states the refusal of a write whose line is not the line just
 /// ahead of it; it states a landed hold of no write the record states as passed on with no terminal; or it
@@ -920,7 +921,10 @@ impl Retained {
     /// driver's and states a write as qualified by the profile of its driver's attach alone, so a line that
     /// states another answer, in either direction, is none of its lines. An attach whose driver stated no
     /// facts is no fault by itself; a write under it is, since nothing derives its qualification. A read's
-    /// line is the wrapper's only behind an attach's line too.
+    /// line, a hold's line and the line of an arming's end are the wrapper's only behind an attach's line
+    /// too: the wrapper states each of them at a command of one driver, and states that driver's attach
+    /// ahead of every line of it. A hold's line with no attach ahead of it states a hold that no driver
+    /// of the record made, and a trip record beside it would be read as the cycle's held unit.
     ///
     /// A refusal's line is taken only for the write whose line is the line just ahead of it: the wrapper
     /// states a refusal behind the driver's answer to the submit, with no line between. A refusal that
@@ -943,7 +947,8 @@ impl Retained {
     ///
     /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it,
     /// [`Untaken::Unattached`], [`Untaken::Unevidenced`] and [`Untaken::Misqualified`] for a write's line
-    /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line with no attach's line ahead
+    /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line, a hold's line and an
+    /// `unheld` line with no attach's line ahead
     /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated,
     /// [`Untaken::Unpassed`] for a landed hold's line where the last write the record states at its range
     /// has a terminal or the record states none, and
@@ -977,7 +982,7 @@ impl Retained {
         if line.get("write").is_some() {
             attributed(line, &self.attaches)?;
         }
-        if line.get("read").is_some() && self.attaches.is_empty() {
+        if (line.get("read").is_some() || armed) && self.attaches.is_empty() {
             return Err(Untaken::Unattached);
         }
         let stated = self.fresh.then(|| self.writes.len() as u64 - 1);
@@ -1024,7 +1029,8 @@ impl Retained {
 /// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, or that
 /// begins behind a whole hold's line, where the wrapper begins no append, for a write's
 /// line that names no attach's line ahead of it, that names an attach whose line states no facts, or whose
-/// `qualified` is not what its attach's facts derive
+/// `qualified` is not what its attach's facts derive, for a read's line, a hold's line or an `unheld`
+/// line with no attach's line ahead of it
 /// ([`Retained::take`]), for a record
 /// that
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
@@ -1083,7 +1089,7 @@ pub(crate) fn replay_within(
                 let line = at + 2;
                 return Err(format!(
                     "line {line} of {WRITES} states a write that names no attach's line ahead of it, \
-                     or a read with no attach's line ahead of it"
+                     or a read, a hold or the end of an arming with no attach's line ahead of it"
                 ));
             }
             Err(Untaken::Late) => {

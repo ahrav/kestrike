@@ -1010,6 +1010,59 @@ fn a_write_that_names_no_attach_or_an_attach_of_too_little_to_derive_a_profile_d
     assert!(why.contains(unevidenced), "{why}");
 }
 
+/// A hold's line and the line of an arming's end are the wrapper's only behind an attach's line, as a
+/// read's line is: the wrapper states each at a command of a driver whose attach it stated first. A
+/// record of a header and a kept hold's line, with no attach's line, beside the trip record of that hold
+/// states a hold that no driver of the record made. The replay refuses it with the refusal it gives a
+/// read with no attach's line ahead of it, and refuses an `unheld` line there the same way. The reading
+/// then states no unit, over a medium that holds the unit as the trip record states it, and the check
+/// reads `check:reading`. With the attach's line ahead of the hold's, the same hold replays, its unit
+/// reads as it stood and the check passes.
+#[test]
+fn a_hold_s_line_and_an_arming_s_end_with_no_attach_s_line_ahead_refuse_the_replay_as_a_read_does()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let at = (FIRST_SLOT_UNIT + 3) * UNIT;
+    let medium = vec![0x5a; at as usize + PIECE];
+    let bare = |line: &Value| format!("{}{line}\n", header(1).line()).into_bytes();
+    let read = json!({ "read": { "start": 0, "len": 4096 } });
+    let unattached = replay(&bare(&read)).err().expect("a read with no attach");
+    assert!(
+        unattached.contains("line 2 of cell-writes") && unattached.contains("no attach's line"),
+        "{unattached}"
+    );
+    std::fs::write(dir.join(WRITES), header(1).line()).unwrap();
+    let trip = kept_beside(dir, &medium, at);
+    let stated = std::fs::read(dir.join(WRITES)).unwrap();
+    let held = lines_behind(dir).pop().expect("the hold's line");
+    assert_eq!(stated, bare(&held), "a header and the hold's line");
+    let refused = replay(&stated).err();
+    assert_eq!(refused.as_ref(), Some(&unattached), "a hold's line");
+    let ended = replay(&bare(&unheld_at(at))).err();
+    assert_eq!(ended.as_ref(), Some(&unattached), "an arming's end");
+    let budget = (usize::MAX, usize::MAX, usize::MAX);
+    for line in [&read, &held, &unheld_at(at)] {
+        let taken = Retained::default().take(line, budget);
+        assert_eq!(taken, Err(Untaken::Unattached), "{line}");
+    }
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    assert_eq!(report.held, None, "no unit of a hold no driver made");
+    assert_eq!(report.observed.unread, Some(unattached));
+    let cell = passing_cell();
+    assert_eq!(verdict(&checked(dir, None, &cell).0), (false, UNREAD));
+    // The control: the same hold behind the attach's line of the driver that made it.
+    std::fs::write(dir.join(WRITES), record(&[])).unwrap();
+    assert_eq!(kept_beside(dir, &medium, at), trip, "the same hold");
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let unit = report.held.expect("the held unit");
+    assert_eq!((unit.whole, report.observed.unread), ("old", None));
+    assert_eq!(verdict(&checked(dir, None, &cell).0), (true, "Warm"));
+}
+
 /// A refusal's line is the wrapper's only just behind the line of the write it names: the wrapper states a
 /// refusal behind the driver's answer to the submit, with no line between. A refusal that names an earlier
 /// write, one with no recorded terminal among them, does not replay: taken, it would take out of the plan
