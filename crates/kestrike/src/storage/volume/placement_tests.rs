@@ -111,7 +111,9 @@ fn unplaceable_capture_refused_before_submit() {
 }
 
 /// Steps the device until the staged unit command ends and returns its result.
-fn finish(dev: &mut super::super::volume_fixture::Device<'_, '_>) -> super::checkpoint::UnitDone {
+pub(super) fn finish(
+    dev: &mut super::super::volume_fixture::Device<'_, '_>,
+) -> super::checkpoint::UnitDone {
     (0..1000)
         .find_map(|_| {
             super::super::volume_fixture::step(

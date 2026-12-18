@@ -751,14 +751,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
-        let checkpoint_run = match write_join {
-            0 => 1,
-            join => {
-                let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
-                let bytes = u64::from(join.min(maintenance));
-                (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32
-            }
-        };
+        let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
+        let bytes = u64::from(write_join.min(maintenance));
+        let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
             read_windows,
             write_max,

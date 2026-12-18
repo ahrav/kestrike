@@ -20,7 +20,7 @@ use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
 use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::metadata::JOURNAL;
-use super::placement_tests::{finish_for, test_layout};
+use super::placement_tests::{finish, finish_for, test_layout};
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
 use crate::storage::{EngineBudget, HostShare, IO_UNIT};
@@ -62,15 +62,6 @@ fn staged(
         &EngineBudget::unlimited(),
     )
     .expect("premise: the stage reserves a slot")
-}
-
-fn finish(dev: &mut Device<'_, '_>) -> UnitDone {
-    (0..1000)
-        .find_map(|_| {
-            step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
-            dev.volume.take_unit()
-        })
-        .expect("the unit command ends")
 }
 
 fn slot_start(slot: u32) -> u64 {
