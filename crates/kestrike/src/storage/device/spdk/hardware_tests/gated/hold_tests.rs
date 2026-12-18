@@ -1639,3 +1639,154 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
 }
+
+/// An arming that ends with no hold leaves its line in the record and no trip record, calls no park, and
+/// the tenure runs on as one that holds nothing: the write passes on, and a later write that the instant
+/// would name is not held. The rows: a read at the hold that the driver refuses, one the device fails, a
+/// landed write that the driver refuses, and a landed write whose completion states no whole transfer,
+/// which is handed on behind its own line. The layout puts the delta region at unit 21 and the payload
+/// at unit 32.
+#[test]
+fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Ended {
+        ReadRefused,
+        ReadFailed,
+        WriteRefused,
+        Unlanded,
+    }
+    let layout = crate::failover::records::Layout {
+        units: 32,
+        slots: 3,
+        slot_units: 4,
+        entries: 1,
+    };
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let rows = [
+        (
+            Ended::ReadRefused,
+            Instant::SegmentWrite,
+            "the driver refused the read: QueueFull",
+        ),
+        (
+            Ended::ReadFailed,
+            Instant::SegmentWrite,
+            "the device failed the read: Kernel(-5)",
+        ),
+        (
+            Ended::WriteRefused,
+            Instant::SegmentLanded,
+            "the driver refused the held write: QueueFull",
+        ),
+        (
+            Ended::Unlanded,
+            Instant::SegmentLanded,
+            "states no whole transfer: Kernel(-5)",
+        ),
+    ];
+    for (ended, instant, why) in rows {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant,
+            ..header()
+        };
+        let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let parks = Rc::new(Cell::new(0_u32));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&layout, park).expect("a record's hold");
+        let (turned, device) = (Cell::new(false), control.clone());
+        hold.turn = Box::new(move || {
+            // The read at the hold is with the device: the row's fault meets it, or the write behind it.
+            if !turned.replace(true) {
+                match ended {
+                    Ended::ReadFailed => device.fault(token(1), failed),
+                    Ended::WriteRefused => device.refuse_next(full),
+                    Ended::ReadRefused | Ended::Unlanded => {}
+                }
+            }
+            device.tick(64);
+        });
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = HoldAt::new(disk, Rc::clone(&writes));
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        if ended == Ended::ReadRefused {
+            control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the last pick.
+        let submitted = unsafe { held.submit_write(token(1), units(40, 1), memory) };
+        assert_eq!(
+            submitted.is_err(),
+            ended == Ended::WriteRefused,
+            "{ended:?}"
+        );
+        let mut out = Vec::with_capacity(8);
+        if ended == Ended::Unlanded {
+            control.fault(token(1), failed);
+        }
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+        // A later payload write below the first is one the header's states would name, and the segment's
+        // armed nothing further either way: it passes on.
+        let later = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = later.range(UNIT as u32).unwrap();
+        // SAFETY: as above.
+        unsafe { held.submit_write(token(2), units(36, 1), memory) }.unwrap();
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+        let handed: Vec<u64> = out.iter().map(|done| done.token.raw()).collect();
+        let passed = if ended == Ended::WriteRefused {
+            vec![2]
+        } else {
+            vec![1, 2]
+        };
+        assert_eq!(handed, passed, "{ended:?}: each passed write's completion");
+        let text = std::fs::read_to_string(scratch.path().join(WRITES)).unwrap();
+        let lines: Vec<Value> = (text.lines().skip(1))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let unheld = stated(&lines, "unheld");
+        assert_eq!(unheld.len(), 1, "{ended:?}: {text}");
+        let line = unheld[0];
+        let named = (
+            line["instant"].as_str(),
+            line["start"].as_u64(),
+            line["len"].as_u64(),
+        );
+        assert_eq!(
+            named,
+            (Some(instant.name()), Some(40 * UNIT), Some(UNIT)),
+            "{ended:?}"
+        );
+        assert!(
+            line["why"].as_str().unwrap().contains(why),
+            "{ended:?}: {line}"
+        );
+        assert!(
+            stated(&lines, "held").is_empty(),
+            "{ended:?}: no hold's line"
+        );
+        assert_eq!(
+            stated(&lines, "write").len(),
+            2,
+            "{ended:?}: both writes passed on"
+        );
+        let trip = super::hold::Trip::standing(scratch.path());
+        assert_eq!(
+            (trip, parks.get()),
+            (Ok(None), 0),
+            "{ended:?}: no trip record, no park"
+        );
+        let record = writes.borrow();
+        assert!(!record.latched() && !record.parked(), "{ended:?}");
+        // The record of an arming that ended replays: each line is one of the record's table.
+        assert!(super::reading::replay(text.as_bytes()).is_ok(), "{ended:?}");
+    }
+}

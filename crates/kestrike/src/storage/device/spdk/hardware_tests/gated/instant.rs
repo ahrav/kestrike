@@ -65,7 +65,14 @@ completed write left on the device, ahead of its bind or, where the kernel's nod
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
 cell's check with ok false and check:reading where that reading does not stand whole, and with
-check:completed-write where a piece read short or with other bytes.";
+check:completed-write where a piece read short or with other bytes.
+With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
+write's range through its driver, keeps the write of a -write state from the device or withholds the
+completion of a -landed state's, appends the hold's line to cell-writes, replaces cell-trip and parks. A
+cell-trip beside no cell-writes, and one of another tenure than cell-writes states, exit 2. The start that
+finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
+check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
+write and as the write's for a landed one, and where the cycle held no unit.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -20,7 +20,7 @@ takes the same place, behind the wipe and ahead of the first `start`, in a cycle
 the cache's own owner.
 
 - **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
-  entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes` and
+  entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes`, `cell-trip` and
   `cell-reading`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
@@ -204,6 +204,8 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a refused write | `refused` (the write's number), `reason` (the driver's own name for the refusal, as `QueueFull`; a reader refuses a record that states another) | behind a submission the device refused |
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
+| a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: behind the read at the hold that the driver refused or the device failed, behind the refusal's line of a landed write the driver refused, and ahead of the completion's line of a landed write whose completion states no whole transfer |
 
 A reader takes the record by these rules.
 
@@ -262,6 +264,10 @@ A reader takes the record by these rules.
   is none of the two forms, or whose `ok` is not what that status states for its write's `len`: the wrapper
   writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
   device's own word.
+- A hold's line is the record's last: the wrapper states nothing behind it, so a whole line behind a `held`
+  line refuses the record. A `held` line whose `status` is not null for a kept write, or no whole transfer
+  of the write's `len` for a landed one, is no line of the record. An `unheld` line states that the tenure
+  ran on with no hold; a reader judges nothing by it.
 
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
@@ -272,6 +278,66 @@ the inner driver's own and does not carry the latch), and the tenure does not co
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
 open waits on, as the activation write's, the owner's table keeps that command, and the driver ends contained
 with an unproven stop.
+
+## The hold and the trip record
+
+The recording wrapper of the cycle's first tenure arms one hold: the first write of the tenure that the
+instant names. It tells the write by the regions of the tenure's layout and by the writes it stated ahead of
+it:
+
+| State | The held write | Withheld | Must read |
+| --- | --- | --- | --- |
+| `activation-write` | the write at the activation record's unit, unit 8 | the write | old |
+| `root-slot-write` | the tenure's first write into the root area, units 0 to 7 | the write | old |
+| `root-slot-landed` | the tenure's second write into the root area | its completion | new |
+| `segment-write`, `segment-landed` | the tenure's first payload write, which is a later segment of a fill's record: a fill submits its first buffer, which holds the header, last | the write; its completion | old; new |
+| `header-write`, `header-landed` | the first payload write that starts below the payload write before it: a fill's header segment, its last data write and its lowest start | the write; its completion | old; new |
+| `suffix-write`, `suffix-landed` | the first write into the delta region behind a payload write: the first suffix block behind a fill | the write; its completion | old; new |
+
+The regions are those of the layout the owner sizes for the exercise's shape and pattern: the delta region
+stands behind the checkpoint slots and the payload behind the layout's units. That layout is the tenure's
+where the cycle began at a wipe, which removes the store, so the cycle's first tenure seeds the layout it
+sized; a store that an earlier cycle left with a longer prefix would put the payload further out than the
+hold looks. The two segment states and the two header states need a fill of more than one write command.
+
+With the named write in hand the wrapper reads the write's range through the driver into the write's own
+buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
+zero is never assumed, and a unit of the payload has a known old content. A `-write` state then keeps the
+write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
+withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
+`held` line, replaces `cell-trip` in one synced act, the cell's publish of a record, and parks: the owner's
+unit stays at the hold until the interruption or a `stop` ends it. The record is latched from the `held`
+line on, so no later command reaches the device and no completion reaches the cache. Where the read at the
+hold is refused or fails, where the driver refuses a landed write and where a landed write's completion
+states no whole transfer, the arming ends behind its `unheld` line with no trip record, the write or its
+completion passes on, and the tenure runs on as one that holds nothing. A trip record that does not
+publish leaves the latched record and no park: the owner ends 1.
+
+`cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
+`started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
+`kept`, `start` and `len` of the held write, and `old` and `new`, one SHA-256 for each piece of what the
+range held at the hold and of the write's own bytes. It stands only behind a hold that stands, so a command
+that prints a line for the hold prints it behind this record.
+
+A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`; a later tenure finds the
+record and records and holds nothing; under `control`, and with no instant, nothing is recorded or held. A
+`cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, and one of another
+tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
+refused inputs: `start` and the owner exit 2.
+
+Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
+`activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the
+simulated disk the cycle's second `start` opens cold behind `root-slot-write`, and the cell's rules pass that
+open. Behind `activation-write` the second open is refused with the code `local` and the reason `Retained`:
+the cache's fresh sequence lays its retained refusal, the entry `authority-refused-*` of the state directory,
+ahead of the activation write and releases it on activation, so an interruption at that state leaves it, and
+the next start refuses at its local-record step (the rule RetainedRefusal at the head of
+`crates/kestrike/src/failover/fresh.rs`). The open record of that start states the code; the reason stands in
+the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, so on a cell
+a cycle of `activation-write` is cut at its second `start`. By the exercise's definition such a cycle ends at
+that refusal and counts by it: the second `start` is refused with `local` and `Retained`, the held unit's
+reading ahead of the bind is judged as in every other cycle, and no other rule of the verdict fails. The
+retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
 
 ## The reading
 
@@ -618,6 +684,7 @@ The report's line is a JSON object:
 | `same` | of the writes in `whole`, the numbers of those whose old and new image are equal at every piece the reading reads for the write: under each of those pieces a completed write's piece of the same length and digest stands, as where the capture of a checkpoint writes a unit again with the bytes it holds. The list is computed over those pieces alone, from the record: a write with a piece that no completed write stands under is not listed, whatever its other pieces state. Such a comparison checks integrity, that the unit's bytes stand, and is no trial of the atomic unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at a settled piece alone: a write the profile does not qualify, and a qualified write at a piece it shares with another unresolved write that is no identical write, where the piece is held to one image or to the set of the images. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `profiles` | the summary of the profile of each attach of the recorded tenure, in the record's order, as the attach's line states it and as the replay derived it again from that line's facts: null, or the profile's summary |
+| `held` | null where no `cell-trip` stood: the cycle held no unit. Else what the reading read of the unit the hold left: `trip` (the SHA-256 of the trip record's line as the reading read it), `instant`, `kept`, `start` and `len` as that record states them, `read` (what the read of each piece of the unit gave, in the device's order, in the form of a kept read: the piece's first byte, the count of bytes given and the SHA-256 of those bytes at the piece's length), `pieces` (the class each piece read as: `old`, as the piece stood at the hold; `new`, as the held write's; `torn`, as neither, a short read among them) and `whole` (`old` or `new` where every piece read so, else `torn`) |
 | `read` | the count of the compared pieces, those `settled` counts, that the road gave a read of |
 | `touched` | the count of the other pieces due, those the record holds no image of, that the road read whole. The reading is whole only where `read` equals `settled` and `settled` with `touched` equals `due` |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
@@ -631,6 +698,19 @@ completed write, and also for one whose completed writes all lie under an unqual
 opened their pieces, or under two unresolved writes of differing images, which take their pieces out of the
 compared ones; the report's `unjudged` and `overlapped` count those pieces, and `due` and `touched` state
 that they were read. A record that names no piece at all is read by neither road.
+
+The reading reads the unit a hold left behind the record's pieces, by the same road and the same function.
+It takes `cell-trip` only as the hold of the tenure the record states: a trip record that does not read, that
+is of another run, cycle, start, start record or instant than the record's header, or that states another
+hold than the record's last line, which the wrapper appends ahead of it, leaves the reading unmade, with the
+reason in `unread`. So does a unit whose pieces the road did not all read. With no trip record the report
+states no unit. A piece of the unit reads as `old` where the read gave it whole with the digest of what it
+held at the hold, as `new` where it gave the held write's, and as `torn` otherwise; a piece whose two images
+are one reads as the image its hold requires. A kept unit must read whole as old, and a landed one whole as
+new: a unit of several pieces is judged piece by piece, and a torn piece, a mix of old and new pieces and
+the other image are no way to pass. A landed write has no `completed` line, since its completion never
+reached the cache, so the replay holds it as a write with no recorded terminal; the held unit's verdict is
+the one that requires its bytes.
 
 ## The case check
 
@@ -682,7 +762,14 @@ the case prints `ok` false with that fact as `reason_code`:
 | --- | --- |
 | `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; the report's file holds no line of kept reads, or the report keeps fewer reads than the pieces the replay has the reading read, or reads that are not of the replay's pieces in their order; its line's counts of the pieces read or its failed piece are not what the comparison of the kept reads with the replay gives; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
 | `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
+| `check:held-unit` | no `cell-trip` stands and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; or a landed unit did not read whole as the held write's. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
-unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,
+unread, and that a piece of the held unit that fails the comparison of the completed writes, as a unit over a
+settled piece that reads as neither image does, reads `check:held-unit` where the unit does not read as its
+hold requires. The check reads `check:reading` as well where the trip record is none the reading takes, as
+stated above, where the report states a unit and no trip record stands or the reverse, and where the
+report's unit is not of the trip record that stands or states other classes than its reads give. Where the
+cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
+Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
