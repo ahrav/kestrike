@@ -22,11 +22,12 @@
 //! row on the other data unit, each on the payload unit its row names, and its loss record holds no other count and
 //! no cause. C's allocator then lists free the payload unit of each lost entry and of no other object of the cut,
 //! which the history requires from the allocator's free set and which leaves those units to C's fills. C opens its
-//! suffix, for which the store's record reserves [`RESERVED`] blocks, one more than any arm writes, and publishes a
-//! fill of [`FILLED`], the key of no object of the cut, and the history requires from C's resident set that the
-//! fill's record took the payload unit of a lost entry. C is lost while its simulated medium holds no command that
-//! it accepted and has not yet posted. The reconciler designates a fresh host D, which takes the shard over and
-//! loads warm with every read honest, and a client asks D for the lost entry's key.
+//! suffix, which the store's record names alone, under the session that C's takeover gave C's tenure, and for which
+//! it reserves [`RESERVED`] blocks, one more than any arm writes. C publishes a fill of [`FILLED`], the key of no
+//! object of the cut, and the history requires from C's resident set that the fill's record took the payload unit
+//! of a lost entry. C is lost while its simulated medium holds no command that it accepted and has not yet posted.
+//! The reconciler designates a fresh host D, which takes the shard over and loads warm with every read honest, and
+//! a client asks D for the lost entry's key.
 //!
 //! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
 //! behind C's end:
@@ -103,12 +104,13 @@
 //! The case's assertions are each load's own report, the certified ends D's load raises, the unit that C and that D
 //! holds each object of the cut on and the count of the resident slots of each, C's allocator's free set over the
 //! payload units of the cut's objects, the extent of the lost entry's slot at D and D's allocator's hold of its
-//! payload unit, the record on that unit, the writes that C's device accepted, the units that C's suffix reserves on
-//! the media with the reads of them that D's device delivered, and the client's outcome and bytes with, between the
-//! client's admission of the GET and the end of the round in which the client has its outcome, the rise of the
-//! owner's count of lookup false positives and the read of the asked unit's header that D's device accepted and
-//! delivered; the history oracle's verdict on the history lies outside them. The fault is the history's own, armed
-//! by [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
+//! payload unit, the record on that unit, the session and the width of the one suffix that the store's record
+//! names, the writes that C's device accepted, the units that C's suffix reserves on the media with the reads of
+//! them that D's device delivered, and the client's outcome and bytes with, between the client's admission of the
+//! GET and the end of the round in which the client has its outcome, the rise of the owner's count of lookup false
+//! positives and the read of the asked unit's header that D's device accepted and delivered; the history oracle's
+//! verdict on the history lies outside them. The fault is the history's own, armed by
+//! [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
 //! history's last successor alone, and the history holds no damage row for it: here a second successor follows the
 //! one whose read is faulted.
 
@@ -286,11 +288,21 @@ fn extent_of(serving: &Serving<'_>, n: u8) -> Option<(u64, u32)> {
     })
 }
 
+/// What the history keeps of C's tenure, read from C's side before the tenure drops.
+struct Ended {
+    /// The lost object whose key D is asked for: in a fill arm the one whose payload unit the fill took, in the
+    /// control the arm's own.
+    asked: u8,
+    /// C's tenure, with the session that C's takeover gave it.
+    tenure: Tenure,
+    /// The device range, as its first byte and one past its last, of each write that C's device accepted over the
+    /// tenure, from the device's capture.
+    writes: Vec<(u64, u64)>,
+}
+
 /// C's tenure in `arm`: its takeover, its warm load under the corrupt read of the named slot's first data unit,
 /// and what the arm has it do behind the load. The tenure drops at the return, which is the loss of C's host.
-/// Returns the lost object whose key D is asked for: in a fill arm the one whose payload unit the fill took, in
-/// the control the arm's own. Beside it returns the device range, as its first byte and one past its last, of each
-/// write that C's device accepted over the tenure, read from the device's capture ahead of the return.
+/// Returns what the history keeps of the tenure ([`Ended`]), read ahead of the return.
 ///
 /// # Panics
 ///
@@ -312,7 +324,7 @@ fn extent_of(serving: &Serving<'_>, n: u8) -> Option<(u64, u32)> {
 /// acknowledged, C's simulated medium holds no command and no undelivered completion behind the rounds that follow
 /// each capture pass of `Removed`, the control's object is one that the load lost, and C's device capture holds
 /// every command of the tenure.
-fn first_successor(world: &mut World, arm: Arm) -> (u8, Vec<(u64, u64)>) {
+fn first_successor(world: &mut World, arm: Arm) -> Ended {
     let faulted = row_unit(world.a.named, 0);
     // A load checks a unit's record header first at its magic word, the unit's first eight bytes, so the header of
     // the bytes the faulted read returns fails there, with the changed word found.
@@ -445,7 +457,11 @@ fn first_successor(world: &mut World, arm: Arm) -> (u8, Vec<(u64, u64)>) {
             _ => None,
         })
         .collect();
-    (asked, writes)
+    Ended {
+        asked,
+        tenure: serving.tenure,
+        writes,
+    }
 }
 
 /// One arm of the module's history. Returns the object D was asked for. `ends` is the arm's check of the GET's
@@ -456,8 +472,8 @@ fn first_successor(world: &mut World, arm: Arm) -> (u8, Vec<(u64, u64)>) {
 ///
 /// Beside the panics of [`first_successor`]:
 ///
-/// - when the store's record names other suffixes than C's one, or reserves for it another count of blocks than
-///   [`RESERVED`];
+/// - when the store's record names other than one suffix, names it under another session than the one that C's
+///   takeover gave C's tenure, or reserves for it another count of blocks than [`RESERVED`];
 /// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
 ///   session or, in the control, the object's own under A's: when the unit's record header fails a check of its
 ///   own under the volume's record configuration or names another key or session, when the header fails a read's
@@ -496,12 +512,22 @@ fn first_successor(world: &mut World, arm: Arm) -> (u8, Vec<(u64, u64)>) {
 fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     let mut world = World::new(50, false);
     let at_rest = world.a.media.borrow().to_vec();
-    let (asked, writes) = first_successor(&mut world, arm);
+    let Ended {
+        asked,
+        tenure,
+        writes,
+    } = first_successor(&mut world, arm);
     let held = world.units(asked).1;
     let ancestry = restart_tests::shard_now(&world.records).ancestry;
     let [suffix] = ancestry.as_slice() else {
         panic!("premise: the record names C's suffix alone: {ancestry:?}");
     };
+    assert_eq!(
+        tenure_of(suffix.session),
+        tenure,
+        "{arm:?}: the one suffix that the store's record names is of the session that C's takeover gave C's \
+         tenure: {suffix:?}"
+    );
     assert_eq!(
         suffix.end - suffix.start,
         RESERVED,
