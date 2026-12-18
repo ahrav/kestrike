@@ -551,7 +551,10 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
 /// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`],
 /// [`OTHER_LAYOUT`], [`PAST_UNITS`], [`NO_CAPTURE`] or
 /// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
-/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge. The
+/// every load. Each stop of the second pass holds for a load whose loss account the owner holds as undecided as
+/// for a decided one: the skip of an undecided load falls behind every stop, directly ahead of the count, and
+/// leaves out the count alone ([`Load::damaged_units`]). The judgment of such a history stops, so no report passes
+/// behind a note the legs cannot judge. The
 /// first pass reads the row of every note before it returns, so a note with no one row stops the judgment ahead
 /// of any leg's violation, an earlier load's broken installed leg included.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
