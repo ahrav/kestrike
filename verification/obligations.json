@@ -979,7 +979,7 @@
       "id": "miri-cancelled-command-keeps-custody",
       "property": "EBS4-E-07",
       "transition": "a deadline or cancel over an accepted command",
-      "invariant": "the command ends once and its record and buffer stay held until the real terminal",
+      "invariant": "each read delivers one Done in the rounds observed; one read record is live and one read-response buffer is quarantined after the timeout round and after the two later rounds for the timed-out read, and immediately after cancel and after the Done round for the explicitly cancelled read; after each hold's release and four rounds the census shows its record-held flag clear and no quarantined read-response buffer, and those four rounds deliver no event",
       "job": "miri",
       "tests": ["storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal"],
       "controls": [],

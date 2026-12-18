@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-miri-cancelled-command-keeps-custody",
+  "kind": "contract-change",
+  "changed": "The invariant of miri-cancelled-command-keeps-custody in verification/obligations.json changes whole; the record keeps its property, its transition, its job, its test, its no_control text and its reference. It read \"the command ends once and its record and buffer stay held until the real terminal\" and reads \"each read delivers one Done in the rounds observed; one read record is live and one read-response buffer is quarantined after the timeout round and after the two later rounds for the timed-out read, and immediately after cancel and after the Done round for the explicitly cancelled read; after each hold's release and four rounds the census shows its record-held flag clear and no quarantined read-response buffer, and those four rounds deliver no event\". The sentence it replaces said more than the record's listed test checks: that test counts the Done deliveries to the reader and compares samples of the custody census, it counts no device terminal, and it does not watch custody between its samples. The sentence now states what the test counts and where it samples.",
+  "property_action": {
+    "action": "none",
+    "reason": "The sentence now states what the record's listed test counts and samples, and the property the record cites stands as it was; no property is added. The test list stays, and that test gains one sample of the census in the same change, directly behind the cancel, which the sentence names."
+  }
+}
