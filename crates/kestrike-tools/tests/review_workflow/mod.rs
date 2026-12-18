@@ -92,14 +92,19 @@ impl Drop for Scratch {
     }
 }
 
-/// A scratch root under a directory that takes its group's writes and has no sticky bit is refused by
-/// that directory's name before anything is made under it, so no stand-in is installed there. The
-/// same root under a directory of mode 0700 is taken. The case makes both lineages in a scratch
-/// directory of its own, as its own user.
+/// A scratch root that resolves, through a link, to a directory under one that takes its group's
+/// writes and has no sticky bit is refused by the name of that physical directory, and nothing is
+/// made under the refused root at any time of the call: the root's modification time, set to a past
+/// instant ahead of the call, stands unchanged behind it, and a directory made there and removed
+/// again on the unwinding would move it. The same root under a directory of mode 0700 is taken
+/// through its link, and the scratch directory stands under the resolved root. The lineage of each
+/// link as it is spelled holds no shared directory, so both rows hold only where the root is
+/// resolved ahead of the check.
+/// The case makes both lineages in a scratch directory of its own, as its own user.
 #[cfg(unix)]
 #[test]
 fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_any_stand_in() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let own = Scratch::new();
     let rooted = |mode: u32| {
         let parent = own.path().join(format!("{mode:o}"));
@@ -109,20 +114,31 @@ fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_a
             fs::set_permissions(path, fs::Permissions::from_mode(mode))
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         }
-        (parent, root)
+        let link = own.path().join(format!("link-{mode:o}"));
+        symlink(&root, &link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+        (parent, root, link)
     };
-    let (shared, root) = rooted(0o770);
-    let refused = std::panic::catch_unwind(|| Scratch::under(&root)).err();
+    let (shared, root, link) = rooted(0o770);
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let opened = fs::File::open(&root).expect("the root opens");
+    opened
+        .set_modified(past)
+        .expect("the root's modification time is set");
+    let refused = std::panic::catch_unwind(|| Scratch::under(&link)).err();
     let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
     let said = said.expect("a root under a group-writable directory is refused with a sentence");
     assert!(
         said.starts_with("another user owns or can write") && said.contains(&format!("{shared:?}")),
         "the refusal names {shared:?}: {said}"
     );
-    let made = fs::read_dir(&root).expect("the refused root reads").count();
-    assert_eq!(made, 0, "nothing is made under the refused root");
-    let (_, root) = rooted(0o700);
-    let taken = Scratch::under(&root);
+    let modified = fs::metadata(&root).and_then(|status| status.modified());
+    assert_eq!(
+        modified.expect("the root's modification time reads"),
+        past,
+        "nothing is made under the refused root at any time of the call"
+    );
+    let (_, root, link) = rooted(0o700);
+    let taken = Scratch::under(&link);
     assert_eq!(taken.path().parent(), Some(root.as_path()));
 }
 
