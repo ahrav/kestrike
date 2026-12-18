@@ -217,7 +217,7 @@ coded!(fresh::Check = "fresh::Check":
     UnresolvedPage { page }, Release(error), Retention { original, error }
 );
 coded!(takeover::Check = "takeover::Check":
-    Records(error), Stale, Restart, Exhausted(refusal), Volume(trigger), Predecessor, Local(local),
+    Records(error), Stale, Restart, Exhausted(refusal), Volume(trigger), Predecessor, Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
     SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly
