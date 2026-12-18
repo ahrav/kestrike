@@ -3539,6 +3539,34 @@ fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
     churn.end_held_write(token, held.len());
 }
 
+/// A fresh churn and a fill on it that was offered one small body in one
+/// receive call that must succeed: the device holds the fill's one write,
+/// pending and unexecuted. Returns the churn, the fill and the write's
+/// token. Each caller stages the write itself and asserts its stage.
+fn pending_write_of_a_small_fill() -> (
+    Churn,
+    WritableFill<'static, 'static, TestPlatform>,
+    CommandToken,
+) {
+    let mut churn = Churn::new(0, false, false);
+    let mut fill = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
+    let small = super::writable_tests::bytes(SMALL.1, 1);
+    fill.receive(&mut churn.dev.volume, &small, &mut ample_io())
+        .unwrap();
+    let [write] = churn.dev.control.held()[..] else {
+        panic!(
+            "the first fill's one write\n{}",
+            churn.dev.control.describe()
+        );
+    };
+    assert_eq!(
+        held_writes_by_stage(&churn),
+        [1, 0, 0],
+        "the first fill's write is pending and unexecuted"
+    );
+    (churn, fill, write.token)
+}
+
 /// A fresh churn with one fill whose one write failed at the device and
 /// whose completion posted with no volume poll behind it: the device
 /// holds it as a posted completion, and the fill still counts it
@@ -3549,19 +3577,8 @@ fn posted_failure_of_a_small_fill() -> (
     WritableFill<'static, 'static, TestPlatform>,
     CommandToken,
 ) {
-    let mut churn = Churn::new(0, false, false);
-    let mut first = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
-    let small = super::writable_tests::bytes(SMALL.1, 1);
-    first
-        .receive(&mut churn.dev.volume, &small, &mut ample_io())
-        .unwrap();
-    let [write] = churn.dev.control.held()[..] else {
-        panic!(
-            "the first fill's one write\n{}",
-            churn.dev.control.describe()
-        );
-    };
-    churn.dev.control.fault(write.token, FAILED_WRITE);
+    let (churn, first, write) = pending_write_of_a_small_fill();
+    churn.dev.control.fault(write, FAILED_WRITE);
     churn.dev.control.tick(64);
     assert_eq!(
         held_writes_by_stage(&churn),
@@ -3576,7 +3593,7 @@ fn posted_failure_of_a_small_fill() -> (
         (1, false),
         "the first fill's failure has not reached the volume"
     );
-    (churn, first, write.token)
+    (churn, first, write)
 }
 
 /// A failed write that posted and waits for a poll is no write a later
@@ -3600,25 +3617,33 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
 /// second fill's writes.
 #[test]
 fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
-    let mut churn = Churn::new(0, false, false);
-    let mut first = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
-    let small = super::writable_tests::bytes(SMALL.1, 1);
-    first
-        .receive(&mut churn.dev.volume, &small, &mut ample_io())
-        .unwrap();
-    let [write] = churn.dev.control.held()[..] else {
-        panic!(
-            "the first fill's one write\n{}",
-            churn.dev.control.describe()
-        );
-    };
-    churn.dev.control.execute(write.token);
+    let (churn, first, write) = pending_write_of_a_small_fill();
+    churn.dev.control.execute(write);
     assert_eq!(
         held_writes_by_stage(&churn),
         [0, 1, 0],
         "the first fill's write is executed and unposted"
     );
-    later_hold_takes_its_own_fill_s_writes_alone(churn, first, write.token, false);
+    assert_eq!(
+        (
+            first.outstanding_commands(&churn.dev.volume),
+            first.terminal_failed(&churn.dev.volume)
+        ),
+        (1, false),
+        "the first fill's write has not reached the volume"
+    );
+    later_hold_takes_its_own_fill_s_writes_alone(churn, first, write, false);
+}
+
+/// Sends a second fill of the churn's largest body, under a key of its
+/// own, through the hold on `churn` and aborts it. Returns the fill's
+/// allocation and the held writes, whose count each caller asserts.
+fn second_largest_fill_aborted_holding_writes(
+    churn: &mut Churn,
+) -> (AllocationId, Vec<CommandToken>) {
+    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
+    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
+    churn.abort_holding_writes(fill, &bytes)
 }
 
 /// A pending read is no command a later hold takes. The read of a
@@ -3650,9 +3675,7 @@ fn a_pending_read_stays_out_of_a_later_hold() {
         [(read, Operation::Read)],
         "the read is the one pending, unexecuted command"
     );
-    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
-    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
-    let (id, held) = churn.abort_holding_writes(fill, &bytes);
+    let (id, held) = second_largest_fill_aborted_holding_writes(&mut churn);
     assert_eq!(held.len(), 3, "the fill's held writes");
     assert!(!held.contains(&read), "the hold took the pending read");
     churn.custody_under_held_writes(id.slot_index());
@@ -3672,9 +3695,7 @@ fn later_hold_takes_its_own_fill_s_writes_alone(
     write: CommandToken,
     failed: bool,
 ) {
-    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
-    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
-    let (id, held) = churn.abort_holding_writes(fill, &bytes);
+    let (id, held) = second_largest_fill_aborted_holding_writes(&mut churn);
     assert_eq!(held.len(), 3, "the second fill's held writes");
     assert!(
         !held.contains(&write),
@@ -3715,9 +3736,7 @@ fn later_hold_takes_its_own_fill_s_writes_alone(
 #[should_panic(expected = "the device holds a write beside the last held ones")]
 fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
     let (mut churn, _first, _write) = posted_failure_of_a_small_fill();
-    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
-    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
-    let (_id, held) = churn.abort_holding_writes(fill, &bytes);
+    let (_id, held) = second_largest_fill_aborted_holding_writes(&mut churn);
     assert_eq!(held.len(), 3, "the second fill's held writes");
     churn.end_last_writes(held, false);
 }
@@ -3972,9 +3991,7 @@ fn later_fill_on_a_returned_slot() -> (Churn, AllocationId, AllocationId) {
         .is_ok(),
         "the return reading must pass for the first fill ahead of the later fill"
     );
-    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
-    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
-    let (later, held) = churn.abort_holding_writes(fill, &bytes);
+    let (later, held) = second_largest_fill_aborted_holding_writes(&mut churn);
     assert_eq!(held.len(), 3, "the later fill's held writes");
     assert_eq!(
         later.slot_index(),
@@ -4174,11 +4191,7 @@ fn a_held_write_of_another_fill_fails_the_hold() {
 /// has not delivered, which the fixture asserts of the device's held
 /// commands: the fill counts the write and a hold leaves it out.
 fn executed_write_of_a_small_fill() -> (Churn, WritableFill<'static, 'static, TestPlatform>) {
-    let mut churn = Churn::new(0, false, false);
-    let mut fill = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
-    let bytes = super::writable_tests::bytes(SMALL.1, 1);
-    fill.receive(&mut churn.dev.volume, &bytes, &mut ample_io())
-        .unwrap();
+    let (churn, fill, _write) = pending_write_of_a_small_fill();
     churn.dev.control.tick(64);
     assert_eq!(
         (
