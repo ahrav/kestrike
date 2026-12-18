@@ -156,6 +156,7 @@ pub struct SoakConfig {
     /// The largest body a fill draws; every fill carries no metadata.
     pub body_cap: usize,
     /// Ledger capacity: held leases, live reads and the open fill at once.
+    /// `bound::admit` requires `capacity > pressure + SHAPE.read_ops + 1`.
     pub capacity: usize,
     /// Leases the soak holds at most, below `capacity`.
     pub pressure: usize,
@@ -172,7 +173,7 @@ pub const SMOKE: SoakConfig = SoakConfig {
     seed: 1,
     keys: NonZeroU8::new(32).unwrap(),
     body_cap: 200_000,
-    capacity: 12,
+    capacity: 16,
     pressure: 4,
     cut_every: 64,
     patience: Duration::from_secs(30),
@@ -524,6 +525,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
+        let events = (2 * volume.read_shape().read_ops as usize + 2).max(8);
         Self {
             storage,
             volume,
@@ -572,7 +575,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             clock: None,
             #[cfg(test)]
             observe_cancel: None,
-            events: Vec::with_capacity(8),
+            events: Vec::with_capacity(events),
             #[cfg(test)]
             device: None,
             #[cfg(test)]

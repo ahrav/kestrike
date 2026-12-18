@@ -1498,7 +1498,7 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 crate::storage::CpuSet::current().unwrap(),
             )

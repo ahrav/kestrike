@@ -47,7 +47,7 @@ use super::sim_tests::{
     PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, shard_store_with,
     storage, takeover, tenure,
 };
-use super::tests::{live, tick, units};
+use super::tests::{live, read_or_miss, tick, units};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -97,15 +97,7 @@ fn served<'s, D: Disk>(
     key: &[u8; 32],
 ) -> Option<Vec<u8>> {
     let mut reader = storage.register().unwrap();
-    match lookup(&mut reader, key, 4) {
-        Ok(lease) => {
-            let delivered = read_back(volume, control, &lease);
-            assert_eq!(delivered.status, ReadStatus::Complete);
-            Some(delivered.bytes)
-        }
-        Err(LookupError::Missing) => None,
-        Err(other) => panic!("{other:?}"),
-    }
+    read_or_miss(&mut reader, volume, control, key)
 }
 
 /// Publishes a fill of `key` with `body`, then services both shards' fill tables so departed fills free their rows
@@ -197,9 +189,18 @@ fn expiring<'s, 'a>(
     lease
 }
 
-/// Ticks until the block of LSN `lsn` is submitted and returns that first write's token while it is pending, or
-/// `None` when eight ticks submit no such block.
-fn first_write(
+/// Ticks at most eight times and reads the journal cell behind each tick. At the first reading that holds the
+/// command of the block of LSN `lsn`, staged or submitted, returns the token of the last write in the device's
+/// capture, of any region. Returns `None` when none of the eight readings holds that command; a tick can stage the
+/// command and clear it ahead of its reading, where its submit is refused for another reason than a full command
+/// table or device queue. In a capture that has not overflowed, that write is the last the device accepted. Where
+/// the device accepted no write of the block before the call, the unit that write names shows whether it is the
+/// block's first write, still pending; the callers outside this module check it.
+///
+/// # Panics
+///
+/// When the journal cell holds the block's command and the capture holds no write.
+pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
 ) -> Option<super::super::super::device::CommandToken> {

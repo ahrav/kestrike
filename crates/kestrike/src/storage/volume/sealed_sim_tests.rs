@@ -25,10 +25,12 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target, scan_step};
+use super::metadata::scan_step;
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
+use super::warm::sim_tests::{
+    PREFIX, first_write, predecessor_session, storage as suffix_storage, tenure,
+};
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -295,18 +297,14 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
-    let mut write = None;
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-        let staged = (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target);
-        if staged == Some(Target::Delta(LSN)) {
-            write = delta_writes(&dev.control).last().copied();
-            break;
-        }
-    }
-    let (token, unit) = write.ok_or("the block of LSN 0 was not submitted")?;
-    if unit != DELTA + LSN {
-        return Err(format!("the block of LSN 0 went to unit {unit}"));
+    let token = first_write(&mut dev, LSN).ok_or("the block of LSN 0 was not submitted")?;
+    let went = (delta_writes(&dev.control).into_iter())
+        .find_map(|(write, unit)| (write == token).then_some(unit));
+    let unit = DELTA + LSN;
+    if went != Some(unit) {
+        return Err(format!(
+            "the block of LSN 0 went to {went:?}, its unit of the delta region or none"
+        ));
     }
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();

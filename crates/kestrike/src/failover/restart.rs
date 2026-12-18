@@ -696,6 +696,10 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
+                #[cfg(test)]
+                if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
+                    self.current(client, &session).map_err(refuse)?;
+                }
                 self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
@@ -798,7 +802,10 @@ impl Restart<'_> {
         if record.reach != Reach::Shared {
             return Err(Check::Reach(record.reach));
         }
-        if record.active != self.holder.volume || record.owner != self.holder.host {
+        let deposed = record.active != self.holder.volume || record.owner != self.holder.host;
+        #[cfg(test)]
+        let deposed = deposed && !tests::planted(tests::Plant::NoDeposition);
+        if deposed {
             return Err(Check::Deposed);
         }
         if record.attempts == 0 {

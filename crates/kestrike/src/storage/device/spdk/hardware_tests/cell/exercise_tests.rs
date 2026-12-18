@@ -1438,7 +1438,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "stop opens the state directory once: it takes its lock, reads its records and releases in that directory, whatever the path names later.",
         "stop ends a listed unit of the cycle only where the unit's environment holds exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened.",
         "Every other listed unit stays running: a unit that names another state directory, a unit that states no such entry or more than one, and a unit whose environment stop could not read.",
-        "stop names each such unit with its reason behind the end of its own units, makes its release where the state directory's identity admits one, and exits 1.",
+        "stop names each such unit that its last listing may still show, with its reason, makes its release where the state directory's identity admits one, and exits 1.",
         "End such a unit with a stop over its own state directory, or by its name through the service manager.",
         "stop's read of a unit and its stop request are two calls: a unit that ends between them, and whose name a start over another state directory takes in that interval, receives the request.",
         "while a start, a stop, a fill, a check or a measure command holds the lock",
@@ -2117,7 +2117,7 @@ fn a_refilled_key_that_misses_on_the_read_after_its_refill_leaves_refill_s_null(
 #[test]
 fn a_read_the_owner_refuses_or_fails_ends_check_with_an_error_that_names_its_key_ahead_of_any_refill()
  {
-    for answer in [Replied::Refused, Replied::Error] {
+    for answer in [Replied::Refused, Replied::Error, Replied::Mismatched] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
         dropped_then_admitted(&cycle, &mut rig);
@@ -3162,12 +3162,13 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     let mut tenure = tenure.unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED + 1, &shape.classes).unwrap();
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
-    assert_eq!((outcome, ops.verified.is_none()), (Outcome::Error, true));
+    let mismatched = (Outcome::Mismatched, true);
+    assert_eq!((outcome, ops.verified.is_none()), mismatched);
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
     assert_eq!(
         outcome,
-        Outcome::Error,
+        Outcome::Mismatched,
         "the owner's own judgment is unchanged"
     );
     let kept = ops.verified.take().unwrap();
@@ -3314,7 +3315,7 @@ fn a_read_past_the_requested_class_keeps_no_bytes() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
     assert!(!pattern.intact(key, kept.version, &kept.bytes));
@@ -3718,7 +3719,7 @@ fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.version, pattern.issued(key));
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());

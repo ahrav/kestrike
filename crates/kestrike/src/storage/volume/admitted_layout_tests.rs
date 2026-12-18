@@ -163,7 +163,7 @@ fn history<'s, 'a>(
                 records,
                 committed,
                 ..
-            } = first_publish(storage, buffers, &medium, (3, 0));
+            } = first_publish(storage, buffers, &medium, (3, First::default()));
             let named = (committed.value().checkpoint).expect("premise: the Publish named a slot");
             assert_eq!(named.slot, 0, "premise: the record names slot 0");
             History {
