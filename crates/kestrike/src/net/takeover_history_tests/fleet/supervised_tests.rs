@@ -1132,7 +1132,10 @@ fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s()
     let mut fleet = hosted(&legal);
     let (first, volume) = ended(&fleet);
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
-    assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
 
     let mut fleet = hosted(&legal);
     let (first, volume) = ended(&fleet);
@@ -1175,7 +1178,10 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
         [(first, Phase::Serving)],
         "the final status stands in the cell behind a start that publishes nothing"
     );
-    assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
 }
 
 /// A replacement keeps what the link side took for a host's agent that runs on, and a host's boot drops it, on
