@@ -703,6 +703,10 @@ verdict under `control` and with no instant.
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
 `cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
 `gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
-exit 0 and that invocation's `RESULT`. The crash exercise's `fill`
+exit 0 and that invocation's `RESULT`. The row of `KESTRIKE_CELL_INSTANT` above, the usage text of
+`gated/instant.rs`, and the doc of `judging` and the refusal `CRASH_AT_CHECK` in `gated/commands.rs` still
+say that a crash exercise's check runs with the word unset or under `control`: that is the rule of
+`gated::commands::check`, and `gated::crash::check` reads no instant's word and takes each start's instant
+from its `cell-armed.<ordinal>` record under either arm. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
