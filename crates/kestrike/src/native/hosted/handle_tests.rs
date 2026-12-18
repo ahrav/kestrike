@@ -440,7 +440,8 @@ fn the_all_zero_ticket_names_no_request_of_a_runtime() {
 fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop() {
     let shell = shell(3);
     let handle = shell.handle();
-    let soon_us = handle.now_us() + 2_000;
+    // The window holds the two lends, writes and puts ahead of the deadline also where the thread stalls for some milliseconds between them.
+    let soon_us = handle.now_us() + 50_000;
     let (taken, turned) = (written(&handle, b"abc"), written(&handle, b"abc"));
     let put_at = |lent: Lent, deadline_us| {
         let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
