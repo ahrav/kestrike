@@ -1042,3 +1042,57 @@ fn a_run_with_a_lexer_s_mark_in_its_code_is_read_by_neither_gate() {
         assert_eq!(weighed_by_both(&out), [(Some(false), Some(false)); 2]);
     }
 }
+
+/// Declarations in the forms the control-text reader refuses, and three it reads: a gate at
+/// the end of the line of code ahead of a function's run, a gate written with a blank
+/// behind its `#` above a function's run and above a module's header, two bodies that open
+/// with an inner attribute, a module whose inner gate shares the line of its brace, an
+/// attribute that spans lines, a run behind another item's packed attribute, and an outer
+/// attribute on a later statement of a body.
+const UNOWNED: &str = concat!(
+    "struct Before; #[cfg(any())]\n#[test]\nfn trailing() {\n    gated()\n}\n\n",
+    "# [cfg(any())]\n#[test]\nfn spaced() {\n    gated()\n}\n\n",
+    "# [cfg(any())]\nmod apart {\n    #[test]\n    fn t() {}\n}\n\n",
+    "#[test]\nfn opened() {\n    #![cfg(any())]\n    inner()\n}\n\n",
+    "#[test]\nfn noted() { // note\n    # ! [cfg(any())]\n    inner()\n}\n\n",
+    "mod headed { # ! [cfg(any())]\n    #[test]\n    fn t() {}\n}\n\n",
+    "#[test]\n#[cfg_attr(\n    feature = \"x\",\n    ignore\n)]\nfn spanning() {\n    live()\n}\n\n",
+    "#[allow(dead_code)] struct Packed;\n#[test]\nfn after() {\n    live()\n}\n\n",
+    "#[test]\nfn later() {\n    let x = 1;\n    #[allow(unused)]\n    let y = x;\n}\n",
+);
+
+/// One item owns one whole run of attributes, in the listing as in the control-text reader.
+/// A declaration with an attribute directly ahead of its attribute lines, on a line that is
+/// none of them, and a function whose body opens with an inner attribute are a fault of the
+/// listing, where it read the lines it knew and lost the gate. A module whose inner gate
+/// stands on the line of its brace, with blanks between its tokens, is weighed and left out.
+/// An attribute that spans lines, a run behind another item's packed attribute and an outer
+/// attribute on a later statement of a body leave their functions listed.
+#[test]
+fn the_listing_takes_no_answer_from_a_run_or_a_body_it_does_not_read_whole() {
+    let scratch = Scratch::new("lane-unowned");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(UNOWNED, &scratch.0, &source);
+    let run = "behind an attribute on a line that is no line of its run of attributes";
+    let body = "with a body that opens with an inner attribute";
+    for (test, declared, clause) in [
+        ("trailing", "fn trailing", run),
+        ("spaced", "fn spaced", run),
+        ("apart::t", "mod apart", run),
+        ("opened", "fn opened", body),
+        ("noted", "fn noted", body),
+    ] {
+        for arch in Arch::LANE {
+            let fault = root.lane_compiles(test, arch, false).unwrap_err();
+            assert!(unweighed(&fault) && !no_scope(&fault), "{test}: {fault}");
+            let head = format!("the crate root declares the {declared} for {test} {clause}");
+            assert!(told(&fault).1.starts_with(&head), "{test}: {fault}");
+        }
+    }
+    let headed = both(|arch| root.lane_compiles("headed::t", arch, false));
+    assert_eq!(headed, (false, false));
+    for test in ["spanning", "after", "later"] {
+        let compiled = both(|arch| root.lane_compiles(test, arch, false));
+        assert_eq!(compiled, (true, true), "{test}");
+    }
+}

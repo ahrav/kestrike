@@ -237,7 +237,7 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 /// Bracket balance finds the attribute's `[`, so an attribute may span several lines. The
 /// blanks are the lexer's ([`blanks`]): U+200E or U+200F behind the attribute's bracket, or
 /// between its `#` and its `[`, cuts it from nothing.
-pub(super) fn attributed(before: &str) -> bool {
+pub(crate) fn attributed(before: &str) -> bool {
     let before = before.trim_end_matches(blanks);
     let mut open = 0usize;
     for (at, byte) in before.bytes().enumerate().rev() {

@@ -22,8 +22,8 @@ use super::shared::spelled;
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
 use crate::control_text::{
-    Declared, Formula, Input, Refusal, Root, Siblings, cfg_formula, cfg_truth, cfg_weigh,
-    gated_listing_walk,
+    Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
+    cfg_truth, cfg_weigh, gated_listing_walk, inner_attributes,
 };
 use crate::json::Value;
 use crate::python;
@@ -288,14 +288,41 @@ fn marked(masked: &str) -> bool {
     direct.any(|attribute| attribute.as_str() == "#[test]")
 }
 
-/// One module scope: its code, its items over its masked code, and each inner attribute at a
-/// line's start that stands outside every brace block.
+/// One module scope: its code, its items over its masked code, and its inner attributes: each
+/// one at a line's start that stands outside every brace block, and the run at the scope's
+/// head as the build's tokens give it.
 pub struct ScopeViews {
     code: String,
     items: Items,
     inner: Vec<Range<usize>>,
     /// Each brace's offset with the count of `{` less the count of `}` through that brace.
     braces: Vec<(usize, isize)>,
+}
+
+/// Why the listing reader takes no answer from one declaration: the forms that the
+/// control-text reader refuses for a function's test status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unowned {
+    /// An attribute stands directly ahead of the declaration's attribute lines, on a line
+    /// that is none of them: behind code on its line, or with a blank behind its `#`.
+    Run,
+    /// The function's body opens with an inner attribute.
+    Body,
+}
+
+impl Unowned {
+    fn clause(self) -> &'static str {
+        match self {
+            Self::Run => {
+                "behind an attribute on a line that is no line of its run of attributes: one \
+                 item owns one whole run, and the reader takes no part of it for the whole"
+            }
+            Self::Body => {
+                "with a body that opens with an inner attribute, which the reader weighs for \
+                 no function"
+            }
+        }
+    }
 }
 
 impl ScopeViews {
@@ -332,6 +359,13 @@ impl ScopeViews {
                 })
                 .collect();
         }
+        // The run at the scope's head is read token by token, as the build reads it: blanks
+        // may stand between `#`, `!` and the bracket, and an attribute may share a line with
+        // the scope's opening brace, where no line's start finds it.
+        let head = inner_attributes(masked);
+        if !head.is_empty() && !views.inner.contains(&head) {
+            views.inner.push(head);
+        }
         views
     }
 
@@ -343,7 +377,8 @@ impl ScopeViews {
         &self.items
     }
 
-    /// The code of each inner attribute of the scope itself, in order.
+    /// The code of each inner attribute of the scope itself, in order, and behind them the
+    /// run of inner attributes at the scope's head where no line's start finds it whole.
     pub fn inner(&self) -> impl Iterator<Item = &str> {
         self.inner.iter().map(|span| &self.code[span.clone()])
     }
@@ -360,18 +395,31 @@ impl ScopeViews {
     /// declares directly and outside every brace block, with whether one of its direct
     /// attributes is the whole `#[test]`. The name is compared with the one spelling libtest
     /// prints for the declaration: `probe` finds `fn r#probe`, and `r#probe` finds none.
-    fn declared(&self, kind: Kind, name: &str) -> Vec<(&str, bool)> {
-        let whole = 0..self.items.masked().len();
-        self.items
-            .listed_matches(&whole, kind, name, false)
-            .into_iter()
-            .filter(|item| self.outside_blocks(item.span().start))
-            .map(|item| {
-                let lines = item.attributes();
-                let test = marked(&self.items.masked()[lines.clone()]);
-                (&self.code[lines], test)
-            })
-            .collect()
+    ///
+    /// One item owns one whole run of attributes. `Err` where a declaration of the name
+    /// stands in a form the reader takes no answer from, as the control-text reader refuses
+    /// it: an attribute directly ahead of its attribute lines, on a line that is none of
+    /// them, and a function's body that opens with an inner attribute. No other declaration
+    /// of the name answers in its place.
+    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool)>, Unowned> {
+        let masked = self.items.masked();
+        let whole = 0..masked.len();
+        let mut found = Vec::new();
+        for item in self.items.listed_matches(&whole, kind, name, false) {
+            if !self.outside_blocks(item.span().start) {
+                continue;
+            }
+            let lines = item.attributes();
+            if attributed(&masked[..lines.start]) {
+                return Err(Unowned::Run);
+            }
+            if kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
+                return Err(Unowned::Body);
+            }
+            let test = marked(&masked[lines.clone()]);
+            found.push((&self.code[lines], test));
+        }
+        Ok(found)
     }
 }
 
@@ -679,7 +727,19 @@ impl<'a> LaneRoot<'a> {
             } else {
                 (Kind::Fn, "fn")
             };
-            let declared = scope.declared(kind, name);
+            let declared = scope.declared(kind, name).map_err(|unowned| {
+                let path = names[..depth].join("::");
+                let place = if path.is_empty() {
+                    "the crate root"
+                } else {
+                    &path
+                };
+                let clause = unowned.clause();
+                Fault::new(
+                    UNWEIGHED,
+                    format!("{place} declares the {word} {name} for {test} {clause}"),
+                )
+            })?;
             if declared.is_empty() {
                 let path = names[..depth].join("::");
                 let place = if path.is_empty() {

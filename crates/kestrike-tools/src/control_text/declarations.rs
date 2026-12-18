@@ -154,8 +154,9 @@ fn behind_trivia(mut source: &str) -> &str {
 }
 
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
-/// `#![...]` up to its matching `]`, after any leading shebang.
-fn inner_attributes(code: &str) -> Range<usize> {
+/// `#![...]` up to its matching `]`, after any leading shebang. Blanks may stand between the
+/// tokens of each and between two of them.
+pub(crate) fn inner_attributes(code: &str) -> Range<usize> {
     let opens = |rest: &str| rest.trim_start_matches(blanks).starts_with('[');
     let head = match code.strip_prefix("#!") {
         Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),

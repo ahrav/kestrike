@@ -522,6 +522,14 @@ fn inner_attributed(code: &str, open: usize) -> bool {
     marked.is_some_and(|rest| rest.trim_start_matches(blanks).starts_with('!'))
 }
 
+/// Whether the function whose name ends at `named` in masked `code` has a body that opens
+/// with an inner attribute: `#` and `!` behind the body's brace, with blanks between them.
+/// An attribute there can take the function out of a build, and the run above the header
+/// does not hold it.
+pub(crate) fn body_opens_inner(code: &str, named: usize) -> bool {
+    body_of(code, named).is_some_and(|(open, _)| inner_attributed(code, open))
+}
+
 /// `live_text` returns `item`, the text of one function from the line start of its run of
 /// attributes through its body, as the build reads it for a control's violation: each
 /// comment is blank, so a violation's words in a comment are no text of the function, and a
