@@ -16,9 +16,12 @@
 //! the worktree list, and no later run clears it; `git worktree remove --force --force
 //! <directory>/tree` and the directory's removal do. A signal that also reaches a Git child of
 //! the run, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
-//! with the copy removed. A child that started a session of its own is outside the group the
-//! run stops: a grandchild still running ten seconds behind its SIGTERM loses its supervisor
-//! and can outlive the copy.
+//! with the copy removed. A child runs as the leader of a session and of a group of its own;
+//! the run awaits the leader and stops that group alone. A child that started a session of
+//! its own is outside it: a grandchild still running ten seconds behind its SIGTERM loses its
+//! supervisor and can outlive the copy. So is a process in another group of the child's own
+//! session: the run does not stop it, so it can outlive the session's leader and write in
+//! the copy while the copy is removed.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};

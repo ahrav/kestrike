@@ -42,8 +42,11 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
     selection's tests through reproduce-test. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure, which leaves no receipt. A run removes its scratch copies; one that the system\n\
-    kills leaves verify-receipts-row-* under TMPDIR.\n";
+    failure. A run that row refuses behind its reading of the receipt's place leaves no file\n\
+    there, and a place that row refuses is left as it stood. Words that the tool's reader\n\
+    refuses ahead of row (an option of another command, an unknown option, an ambiguous\n\
+    prefix) touch no file, so a receipt of an earlier run stays. A run removes its scratch\n\
+    copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

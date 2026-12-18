@@ -16,7 +16,10 @@
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
 //! change, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
-//! that read its words with one such place and ends at exit 2 leaves no file there.
+//! that took one such place and ends at exit 2 leaves no file there. A place that the run
+//! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
+//! the run: no place is known then and no file is touched, so a receipt of an earlier run
+//! stays.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
@@ -680,7 +683,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// catalog's admission, the project file, under `--mutant` what refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
-/// that ends at a later step, the refusal of its words among them, leaves no file there. A run
+/// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
+/// there; a place that [`placed`] refuses is left as it stood. The tool's argument reader
+/// stands ahead of this function: words that it refuses, an option of another command, an
+/// unknown option and an ambiguous prefix among them, reach no step here, so no place is
+/// known and no file is touched, and a receipt of an earlier run stays where it stood. A run
 /// that makes a scratch copy installs the signal handlers ahead of it, a mutant run ahead of
 /// its plan, which may read the commit in a copy. Under `--mutant` a live
 /// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is. A
@@ -870,7 +877,8 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
 
 /// `row_command` judges the row `values` name and returns its [`report`]. Exit 0 is credited,
 /// 1 a mismatch, 3 an incomplete run and 2 a tool failure. A request the command refuses and a
-/// fault of the judgment end as a crash document of one line, exit 2, with no receipt.
+/// fault of the judgment end as a crash document of one line, exit 2, and write no receipt;
+/// [`ran`] states what such a run leaves at the receipt's place.
 pub(super) fn row_command(top: &Path, values: &Values, environ: &Environ) -> Output {
     ran(top, values, environ).unwrap_or_else(|fault| {
         let reason = one_line(&fault.reason().to_string());
