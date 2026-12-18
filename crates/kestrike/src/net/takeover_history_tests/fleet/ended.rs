@@ -72,6 +72,9 @@ pub(crate) struct Case {
     /// `Some(down)` turns the boot of `handed` into a crash of the outgoing host that returns `down` rounds later,
     /// and `boot` says when that host's registrations leave every table.
     pub(crate) whole: Option<u64>,
+    /// The cells the planned handoff's controller hands off after the scenario's own, in this order, each once the
+    /// gate admitted the one before it.
+    pub(crate) drain: Vec<usize>,
     /// The rounds the restart scenario's host stays down, in place of `restarting::DOWN_ROUNDS`.
     pub(crate) down: Option<u64>,
     /// The member the restart scenario crashes, in place of H3.
@@ -141,15 +144,28 @@ pub(super) fn whole() -> Option<u64> {
     with(|case| case.whole).flatten()
 }
 
+/// The cells an armed case hands off after the scenario's own handoff.
+pub(super) fn drain() -> Vec<usize> {
+    with(|case| case.drain.clone()).unwrap_or_default()
+}
+
 /// Whether the crash of [`whole`] is due: the case's lead has passed since the transfer's commit.
 pub(super) fn whole_due(fleet: &Fleet<'_>) -> bool {
     let rel = fleet.round - fleet.host_start;
-    let due = with(
-        |case| match (case.whole, case.handed, case.signals.commit) {
-            (Some(_), Some(Some(lead)), Some(commit)) => rel >= commit + lead,
-            _ => false,
-        },
-    );
+    let releases = fleet.waves.releases();
+    let due = with(|case| {
+        let (Some(_), Some(Some(lead)), Some(commit)) =
+            (case.whole, case.handed, case.signals.commit)
+        else {
+            return false;
+        };
+        if case.drain.is_empty() {
+            return rel >= commit + lead;
+        }
+        // A drain's crash follows the release of its last transfer.
+        let last = releases.iter().max().copied();
+        releases.len() > case.drain.len() && last.is_some_and(|last| rel >= last + lead)
+    });
     due.unwrap_or(false)
 }
 
