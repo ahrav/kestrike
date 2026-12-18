@@ -1183,6 +1183,21 @@ struct Row {
     begins: usize,
     /// The time of the round that took the submit: the request's deadline less its wait.
     submitted_us: u64,
+    /// For the withdrawn put, how often the link delivered the owner's reply to it toward the driver in the terminal's round; `None` in every other row.
+    reply_delivered: Option<u64>,
+}
+
+/// How often the link delivered `datagram` toward the driver behind the first `logged` entries of its delivery log, which must be whole. A datagram counts by its bytes.
+fn deliveries_of(scene: &Scene<'_, '_>, datagram: &[u8], logged: usize) -> u64 {
+    use sha2::{Digest, Sha256};
+    let net = scene.net.borrow();
+    let (log, overflow) = net.deliveries();
+    assert!(!overflow, "premise: the link's delivery log is whole");
+    let digest: [u8; 32] = Sha256::digest(datagram).into();
+    let hit = |entry: &&Delivery| {
+        (entry.toward, entry.landed, entry.digest) == (0, Landed::Delivered, digest)
+    };
+    log[logged..].iter().filter(hit).count() as u64
 }
 
 /// Runs one row. The owner's volume holds key 1; a get and an invalidate ask for it, and a put publishes key 2. The request is submitted under an active session with a deadline 40 ms out; a cancel's deadline stands past the engine's resends of a put's cancel. The row requires exactly one terminal, written in a turn no later than the first at or after the deadline and stamped with that turn's time, `Expired` in that first turn alone; no terminal and no cancel afterwards; a drained driver; and a handle that stays gone while the entry holds a later operation.
@@ -1226,20 +1241,36 @@ fn row(asked: Asked, ending: Ending) -> Row {
             assert_eq!(scene.take(id), Taken::Pending, "{asked:?} under {ending:?}");
         }
         let now = scene.now();
+        // The withdrawn put's reply, read where it stands ahead of the withdrawal: the one datagram toward the driver.
+        let reply = ((ending, asked) == (Ending::WithdrawnRoute, Asked::Put)).then(|| {
+            let net = scene.net.borrow();
+            let reply = net
+                .peek(0)
+                .expect("premise: the owner's reply stands on the link");
+            let kind = Message::decode(0, 0, 0, &reply)
+                .header
+                .map(|header| header.kind);
+            assert_eq!(
+                (net.pending(0), kind),
+                (1, Some(Kind::PutAuthority)),
+                "premise: the one datagram toward the driver is the put's AUTHORITY"
+            );
+            reply
+        });
         match ending {
             Ending::ReplacedSession => scene.counted(|driver| driver.lose_session(now)),
             Ending::WithdrawnRoute => scene.withdraw_route(),
             Ending::Cancel => assert!(scene.cancel(id), "a pending operation takes its cancel"),
             Ending::SilentOwner | Ending::LinkLoss | Ending::Retire => {}
         }
-        let terminal = loop {
-            let now = scene.now();
+        let (terminal, logged) = loop {
+            let (now, logged) = (scene.now(), scene.net.borrow().deliveries().0.len());
             scene.round();
             if let Taken::Done(terminal) = scene.take(id) {
                 let expired = terminal.outcome == Outcome::Expired;
                 assert_eq!(terminal.decided_us, now, "the deciding turn's time");
                 assert_eq!(expired, now == deadline_us, "the deadline alone expires");
-                break terminal;
+                break (terminal, logged);
             }
             assert!(
                 now < deadline_us,
@@ -1247,6 +1278,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
             );
         };
         let standing = scene.driver.record().standing;
+        let reply_delivered = reply.map(|reply| deliveries_of(&scene, &reply, logged));
         for _ in 0..40 {
             scene.round();
             assert_eq!((scene.take(id), scene.cancel(id)), (Taken::Gone, false));
@@ -1267,6 +1299,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
             counters: scene.driver.counters(),
             begins: scene.begins.len(),
             submitted_us: deadline_us - wait_us,
+            reply_delivered,
         });
     });
     row.expect("the scene ran")
@@ -1324,6 +1357,12 @@ fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
                     terminal.admitted_us,
                     Some(row.submitted_us),
                     "the withdrawn put was admitted in the round that took its submit"
+                );
+                // The silence above rests on the owner's reply having reached the client's poll, where the route refused it: a reply the link never delivered leaves the same record.
+                assert_eq!(
+                    row.reply_delivered,
+                    Some(1),
+                    "the link delivered the withdrawn put's reply to the driver in the deciding round"
                 );
             }
             let admitted = terminal.admitted_us.is_some_and(|admitted| {

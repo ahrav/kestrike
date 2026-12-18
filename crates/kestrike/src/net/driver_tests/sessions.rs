@@ -10,7 +10,7 @@ use crate::net::driver::{
     Standing, Taken, decide,
 };
 use crate::net::frame::{Kind, Status};
-use crate::net::link::{Delivery, Faults, Landed, LinkEnd};
+use crate::net::link::{Faults, LinkEnd};
 use crate::net::owner_tests::{client_config, key, payload};
 use crate::net::parked_tests::NAME;
 use crate::net::put_tests::dropped_unrun;
@@ -22,8 +22,8 @@ use crate::storage::owner_fixture::SimControl;
 use crate::storage::{CacheVersion, EngineBudget};
 
 use super::{
-    OPEN_US, POLICY, Plant, ROUND_US, SIZES, Scene, Sizes, config, plant, refusal, scene_built,
-    scene_sized, slot_zero,
+    OPEN_US, POLICY, Plant, ROUND_US, SIZES, Scene, Sizes, config, deliveries_of, plant, refusal,
+    scene_built, scene_sized, slot_zero,
 };
 
 /// The time of every row of the decision's table.
@@ -1975,17 +1975,7 @@ fn arrivals(scene: &Scene<'_, '_>) -> (u64, u64) {
 
 /// How often the link delivered each of the scene's stray datagrams toward the driver behind the first `logged` entries of its delivery log, which must be whole. A stray counts by its bytes, so the entries ahead of `logged` are left out: the owner's own delivery of a reply that a stray copies stands among them.
 fn stray_deliveries(scene: &Scene<'_, '_>, logged: usize) -> Vec<u64> {
-    use sha2::{Digest, Sha256};
-    let net = scene.net.borrow();
-    let (log, overflow) = net.deliveries();
-    assert!(!overflow, "premise: the link's delivery log is whole");
-    let count = |stray: &Vec<u8>| {
-        let digest: [u8; 32] = Sha256::digest(stray).into();
-        let hit = |entry: &&Delivery| {
-            (entry.toward, entry.landed, entry.digest) == (0, Landed::Delivered, digest)
-        };
-        log[logged..].iter().filter(hit).count() as u64
-    };
+    let count = |stray: &Vec<u8>| deliveries_of(scene, stray, logged);
     scene.strays.iter().map(count).collect()
 }
 
