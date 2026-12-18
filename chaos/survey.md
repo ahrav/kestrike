@@ -36,7 +36,7 @@ CHECKOUT=/data/tsw/checkout
 sudo unshare --net -- sh -c '
   echo $$ > "'"$D"'/controller/cgroup.procs" || exit 90
   exec setpriv --reuid=tsw --regid=tsw --init-groups -- env -i \
-    HOME=/home/tsw PATH="'"$CHECKOUT"'/target/release:/usr/bin:/bin" \
+    HOME=<the home directory of the user that the line above names> PATH="'"$CHECKOUT"'/target/release:/usr/bin:/bin" \
     CAMPAIGN_CGROUP_ROOT="'"$D"'/campaign" \
     sh -c "umask 077; cd '"$CHECKOUT"';
       python3 '"$OUT"'/interfaces.py;
