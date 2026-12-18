@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::super::bringup_tests;
 use super::config::{Charged, Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
+use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
@@ -13,6 +14,7 @@ use crate::net::{
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     BufferArena, BufferConfigError, EngineBudget, EngineBudgetExceeded, NodeMask, PoolKind,
+    PoolSpec,
 };
 
 /// The runtime's principal in every case.
@@ -171,6 +173,11 @@ const ROWS: &[Row] = &[
         field: "clients.batch",
         change: |config| config.clients[0].batch = config.dataplane.reserve + 1,
     },
+    Row {
+        bound: "a batch above the request driver's bound, inside a reserve that holds it",
+        field: "clients.batch",
+        change: |config| roomy(config, INVALIDATED_INBOX + 1),
+    },
     RESERVE,
     Row {
         bound: "a fetch retry time under the engine's low end",
@@ -223,6 +230,14 @@ pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
         .iter_mut()
         .find(|pool| pool.kind == kind);
     pool.expect("a pool of the kind").buffer_len = buffer_len;
+}
+
+/// Gives `config`'s client a batch of `batch` datagrams inside a reserve that holds it and a receive pool that holds the reserve.
+fn roomy(config: &mut Config, batch: u32) {
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count = batch + 31;
+    (config.dataplane.reserve, config.clients[0].batch) = (batch, batch);
 }
 
 /// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
@@ -457,7 +472,24 @@ fn each_refusal_carries_the_validator_s_own_error() {
     );
     assert_eq!(
         refusal(|config| config.clients[0].batch = 0),
+        ConfigError::Batch,
+        "the hosted row on a client's batch stands ahead of the endpoint's validator"
+    );
+    assert_eq!(
+        refusal(|config| config.clients[0].batch = config.dataplane.reserve + 1),
         ConfigError::Endpoint(EndpointConfigError::Batch)
+    );
+    assert_eq!(
+        refusal(|config| roomy(config, INVALIDATED_INBOX + 1)),
+        ConfigError::Batch,
+        "a batch above the request driver's bound, inside a reserve that holds it"
+    );
+    let mut bound = config();
+    roomy(&mut bound, INVALIDATED_INBOX);
+    let refused = bound.validate().err();
+    assert_eq!(
+        refused, None,
+        "a batch at the request driver's bound passes"
     );
     assert_eq!(
         refusal(RESERVE.change),
