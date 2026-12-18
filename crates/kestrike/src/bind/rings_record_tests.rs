@@ -137,6 +137,54 @@ fn a_name_that_fills_the_carry_is_read_and_a_longer_one_reads_as_unread() {
     assert_eq!(read, Err(Unanswered::Unread));
 }
 
+/// The ceiling bounds a reader's scratch for a record and stands beside
+/// the names the reader keeps. A record whose first slot holds the wanted
+/// name and whose second holds a name of [`CARRY`] bytes outside UTF-8
+/// fills the scratch while the reader holds the first name, so the read
+/// holds more than [`SCRATCH`] bytes live at once: the ceiling and what
+/// the kept name takes, no more. What a kept name takes is the difference
+/// between two reads of one slot, one that keeps its name and one that
+/// keeps none.
+#[test]
+fn a_kept_name_is_held_beside_the_scratch_of_a_record_that_fills_it() {
+    let record = |names: &[&[u8]]| {
+        let mut record = format!("UserFiles:\t{}\n", names.len()).into_bytes();
+        for (slot, name) in names.iter().enumerate() {
+            record.extend_from_slice(format!("{slot:5}: /dev/").as_bytes());
+            record.extend_from_slice(name);
+            record.push(b'\n');
+        }
+        record
+    };
+    let kept = vec!["nvme1n1".to_owned()];
+    let (read, names, with_name) = self::read(&record(&[b"nvme1n1"]), "nvme1n1");
+    assert_eq!((read, names), (Ok(Some(())), kept.clone()));
+    let (read, names, without) = self::read(&record(&[b"nvme9n9"]), "nvme1n1");
+    assert_eq!((read, names), (Ok(Some(())), Vec::new()));
+    let name = with_name.saturating_sub(without);
+    assert!(
+        name > 0,
+        "premise: a kept name takes bytes beside the scratch, {with_name} against {without}"
+    );
+    let filled = record(&[b"nvme1n1", &[0xff; CARRY]]);
+    let (read, names, peak) = self::read(&filled, "nvme1n1");
+    println!(
+        "a kept name takes {name} bytes; behind it a name of {CARRY} bytes outside UTF-8 held \
+         {peak} bytes live at once, beside a ceiling of {SCRATCH}"
+    );
+    assert_eq!((read, names), (Ok(Some(())), kept));
+    assert!(
+        peak > SCRATCH,
+        "premise: the record fills the scratch behind a kept name, {peak} bytes live at once"
+    );
+    assert!(
+        peak - name <= SCRATCH,
+        "beside a kept name of {name} bytes the read held {} bytes live at once, above the \
+         ceiling of {SCRATCH}",
+        peak - name
+    );
+}
+
 /// A record the reader cannot open as a regular file refuses the reading
 /// while its task is present, and the reading does not wait for it: a FIFO
 /// no writer holds, a device and a directory, each behind a link at the
