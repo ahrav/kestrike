@@ -245,7 +245,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// this script, and waits to be stopped, and with `ROW_STANDIN=edit-interrupt` it first adds a
 /// line to the lane's script of the copy it runs in; with `ROW_STANDIN=kill-lane` it writes
 /// the evidence and then ends its own shell with SIGKILL, a signal that the command neither
-/// sent nor recorded; with `ROW_STANDIN=trace` it leaves a file in the
+/// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
+/// another directory in the place of its temporary directory, and the lane's next step then
+/// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
@@ -259,6 +261,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
+  summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
   workspace:interrupt)
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
@@ -306,14 +309,18 @@ case "${1-}:${ROW_STANDIN-}" in
       out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
       mv "$out" "$out-aside" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" "$out" || exit 1
     fi
-    [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$" ;;
+    [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$"
+    if [ "${ROW_STANDIN-}" = link-tmp ]; then
+      rmdir "$TMPDIR" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$TMPDIR" || exit 1
+    fi ;;
 esac
 "#;
 
 /// The stand-in Git: Git itself, behind a SIGTERM to the command that starts it where
 /// `ROW_STANDIN=interrupt-copy` and the call adds a worktree, or `ROW_STANDIN=interrupt-removal`
 /// and the call removes one; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
-/// added.
+/// added, and with `ROW_STANDIN=standing-home` a directory `home` beside it, open to its owner
+/// alone, where the lane's recipe makes its home.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 case "${ROW_STANDIN-}: $* " in
@@ -323,6 +330,11 @@ case "${ROW_STANDIN-}: $* " in
     "$git" "$@" || exit
     eval "place=\${$(($# - 1))}"
     : > "$place/stray.txt"
+    exit 0 ;;
+  standing-home:*" worktree add "*)
+    "$git" "$@" || exit
+    eval "place=\${$(($# - 1))}"
+    mkdir -m 700 "${place%/tree}/home"
     exit 0 ;;
 esac
 exec "$git" "$@"
@@ -1442,6 +1454,12 @@ const SCRATCH: &[Case] = &[
         shows: "RW1: exit 0 on a lane run that a signal ended: the lane's shell is killed behind the suite's pass and leaves evidence that a judgment would credit; a step whose status says that a signal ended it is an interruption; exit 3",
         stored: false, standin: "kill-lane", exit: 3,
         said: "unit-one: workspace interrupted: a signal ended the lane's step lane-0", leaves: "incomplete", ..GOOD },
+    Case { name: "a lane step that leaves a link in the place of the copy's temporary directory",
+        shows: "RW4: a child given an entry that is not the copy's own: the next child of the copy takes the standing entry as its temporary directory only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
+        stored: false, standin: "link-tmp", said: "is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a home directory that stands in the copy ahead of the lane's recipe",
+        shows: "RW4: a lane run under a home it did not make: the recipe makes the copy's home itself and takes no entry that stands there; exit 2 ahead of the lane's first step",
+        stored: false, standin: "standing-home", said: "File exists: ", ..REFUSED },
     Case { name: "a signal while the scratch copy is added",
         shows: "RW4: a scratch copy left behind by a signal ahead of the lane's first step; exit 3 behind the copy's removal",
         stored: false, standin: "interrupt-copy", exit: 3,

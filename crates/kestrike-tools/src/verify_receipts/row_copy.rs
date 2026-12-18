@@ -27,7 +27,7 @@ use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use sha1::Sha1;
@@ -37,7 +37,7 @@ use super::fault::Fault;
 use super::pointer_sides::Tree;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
-use crate::ownership::foreign_toolchain_paths;
+use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
 use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
 use crate::temp_dir::make_temp_dir;
@@ -219,20 +219,42 @@ impl<'a> Scratch<'a> {
         self.scratch.join(name)
     }
 
-    /// `made` is the directory `name` beside the worktree, made where it does not stand, with
+    /// `fresh` makes the directory `name` beside the worktree, with
     /// no access for another user whatever the caller's umask gives a new directory: a home or
-    /// a temporary directory that a group can write is one a lane's own checks refuse.
+    /// a temporary directory that a group can write is one a lane's own checks refuse. It
+    /// takes no entry that stands at the name, so a lane's home is one the recipe made.
     ///
     /// # Errors
     ///
-    /// The directory cannot be made.
+    /// An entry stands at the name, or the directory cannot be made.
+    pub(super) fn fresh(&self, name: &str) -> Result<PathBuf, Fault> {
+        let path = self.beside(name);
+        let made = fs::DirBuilder::new().mode(0o700).create(&path);
+        made.map_err(|error| Fault::system(&path, &error))?;
+        Ok(path)
+    }
+
+    /// `made` is the directory `name` beside the worktree, made by [`Scratch::fresh`] where no
+    /// entry stands there. An entry that stands is taken only where it reads, with no link
+    /// followed, as a directory that the caller owns with no access for another user: a child
+    /// of the copy can leave a link or another entry at the name, which the next child would
+    /// take as its temporary directory.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be made, or the entry that stands at the name cannot be read or is
+    /// no such directory.
     pub(super) fn made(&self, name: &str) -> Result<PathBuf, Fault> {
         let path = self.beside(name);
-        match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                Err(Fault::system(&path, &error))
-            }
-            _ => Ok(path),
+        let found = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.fresh(name),
+            found => found.map_err(|error| Fault::system(&path, &error))?,
+        };
+        match found.is_dir() && found.uid() == real_uid() && found.mode() & 0o077 == 0 {
+            true => Ok(path),
+            false => Err(refusal(format!(
+                "the entry {name} of the scratch copy is no directory of the caller's alone: a child of the copy left it there, and no later child takes it"
+            ))),
         }
     }
 

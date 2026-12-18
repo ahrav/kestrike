@@ -183,7 +183,8 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
-/// `environ` and the temporary directory `tmp` beside the worktree, made for the caller alone,
+/// `environ` and the temporary directory `tmp` beside the worktree, made for the caller alone
+/// or standing as such a directory from an earlier child of the copy, by [`Scratch::made`],
 /// its streams in the files
 /// `<name>.stdout` and `<name>.stderr` beside the worktree, and stops its group at a signal
 /// recorded for this process, one recorded ahead of its start among them. The temporary
@@ -996,7 +997,7 @@ impl Arm for Workspace {
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
-    /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory. The
+    /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
@@ -1023,7 +1024,7 @@ impl Arm for Workspace {
         copy: &Scratch<'_>,
         evidence: &Path,
     ) -> Result<Option<String>, Fault> {
-        let home = copy.made("home")?;
+        let home = copy.fresh("home")?;
         let mut environ = inherited(run.environ)?;
         let stood = environ::get(run.environ, "HOME")
             .cloned()
