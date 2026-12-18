@@ -1652,9 +1652,12 @@ impl Fleet<'_> {
             drop(client);
             self.cells[at].note_wait_exit(Wait::Unnamed, &exit);
             // A period that ended `Stopped` ends no process and keeps its child. Every other exit is its
-            // process's, and the process ended there: the supervisor reads the child's end under that label
-            // where the host next runs the process, which takes a start of its own from the core.
+            // process's, and the process ended there: its wait ends, as an idle period's does, so the agent's
+            // turn builds no status of the wait and takes no start for one, and the supervisor reads the
+            // child's end under that label where the host next runs the process, which takes a start of its
+            // own from the core.
             if exit != Exit::Stopped {
+                self.end_wait(at, member);
                 self.note_waited(member, at, &exit);
             }
             assert!(

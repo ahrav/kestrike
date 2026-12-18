@@ -4792,6 +4792,61 @@ fn the_host_loop_drops_an_incarnation_queued_for_a_cell_ahead_of_its_due_first_a
     assert_eq!(counts(true), (reruns, dropped + 1));
 }
 
+/// A replacement's first activation ends the wait a standby held on the volume it displaces. With s3's
+/// activation due on H0, H3, the displaced volume's first owner, stands as a standby that published its wait on
+/// that volume (`Cell::waiting`). The activation moves the cell to the replacement and retires the cell's
+/// supervisors: the wait ends with the statuses it published, so the turn of H3's agent behind the
+/// activation builds no `Standby` status of the displaced volume, and takes no start for one from the core the
+/// replacement's first process would start from. The run then serves s3 cold over the replacement.
+#[test]
+fn a_first_fresh_activation_ends_the_wait_a_standby_published_on_the_displaced_volume() {
+    use crate::failover::report::Phase;
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        // The host loop fires the round's episodes ahead of the due activation.
+        fleet.episodes(live, slots)?;
+        assert_eq!(fleet.fresh_due(), Some(at));
+        let other = fleet.cells[at].placement.owner;
+        assert_eq!(fleet.hosts[other].up, hosts::Up::Running);
+        let record = fleet.record_now(at);
+        let displaced = fleet.cells[at].placement.volume;
+        assert_ne!(record.active, displaced, "the record names the replacement");
+        assert_ne!(fleet.member_of(record.owner), Some(other));
+        let target = crate::failover::retire::Target::of(&record);
+        fleet.cells[at].waiting = Some((other, target, displaced));
+        let host = fleet.topology.members[other].host;
+        let own = |fleet: &Fleet<'_>| -> Vec<supervised::Supervised> {
+            let log = fleet.cells[at].supervised.borrow();
+            let own = log.iter().filter(|entry| entry.host() == host);
+            own.copied().collect()
+        };
+        let before = own(fleet);
+        fleet.activate_fresh(live, slots, at)?;
+        let waiting = fleet.cells[at].waiting;
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(live, other, now);
+        let standby = (statuses.iter())
+            .filter(|status| status.volume == displaced && status.phase == Phase::Standby)
+            .count();
+        read = Some((waiting, standby, before, own(fleet)));
+        fleet.run_hosts(live, slots)
+    });
+    let (waiting, standby, before, after) = read.expect("the script ran");
+    assert_eq!(
+        waiting, None,
+        "the activation ended the displaced volume's wait"
+    );
+    assert_eq!(standby, 0, "no Standby status of the displaced volume");
+    assert_eq!(
+        after, before,
+        "H3's supervisor for the cell starts no child for the displaced volume's wait"
+    );
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.volumes.cold, [at as u32 + 1]);
+}
+
 /// A replacement's first activation ends the return of a host for its cell. A host that stopped while it held the
 /// cell on the displaced volume keeps the cell among the shards it held at its stop (`Fleet::held_at_stop`), and
 /// its return queues the cell's restart (`Fleet::returns`). The replacement enrolls no process of that host, so the

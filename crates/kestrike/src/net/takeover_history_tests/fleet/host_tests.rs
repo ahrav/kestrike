@@ -14038,6 +14038,66 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
     assert_eq!(committed, 1);
 }
 
+/// An unnamed host's period that ends its process ends the wait the process published, so the agent's turn
+/// behind it takes no start. On the settle fleet host 3 published its wait as s0's standby and is then
+/// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
+/// the wait stands, and the agent's turn publishes its `Standby` status under the period's child. The store
+/// then commits a version of s0's record that names host 3 owner, and the next period reads the restart role
+/// and ends `Rerun(RoleChanged)`. That exit ends the wait with the process: the agent's turn behind it builds
+/// no `Standby` status of the volume, and the supervision log gains no entry. The supervisor reads the child's
+/// end where the host next runs the process, and not at a start taken to publish a wait that ended.
+#[test]
+fn an_unnamed_host_s_period_that_ends_its_process_ends_its_wait_and_the_agent_s_turn_takes_no_start()
+ {
+    use crate::failover::report::Phase;
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let (at, member) = (0, 3);
+    let host = fleet.topology.members[member].host;
+    let read = fleet.record_now(at);
+    let volume = fleet.cells[at].placement.volume;
+    fleet.publish_wait(at, member, crate::failover::retire::Target::of(&read));
+    let waits = |fleet: &Fleet<'_>| fleet.cells[at].waiting.is_some_and(|(of, ..)| of == member);
+    assert!(waits(&fleet), "host 3 published its wait");
+    let published = |fleet: &mut Fleet<'_>| {
+        let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(&live, member, now);
+        let standby = (statuses.iter())
+            .filter(|status| status.volume == volume && status.phase == Phase::Standby);
+        standby.count()
+    };
+    let lost = Arm::Timeout { commit: false };
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    assert_eq!(fleet.volume_now(at).enrolled(host), None);
+    assert!(
+        waits(&fleet),
+        "a period that ended `Stopped` keeps the wait"
+    );
+    let started = supervised_on(&fleet, at, member);
+    assert_eq!(published(&mut fleet), 1);
+    assert_eq!(supervised_on(&fleet, at, member), started);
+    let named = ShardRecord {
+        owner: host,
+        standby: None,
+        attempts: read.attempts + 1,
+        ..read
+    };
+    commit_shard(&fleet, &named);
+    fleet.unnamed_waits();
+    assert_eq!(
+        fleet.cells[at].waiting, None,
+        "the period's exit ended the wait"
+    );
+    assert_eq!(published(&mut fleet), 0);
+    assert_eq!(
+        supervised_on(&fleet, at, member),
+        started,
+        "the agent's turn takes no start for a wait that ended"
+    );
+}
+
 /// A duplicated enrollment write commits and is acknowledged, and its second delivery is held in the store. The
 /// enrollment reads the shard record after its acknowledged write, and that request applies the held delivery, which
 /// expects the version the first one replaced and commits nothing. The period ends with no write of the volume

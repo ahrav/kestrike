@@ -1315,8 +1315,8 @@ impl Fleet<'_> {
     }
 
     /// The owner's fresh activation on cell `at`'s replacement volume: the cell moves to the replacement's blank
-    /// media and empty reservation table and drops each status a wait published on the volume it displaces
-    /// (`Cell::published`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
+    /// media and empty reservation table, drops each status a wait published on the volume it displaces
+    /// (`Cell::published`) and ends the wait a standby held there (`Cell::waiting`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
     /// cold and sweeps, with no object counted as retained. An incarnation of the activation that ends `Exit::Held`
     /// holds as the activation's ([`Held::of_activation`], [`Fleet::held`]), with the recovery kind of the sequence
     /// its role read chose, and its rerun is the activation's retry. A first activation reads the fresh role and
@@ -1412,8 +1412,11 @@ impl Fleet<'_> {
                 cell.held.clear();
                 cell.attempts.clear();
                 cell.recovery.get_mut().clear();
-                // The waits that published these statuses ran on the volume the replacement displaces.
+                // The waits that published these statuses ran on the volume the replacement displaces, and the
+                // standby that waited there waits on it no more: its wait ends with them, so no status of the
+                // displaced volume is built behind the replacement, and no start is taken for one.
                 cell.published.get_mut().clear();
+                cell.waiting = None;
                 (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
