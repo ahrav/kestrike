@@ -860,6 +860,16 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "item unreadable\n".to_owned(),
         )
     };
+    let b64 = text(
+        &Command::new("base64")
+            .arg("-w0")
+            .arg(dir.join("record"))
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    let late = "base64() { command base64 \"$@\" || return; \
+                [ ! -e \"$TRACE.b64\" ] || return 1; : > \"$TRACE.b64\"; }";
     let top = "18446744073709551615";
     let nineteen = "1000000000000000000";
     let mut cases = vec![
@@ -922,6 +932,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "echo None".to_owned(),
             2,
             "key refused\n".to_owned(),
+        ),
+        (
+            late,
+            "shard#7",
+            VALID.to_owned(),
+            1,
+            format!("ver: 5\nval: {b64}\n"),
         ),
         (
             "set -r",
@@ -988,6 +1005,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     ] {
         cases.push(unreadable(&reply));
     }
+    cases.push((
+        "shopt -s nocasematch",
+        "shard#7",
+        wid("\\tAAAAAAAAAAAAAAAAAAAAAa=="),
+        2,
+        "item unreadable\n".to_owned(),
+    ));
     for (prefix, pk, reply, status, printed) in cases {
         let output = run_example(&dir, prefix, pk, &reply);
         let case = format!("{prefix} {pk} {reply}");
@@ -1008,6 +1032,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
         let decodes = traced.lines().filter(|line| *line == "decode").count();
         let _ = fs::remove_file(dir.join("trace"));
+        let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
         assert_eq!(decodes, probes + usize::from(status < 2), "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
