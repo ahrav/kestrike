@@ -59,7 +59,11 @@
 //!    one the clause reads. The door is the one path to an item of a crate-private module: the client, the
 //!    stop guard and the lab clock. The listing stands in the public module `host::config`, where a lab build
 //!    can name it beside the door, and its constructor is a method of the configuration, which no door
-//!    re-exports; the clause holds the listing's cfg wherever it is named from. `host/mod.rs` declares the
+//!    re-exports; the clause holds the listing's cfg wherever it is named from. Each declaration
+//!    [`LAB_DECLARED`] lists, the items and the `impl` blocks and the method a lab build takes with them, stands
+//!    under the lab cfg as its one `cfg` attribute, with no `cfg_attr`, and such an `impl` holds no `cfg`
+//!    attribute, so its methods stand under the block's alone: a lab build of every profile and target
+//!    compiles what the door hands out. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
 //!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
@@ -296,6 +300,23 @@ const LAB_ITEMS: [(&str, &str); 5] = [
 
 /// The lab clock's provider, the one lab item the door does not re-export: it is private to its file.
 const PROVIDER: &str = "LabClock";
+
+/// The declarations a lab build takes of the lab items, each by its file, its keyword and its name: the items
+/// of [`LAB_ITEMS`], the configuration's method that makes the listing, and each item-level `impl` block of
+/// the listing, of the stop guard and of the provider, named by the type it implements or implements a trait
+/// for. Each stands under the lab cfg alone, so a second `cfg` on one, as `cfg(debug_assertions)` would be,
+/// takes it out of no lab build.
+const LAB_DECLARED: [(&str, &str, &str); 9] = [
+    (STORE, "fn", "lab_client"),
+    (CONFIG, "struct", "LabListing"),
+    (CONFIG, "fn", "listing"),
+    (CONFIG, "impl", "LabListing"),
+    (SERVING, "struct", "LabStop"),
+    (SERVING, "impl", "LabStop"),
+    (SCRIPTED, "fn", "lab_clock"),
+    (SCRIPTED, "struct", PROVIDER),
+    (SCRIPTED, "impl", PROVIDER),
+];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
 /// [`HOST_MOD`]. It re-exports every lab item but [`PROVIDER`].
@@ -1567,7 +1588,9 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
 }
 
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
-/// build without the lab cfg compiles there; an item's name in another Rust source than its declaring file, the
+/// build without the lab cfg compiles there; in a file with no such item, a declaration of [`LAB_DECLARED`]
+/// that is absent, that stands under other `cfg` and `cfg_attr` attributes than the lab cfg alone, or, for an
+/// `impl`, whose body holds one; an item's name in another Rust source than its declaring file, the
 /// door, this file and the owner binary's; a door that holds another item than a `pub use` or that re-exports
 /// another set of names than the listed items without [`PROVIDER`], or one under another name; a door or a
 /// fixture module that its file declares otherwise than once, out of line, under the one attribute the rule
@@ -1601,6 +1624,43 @@ fn item_findings(files: &Files) -> Vec<String> {
             {
                 found.push(format!(
                     "clause 6: {path} names the lab item {name}, outside its file, the lab door and the owner binary"
+                ));
+            }
+        }
+    }
+    for (path, keyword, name) in LAB_DECLARED {
+        if compiled.contains(&path) {
+            continue;
+        }
+        let text = tokens(&files[path]);
+        let declares = |at: &usize| match keyword {
+            "impl" => {
+                let item = *at == 0 || matches!(text[*at - 1], "}" | ";" | "]" | "{" | "unsafe");
+                text[*at] == "impl" && item && implemented(&text, *at).0 == name
+            }
+            _ => text[*at] == keyword && text.get(*at + 1) == Some(&name),
+        };
+        let places: Vec<usize> = (0..text.len()).filter(declares).collect();
+        if places.is_empty() {
+            found.push(format!("clause 6: {path} declares no {keyword} {name}"));
+        }
+        for at in places {
+            let cfgs = predicates(&attributes(&text, at));
+            let body = body_of(&text, at + 1).map(|open| &text[open..closing(&text, open)]);
+            let narrowed = |body: &[&str]| {
+                let attribute = |held: &[&str]| {
+                    held[..2] == ["#", "["] && matches!(held[2], "cfg" | "cfg_attr")
+                };
+                body.windows(3).any(attribute)
+            };
+            if cfgs != [LAB] {
+                found.push(format!(
+                    "clause 6: {path}: {keyword} {name} stands under {}, where the rule lists cfg({LAB}) alone",
+                    stated(&cfgs)
+                ));
+            } else if keyword == "impl" && body.is_some_and(narrowed) {
+                found.push(format!(
+                    "clause 6: {path}: impl {name} holds a cfg attribute, where its methods stand under the block's alone"
                 ));
             }
         }
@@ -1867,9 +1927,10 @@ fn each_planted_opening_fails_its_own_clause() {
     const FIXTURE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
+    const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 122] = [
+    let plants: [(&str, &str, &str, &str); 130] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2098,6 +2159,54 @@ fn each_planted_opening_fails_its_own_clause() {
             "pub use crate::net::serving::LabStop;\n",
             "",
             "clause 6: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg(debug_assertions)]\n#[cfg(kestrike_lab)]\npub fn lab_clock()",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg(all(kestrike_lab, debug_assertions))]\npub fn lab_clock()",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg_attr(kestrike_lab, cfg(debug_assertions))]\n#[cfg(kestrike_lab)]\npub fn lab_clock()",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(cfg_attr(kestrike_lab,cfg(debug_assertions))) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(kestrike_lab)]\nimpl PhysicalClock for LabClock {",
+            "#[cfg(all(kestrike_lab, unix))]\nimpl PhysicalClock for LabClock {",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: impl LabClock stands under cfg(all(kestrike_lab,unix)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "#[cfg(kestrike_lab)]\n#[cfg(debug_assertions)]\nimpl LabStop {",
+            "clause 6: crates/kestrike/src/net/serving.rs: impl LabStop stands under cfg(kestrike_lab) and cfg(debug_assertions), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SERVING,
+            "    pub fn install() -> std::io::Result<Self> {",
+            "    #[cfg(debug_assertions)]\n    pub fn install() -> std::io::Result<Self> {",
+            "clause 6: crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone",
+        ),
+        (
+            CONFIG,
+            "    #[cfg(kestrike_lab)]\n    pub fn listing(",
+            "    #[cfg(all(kestrike_lab, debug_assertions))]\n    pub fn listing(",
+            "clause 6: crates/kestrike/src/host/config.rs: fn listing stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\nimpl ControlPlane for LabListing {",
+            "#[cfg(kestrike_lab)]\nimpl ControlPlane for Listing {",
+            "clause 6: crates/kestrike/src/host/config.rs declares no impl LabListing",
         ),
         (
             CONFIG,
