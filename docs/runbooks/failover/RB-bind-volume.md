@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -485,7 +485,9 @@ What the read does not see:
   `kestrike-bind: identity: unverifiable what=rings-unread`: another read of the process table failed, as an
   unreadable count of entered tasks does;
   take the required access, which step 2 tests, and run step 2 and this step again. These two lines also
-  stand for a wait between two passes that the host refused the tool, as a system call policy over it can.
+  stand for a wait between two passes that the host refused the tool, as a system call policy over it can,
+  and for a wait that eight interrupts in a row each left no shorter, as a policy that interrupts the
+  tool's sleep and runs none can.
   Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have

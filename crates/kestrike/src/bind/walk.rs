@@ -624,6 +624,16 @@ pub(super) const CLOSINGS: usize = 300;
 /// entering a task in the process table, and among its process's threads,
 /// and counting it, within this span of copying a descriptor table for it.
 pub(super) const ENTRY: Duration = Duration::from_millis(100);
+/// Interrupts in a row, each of which leaves a wait no less than the span
+/// it asked for, at which [`slept`] gives the wait up. The kernel reports
+/// what a sleep's timer had left on its clock, so a signal that ends a
+/// call before that clock has stepped leaves the span asked for, and a
+/// short run of such answers can be the kernel's own. A longer run is a
+/// span that does not fall, as a policy that answers each call with an
+/// interrupt and writes the span back gives it: sleeping on through it
+/// would hold a closing reading, behind the bind's published record, for
+/// as long as the answer repeats.
+pub(super) const STALLS: usize = 8;
 /// Offsets of the record length and name in a `linux_dirent64` record.
 const RECORD_LENGTH: usize = std::mem::offset_of!(libc::dirent64, d_reclen);
 const RECORD_NAME: usize = std::mem::offset_of!(libc::dirent64, d_name);
@@ -675,7 +685,9 @@ pub(crate) enum Unanswered {
     /// Any other read failed or returned malformed data, the count of
     /// entered tasks among them, a listing found a process without a
     /// start tick under an ID an earlier listing found without one, or the
-    /// host refused the wait behind a closing pass.
+    /// wait behind a closing pass failed, as [`slept`] states: the host
+    /// refused it, or interrupted it to its bound with no fall of the span
+    /// left.
     Unread,
 }
 
@@ -1190,7 +1202,7 @@ pub(super) fn closed(
 /// entered in its process table since boot, as `proc`'s `stat` counts
 /// them, whatever PID namespace `proc` numbers tasks in, and a sleep of
 /// [`ENTRY`] as [`slept`] makes it, which fails where the host refuses
-/// the sleep.
+/// the sleep or interrupts it to the bound [`slept`] states.
 pub(super) fn entry_guard(
     proc: &Path,
 ) -> (impl Fn() -> Option<u64>, impl FnMut() -> io::Result<()>) {
@@ -1210,10 +1222,20 @@ pub(super) fn entry_guard(
 /// with `EINTR` and runs no sleep gives it. The wait fails there:
 /// sleeping on through that answer would return with no span waited, or
 /// turn without end where the answer repeats. A return of zero is taken
-/// as the kernel's completed sleep, and a span reported left as the
-/// kernel's: a policy that answers the call with success and runs no
-/// sleep, or that writes a span the sleep did not leave, is one this wait
-/// cannot tell from the kernel without a clock.
+/// as the kernel's completed sleep, and a span reported left that is below
+/// the span asked for as the kernel's: a policy that answers the call with
+/// success and runs no sleep, or that writes a lower span than the sleep
+/// left, is one this wait cannot tell from the kernel without a clock.
+///
+/// The span the wait asks for never rises: behind an interrupt the next
+/// call asks for the smaller of the span left and the span just asked
+/// for. An interrupt whose span left is not below the span asked for
+/// shows no time slept, and the wait counts such interrupts in a row, an
+/// interrupt whose span fell setting the count back. At [`STALLS`] of
+/// them the wait fails with the interrupt, where sleeping on would keep
+/// one window's wait alive for as long as the span stands. So the wait
+/// makes at most [`STALLS`] calls for each span it asks for, and each
+/// span it asks for is below the one before it.
 ///
 /// Neither the bound of a closing reading ([`CLOSINGS`]) nor this wait
 /// reads a clock: the bound counts windows, and the wait takes its span
@@ -1224,23 +1246,31 @@ pub(super) fn entry_guard(
 /// for an instant on it (`finish_at`). A closing reading has no instant
 /// and no deadline to measure.
 ///
-/// Where a host's policy answers the sleep's call with an error, this
-/// wait fails, the reading fails as [`Unanswered::Unread`] and the bind
-/// refuses under that reading's label, `rings-unread` for a ring pass and
-/// `processes-unread` for a walk: a refusal, and never a bind behind a
-/// reading that had no answer. `idle` waits on under such a policy and
-/// fails under one that refuses `poll`.
+/// Where a host's policy answers the sleep's call with an error, or
+/// interrupts it to the bound above, this wait fails and the reading
+/// fails as [`Unanswered::Unread`], whose label is `rings-unread` for a
+/// ring pass and `processes-unread` for a walk. The bind, which has moved
+/// no device by then, removes its record and refuses under that label;
+/// where the removal fails it answers with that failure in the label's
+/// place. Either is a refusal, and never a bind behind a reading that had
+/// no answer. `idle` waits on under a policy that refuses the sleep: it
+/// repeats a `poll` that answers with an interrupt until its interval has
+/// passed on the clock, and fails under a policy that answers `poll` with
+/// any other error.
 ///
 /// # Errors
 ///
 /// The error of a `nanosleep` that failed for a reason other than a
-/// signal, the interrupt of a `nanosleep` that reported nothing left, and
-/// `InvalidInput` for a `span` whose seconds the call cannot hold.
+/// signal, the interrupt of a `nanosleep` that reported nothing left, the
+/// last of [`STALLS`] interrupts in a row that each left no less than the
+/// span asked for, and `InvalidInput` for a `span` whose seconds the call
+/// cannot hold.
 pub(super) fn slept(span: Duration) -> io::Result<()> {
     let mut request = libc::timespec {
         tv_sec: libc::time_t::try_from(span.as_secs()).map_err(|_| io::ErrorKind::InvalidInput)?,
         tv_nsec: libc::c_long::from(span.subsec_nanos()),
     };
+    let mut stalled = 0;
     loop {
         let mut left = libc::timespec {
             tv_sec: 0,
@@ -1256,7 +1286,15 @@ pub(super) fn slept(span: Duration) -> io::Result<()> {
         if error.kind() != io::ErrorKind::Interrupted || unslept {
             return Err(error);
         }
-        request = left;
+        if (left.tv_sec, left.tv_nsec) < (request.tv_sec, request.tv_nsec) {
+            request = left;
+            stalled = 0;
+        } else {
+            stalled += 1;
+            if stalled == STALLS {
+                return Err(error);
+            }
+        }
     }
 }
 

@@ -59,8 +59,8 @@ use super::super::identity::{ring_label, walk_label};
 use super::super::reading_label_tests::printed;
 use super::super::tool_tests::refuse;
 use super::{
-    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Unanswered, Walker, answer,
-    closed, ended, entered, entry_guard, settled, slept,
+    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, STALLS, Status, TASK_LINKS, Unanswered, Walker,
+    answer, closed, ended, entered, entry_guard, settled, slept,
 };
 use crate::exact_child;
 
@@ -1949,6 +1949,251 @@ fn an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unre
                 (ended, calls.into_inner()),
                 (Err(Unanswered::Unread), vec!["count", "pass"])
             );
+        },
+    );
+}
+
+/// The sleep calls a case lets a wait make before the listener completes
+/// one. A wait that sleeps on through a span that stands reaches that
+/// call and returns, so the case judges what the wait returned and waits
+/// for no deadline.
+const TURNS: usize = 64;
+
+/// Runs `body` on a thread of its own whose two sleep calls a listener
+/// answers in the kernel's place, as a host's system call policy can, and
+/// returns `body`'s value with the span each call asked for, in order.
+/// `left` gets that span. Where it returns a span, the call fails with
+/// `EINTR` and reports that span as what the sleep left; where it returns
+/// `None`, the call returns 0. No call runs a sleep.
+fn answered_sleeps<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut left: impl FnMut(Duration) -> Option<Duration>,
+) -> (T, Vec<Duration>) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+    // A `timespec` is two words of 64 bits on the hosts these cases run
+    // on: its seconds, then its nanoseconds.
+    const WORD: usize = size_of::<u64>();
+    const _: () = assert!(size_of::<libc::timespec>() == 2 * WORD);
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let reported = |call: libc::c_long, jt: u8| libc::sock_filter {
+        jt,
+        ..statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            u32::try_from(call).expect("a system call number"),
+        )
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        reported(libc::SYS_nanosleep, 2),
+        reported(libc::SYS_clock_nanosleep, 1),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let memory = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/proc/self/mem")
+        .expect("premise: this process's memory opens for the listener");
+    let mut asked = Vec::new();
+    let value = thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let filter = &filter;
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        let listener = (watching.recv().ok().flatten())
+            .expect("premise: the filter gave the waiting thread a listener");
+        let listener = listener.as_raw_fd();
+        loop {
+            let mut ready = libc::pollfd {
+                fd: listener,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ready` is one valid `pollfd`.
+            unsafe { libc::poll(&raw mut ready, 1, -1) };
+            // The kernel hangs up once no filtered thread is left.
+            if ready.revents & libc::POLLIN == 0 {
+                break;
+            }
+            // SAFETY: an all-zero report is valid, and the kernel fills it.
+            let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+            // SAFETY: `report` is writable for one report.
+            if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                continue;
+            }
+            // `nanosleep` takes the span and the remainder as its first two
+            // arguments, `clock_nanosleep` behind a clock and its flags.
+            let first = if libc::c_long::from(report.data.nr) == libc::SYS_nanosleep {
+                0
+            } else {
+                2
+            };
+            let (span, remainder) = (report.data.args[first], report.data.args[first + 1]);
+            let mut words = [0u8; 2 * WORD];
+            (memory.read_exact_at(&mut words, span)).expect("premise: the call's span is readable");
+            let word = |at: usize| {
+                let word = words[at * WORD..][..WORD].try_into().expect("one word");
+                u64::from_ne_bytes(word)
+            };
+            let nanos = u32::try_from(word(1)).expect("premise: the wait asks for a valid span");
+            let span = Duration::new(word(0), nanos);
+            asked.push(span);
+            let error = match left(span) {
+                Some(left) => {
+                    let nanos = u64::from(left.subsec_nanos());
+                    let words = [left.as_secs().to_ne_bytes(), nanos.to_ne_bytes()].concat();
+                    (memory.write_all_at(&words, remainder))
+                        .expect("premise: the call's remainder is writable");
+                    -libc::EINTR
+                }
+                None => 0,
+            };
+            let reply = libc::seccomp_notif_resp {
+                id: report.id,
+                val: 0,
+                error,
+                flags: 0,
+            };
+            // SAFETY: `reply` is one valid reply.
+            unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    (value, asked)
+}
+
+/// A sleep that ran leaves less than it was asked for, so an interrupt
+/// that reports the span asked for, or more, shows no time slept. A
+/// listener answers the sleep calls of the waiting thread in the kernel's
+/// place, as a host's system call policy can. Where every interrupt
+/// reports the span asked for, the wait asks for the same span at each
+/// call and fails with the interrupt at its bound of eight such interrupts
+/// in a row, where a wait that slept on through that answer would last as
+/// long as the answer repeats. Where every interrupt reports twice the
+/// span asked for, the wait asks for no more than its span and fails at
+/// the same bound. The reading's own wait, over counts that stand, then
+/// fails the reading as a failed read behind its first pass, with no
+/// count behind the wait. Controls: an interrupt that leaves the span
+/// asked for and then interrupts that each leave half end in a completed
+/// wait; so do seven interrupts that leave the span, one that leaves half
+/// and seven more that leave that half, since a span that fell sets the
+/// count back; and an interrupt that reports nothing left fails the wait
+/// at its first call.
+#[test]
+fn a_wait_whose_interrupts_leave_its_span_standing_fails_at_its_bound_of_them() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_wait_whose_interrupts_leave_its_span_standing_fails_at_its_bound_of_them",
+        CHILD_DEADLINE,
+        || {
+            // Interrupts each call with what `left` makes of the span asked
+            // for, and completes the call that is one of `TURNS`.
+            let every = |left: fn(Duration) -> Duration| {
+                let mut calls = 0;
+                move |asked: Duration| {
+                    calls += 1;
+                    (calls < TURNS).then(|| left(asked))
+                }
+            };
+            let interrupt = Err(io::ErrorKind::Interrupted);
+            let stood: fn(Duration) -> Duration = |asked| asked;
+            let rose: fn(Duration) -> Duration = |asked| 2 * asked;
+            for (left, stated) in [
+                (stood, "the span asked for"),
+                (rose, "twice the span asked for"),
+            ] {
+                let (waited, asked) = answered_sleeps(|| slept(ENTRY), every(left));
+                assert_eq!(
+                    waited.as_ref().map_err(io::Error::kind),
+                    interrupt,
+                    "a wait whose every interrupt left {stated}, behind {} calls",
+                    asked.len()
+                );
+                assert_eq!(asked, [ENTRY; STALLS], "interrupts that left {stated}");
+            }
+            let reading = || {
+                let (_count, wait) = entry_guard(Path::new("/proc"));
+                let calls = RefCell::new(Vec::new());
+                let ended = closed(
+                    || {
+                        calls.borrow_mut().push("pass");
+                        Ok(())
+                    },
+                    || {
+                        calls.borrow_mut().push("count");
+                        Some(1)
+                    },
+                    wait,
+                );
+                (ended, calls.into_inner())
+            };
+            let (ended, asked) = answered_sleeps(reading, every(stood));
+            assert_eq!(ended, (Err(Unanswered::Unread), vec!["count", "pass"]));
+            assert_eq!(asked, [ENTRY; STALLS], "the reading's wait");
+            assert_eq!(
+                printed(ring_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=rings-unread"
+            );
+            assert_eq!(
+                printed(walk_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=processes-unread"
+            );
+
+            let mut calls = 0;
+            let (waited, asked) = answered_sleeps(
+                || slept(ENTRY),
+                |asked| {
+                    calls += 1;
+                    match calls {
+                        1 => Some(asked),
+                        2 | 3 => Some(asked / 2),
+                        _ => None,
+                    }
+                },
+            );
+            assert!(
+                waited.is_ok(),
+                "control: a span that falls behind one that stood: {waited:?}"
+            );
+            assert_eq!(asked, [ENTRY, ENTRY, ENTRY / 2, ENTRY / 4]);
+
+            let mut calls = 0;
+            let (waited, asked) = answered_sleeps(
+                || slept(ENTRY),
+                |asked| {
+                    calls += 1;
+                    match calls {
+                        fell if fell == STALLS => Some(asked / 2),
+                        stood if stood < 2 * STALLS => Some(asked),
+                        _ => None,
+                    }
+                },
+            );
+            assert!(
+                waited.is_ok(),
+                "control: a fall between two runs one short of the bound: {waited:?}"
+            );
+            let halved = [ENTRY / 2; STALLS];
+            assert_eq!(asked, [[ENTRY; STALLS], halved].concat());
+
+            let (waited, asked) = answered_sleeps(|| slept(ENTRY), |_| Some(Duration::ZERO));
+            assert_eq!(
+                waited.as_ref().map_err(io::Error::kind),
+                interrupt,
+                "control: an interrupt that reports nothing left: {waited:?}"
+            );
+            assert_eq!(asked, [ENTRY]);
         },
     );
 }

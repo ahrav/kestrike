@@ -199,8 +199,9 @@
 //! lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
 //! `/proc` does not show which; `processes-walker`, a thread of the
 //! reading failed to start or panicked; `processes-unread`, any other read
-//! failed, or the host refused the tool the wait behind a pass. A reading
-//! of the rings: `rings-moving`, as for the
+//! failed, or the host refused the tool the wait behind a pass or
+//! interrupted it eight times in a row with no fall of the span left. A
+//! reading of the rings: `rings-moving`, as for the
 //! descriptors; `rings-listing`, every listing of the process table the
 //! reading allows found a new process; `rings-threads`, no two listings
 //! of a process's threads agreed within the reading's bound;
@@ -208,7 +209,7 @@
 //! at every read; `rings-passes`, a task's descriptors showed a sign of a
 //! moved ring in every pass, a number that vanished or rings at other
 //! numbers; `rings-unread`, any other failed or malformed read, or a
-//! refused wait behind a pass.
+//! wait behind a pass that failed as for the descriptors.
 //! Either reading: `processes-covered`, a mount covers an entry of `/proc`
 //! that the readings judge, or the tool cannot tell where `/proc` stands
 //! among the mounts. Under a `moving`, `listing` or `threads`

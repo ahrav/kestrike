@@ -672,7 +672,8 @@ impl Host {
     /// malformed read, among them an unreadable count of entered tasks and
     /// a process that a listing finds without a start tick under an ID an
     /// earlier one found without one, and for a wait behind a closing pass
-    /// that the host refused. Each ring reading
+    /// that the host refused or interrupted to the wait's bound. Each ring
+    /// reading
     /// (`Host::registered_through`): `"rings-moving"` as the walk's;
     /// `"rings-listing"` when every listing a run's rounds allow found a
     /// process no earlier one listed; `"rings-threads"` when its
@@ -682,7 +683,7 @@ impl Host {
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
     /// any other failed or malformed read, an unreadable descriptor table
-    /// among them, and for a refused wait as the walk's.
+    /// among them, and for a failed wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of

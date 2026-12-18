@@ -271,7 +271,7 @@ impl Host {
     ///   process without a start tick under an ID an earlier round of its
     ///   run listed without one, or, with `closing`, when `proc`'s `stat`
     ///   shows no count of entered tasks or the host refuses the wait
-    ///   behind a closing pass.
+    ///   behind a closing pass or interrupts it to the wait's bound.
     ///
     /// # Panics
     ///
