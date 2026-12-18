@@ -6,7 +6,7 @@
     "command": "bash scripts/tool.sh chaos-reach-probe identity",
     "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
   },
-  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the StopInstances operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:StopInstances on resource: arn:aws:ec2:us-west-2:<account>:instance/<instance> because no identity-based policy allows the ec2:StopInstances action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/5s5v6zgp61zt8qvlslpzys99w for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: 5s5v6zgp61zt8qvlslpzys99w. Encoded authorization failure message: <cut>\naws exit 254\n",
-  "ran": "2026-12-13T17:22:32Z",
+  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the StopInstances operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:StopInstances on resource: arn:aws:ec2:us-west-2:<account>:instance/<instance> because no identity-based policy allows the ec2:StopInstances action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/asnw8n1s1ll0nzwezel5phzb2 for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: asnw8n1s1ll0nzwezel5phzb2. Encoded authorization failure message: <cut>\naws exit 254\n",
+  "ran": "2026-12-17T20:51:38Z",
   "refused": true
 }
