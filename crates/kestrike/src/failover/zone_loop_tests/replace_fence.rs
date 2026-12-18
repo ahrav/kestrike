@@ -1340,4 +1340,31 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
     assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert_eq!(versions(&cell, &keys), before, "flip_to's own read refuses");
+    let entry: [(&str, fn(&mut crate::failover::loss::Receipt)); 3] = [
+        ("an open phase", |planted| planted.phase = Phase::Open),
+        ("an issued phase", |planted| planted.phase = Phase::Issued),
+        ("another created volume", |planted| {
+            planted.phase = Phase::Created(VolumeId::new("vol-0f").unwrap())
+        }),
+    ];
+    for (case, change) in entry {
+        let (mut cell, lost) = flip_tick();
+        let spare = cell.shard(1).spare.unwrap().0;
+        let keys = [
+            Key::Shard(shard(1)),
+            Key::Volume(lost.active),
+            Key::Volume(spare),
+        ];
+        let before = versions(&cell, &keys);
+        let planted = moved_receipt(cell.store().clone(), change);
+        before_read(&cell.faults, key, reads - 2, planted);
+        let refused = turn(&mut cell);
+        assert!(
+            cell.faults.borrow().before.is_none(),
+            "the hook ran: {case}"
+        );
+        assert!(!flipped(&cell, &lost), "{case}");
+        assert_eq!(verdict(&refused), conflict, "{case}");
+        assert_eq!(versions(&cell, &keys), before, "no volume write: {case}");
+    }
 }
