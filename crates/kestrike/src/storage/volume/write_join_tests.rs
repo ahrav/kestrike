@@ -751,6 +751,54 @@ fn a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset() {
     }
 }
 
+/// A queue-full refusal of the first run leaves the run queued behind it sealed as well, so an adjacent segment of the next pass opens a third run.
+#[test]
+fn a_full_queue_seals_the_runs_queued_behind_the_refused_one() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
+    for index in [0, 2] {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    control.clear_capture();
+    control.refuse_next(super::volume_tests::queue_full());
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(
+        volume.open_runs.len(),
+        2,
+        "premise: the full queue keeps both runs"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[3].1, 3, 1), Ok(()));
+    assert_eq!(
+        volume.open_runs.len(),
+        3,
+        "the run behind the refusal takes no member"
+    );
+    held_matches_census(&volume, "the later segment");
+    poll(&mut volume, &mut out);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    let unit = u64::from(UNIT);
+    assert_eq!(
+        accepted_writes(&control),
+        [
+            (first, UNIT),
+            (first + 2 * unit, UNIT),
+            (first + 3 * unit, UNIT)
+        ]
+    );
+    super::super::volume_fixture::settle(&mut volume, &control);
+    for index in [0, 2, 3] {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    held_matches_census(&volume, "the terminals");
+}
+
 fn joined_pair<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
