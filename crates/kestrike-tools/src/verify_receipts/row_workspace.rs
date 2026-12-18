@@ -1161,7 +1161,8 @@ impl Arm for Workspace {
     /// a caller whose `HOME` is set, as `.rustup` and `.cargo` below that `HOME` for a home the
     /// caller does not name. With `HOME` unset or empty, a home that the caller does not name
     /// is the relative path `.rustup` or `.cargo`, which a child of the lane reads inside the
-    /// scratch copy's worktree, where no toolchain stands.
+    /// scratch copy's worktree: no toolchain stands there at the lane's start, and a rustup
+    /// that installs a missing toolchain installs the lane's pinned ones there.
     /// A step's status decides one thing: a step that a signal ended,
     /// by its status, is an interruption, whether or not this process recorded the signal.
     /// Every other status decides nothing: the
