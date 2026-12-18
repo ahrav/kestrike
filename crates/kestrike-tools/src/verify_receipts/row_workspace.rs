@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::admit::{Checkout, INVENTORY};
+use super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::command::judged;
 use super::evidence::read_once;
 use super::fault::Fault;
@@ -27,6 +27,7 @@ use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::test_run::{Stop, Supervised, supervised};
+use crate::tools::weaken_orderings::scalars;
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -46,6 +47,17 @@ const JOBS: (&str, &str) = ("CARGO_BUILD_JOBS", "2");
 /// The count of test threads that the hosted workflow gives each of its jobs, under which the
 /// lane's bounds are measured.
 const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
+/// The pins of the lane that are values: the toolchains' names, the native install's two
+/// versions, to which the lane's script holds the install, and the two commits it records.
+/// The hosted workflow states them, so the recipe gives the lane the judged commit's own.
+const PINS: [&str; 6] = [
+    "STABLE",
+    "NIGHTLY",
+    "SPDK_VERSION",
+    "DPDK_VERSION",
+    "SPDK_COMMIT",
+    "DPDK_COMMIT",
+];
 /// The files of a workflow's step that the caller's environment may name. No child of the arm
 /// inherits them, so a child writes none of the caller's files.
 const STEP_FILES: [&str; 5] = [
@@ -620,6 +632,32 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     }
 }
 
+/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
+/// text of the hosted workflow at the judged commit, over what the caller's environment holds
+/// under the name. The workflow's `env` block is read by the reader the tool `weaken-orderings`
+/// takes its pins by.
+///
+/// # Errors
+///
+/// The workflow states a pin in no form that reader takes, bare or in matched quotes, or
+/// states it empty: a lane under a caller's value would judge another toolchain or another
+/// install than the judged commit names.
+fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
+    let stated = scalars(workflow);
+    for name in PINS {
+        let value = stated.iter().find(|(held, _)| held == name);
+        match value {
+            Some((_, value)) if !value.is_empty() => environ::set(environ, name, value.into()),
+            _ => {
+                return Err(refusal(format!(
+                    "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Arm for Workspace {
     fn jobs(&self) -> &'static [&'static str] {
         &[WORKSPACE]
@@ -635,12 +673,22 @@ impl Arm for Workspace {
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files and a home directory
-    /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory; the
-    /// toolchain and Cargo homes stay the caller's, and so do the workflow's pins of the
-    /// toolchains and of the native install, which name a host's own places. A step's status decides nothing: the
+    /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory. The
+    /// workflow's pins of the toolchains and of the native install are of two kinds. The
+    /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
+    /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
+    /// caller's, since they name a host's own directories: the toolchain and Cargo homes and
+    /// `SPDK_PKG_CONFIG_PATH`. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
     /// behind the lane's steps.
+    ///
+    /// # Errors
+    ///
+    /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
+    /// form [`pinned`] takes, ahead of the lane's first step; the copy's directories cannot be
+    /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
+    /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
         &self,
         run: &Run<'_>,
@@ -661,6 +709,12 @@ impl Arm for Workspace {
         environ::set(&mut environ, "EVIDENCE", evidence.into());
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::set(&mut environ, THREADS.0, THREADS.1.into());
+        let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
+        let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
+        pinned(
+            &mut environ,
+            &String::from_utf8(workflow).map_err(|_| unstated())?,
+        )?;
         for name in STEP_FILES {
             environ::remove(&mut environ, name);
         }

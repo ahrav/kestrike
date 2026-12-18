@@ -45,6 +45,18 @@ const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification
 /// executable reads, and the line that fails the first row's test with the row's text.
 const OLD: &str = "fetch_add(1, Ordering::Relaxed)";
 const NEW: &str = "fetch_add(2, Ordering::Relaxed)";
+const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+/// The `env` block of the fixture's workflow: the lane's pins that are values, and a place of
+/// the workflow's own host.
+const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
+/// What the caller's environment holds beside the fixture's own under a value of
+/// `ROW_STANDIN`: under `caller-pins` a toolchain and a version of the native install that the
+/// workflow does not state, and a place of the caller's host.
+const CALLER: [(&str, &str, &str); 3] = [
+    ("caller-pins", "STABLE", "0.0.0"),
+    ("caller-pins", "SPDK_VERSION", "0.0.0"),
+    ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
+];
 
 /// `row` is one row of the fixture's ledger: its id, the words of its judge behind the ledger's
 /// path, its strength, its assumptions as a JSON array, and its mutant's old and new text.
@@ -176,7 +188,10 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// copy under the case's temporary directory, the home directory, the evidence directory and
 /// a temporary directory of its own beside it, the home and the temporary directory open to
 /// their owner alone, the workflow's count of Cargo's jobs and of
-/// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
+/// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=caller-pins` it requires each
+/// pin of the fixture's workflow as the workflow states it, where a pin of another value leaves
+/// a file in the receipts' directory that names the pin and the value, and the caller's place
+/// of the native install; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
@@ -199,6 +214,16 @@ case "${1-}:${ROW_STANDIN-}" in
     [ "$(stat -c %a "$HOME")" = 700 ] && [ "$(stat -c %a "$TMPDIR")" = 700 ] || exit 1
     case "$PWD" in */tmp/verify-receipts-row-*/tree) ;; *) exit 1 ;; esac
     [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ "${RUST_TEST_THREADS-}" = 4 ] || exit 1
+    if [ "${ROW_STANDIN-}" = caller-pins ]; then
+      for pin in STABLE=1.99.0 NIGHTLY=nightly-2026-07-27 SPDK_VERSION=25.5.1 DPDK_VERSION=25.03.0 \
+        SPDK_COMMIT=44b23be7 DPDK_COMMIT=cf36799c; do
+        eval "held=\${${pin%%=*}-}"
+        [ "$held" = "${pin#*=}" ] && continue
+        : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-${pin%%=*}-as-$held"
+        exit 1
+      done
+      [ "${SPDK_PKG_CONFIG_PATH-}" = /caller/pkgconfig ] || exit 1
+    fi
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
     [ -z "$(git status --porcelain)" ] || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
@@ -366,7 +391,8 @@ struct Case {
     /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Three
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
     /// temporary directory, `replace` puts the ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index.
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. A value that
+    /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -455,6 +481,12 @@ fn built(
     let script = "scripts/rust-lane.sh";
     let declared = fs::read_to_string(beneath(top, script, true)).expect("the lane script reads");
     write(script, &(declared + LANE));
+    let jobs = fs::read_to_string(beneath(top, WORKFLOW, true)).expect("the workflow reads");
+    assert_eq!(jobs.matches("\njobs:\n").count(), 1, "the workflow's jobs");
+    write(
+        WORKFLOW,
+        &jobs.replace("\njobs:\n", &format!("\n{PINS}jobs:\n")),
+    );
     write(LEDGER, &ledger(case.mutant));
     write(STATEMENT, "unit one holds\n");
     for (path, text) in PROJECTS {
@@ -488,7 +520,8 @@ fn built(
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
 /// directory and a temporary directory of the case's own, a step summary named in the work
 /// directory, which no run writes, and a workflow run's id that names a place in the receipts'
-/// directory, where no rerun may make its run directory.
+/// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
+/// lists for the case's stand-in value.
 fn ran(case: &Case) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
@@ -642,6 +675,10 @@ fn ran(case: &Case) -> Ran {
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
     }
+    let held = CALLER
+        .iter()
+        .filter(|(standin, ..)| *standin == case.standin);
+    environ.extend(held.map(|(_, name, value)| (name.into(), value.into())));
     if case.standin == "empty-evidence" {
         environ.push(("EVIDENCE".into(), OsString::new()));
     } else if case.standin == "named-work-tree" {
@@ -846,6 +883,10 @@ const NO_TESTS: &[Edit] = &[(
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
+/// The workflow without its pin of DPDK's commit, and with its pin of the nightly toolchain
+/// behind a quote that nothing closes.
+const NO_PIN: &[Edit] = &[(WORKFLOW, "  DPDK_COMMIT: cf36799c\n", "")];
+const OPEN_PIN: &[Edit] = &[(WORKFLOW, "\"nightly-2026-07-27\"", "\"nightly-2026-07-27")];
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
@@ -1208,6 +1249,17 @@ const SCRATCH: &[Case] = &[
         shows: "an interrupted run: a signal recorded by the end of the judgment ends the run as incomplete, not as the verdict it interrupted; exit 3",
         stored: false, standin: "interrupt-removal", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a caller whose environment holds other pins than the judged commit's workflow",
+        shows: "the lane's own recipe: the lane runs under the toolchains and the versions of the native install that the judged commit's workflow states, whatever the caller's environment holds under those names, and under the caller's place of the install",
+        stored: false, standin: "caller-pins", said: CREDITED, ..GOOD },
+    Case { name: "a workflow that states no pin of DPDK's commit",
+        shows: "the lane's own recipe: a pin the judged commit's workflow lacks is no value the caller's environment supplies; exit 2 ahead of the lane's run, which would leave its trace",
+        committed: NO_PIN, stored: false, standin: "trace",
+        said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no DPDK_COMMIT", ..REFUSED },
+    Case { name: "a workflow that states a pin behind a quote that nothing closes",
+        shows: "the lane's own recipe: a pin in a form the workflow's reader does not take is refused as a pin the workflow lacks; exit 2 ahead of the lane's run",
+        committed: OPEN_PIN, stored: false, standin: "trace",
+        said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no NIGHTLY", ..REFUSED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

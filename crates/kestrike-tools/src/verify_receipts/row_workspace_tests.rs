@@ -10,8 +10,8 @@ use std::path::Path;
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, settled,
-    stored, unrerunnable,
+    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, pinned,
+    settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -125,6 +125,80 @@ fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
             .split_once(step)
             .unwrap_or_else(|| panic!("the workspace job holds, in order: {step}"));
         rest = behind;
+    }
+}
+
+/// The lane's pins that are values are the judged commit's: the recipe sets each of them to
+/// what the workflow states, over a caller's value of the name, and leaves the caller's places
+/// as they stand. The checkout's own workflow states each pin in a form the reader takes, with
+/// the two versions quoted and the two commits bare. A workflow that lacks a pin, states it
+/// empty, states it behind its jobs or with an unmatched quote is refused by the pin's name,
+/// so no lane runs under a caller's value in its place.
+#[test]
+fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the hosted workflow reads");
+    let places = ["SPDK_PKG_CONFIG_PATH", "RUSTUP_HOME", "CARGO_HOME"];
+    let mut environ = environ::Environ::new();
+    for name in PINS.iter().chain(&places) {
+        environ::set(&mut environ, name, format!("/caller/{name}").into());
+    }
+    pinned(&mut environ, &workflow).expect("the checkout's workflow states each pin");
+    let held = |name: &str| {
+        let value = environ::get(&environ, name).expect("the name stays set");
+        value.to_str().expect("a value of UTF-8").to_owned()
+    };
+    for name in PINS {
+        let stated = [
+            format!("\n  {name}: \"{}\"\n", held(name)),
+            format!("\n  {name}: {}\n", held(name)),
+        ];
+        assert!(
+            !held(name).starts_with("/caller/")
+                && stated.iter().any(|line| workflow.contains(line)),
+            "{name} is the workflow's: {}",
+            held(name)
+        );
+    }
+    for name in places {
+        assert_eq!(
+            held(name),
+            format!("/caller/{name}"),
+            "a place stays the caller's"
+        );
+    }
+    let whole = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: nightly-2026-07-27\n  SPDK_VERSION: '25.5.1'\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_COMMIT: 44b2\n  DPDK_COMMIT: cf36 # bare\n\njobs:\n  workspace:\n";
+    let mut environ = vec![("STABLE".into(), "0.0.0".into())];
+    pinned(&mut environ, whole).expect("each pin is stated");
+    let values = PINS.map(|name| environ::get(&environ, name).cloned().unwrap_or_default());
+    assert_eq!(
+        values,
+        [
+            "1.99.0",
+            "nightly-2026-07-27",
+            "25.5.1",
+            "25.03.0",
+            "44b2",
+            "cf36"
+        ]
+    );
+    let without = |line: &str, put: &str| whole.replacen(line, put, 1);
+    let version = "  SPDK_VERSION: '25.5.1'\n";
+    for (text, name) in [
+        (without("  DPDK_COMMIT: cf36 # bare\n", ""), "DPDK_COMMIT"),
+        (without("\"1.99.0\"", "\"\""), "STABLE"),
+        (without("nightly-2026", "'nightly-2026"), "NIGHTLY"),
+        (without(version, "") + version, "SPDK_VERSION"),
+        (without("44b2", "44b2 of a fork"), "SPDK_COMMIT"),
+    ] {
+        assert_ne!(text, whole, "{name}");
+        let mut environ = vec![(name.into(), "a caller's value".into())];
+        let refused = pinned(&mut environ, &text).expect_err("a pin with no value");
+        let reason = refused.reason().to_string();
+        assert!(
+            reason.contains(&format!("states no {name}, ")),
+            "{text:?}: {reason}"
+        );
     }
 }
 
