@@ -1844,15 +1844,21 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         SlotDecode::bytes((narrow.units, slot_units), &limits, 4, windows).unwrap()
     };
     let wide = estimate(layout.slot_units);
-    assert!(
-        wide > estimate(narrow.units),
-        "the slot's rows lift the estimate"
+    assert_eq!(
+        wide,
+        estimate(narrow.units),
+        "a narrow checkpoint is charged the rows it names, whatever rows its slot holds"
+    );
+    assert_eq!(
+        crate::storage::recovery::checkpoint::rows_bound(narrow.units, layout.slot_units),
+        u128::from(narrow.units - 1) * 41,
+        "the base's 41 rows a named data unit"
     );
     assert_eq!(reader(&layout, narrow, &EngineBudget::new(wide)), Ok(()));
     assert_eq!(
         reader(&layout, narrow, &EngineBudget::new(wide - 1)),
         Err(ReaderRefusal::Memory),
-        "a narrow checkpoint is charged the rows its slot holds"
+        "a narrow checkpoint is charged the rows it names"
     );
     let refused = SlotReader::new(
         Crc32c::detect(),

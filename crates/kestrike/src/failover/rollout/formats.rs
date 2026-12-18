@@ -217,7 +217,8 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block also reads a version above its write range.
+    /// Each family reads every version it writes. The recovery block and the checkpoint unit also read a version above
+    /// their write ranges.
     ///
     /// The shard record's write range holds every version this build's writers give a record. A create introduces
     /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
@@ -257,7 +258,7 @@ impl FormatSet {
             }
             Family::CheckpointUnit => Versions {
                 reads: (
-                    crate::storage::CHECKPOINT_WRITTEN_FORM,
+                    crate::storage::CHECKPOINT_LEAST_READ_FORM,
                     crate::storage::CHECKPOINT_READ_FORM,
                 ),
                 writes: (

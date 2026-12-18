@@ -572,10 +572,6 @@ fn with_family(set: FormatSet, family: Family, versions: Versions) -> FormatSet 
     FormatSet::new(rows).unwrap()
 }
 
-fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
-    with_family(set, Family::RecoveryBlock, versions)
-}
-
 fn decided(back: bool, present: FormatSet, target: FormatSet) -> (Vec<Decision>, bool) {
     let mut world = solo();
     let mut gate = gate();
@@ -605,8 +601,12 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
-    let writer = with_recovery(current, Versions::both(atomic, sealed));
-    let peer = with_recovery(current, Versions::one(atomic));
+    let writer = with_family(
+        current,
+        Family::RecoveryBlock,
+        Versions::both(atomic, sealed),
+    );
+    let peer = with_family(current, Family::RecoveryBlock, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     for (what, back, present, target, expected) in [
         ("onto a writer", false, current, writer, ok),
@@ -627,9 +627,8 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
-    let with_recovery = |versions: Versions| with_recovery(current, versions);
-    let writer = with_recovery(Versions::both(atomic, sealed));
-    let peer = with_recovery(Versions::one(atomic));
+    let writer = with_family(current, unread, Versions::both(atomic, sealed));
+    let peer = with_family(current, unread, Versions::one(atomic));
     for (what, present, target, expected) in [
         ("the writer as the target", current, writer, Ok(())),
         ("the writer rolled back", writer, current, Ok(())),
@@ -808,7 +807,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
-            Family::CheckpointUnit => (range.0, crate::storage::CHECKPOINT_READ_FORM),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             _ => range,
         };
         assert_eq!(

@@ -52,12 +52,12 @@ pub(crate) fn limits() -> super::LoadLimits {
     }
 }
 
-/// A prefix layout with no delta region, for a decode with no suffix.
+/// Prefix-only decodes use this layout; its `slot_units` bound admits every `u32` named unit count.
 pub(crate) fn no_suffix() -> crate::failover::records::Layout {
     crate::failover::records::Layout {
         units: 1,
         slots: 0,
-        slot_units: 0,
+        slot_units: u32::MAX,
         entries: 0,
     }
 }
@@ -2822,18 +2822,31 @@ fn a_resealed_unit_with_an_intact_payload_adds_its_rows() {
 
 #[test]
 fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
-    for form in 1..=u8::MAX {
+    for form in 2..=u8::MAX {
         let units = resealed(|payload| payload[4] = form);
         assert_adds_no_row(&units, &format!("payload[4] = {form}"));
     }
 }
 
-/// Each of the 32 bits of bytes `4..8`, set alone under a resealed header, fails the unit's content check, and the
-/// unit adds no row.
+/// The decoder counts form 1 toward mixed-form detection even when the unit fails its content check, so a form-0
+/// slot with such a unit loads cold by the stale-write refusal.
+#[test]
+fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_slot_cold() {
+    let units = resealed(|payload| payload[4] = 1);
+    let slot = decode(&units, 0..units.len()).finish();
+    let unit = DAMAGED as u32;
+    let damage = slot.damage.clone().expect("unit 2 fails its content check");
+    assert_eq!(damage.first, UnitDamage::Content { unit });
+    assert_eq!((damage.failed, damage.unread), (vec![unit], vec![]));
+    assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite));
+    assert_eq!(slot.cause, Some(super::LoadCause::Saved));
+}
+
+/// Bit 0 of byte 4 selects form 1, so the mixed-form test checks for `LoadRefusal::StaleWrite` in that case.
 #[test]
 fn a_unit_with_a_nonzero_byte_anywhere_in_4_to_8_of_its_payload_adds_no_row() {
     for at in 4..8 {
-        for bit in 0..8 {
+        for bit in (0..8).filter(|&bit| (at, bit) != (4, 0)) {
             let units = resealed(|payload| payload[at] = 1 << bit);
             assert_adds_no_row(&units, &format!("payload[{at}] = 1 << {bit}"));
         }
@@ -3330,4 +3343,25 @@ fn a_stale_tail_of_an_earlier_pass_fails_the_kept_buffer_check() {
     STALE_TAIL.with(|plant| plant.set(false));
     let difference = result.expect_err("a stale tail differs from a fresh encode");
     assert!(difference.starts_with("capture 6: unit "), "{difference}");
+}
+
+#[test]
+fn a_decode_naming_more_units_than_its_slot_holds_is_refused() {
+    let prefix = crate::failover::records::Layout {
+        slot_units: 3,
+        ..no_suffix()
+    };
+    let decode = |units| {
+        SlotDecode::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            checkpoint(CAPTURE),
+            units,
+            SESSION,
+            limits(),
+            routing(1),
+            (prefix, 0, &[]),
+        )
+    };
+    assert!(decode(3).is_some(), "a slot holds the units it names");
+    assert!(decode(4).is_none(), "one unit past the slot");
 }
