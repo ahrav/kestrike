@@ -916,6 +916,9 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
+    /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
+    const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+
     /// Cargo builds the crate's four binaries without `cfg(test)`, so none
     /// compiles the chaos points' catalog, decisions or armed state, or the
     /// simulated worlds whose scenario lookup every control run passes, and
@@ -946,8 +949,21 @@ mod chaos {
             .collect();
         let sources =
             bin_sources(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin"))).unwrap();
+        let measure = sources
+            .iter()
+            .filter(|name| *name == "kestrike-measure")
+            .count();
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|name| name != "kestrike-measure")
+            .collect();
         let manifest =
             fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        assert!(
+            measure == 1 && manifest.matches(MEASURE_TABLE).count() == 1,
+            "the manifest declares the measure binary's source once, in its one table"
+        );
+        let manifest = manifest.replacen(MEASURE_TABLE, "", 1);
         assert!(
             !declares_bin(&manifest)
                 && !Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).exists(),

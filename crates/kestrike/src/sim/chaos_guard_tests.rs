@@ -1522,7 +1522,11 @@ fn searches_for_the_mark(scan: &str) -> bool {
     let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
                   letnames:Vec<String>=scanned.iter().map(|binary|name_of(Path::new(binary))).collect();\
                   letsources=bin_sources(Path::new(concat!(env!(\"\"),\"\"))).unwrap();\
+                  letmeasure=sources.iter().filter(|name|*name==\"\").count();\
+                  letsources:Vec<String>=sources.into_iter().filter(|name|name!=\"\").collect();\
                   letmanifest=fs::read_to_string(concat!(env!(\"\"),\"\")).unwrap();\
+                  assert!(measure==1&&manifest.matches(MEASURE_TABLE).count()==1,\"\");\
+                  letmanifest=manifest.replacen(MEASURE_TABLE,\"\",1);\
                   assert!(!declares_bin(&manifest)&&!Path::new(concat!(env!(\"\"),\"\")).exists(),\"\");\
                   assert_eq!(sources,names,\"\");";
     let body = "forbinaryinscanned{letbytes=artifact(Path::new(binary)).unwrap();\
