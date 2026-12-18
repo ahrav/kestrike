@@ -553,8 +553,39 @@ fn pinned_has_no_verdict_for_a_tree_that_names_a_path_twice() {
     }
     let (code, stdout, stderr) = fixture.run("pinned");
     let refused = format!(
-        "{NAME}: git ls-tree -r -z --full-tree {commit}: the record of the path src/a.rs \
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src/a.rs \
          repeats a path or breaks Git's order\n"
+    );
+    assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_tree_that_names_a_directory_twice() {
+    let fixture = fixture("record-places-directory-twice");
+    let repo = &fixture.repo;
+    let first = repo.blob(AT_COMMIT.as_bytes());
+    let second = repo.blob(b"fn two() {}\n");
+    let one = literal_tree(repo, &[("100644 a.rs", first.as_str())]);
+    let other = literal_tree(repo, &[("100644 b.rs", second.as_str())]);
+    let twice = [("40000 src", one.as_str()), ("40000 src", other.as_str())];
+    let root = literal_tree(repo, &twice);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let absent = repo
+        .command("git")
+        .args(["cat-file", "-e", &format!("{commit}:src/b.rs")])
+        .status();
+    assert!(
+        !absent.expect("git starts").success(),
+        "Git finds no src/b.rs in the commit"
+    );
+    for name in RECORDS {
+        let text = record(&commit, "`src/b.rs`, `two`: \"fn two() {}\"\n");
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    let refused = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src repeats \
+         a path or breaks Git's order\n"
     );
     assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
 }

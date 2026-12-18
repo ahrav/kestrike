@@ -357,14 +357,16 @@ pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
-/// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of an
-/// unmerged path of the index, `entries` keeps one record: stage 2, else stage 3, else stage 1.
+/// is 100644 or 100755 for a regular file, 120000 for a link, 160000 for a submodule and 040000
+/// for a directory of a commit. Directory records participate in order validation. `entries`
+/// returns one entry per file, link, or submodule path. Of an unmerged path of the index,
+/// `entries` keeps one record: stage 2, else stage 3, else stage 1.
 ///
 /// # Errors
 ///
 /// `entries` returns an error for a malformed record or a record that violates the order Git
-/// lists in: paths ascend by their bytes, a path at stage 0 has one record, and the stages of
-/// an unmerged path ascend.
+/// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
+/// stage 0 has one record, and the stages of an unmerged path ascend.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -372,6 +374,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     };
     let mut found: Vec<Entry> = Vec::new();
     let mut last = b'0';
+    let mut before: Vec<u8> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t');
         let tab = tab.ok_or_else(form)?;
@@ -388,8 +391,9 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             _ => return Err(form()),
         };
         let regular = match (mode, kind) {
-            (b"100644" | b"100755", None | Some(b"blob")) => true,
-            (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => false,
+            (b"100644" | b"100755", None | Some(b"blob")) => Some(true),
+            (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => Some(false),
+            (b"040000", Some(b"tree")) => None,
             _ => return Err(form()),
         };
         if !is_object_id(id) || !canonical(path) {
@@ -405,20 +409,24 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
                 named.len()
             ));
         }
-        let entry = (path.to_vec(), regular.then(|| id.to_vec()));
-        let ordered = match found.last_mut() {
-            Some(kept) if kept.0 == path => {
+        let key = match regular {
+            Some(_) => path.to_vec(),
+            None => [path, b"/"].concat(),
+        };
+        let ordered = match (regular, found.last_mut()) {
+            (Some(regular), Some(kept)) if before == key => {
                 let ascends = last != b'0' && last < stage;
                 if ascends && (stage == b'2' || last == b'1') {
-                    *kept = entry;
+                    *kept = (path.to_vec(), regular.then(|| id.to_vec()));
                 }
                 ascends
             }
-            Some(kept) if kept.0.as_slice() > path => false,
-            _ => {
-                found.push(entry);
+            _ if before >= key => false,
+            (Some(regular), _) => {
+                found.push((path.to_vec(), regular.then(|| id.to_vec())));
                 true
             }
+            (None, _) => true,
         };
         if !ordered {
             return Err(format!(
@@ -427,6 +435,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             ));
         }
         last = stage;
+        before = key;
     }
     Ok(found)
 }
@@ -584,7 +593,7 @@ pub struct Held {
 fn listing(tree: Tree<'_>) -> Result<Vec<&str>, String> {
     match tree {
         Tree::Commit(id) if is_object_id(id.as_bytes()) => {
-            Ok(vec!["ls-tree", "-r", "-z", "--full-tree", id])
+            Ok(vec!["ls-tree", "-r", "-t", "-z", "--full-tree", id])
         }
         Tree::Commit(id) => Err(format!("{id:?} is no full object id")),
         Tree::Staged => Ok(vec![
@@ -939,6 +948,58 @@ mod tests {
             replied("data/x", b"#!/bin/python", 16),
             Ok(b"#!/bin/python".to_vec())
         );
+    }
+
+    fn committed(records: &[(&str, &str)]) -> Result<Vec<String>, String> {
+        let id = "a".repeat(40);
+        let record = |(kind, path): &(&str, &str)| {
+            let mode = match *kind {
+                "tree" => "040000",
+                _ => "100644",
+            };
+            format!("{mode} {kind} {id}\t{path}\0")
+        };
+        let listing: String = records.iter().map(record).collect();
+        let listed = entries(listing.as_bytes(), Tree::Commit(&id))?;
+        let path = |(path, _): (Vec<u8>, _)| String::from_utf8_lossy(&path).into_owned();
+        Ok(listed.into_iter().map(path).collect())
+    }
+
+    #[test]
+    fn a_commit_s_directories_ascend_with_a_slash_behind_them_and_are_left_out() {
+        let ordered = [
+            ("blob", "a-b"),
+            ("blob", "a.b"),
+            ("tree", "a"),
+            ("blob", "a/x"),
+            ("blob", "a0"),
+            ("tree", "b"),
+            ("tree", "b/c"),
+            ("blob", "b/c/d"),
+        ];
+        let files = ["a-b", "a.b", "a/x", "a0", "b/c/d"].map(str::to_owned);
+        assert_eq!(committed(&ordered), Ok(files.to_vec()));
+        for refused in [
+            &[
+                ("tree", "src"),
+                ("blob", "src/a.rs"),
+                ("tree", "src"),
+                ("blob", "src/b.rs"),
+            ][..],
+            &[("tree", "src"), ("tree", "src"), ("blob", "src/b.rs")],
+            &[("tree", "b"), ("tree", "a")],
+            &[("blob", "a/x"), ("tree", "a")],
+            &[("tree", "a"), ("blob", "a.b")],
+        ] {
+            let sentence = committed(refused).expect_err("the order is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let staged = format!("040000 {} 0\tsrc\0", "a".repeat(40));
+        let form = Err("a record has another form".to_owned());
+        assert_eq!(entries(staged.as_bytes(), Tree::Staged), form);
     }
 
     fn staged(stages: &[(u8, char)]) -> Result<Vec<Option<Vec<u8>>>, String> {
