@@ -400,8 +400,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   of the entries of the script's second heading, as `block special file 103:7`, the file is a device of the
   namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Where a read
   prints another type or number, the file is no device of the namespace; a path that reads `symbolic link`
-  was replaced since the task opened its file. Where no read of the path is to be made, the read of the
-  path prints an error, or a read does not return within `{bind_wait}`, the read cannot be made. In both
+  was replaced since the task opened its file. Where no read printed a type and a number, because one of
+  the conditions above rules the read of the path out, the read of the path prints an error, or a read does
+  not return within `{bind_wait}`, the read cannot be made. In both
   cases stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output
   and the reads' output. The read of a path shows the entry the shell finds there at that instant: a file
   that was opened in another mount namespace and then handed to the task, or an entry that was replaced by
