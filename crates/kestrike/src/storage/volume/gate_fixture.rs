@@ -60,7 +60,7 @@ pub(crate) fn gate_log() -> [ReservationCommand; 3] {
 
 /// The limits `ServingAuthority::fixture` validates against.
 pub(crate) fn limits() -> ReservationLimits {
-    ReservationLimits::new(8, 2, 100, 100).unwrap()
+    ReservationLimits::new(8, 2, REPORT_TIMEOUT_US.get(), 100).unwrap()
 }
 
 /// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, and the Report timeout from
@@ -69,7 +69,14 @@ pub(crate) fn bounds_of(limits: ReservationLimits) -> crate::failover::bounds::B
     bounds_with(limits, u64::MAX, 0)
 }
 
-/// Fixture authorities use a Report period of 100 microseconds and one retry. Panics when `Bounds::new` refuses
+thread_local! {
+    /// The Report period [`bounds_with`] gives its authorities, 100 microseconds unless a test sets another.
+    pub(crate) static REPORT_PERIOD_US: Cell<u64> = const { Cell::new(100) };
+    /// The Report timeout [`limits`] gives, 100 microseconds unless a test sets another.
+    pub(crate) static REPORT_TIMEOUT_US: Cell<u64> = const { Cell::new(100) };
+}
+
+/// Fixture authorities use the Report period of [`REPORT_PERIOD_US`] and one retry. Panics when `Bounds::new` refuses
 /// `window` and `clock_error`, as a fixture input error.
 #[track_caller]
 pub(crate) fn bounds_with(
@@ -82,7 +89,7 @@ pub(crate) fn bounds_with(
         1,
         window,
         limits.report_timeout(),
-        100,
+        REPORT_PERIOD_US.get(),
         clock_error,
     )
     .expect("a window above the Report period, the deadline and the clock error")
