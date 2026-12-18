@@ -701,10 +701,12 @@ mod linux {
     ///
     /// A file that ends ahead of that end, or ahead of the position, is a fault: a command only
     /// appends to a work file, so such a file has lost bytes that the tool was to print or the judge
-    /// to read. The call finds a file whose end stands ahead of the call's position, and one that
-    /// ends, while the call runs, ahead of the end the call found. It does not find a cut that
-    /// leaves the file's end at or behind both, a cut that later appends cover, or a cut ahead of
-    /// the first call that reads the file.
+    /// to read. The call finds two things: a file whose end stands ahead of the call's position when
+    /// the call starts, and a read that finds the file's end while bytes up to the end the call
+    /// found are still owed. It does not find a cut that
+    /// leaves the file's end at or behind both, a cut behind the call's last read, which a later
+    /// call on the same descriptor finds by its position, a cut that later appends cover, or a cut
+    /// ahead of the first call that reads the file.
     pub(super) fn pieces(
         source: &mut File,
         mut each: impl FnMut(&[u8]) -> Result<(), End>,
