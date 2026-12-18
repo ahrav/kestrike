@@ -699,6 +699,35 @@ fn a_body_that_passes_any_name_to_the_endpoint_or_a_diff_without_its_separator_i
     );
 }
 
+/// A body line that starts with `#` continues a quoted text where the quote opens on the line above,
+/// and the shell runs a command substitution in it. The place of the first read and the counts of
+/// the reads and of the diffs take the whole body, so a read ahead of the refusal, a third read and
+/// a third diff on such a line are each refused.
+#[test]
+fn a_read_or_a_diff_on_a_hash_line_inside_a_quoted_text_is_counted() {
+    let named = "the body ends on a name of the base ref that the endpoint could read as more than a \
+                 name, ahead of its first read of the code host";
+    let once = "the body reads the tip of the base ref once and compares that id with the head";
+    let separated = "each diff ends its revisions with `--`";
+    let quoted = |command: &str| format!("          note=\"\n          # $({command})\"\n");
+    let read =
+        quoted("gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha");
+    let diff = quoted("git diff \"$merge_base\" \"$HEAD_SHA\" | wc -l");
+    let refusal = "          case \"$BASE_REF\" in\n";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let ahead = format!("{read}{refusal}");
+    let third_read = format!("{made}{read}");
+    let third_diff = format!("{made}{diff}");
+    refuses(
+        generated_diff,
+        &[
+            (&[(refusal, &ahead)], named),
+            (&[(made, &third_read)], once),
+            (&[(made, &third_diff)], separated),
+        ],
+    );
+}
+
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
 #[test]
 fn a_quoted_or_recased_non_write_users_input_is_refused() {

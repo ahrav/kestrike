@@ -606,7 +606,9 @@ fn after_run(step: &str) -> String {
 /// text. `commands` panics if any `run: |` body line contains `${{`, even a comment line. `commands`
 /// keeps blank lines and every other body line except those it treats as shell comments. A body line
 /// whose first character after its indentation is `#` is a shell comment, and the full `step` can also
-/// match command text in a YAML comment among its keys.
+/// match command text in a YAML comment among its keys. Such a line can also continue a quoted text
+/// that the shell expands, so a check that counts a command or holds a text out of a body reads
+/// [`after_run`], which keeps it.
 fn commands(step: &str) -> String {
     let body = after_run(step);
     assert!(
@@ -685,21 +687,27 @@ fn generated_diff(workflow: &Workflow) {
     assert!(step.contains(&format!("BASE_REF: {BASE_REF_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
     let body = commands(&step);
+    // A line of the body that starts with `#` can stand inside a quoted text that the shell expands.
+    // The place of the first read, the counts of the reads and of the diffs and the search for each
+    // refused text therefore take the body under `run: |` whole, such lines among it. The frame holds
+    // the step's keys, and a comment above the next step runs nothing, so one that names such a text
+    // there is no read.
+    let raw = after_run(&step);
     // The reference endpoint and the client read `#`, `%` and braces in their argument as more than a
     // name, so no such name reaches a call: the refusal stands ahead of the body's first read.
     let refusal = "          case \"$BASE_REF\" in\n            '' | *[!A-Za-z0-9._/-]*) echo \"the base branch's name is empty or holds a character outside letters, digits, '.', '_', '-' and '/'\" >&2; exit 1 ;;\n          esac\n";
-    let refused = body.find(refusal);
+    let refused = raw.find(refusal);
     assert!(
-        refused.is_some() && refused < body.find("gh api"),
+        refused.is_some() && refused < raw.find("gh api"),
         "the body ends on a name of the base ref that the endpoint could read as more than a name, \
-         ahead of its first read of the code host: {body}"
+         ahead of its first read of the code host: {raw}"
     );
     let tip =
         r#"base_tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)"#;
     let compare = r#"merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_tip...$HEAD_SHA" --jq .merge_base_commit.sha)"#;
     assert!(
-        body.contains(tip) && body.contains(compare) && body.matches("gh api").count() == 2,
-        "the body reads the tip of the base ref once and compares that id with the head: {body}"
+        body.contains(tip) && body.contains(compare) && raw.matches("gh api").count() == 2,
+        "the body reads the tip of the base ref once and compares that id with the head: {raw}"
     );
     for (id, file) in [("base_tip", "base-tip"), ("merge_base", "merge-base")] {
         let written = format!(r#"printf '%s\n' "${id}" > "$RUNNER_TEMP/review/{file}""#);
@@ -707,11 +715,7 @@ fn generated_diff(workflow: &Workflow) {
     }
     // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
     // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
-    // base. The search reads the body under `run: |` whole, its comment lines among it: the frame holds
-    // the step's keys, and a comment above the next step runs nothing, so one that names such a text
-    // there is no read, while a line of the body that starts with `#` can stand inside a quoted text
-    // that the shell expands.
-    let raw = after_run(&step);
+    // base.
     let other = [
         "BASE_SHA",
         "base.sha",
@@ -742,8 +746,8 @@ fn generated_diff(workflow: &Workflow) {
     let stat =
         r#"git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
     assert!(
-        body.contains(stat) && body.matches("git diff ").count() == 2,
-        "each diff ends its revisions with `--`: {body}"
+        body.contains(stat) && raw.matches("git diff ").count() == 2,
+        "each diff ends its revisions with `--`: {raw}"
     );
     assert!(body.contains("set -euo pipefail"));
     assert!(!raw.contains("--text"), "the body holds `--text`: {raw}");
