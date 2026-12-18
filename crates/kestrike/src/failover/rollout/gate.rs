@@ -132,6 +132,8 @@
 //!   toward a digest other than [`Members::target`].
 //!   [`Gate::start_head`] rejects a `Start` or `Rollback` with [`Reason::Authorization`] if it names the
 //!   restored release id with a target digest different from [`Members::target`].
+//!   While the halt that [`Gate::succeeding`] carried stands, the carried release's id names its descriptor on that
+//!   gate.
 //!   [`Gate::members`] returns the canary under the admission time the controller's log holds for it.
 //!   [`Gate::standing`] names the release of that canary for a gate that holds neither a wave nor a record.
 //!   [`Gate::staged`] adds the restored canary as the first row of a first rebuild, ahead of each logged row.
@@ -327,6 +329,7 @@ pub enum Command {
     /// release, return `Accepted` without an install and leave the halt.
     /// A halted, rebuilt gate with no active wave returns `Accepted` and preserves the halt when a current `Rollback`
     /// repeats the release and authorization [`Gate::succeeding`] carried, or names an earlier color of that release.
+    /// While the halt stands, the carried release's id names its descriptor on that gate.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -435,6 +438,8 @@ pub enum Reason {
     /// A `Start` or `Rollback` of a restored record's release whose color order omits a restored color reads so too.
     /// `Authorization` also applies when a `Start` or `Rollback` names a restored record's release id with a
     /// target digest different from [`Members::target`].
+    /// While the halt carried by [`Gate::succeeding`] remains active, a `Rollback` naming the carried release's id
+    /// with a different descriptor yields `Authorization`.
     Authorization,
     /// An earlier color of the release lacks full evidence.
     Order,
@@ -1133,6 +1138,9 @@ pub enum RebuildError {
     /// Two rows of one release name different target digests.
     /// A rebuild also returns `Release` if a logged row for the restored release restarts toward a digest other
     /// than [`Members::target`].
+    /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns `Release` if a logged row restarts
+    /// the carried release with a different target digest, or if the [`Members`] record a first rebuild
+    /// takes names that release under another target.
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
@@ -1286,6 +1294,7 @@ pub struct Gate {
     /// The release and authorization that [`Gate::succeeding`] carries from the replaced gate.
     /// On a rebuilt gate, `start` returns `Accepted` and keeps `halt` for a current `Rollback` that repeats this pair.
     /// A current `Rollback` of an earlier color of this release also returns `Accepted` and keeps `halt`.
+    /// While `halt` stands, this release's id names its descriptor on this gate.
     /// A `Resume` and an installed `Rollback` clear `halt` and this field.
     carried_wave: Option<(Release, Authorization)>,
 }
@@ -1516,6 +1525,9 @@ impl Gate {
     /// than [`Members::target`], or if a logged row of that release does at a first rebuild.
     /// A later rebuild returns [`RebuildError::Release`] if a logged row of the gate's restored release restarts
     /// toward a digest other than [`Members::target`].
+    /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns [`RebuildError::Release`] if a
+    /// logged row restarts the carried release toward a digest other than its target, or if the `members` that a
+    /// first rebuild takes name that release under another target.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
@@ -1571,7 +1583,11 @@ impl Gate {
         let rows = self.staged(canary.filter(|_| !self.seeded), log, now_us)?;
         // The record a first rebuild takes binds its release id to its target, as a row of the release does.
         let taken = members.as_ref().filter(|_| !self.seeded);
-        if let Some(owed) = taken.filter(|owed| retargeted(&rows.0, owed.release, owed.target)) {
+        let rebound = |owed: &&Members| {
+            retargeted(&rows.0, owed.release, owed.target)
+                || self.rebinds(owed.release, owed.target)
+        };
+        if let Some(owed) = taken.filter(rebound) {
             return Err(RebuildError::Release(owed.release));
         }
         let moves = self.staged_moves(moves)?;
@@ -1780,15 +1796,26 @@ impl Gate {
         let ActionKind::Restart { release, digest } = action.kind else {
             return Ok(());
         };
-        let installed = (self.wave.as_ref()).is_some_and(|started| {
-            started.release.id == release && started.release.target != digest
-        });
         let restored = (self.recovered.as_ref())
             .is_some_and(|owed| owed.release == release && owed.target != digest);
-        match retargeted(actions, release, digest) || installed || restored {
+        match retargeted(actions, release, digest) || self.rebinds(release, digest) || restored {
             true => Err(RebuildError::Release(release)),
             false => Ok(()),
         }
+    }
+
+    fn carried(&self) -> Option<&(Release, Authorization)> {
+        let held = self.halt.is_some() && self.wave.is_none();
+        self.carried_wave.as_ref().filter(|_| held)
+    }
+
+    fn bound(&self) -> Option<&Release> {
+        let installed = self.wave.as_ref().map(|started| &started.release);
+        installed.or_else(|| self.carried().map(|(release, _)| release))
+    }
+
+    fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
+        (self.bound()).is_some_and(|held| held.id == release && held.target != digest)
     }
 
     /// The unreleased actions, oldest first.
@@ -2929,9 +2956,7 @@ impl Gate {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         }
         let rebound = retargeted(&self.actions, release.id, release.target)
-            || (self.wave.as_ref()).is_some_and(|started| {
-                started.release.id == release.id && started.release != *release
-            });
+            || (self.bound()).is_some_and(|held| held.id == release.id && held != release);
         let restored = (self.recovered.as_ref()).filter(|owed| owed.release == release.id);
         // A restored record counts its members complete by restarts toward its own target (HANDED).
         let retargets = restored.is_some_and(|owed| owed.target != release.target);
@@ -2949,13 +2974,11 @@ impl Gate {
         if installed.is_some_and(|at| order < at) {
             return Head::Decided(Decision::Accepted);
         }
-        let repeats = self.halt.is_some()
-            && self.wave.is_none()
-            && (self.carried_wave.as_ref()).is_some_and(|(held, granted)| {
-                let color = granted.wave.color;
-                let at = held.colors.iter().position(|&each| each == color);
-                held == release && (granted == authorization || at.is_some_and(|at| order < at))
-            });
+        let repeats = (self.carried()).is_some_and(|(held, granted)| {
+            let color = granted.wave.color;
+            let at = held.colors.iter().position(|&each| each == color);
+            held == release && (granted == authorization || at.is_some_and(|at| order < at))
+        });
         match repeats {
             true => Head::Decided(Decision::Accepted),
             false => Head::Install(order),
