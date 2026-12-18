@@ -85,7 +85,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -96,6 +96,7 @@ pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) seen: Option<Logged>,
     pub(super) swaps: bool,
     pub(super) chunks: Rc<Cell<usize>>,
+    pub(super) close_at: usize,
     late: Option<ReadEvent<'a>>,
 }
 
@@ -112,6 +113,7 @@ impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
             seen: None,
             swaps: false,
             chunks: Rc::default(),
+            close_at: 0,
             late: None,
         }
     }
@@ -164,6 +166,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
         }
         if self.swaps {
             self.swapped(out);
+        }
+        if self.steps == self.close_at {
+            let _ = volume.close();
         }
         if volume.readiness() == Readiness::Live {
             self.seen = logged(volume.storage());
@@ -961,6 +966,83 @@ fn a_read_failure_latched_beside_the_last_read_backs_end_ends_the_opening_unpubl
         (record.checkpoint, record.ancestry.as_slice()),
         (None, &[][..])
     );
+}
+
+/// A unit command of the log's opening reads a volume that admits no unit command again. Over a volume its caller closed ahead of the opening, the first unit's write ends with that word and no poll, where the wait would run its patience out. Over a volume the rig closes on the poll that delivers the end of the last read-back, with no read failure latched, the opening ends with that word ahead of the proof and the Publish: the record the tenure keeps names no checkpoint and no suffix. Through the frame, a volume closed on that poll ends the frame with that cut and exit 1 behind the shut, and the run is not called.
+#[test]
+fn a_unit_command_ends_over_a_volume_that_admits_none_again() {
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    // One opening of the log, over a volume closed ahead of it where `ahead`, and over a rig that closes the volume on its poll `close_at`: what the opening returned, the polls it took and the record the tenure keeps.
+    let opening = |ahead: bool, close_at: usize| {
+        let dir = Dir::new();
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        let storage = plan.storage().unwrap();
+        let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut admitted);
+        let mut tenure = tenure.unwrap();
+        if ahead {
+            let _ = tenure.volume.close();
+        }
+        let mut closing = Latching::<0>::over(&mut rig);
+        closing.close_at = close_at;
+        let opened = tenure.log(&mut closing, plan.bounds, &mut admitted);
+        let (polls, record) = (closing.steps, *tenure.record().unwrap());
+        shut(&mut rig, tenure.volume).unwrap();
+        (opened, polls, record)
+    };
+    let (opened, polls, record) = opening(false, 0);
+    let units = record.checkpoint.expect("the first checkpoint").units;
+    assert_eq!((opened, polls > 0, units > 0), (Ok(()), true, true));
+    let last = units - 1;
+    let read = Cut::new(format!(
+        "checkpoint-unit {last}: read the volume admits no unit command"
+    ));
+
+    let (cut, taken, record) = opening(true, 0);
+    let write = Cut::new("checkpoint-unit 0: write the volume admits no unit command");
+    assert_eq!((cut, taken), (Err(write), 0), "closed ahead of the opening");
+    assert_eq!(
+        (record.checkpoint, record.ancestry.as_slice()),
+        (None, &[][..])
+    );
+
+    let (cut, taken, record) = opening(false, polls);
+    assert_eq!(
+        (cut, taken),
+        (Err(read.clone()), polls),
+        "closed on the last poll"
+    );
+    assert_eq!(
+        (record.checkpoint, record.ancestry.as_slice()),
+        (None, &[][..])
+    );
+
+    // One frame over a rig that closes the volume on its poll `close_at`: the frame's end, whether its run was called, and the driver.
+    let framed = |close_at: usize| {
+        let dir = Dir::new();
+        let mut sim = Sim::new(&arena, plan.shape.bytes);
+        let mut rig = Latching::<0>::over(&mut sim);
+        rig.close_at = close_at;
+        let called = Cell::new(false);
+        let ended = tenured(
+            &mut rig,
+            None,
+            dir.path(),
+            &plan,
+            &mut admitted,
+            |rig, _| {
+                called.set(true);
+                Ok(rig.steps)
+            },
+        );
+        (ended, called.get(), (sim.attached(), sim.stops))
+    };
+    let (ended, called, driver) = framed(0);
+    let entered = ended.ran.expect("the polls of the open and the opening");
+    assert_eq!((ended.exit(), called, driver), (0, true, (false, 1)));
+    let (ended, called, driver) = framed(entered);
+    assert_eq!((ended.exit(), ended.ran, called), (1, None, false));
+    assert_eq!((ended.cut, driver), (Some(read), (false, 1)));
 }
 
 /// The frame's check reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the check's first step and counted on its second, a rig with a patience of one poll ends the check with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.

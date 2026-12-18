@@ -328,7 +328,18 @@ fn misread<'a, R: CellRig<'a>>(rig: &R) -> Option<String> {
     Some(format!("read-step {failure}"))
 }
 
-/// Runs one unit command of a stage to its end: `stage` stages it, and the rig is stepped until the volume reports the command's end. A busy journal cell, a missing buffer, a command the volume does not admit now and a held capture mutex leave the command for the next step. A read failure of the rig ends the command with that failure, also where the poll that latched it delivered the command's end.
+/// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command the volume refuses for one of them is refused at every later step. A device's loss that no submit has met is not among them: the volume does not read it.
+fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
+    volume.is_lost()
+        || volume.is_closed()
+        || volume.readiness().stops_metadata()
+        || volume.metadata_outcome() != MetadataOutcome::Open
+}
+
+/// What ends a unit command over a volume that [`spent`] reads.
+const SPENT: &str = "the volume admits no unit command";
+
+/// Runs one unit command of a stage to its end: `stage` stages it, and the rig is stepped until the volume reports the command's end. A busy journal cell, a missing buffer, a command the volume does not admit now and a held capture mutex leave the command for the next step. A volume that admits no unit command again, as [`spent`] reads it, ends a command that is not yet staged with [`SPENT`], ahead of its stage and with no step more; a command that is staged is stepped to its end. A read failure of the rig ends the command with that failure, ahead of that reading, also where the poll that latched it delivered the command's end.
 fn commanded<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'s, 'a, R::Disk>,
@@ -342,6 +353,9 @@ fn commanded<'s, 'a, R: CellRig<'a>>(
             return Some(Err(failure));
         }
         if unstaged {
+            if spent(volume) {
+                return Some(Err(SPENT.to_owned()));
+            }
             match stage(volume, staged) {
                 Ok(Ok(())) => unstaged = false,
                 Ok(Err(Busy | Buffer | Unadmitted)) | Err(CaptureError::Unavailable) => {}
@@ -423,7 +437,7 @@ pub(super) fn first_pass(
     Ok(policy)
 }
 
-/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. Behind `Ok`, `store.read` is the record that names it.
+/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it.
 fn published<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
@@ -468,6 +482,9 @@ fn published<'a, R: CellRig<'a>>(
         });
         if !matches!(read, Ok(UnitDone::Read { .. })) {
             return Err(unit("read", read));
+        }
+        if spent(volume) {
+            return Err(unit("read", Err(SPENT.to_owned())));
         }
     }
     let proof = storage.cut_intact(tenure, counter).map_err(capture)?;
