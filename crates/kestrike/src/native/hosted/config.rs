@@ -3,12 +3,13 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`] and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
+//! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
-//! Three refusals are not this module's, since the code that judges them needs what a start acquires. The engine's client checks its batch, its session caps' ranges and the receive pool it is given inside its own construction, which takes the transport: a control reserve below the transport's receive ring plus the client's batch is refused there, on the polling thread behind the bring-up's stages. The bring-up's payload pool refuses a zero descriptor count at its own stage, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
+//! Some refusals are not this module's. Two are the engine client's alone, made inside its own construction on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither. The first needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check of the engine's that a start can call: `fetch.boxes` below the fetch window as the fetch core clamps it, or above the receive pool's data capacity. The bring-up's payload pool refuses a zero descriptor count at its own stage, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -37,7 +38,7 @@ pub struct Dataplane {
     pub pools: Vec<PoolSpec>,
     pub page: HugepageSize,
     pub nodes: NodeMask,
-    /// Receive buffers the view keeps from data use: at least the port's receive ring plus the client's batch, and below the receive pool's count.
+    /// Receive buffers the view keeps from data use: below the receive pool's count, which is refused ahead of any native step, and at least the transport's effective receive ring plus the client's batch, which the engine's client alone refuses, at the start's driver stage.
     pub reserve: u32,
     /// Descriptors of the payload pool; the payload pool's stage refuses zero.
     pub descriptors: u32,
@@ -85,17 +86,79 @@ impl Dataplane {
     }
 }
 
+/// The principal's credential: the 32 bytes the runtime authenticates with, as a type of its own.
+///
+/// [`from_bytes`](Self::from_bytes) is the one public constructor; it changes no byte and refuses no value. The bytes are read back in this crate alone, where the start hands them to the engine's key entry: the type has no public conversion to an array. It implements no comparison, no hash and no order, so no code compares or indexes by a secret through it, and its printed form shows no byte.
+///
+/// The credential is no object key. [`Handle::get`](super::Handle::get), [`Handle::invalidate`](super::Handle::invalidate) and [`Lent::put`](super::Lent::put) take an object's key as `[u8; 32]`, whose bytes travel in a frame's header; a credential passed where one of them takes a key is a type error:
+///
+/// ```compile_fail,E0308
+/// # use kestrike::native::hosted::{Handle, PrincipalKey};
+/// fn get(handle: &Handle, credential: PrincipalKey) {
+///     let _ = handle.get(credential, 0, 1);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// # use kestrike::native::hosted::{Handle, PrincipalKey};
+/// fn invalidate(handle: &Handle, credential: PrincipalKey) {
+///     let _ = handle.invalidate(credential, 1, 1, 0, 1);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// # use kestrike::native::hosted::{Lent, PrincipalKey};
+/// fn put(lent: Lent, credential: PrincipalKey) {
+///     let _ = lent.put(credential, 1, 0, 0, 1, 0, 1);
+/// }
+/// ```
+///
+/// The same three calls compile with an object's key in the credential's place:
+///
+/// ```
+/// # use kestrike::native::hosted::{Handle, Lent};
+/// fn calls(handle: &Handle, lent: Lent, key: [u8; 32]) {
+///     let _ = handle.get(key, 0, 1);
+///     let _ = handle.invalidate(key, 1, 1, 0, 1);
+///     let _ = lent.put(key, 1, 0, 0, 1, 0, 1);
+/// }
+/// ```
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct PrincipalKey([u8; 32]);
+
+impl PrincipalKey {
+    /// The credential of these 32 bytes, each as given: no value is refused.
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The credential's bytes, for the engine's key entry.
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// The credential prints as its type's name alone, whatever its bytes.
+impl std::fmt::Debug for PrincipalKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrincipalKey").finish_non_exhaustive()
+    }
+}
+
 /// What one hosted client starts from.
 ///
 /// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. The budget limits what the runtime charges, not the memory of the process.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Config {
     pub dataplane: Dataplane,
     /// The `mappings` file of the state directory `kestrike-bind` wrote for this host's network device, as an absolute path. The start holds that directory's lock while the dataplane is up.
     pub mappings: PathBuf,
-    /// The principal the runtime authenticates as, with its key and the key's epoch.
+    /// The principal the runtime authenticates as.
     pub principal: u32,
-    pub key: [u8; 32],
+    /// The principal's credential, built by [`PrincipalKey::from_bytes`]. It is no object key: its type is its own, so no call takes it for one. No check of the configuration reads it, and the value compares with nothing, so a `Config` implements no equality.
+    pub key: PrincipalKey,
+    /// The epoch of the credential.
     pub key_epoch: u32,
     /// The engine's client configuration, one for every peer in the dataplane's order. This runtime serves one owner endpoint, so one peer and one client.
     pub clients: Vec<ClientConfig>,
@@ -146,6 +209,8 @@ pub enum ConfigError {
     Batch,
     /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
     Endpoint(EndpointConfigError),
+    /// A session cap of the client lies outside the range the engine negotiates, by the engine's own check of both caps, [`Caps::in_range`](crate::net::Caps::in_range). A value the endpoint's validator refuses keeps that refusal. Passing this check promises neither bound the engine's client still judges alone at the start's driver stage: the reserve against the transport's receive ring, and the fetch boxes.
+    Caps,
     /// The engine's check of the client's fetch ladder refused the retry time or the resend count as under its low end. The engine's client takes any ladder, so the refusal is made here, ahead of any native step.
     FetchLadder(FetchLadderError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
@@ -186,7 +251,7 @@ impl ConfigError {
                 | EndpointConfigError::ReceiveRoom { .. }
                 | EndpointConfigError::Receive(_),
             ) => "dataplane.pools",
-            Self::Endpoint(_) => "clients.caps",
+            Self::Endpoint(_) | Self::Caps => "clients.caps",
             Self::FetchLadder(FetchLadderError::RetryUs { .. }) => "clients.fetch.retry_us",
             Self::FetchLadder(FetchLadderError::Attempts { .. }) => "clients.fetch.attempts",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
@@ -301,6 +366,10 @@ impl Config {
             batch: client.batch,
         };
         let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        // CALLED, NOT COPIED: the engine's own range check judges both session caps, the window among them, which no check ahead of it reads.
+        if !client.caps.in_range() {
+            return Err(ConfigError::Caps);
+        }
         // CALLED, NOT COPIED: the engine's own check holds the fetch ladder to its low ends, the retry time first.
         (client.fetch.check_ladder()).map_err(ConfigError::FetchLadder)?;
         if client.bootstrap_attempts <= CONFIRM_REPEATS {

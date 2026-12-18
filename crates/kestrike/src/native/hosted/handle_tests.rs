@@ -553,14 +553,16 @@ fn a_ticket_of_another_runtime_at_another_generation_reads_gone_and_cancels_noth
     assert!(!reused.handle().cancel(of_fresh));
 }
 
-/// The limit a ticket's two numbers leave: no mark of the runtime that issued it. A change that adds one turns this case.
+/// The limit a ticket's two numbers leave: no mark of the runtime that issued it. Two tables' first tickets are one pair, so the first runtime's ticket, given to another runtime, is handed that runtime's own request: a take reads that request's completion and leaves its rightful ticket reading `Gone`, and a cancel ends it unread. A change that adds a mark turns this case.
 #[test]
 fn a_ticket_of_another_runtime_at_the_same_entry_and_generation_names_that_runtime_s_own_request() {
-    let (first, second) = (shell(1), shell(1));
+    let (first, second, third) = (shell(1), shell(1), shell(1));
     let (of_first, of_second) = (get(&first.handle()), get(&second.handle()));
+    let of_third = get(&third.handle());
     assert_eq!(
-        of_first, of_second,
-        "both tables issue entry 0 at generation 1"
+        [of_second, of_third],
+        [of_first; 2],
+        "every table issues entry 0 at generation 1"
     );
     answer(&second, Outcome::Complete);
     let read = done(second.handle().take(of_first));
@@ -568,6 +570,18 @@ fn a_ticket_of_another_runtime_at_the_same_entry_and_generation_names_that_runti
         read.outcome(),
         Outcome::Complete,
         "the second runtime's own request"
+    );
+    assert!(
+        matches!(second.handle().take(of_second), Taken::Gone),
+        "the request's rightful ticket finds its completion taken"
+    );
+    assert!(
+        third.handle().cancel(of_first),
+        "the carried ticket cancels the third runtime's own request"
+    );
+    assert!(
+        matches!(third.handle().wait(of_third), Taken::Gone),
+        "the cancelled request ends unread"
     );
     assert!(matches!(first.handle().take(of_first), Taken::Pending));
 }
