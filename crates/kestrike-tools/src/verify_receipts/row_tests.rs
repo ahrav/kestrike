@@ -1,5 +1,5 @@
 //! The row command's unit cases: the name under which a lane's run reports the target a judge
-//! names.
+//! names, and the refusal of a commit that lists an entry the comparison does not read.
 
 use std::fs;
 

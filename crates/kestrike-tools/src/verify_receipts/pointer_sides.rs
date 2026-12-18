@@ -33,13 +33,21 @@ use crate::research_artifacts::tree_entries;
 /// rule's own: a longer path names no file to it, whatever a tree lists there.
 const PATH_MOST: usize = 4096;
 
-/// `below` holds for a path that names a file of the tree below the checkout's top: parts joined
-/// by `/`, none of them empty, `.`, `..` or the repository's own directory `.git` in any case of
-/// its letters, no control character, and no more than [`PATH_MOST`] bytes.
-pub(super) fn below(path: &str) -> bool {
-    let part = |part: &str| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git");
+/// `enclosed` holds for a name, as Git's bytes, that a walk takes below the checkout's top:
+/// parts joined by `/`, none of them empty, `.`, `..` or the repository's own directory `.git`
+/// in any case of its letters, and no more than [`PATH_MOST`] bytes. It asks nothing of the
+/// name's spelling: a name with a control character or with bytes that are no UTF-8 is one.
+fn enclosed(path: &[u8]) -> bool {
+    let own = |part: &[u8]| part.eq_ignore_ascii_case(DOT_GIT);
+    let part = |part: &[u8]| !matches!(part, b"" | b"." | b"..") && !own(part);
     let sized = !path.is_empty() && path.len() <= PATH_MOST;
-    sized && !path.contains(char::is_control) && path.split('/').all(part)
+    sized && path.split(|&byte| byte == b'/').all(part)
+}
+
+/// `below` holds for a path that names a file of the tree below the checkout's top in the
+/// spelling a ledger writes: an [`enclosed`] name, which is text, with no control character.
+pub(super) fn below(path: &str) -> bool {
+    enclosed(path.as_bytes()) && !path.contains(char::is_control)
 }
 
 /// `plain` holds for a [`below`] path that is one word, so a judge, a line of the list and an
@@ -206,8 +214,12 @@ const SUBMODULE: &[u8] = b"160000";
 /// The bytes of the longest target a link holds: the system's bound on a path counts the byte
 /// that ends one. A blob of more bytes is the target of no link.
 const TARGET_MOST: u64 = libc::PATH_MAX as u64 - 1;
-/// How a submodule's entry at or under a frozen path is refused.
+/// How a submodule's entry is refused: one at or under a frozen path, and any one of a tree
+/// that is compared whole.
 const MODULE: &str = "is a submodule's entry, whose files no comparison reads";
+/// How a file or a link is refused that a commit lists under a name the rule reads as no path.
+const NO_PATH: &str =
+    "stands under a name the rule reads as no path, so the rule cannot hold it to the base's entry";
 /// The name of a repository's own directory, an entry of which no listing of Git names
 /// wherever it stands, and how such an entry under a frozen path is refused.
 const DOT_GIT: &[u8] = b".git";
@@ -263,11 +275,15 @@ impl Side<'_> {
         }
     }
 
-    /// `walked` is what the walk of [`open_beneath`] reaches at `path` in the working tree.
-    fn walked(&self, path: &str) -> Result<Reached, Fault> {
-        let reached = open_beneath(self.top, &Text::from(path));
+    /// `walked` is what the walk of [`open_beneath`] reaches in the working tree at `path`, a
+    /// name as its bytes. The walk is handed those bytes and no other spelling of the name:
+    /// a byte that is no UTF-8 goes as the code point that stands for it and that the walk
+    /// encodes back to it. A name is escaped only where a crash shows it.
+    fn walked(&self, path: &[u8]) -> Result<Reached, Fault> {
+        let reached = open_beneath(self.top, &Text::from_os(OsStr::from_bytes(path)));
         Ok(reached.map_err(|refused: Refusal| {
-            Crash::new(Text::from(format!("unreadable {path}: {refused}")))
+            let named = str::from_utf8(path).map_or_else(|_| spelled(path), str::to_owned);
+            Crash::new(Text::from(format!("unreadable {named}: {refused}")))
         })?)
     }
 
@@ -335,7 +351,7 @@ impl Side<'_> {
             return Ok(None);
         }
         let Some(commit) = self.commit else {
-            return Ok(self.working(path)?.map(|(bytes, _)| bytes));
+            return Ok(self.working(path.as_bytes())?.map(|(bytes, _)| bytes));
         };
         let unread =
             |cause: &str| Crash::new(Text::from(format!("unreadable {path} at {commit}{cause}")));
@@ -355,15 +371,16 @@ impl Side<'_> {
         Ok(Some(blob))
     }
 
-    /// `working` is the bytes of the working tree's regular file at `path`, a [`below`] path,
-    /// with whether its owner may execute it, both of the one descriptor that the walk of
-    /// [`open_beneath`] opens through no link; and `None` where no such file stands there.
+    /// `working` is the bytes of the working tree's regular file at `path`, an [`enclosed`] name
+    /// as its bytes, with whether its owner may execute it, both of the one descriptor that the
+    /// walk of [`open_beneath`] opens through no link; and `None` where no such file stands
+    /// there.
     ///
     /// # Errors
     ///
     /// `working` returns the fault of a status or a read that fails or that passes
     /// [`READ_LIMIT`].
-    fn working(&self, path: &str) -> Result<Option<(Vec<u8>, bool)>, Fault> {
+    fn working(&self, path: &[u8]) -> Result<Option<(Vec<u8>, bool)>, Fault> {
         use std::os::unix::fs::PermissionsExt;
         let Reached::Opened(file, named) = self.walked(path)? else {
             return Ok(None);
@@ -542,8 +559,10 @@ impl Side<'_> {
         // an entry is held to the id its entry lists, the digest of its blob's bytes as Git
         // stores them, by the digest of the working file's bytes as the rule reads a file,
         // through no index, no filter and no conversion, and to its entry's execute bit by the
-        // working file's owner's.
-        self.held_entries(&own, commit, &paths, &covered, &module_covered)
+        // working file's owner's. Under a frozen path a name is held to the spelling a ledger
+        // writes, so one of another spelling is named as one the rule cannot compare.
+        let spelt = |name: &[u8]| str::from_utf8(name).is_ok_and(below);
+        self.held_entries(&own, commit, &paths, &covered, &module_covered, &spelt)
     }
 
     /// `held_entries` names the first entry that the tree of `commit` lists at or under one of
@@ -553,10 +572,12 @@ impl Side<'_> {
     /// descriptor opened through no link, against the entry's id and mode; a link by its
     /// target, read in the link's own directory, which [`folder`] opens through no link,
     /// against the blob's bytes, and unread where the entry lists more bytes than
-    /// [`TARGET_MOST`]; a name the rule reads as no path as one it cannot
-    /// compare; and a submodule's entry that `module_covered` takes as one. It reads no index
-    /// and applies no filter and no conversion of the checkout, and a file that the commit
-    /// does not name is none it reads. `own` is the environment of its Git children.
+    /// [`TARGET_MOST`]; a name that is not [`enclosed`] or that `spelt` does not take as one
+    /// the rule cannot compare; and a submodule's entry that `module_covered` takes as one.
+    /// A name goes through each walk as the bytes the tree lists, whatever its spelling, and
+    /// is escaped only where it is named. It reads no index and applies no filter and no
+    /// conversion of the checkout, and a file that the commit does not name is none it reads.
+    /// `own` is the environment of its Git children.
     ///
     /// # Errors
     ///
@@ -569,6 +590,7 @@ impl Side<'_> {
         paths: &[&str],
         covered: &dyn Fn(&[u8]) -> bool,
         module_covered: &dyn Fn(&[u8]) -> bool,
+        spelt: &dyn Fn(&[u8]) -> bool,
     ) -> Result<Option<(String, &'static str)>, Fault> {
         let listing = [
             &LISTING[..2],
@@ -596,21 +618,20 @@ impl Side<'_> {
                 return Ok(Some((spelled(&entry.path), MODULE)));
             }
             let link = record.starts_with(b"120000");
-            if !(entry.regular || link) || !covered(&entry.path) {
+            let name = &entry.path[..];
+            if !(entry.regular || link) || !covered(name) {
                 continue;
             }
-            let path = str::from_utf8(&entry.path).ok();
-            let Some(name) = path.filter(|name| below(name)) else {
-                let how = "stands under a name the rule reads as no path, so the rule cannot hold it to the base's entry";
-                return Ok(Some((spelled(&entry.path), how)));
-            };
+            if !(enclosed(name) && spelt(name)) {
+                return Ok(Some((spelled(name), NO_PATH)));
+            }
             if link {
                 // A blob of more bytes than a link's target holds is no link of the working
                 // tree, whatever stands at the name: the entry is named by its listed size,
                 // ahead of any read of the blob.
                 if entry.size.is_some_and(|size| size > TARGET_MOST) {
                     let how = "is listed as a link to a target of more bytes than a link holds, so the working tree holds no such link";
-                    return Ok(Some((shown(name), how)));
+                    return Ok(Some((spelled(name), how)));
                 }
                 // The base's blob of a link is its target's text, read once and against the
                 // target of the link the working tree holds at the name. That link is read in
@@ -620,14 +641,15 @@ impl Side<'_> {
                 let printing = ["cat-file", "blob"].map(OsStr::new);
                 let printing = [&printing[..], &[OsStr::from_bytes(id)]].concat();
                 let stored = git_read(self.top, own, &printing)?.ok_or_else(unlisted)?;
-                let held = match name.rsplit_once('/') {
-                    Some((above, last)) => folder(self.top, above.as_bytes())
-                        .and_then(|above| std::fs::read_link(through(&above, OsStr::new(last)))),
-                    None => std::fs::read_link(self.top.join(name)),
+                let held = match name.iter().rposition(|&byte| byte == b'/') {
+                    Some(cut) => folder(self.top, &name[..cut]).and_then(|above| {
+                        std::fs::read_link(through(&above, OsStr::from_bytes(&name[cut + 1..])))
+                    }),
+                    None => std::fs::read_link(self.top.join(OsStr::from_bytes(name))),
                 };
                 if !held.is_ok_and(|target| target.as_os_str().as_bytes() == stored) {
                     let how = "is not the link the base holds: the working tree lacks it, holds no link there, or holds a link to another target";
-                    return Ok(Some((shown(name), how)));
+                    return Ok(Some((spelled(name), how)));
                 }
                 continue;
             }
@@ -636,7 +658,7 @@ impl Side<'_> {
             let held = tree.working(name)?;
             if !held.is_some_and(|(bytes, runs)| runs == ran && stored_as(listed, &bytes)) {
                 let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
-                return Ok(Some((shown(name), how)));
+                return Ok(Some((spelled(name), how)));
             }
         }
         Ok(None)
@@ -646,13 +668,18 @@ impl Side<'_> {
     /// top does not hold as the commit lists it, by [`Side::held_entries`] over the commit's
     /// whole tree: each file's bytes, kind and execute bit, each link's target, whatever Git's
     /// status makes of them through a filter, a mode setting or the index's record of a
-    /// file's size and times. Beside the name stands, for an entry that the comparison does
-    /// not read, why, and nothing for an entry that the directory holds otherwise. A
-    /// submodule's entry is one it does not read, wherever the commit lists it and whatever
-    /// the directory holds there: its files stand in a repository of their own, so the
-    /// comparison holds none of them to the commit. A file the commit does not name is passed
-    /// over, so a build's output in the directory is none it names. The working tree's own
-    /// side names none.
+    /// file's size and times. Each name goes through the comparison's walks as the bytes the
+    /// commit lists, apart from the spelling a ledger writes: an entry whose name holds a
+    /// control character or bytes that are no UTF-8 is compared as any other and never passed
+    /// over. Beside the name stands, for an entry that the comparison does not read, why, and
+    /// nothing for an entry that the directory holds otherwise. A submodule's entry is one it
+    /// does not read, wherever the commit lists it and whatever the directory holds there:
+    /// its files stand in a repository of their own, so the comparison holds none of them to
+    /// the commit. A file or a link that the commit lists under a name that is not
+    /// [`enclosed`] is another: no walk below the top takes such a name, so the directory's
+    /// file is not said to differ. A file the commit does not name is passed over, so a
+    /// build's output in the directory is none it names. The working tree's own side names
+    /// none.
     ///
     /// # Errors
     ///
@@ -663,8 +690,10 @@ impl Side<'_> {
         };
         let mut own = self.own()?;
         crate::environ::remove(&mut own, "GIT_INDEX_FILE");
-        let whole = self.held_entries(&own, commit, &[], &|_| true, &|_| true)?;
-        Ok(whole.map(|(file, how)| (file, (how == MODULE).then_some(how))))
+        let each = |_: &[u8]| true;
+        let whole = self.held_entries(&own, commit, &[], &each, &each, &each)?;
+        let unread = |how: &'static str| [MODULE, NO_PATH].contains(&how).then_some(how);
+        Ok(whole.map(|(file, how)| (file, unread(how))))
     }
 }
 
@@ -749,7 +778,7 @@ impl<'a> Tree<'a> {
     /// `regular` tells whether the tree holds a regular file at `path`, reached through no link,
     /// by the walk that [`Side::file`] reads a file with. It reads none of the file's bytes.
     pub(super) fn regular(&self, path: &str) -> Result<bool, Fault> {
-        Ok(below(path) && matches!(self.side.walked(path)?, Reached::Opened(..)))
+        Ok(below(path) && matches!(self.side.walked(path.as_bytes())?, Reached::Opened(..)))
     }
 
     /// `holds` tells whether the tree holds an entry of any kind at `path`, by the walk that
