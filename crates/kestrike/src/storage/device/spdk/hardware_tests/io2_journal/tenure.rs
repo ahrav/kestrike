@@ -250,13 +250,13 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// Opens a tenure of `plan` cold over `rig`'s volume and the storage `storage`, with no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order, with one step of the module's own behind the capacity's check, where the cell builds its storage from the shape: the state directory `dir` is checked against the device's directory and the capacity against the shape, `storage` is checked against the plan's layout, payload and keys, which is the module's step, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
-/// The check of `storage` holds three figures of it to the plan: the unit count of its metadata prefix to the plan's layout, the unit count of its payload to the plan's payload, and the slot count of its pool to the plan's keys and one. The caps of its classes and its command limits are not among them: a caller hands the plan's own storage, as the frame [`tenured`] does. A storage that is no longer live is refused there as well. Each of these refusals stands ahead of the gate, the draw and the retirement.
+/// The check of `storage` holds three figures of it to the plan: the unit count of its metadata prefix to the plan's layout, the unit count of its payload to the plan's payload, and the slot count of its pool to the plan's keys and one. The caps of its classes and its command limits are not among them: a caller hands the plan's own storage, as the frame [`tenured`] does. A storage that is no longer live, one whose admission is closed and one that a volume has attached are refused there as well, by one reading each: the attach behind the draw reads the same three again. Each of these refusals stands ahead of the gate, the draw and the retirement.
 ///
 /// A caller that holds the owner lock of `dir` hands it as `lock`, and the tenure borrows it for as long as it lives. The open then admits `dir` in the held form ahead of the overlap check, by the io2 case's [`held_form`]: the cell's admission for the lock, a name that still leads to the directory the lock holds, the owner and the mode read through the path the lock holds, and a path through the lock's own descriptor. That check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. The path leads to that directory while the lock lives, and on a thread that holds the lock's descriptor at its number. With no lock every step goes by `dir`'s name, for a rig whose state directory no other process reaches.
 ///
 /// # Errors
 ///
-/// Ahead of the session's draw, in this order: `state-directory` for a `dir` that is no absolute path, the cell's refusal of a `dir` that `lock` does not hold, the rig's refusal of its device directory, `state-directory` for a `dir` that is not apart from that directory, `shape capacity N` for a rig whose capacity `N` is not the shape's, `TornDown` for a storage that is no longer live, `shape metadata units N`, `shape payload units N` and `shape slots N` for a storage whose `N` units of metadata prefix, units of payload or slots are not the plan's, the cut of `admit`, and the rig's refusal of an authority. Behind the draw: `owner-file` with the kind of the error that the retirement of the authorization or of the owner file returned, or the refusal's code with its reason and the failed step of the refused volume's shut.
+/// Ahead of the session's draw, in this order: `state-directory` for a `dir` that is no absolute path, the cell's refusal of a `dir` that `lock` does not hold, the rig's refusal of its device directory, `state-directory` for a `dir` that is not apart from that directory, `shape capacity N` for a rig whose capacity `N` is not the shape's, `TornDown` for a storage that is no longer live, `Closed` for a storage whose admission is closed, `AlreadyAttached` for a storage that a volume has attached, also where that volume is shut, `shape metadata units N`, `shape payload units N` and `shape slots N` for a storage whose `N` units of metadata prefix, units of payload or slots are not the plan's, the cut of `admit`, and the rig's refusal of an authority. Behind the draw: `owner-file` with the kind of the error that the retirement of the authorization or of the owner file returned, or the refusal's code with its reason and the failed step of the refused volume's shut.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     lock: Option<&'s OwnerLock>,
@@ -280,6 +280,12 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("shape capacity {cap}")));
         }
         let pool = storage.live_pool().ok_or_else(|| Cut::new("TornDown"))?;
+        if storage.is_closed() {
+            return Err(Cut::new("Closed"));
+        }
+        if storage.volume_attached() {
+            return Err(Cut::new("AlreadyAttached"));
+        }
         let descriptor = pool.descriptor();
         let units = descriptor.geometry.metadata_units();
         if units != plan.layout.units {

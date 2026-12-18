@@ -490,7 +490,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, one that is the device's directory or stands inside it, a capacity below or above the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half or twice the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, a capacity below or above the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half or twice the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a storage whose admission is closed, a storage that a tenure of another rig attached, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. The attached storage is refused while its tenure is live, which keeps its driver and shuts as a tenure does, and behind that shut. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     use std::os::unix::fs::PermissionsExt;
@@ -586,6 +586,40 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(
         (session, opened.err().map(|cut| cut.what)),
         undrawn("TornDown")
+    );
+    let closed = plan.storage().unwrap();
+    closed.close();
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &closed, &mut gate);
+    assert_eq!(
+        (session, opened.err().map(|cut| cut.what)),
+        undrawn("Closed")
+    );
+    // A storage that a tenure of another rig attached, while that tenure is live and behind its shut.
+    let (elsewhere, used) = (Dir::new(), plan.storage().unwrap());
+    let other_arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut other = Sim::new(&other_arena, plan.shape.bytes);
+    let drawn = other.sessions() + 1;
+    let (_, live) = open(
+        &mut other,
+        None,
+        elsewhere.path(),
+        &plan,
+        &used,
+        &mut admitted,
+    );
+    let live = live.unwrap();
+    let again = open(&mut other, None, elsewhere.path(), &plan, &used, &mut gate);
+    let again = (again.0, again.1.err().map(|cut| cut.what));
+    assert_eq!(again, undrawn("AlreadyAttached"), "over the live tenure");
+    let driver = (other.sessions(), other.attached(), other.stops);
+    assert_eq!(driver, (drawn, true, 0), "the live tenure keeps its driver");
+    shut(&mut other, live.volume).unwrap();
+    assert_eq!((other.attached(), other.stops), (false, 1));
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &used, &mut gate);
+    assert_eq!(
+        (session, opened.err().map(|cut| cut.what)),
+        undrawn("AlreadyAttached"),
+        "behind the shut"
     );
     assert_eq!(gated, 0, "the storage is checked ahead of the gate");
     let mut gate = || Err(Cut::new("limit"));
