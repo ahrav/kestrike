@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::super::catalog_form::{REWRITE, catalog_form};
+use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, load, problems, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -109,18 +109,31 @@ fn the_checkout_holds_every_rule() {
     );
 }
 
-/// `check` holds the committed catalog to its form through the rule its list names: the rule's
-/// refusal of the checkout's file is a failure here, and it names the line that restores the form.
+/// The committed catalog stands in its form exactly when the list of `check` names the rule that
+/// holds it there. `check` holds a catalog to the form where it refuses, with the rule's cure, a
+/// top whose catalog stands on one line. A list that loses the rule fails here while the file is
+/// in the form; a file that leaves the form fails here while the list names the rule, and the
+/// failure prints the rule's refusal with the line that restores the form.
 #[test]
-fn the_committed_catalog_stands_in_the_form_check_holds_it_to() {
-    let refused: Vec<String> = shown(&problems(&top()))
-        .into_iter()
-        .filter(|problem| problem.contains(REWRITE))
-        .collect();
-    assert!(
-        refused.is_empty(),
-        "{CATALOG} stands outside its form; write the output of `{REWRITE}` to a new file and move \
-         that file into its place: {refused:?}"
+fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    fs::write(&path, json::line(&catalog)).expect("the catalog is written");
+    let listed = shown(&problems(&scratch.scratch.0))
+        .iter()
+        .any(|problem| problem.contains(REWRITE));
+    let committed = fs::read_to_string(top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed);
+    let found = refused
+        .as_ref()
+        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    assert_eq!(
+        refused.is_none(),
+        listed,
+        "the list of `check` {} the rule of the catalog's form, which finds in {CATALOG}: {found}",
+        if listed { "names" } else { "lacks" }
     );
 }
 
