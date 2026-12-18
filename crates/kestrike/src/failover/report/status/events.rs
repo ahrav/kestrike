@@ -44,7 +44,7 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Retry => Self::Retry,
             ReconcileError::Named => Self::Named,
             ReconcileError::Unclean => Self::Unclean,
-            ReconcileError::Layout(_) => Self::Layout,
+            ReconcileError::Layout(_) | ReconcileError::Unlisted => Self::Layout,
             ReconcileError::Population(_) => Self::Population,
             ReconcileError::Held => Self::Held,
             ReconcileError::Exhausted => Self::Exhausted,
