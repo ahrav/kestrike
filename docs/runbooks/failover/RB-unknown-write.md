@@ -16,7 +16,7 @@
 | Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; after a restart's bump or coverage fence whose held shard the former standby took over, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md) with the entry still parked on its request, or, for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
 | Escalation | `{escalation_store}` |
 | Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.exit.status` `restarting-transfer-unknown` (seen through `exit-restarting`, the deploy route's row). |
-| Evidence | What opened the procedure, as it was read (the alarm record, the blocker's row or the report entry that was seen); the shard record's raw item with its `ver` and its read time, for each read of it, or the reply as it came where it held no usable item; and the host report entry where it was read, kept in `{evidence_store}`. |
+| Evidence | What opened the procedure, as it was read (the alarm record, the blocker's row or the report entry that was seen); the shard record's raw item with its `ver` and its read time, for each read of it, or the reply as it came with its read time and any `ver` where it held no usable item; and the host report entry where it was read, kept in `{evidence_store}`. |
 
 The recorded-holder exit in [step 4](#step-4-follow-the-record-to-its-host) rests on the restart's lineage arm
 (`failover/restart.rs`, `Check::Lineage`). The index entry anchors `pub enum Lineage`: `check` refuses the index
@@ -92,8 +92,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   that was seen, and the step goes on with the entry as first seen and the record. Behind the entry's read,
   read the record again, strongly consistent, and save that
   item as well, whatever time the report states: that time is its writer's best-effort wall clock and does not
-  order against the time of the operator's read, so only a record read issued behind the entry's read is known
-  to follow the unknown reply that the entry shows. A record read issued before the unknown reply is no
+  order against the time of the operator's read. The reread follows the entry read; where the opening evidence
+  or the entry showed this write's unknown reply, it follows that observation. A record read issued before the unknown reply is no
   evidence. Step 2 decodes each saved item, and the item saved last decides the tenure. Where a later item's
   `ver` is below an earlier saved item's
   `ver`, or equals it over other bytes of `val`, or where step 2's decode of a later item names a lower
@@ -102,10 +102,12 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   them, and follow [RB-store-degraded](RB-store-degraded.md), whose restore section reads such a table. For the
   blocker, where an item read again, in this step or in a repeat of step 2, names another owner or another
   active volume than the item that chose the entry, or a tenure that the entry cannot stand at (a held
-  restart's entry stands at the record's `(g, 2E)` or one attempt below it), keep that entry as evidence of
-  the held attempt and read the entry of the owner's host and active volume that the later item names. Judge
-  this step's Deviation on that entry, again where it was judged before, ahead of step 3; that entry's read
-  asks no further read of the record.
+  restart's entry matches at the record's `(g, 2E)` or one attempt below it), keep what that entry read showed
+  as evidence and read the entry of the owner's host and active volume that the later item names. Judge
+  this step's Deviation on that entry, again where it was judged before, ahead of step 3. The former-standby
+  branch requires evidence that the record names the held writer's former standby owner at a later `E`.
+  Selecting the entry asks no further record read for the original attempt; the saved read is not thereby
+  known to follow a different unknown reply first seen in that entry.
   Neither the record's read nor the entry's read leads to a write by hand or to a retry of the write: the
   record decides (step 3), and the operator writes nothing.
 - **Expected invariant:** the record read, issued after the unknown reply, returns one item with its `ver`;
@@ -122,7 +124,7 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   holds no held restart's entry and reads `entries.recovery.kind` `takeover` at a later `E`: the named standby
   took the held restart's shard over before this read, and the record's owner is that successor, not the writer.
   Record the row as it was read and the record's `(g, owner, E)`, and take step 3's branch for
-  the former standby. The row no longer reads `RestartHeld` while the record's owner reads no takeover.
+  the former standby. The shard's row, read again, no longer reads `RestartHeld` while the record's owner reads no takeover.
   Possible causes: the agent's latch cleared (an agent restart, or a new incarnation's start),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
@@ -135,9 +137,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Rollback or roll-forward:** none; nothing changed.
 - **Evidence:** the shard record's raw item with its `ver` and the time of its read, for each read of it, then,
   where the entry was read, the report entry's fields, its sequence number and the time its report states.
-  Where the procedure stops before the entry is read, as at step 2's decode for the blocker, what opened the
+  Where the procedure stops before the follow-up entry is read, as at step 2's decode for the blocker, what opened the
   procedure as it was read (the alarm record, the blocker's row or the report entry that was seen) and a note
-  that no entry was read. A reply with no usable item is kept as it came, with its read time and with its
+  that no follow-up entry was read. A reply with no usable item is kept as it came, with its read time and with its
   `ver` where it holds one.
 
 ### Step 2: Read the shard record
@@ -148,14 +150,16 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   step 1.
 - **Action:** decode each item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
   states. The decode step reads `TBD - BLOCKS EXECUTION`.
-  Step 1 made every read of the record so far, the first ahead of the report entry and the last behind it, so
-  this step makes no first read. It decodes each saved item, not the last alone: step 1's comparison of
-  generation and attempt count needs the decode of the earlier item and of the later one. The item saved last
-  decides the tenure. An earlier item decides none; for the blocker, the decode of the first item chooses the
+  Step 1 made the first read of the record, so this step makes no first read. It decodes each saved item, not the last alone: step 1's comparison of
+  generation and attempt count needs the decode of the earlier item and of the later one. The final record read behind step 1's initial entry read
+  decides the tenure if it was issued after this write's unknown reply, its item is usable and decodes, and
+  the comparison in step 1 does not show that the table went back. An earlier item decides none; for the blocker, the decode of the first item chooses the
   entry that step 1 reads. A read this step repeats (Retry or reconcile) is the same strongly
-  consistent read, saved raw with its `ver` and the time of the read, and its item is decoded and decides in
-  place of the item saved last, unless it is no usable item (this step's Deviation) or its `ver` or its decode
-  shows that the table went back, as step 1's Action reads two saved items. For the blocker, step 1's Action
+  consistent read. Save a usable item raw with its read time and `ver`. If the reply holds no usable item,
+  save it as it came with the read time and any `ver`, and take this step's Deviation. A usable item, once
+  decoded, decides in place of the previous item if the read follows step 1's initial entry read, was issued
+  after this write's unknown reply, and step 1's comparison of `ver`, `val` and the decoded tenures does
+  not show that the table went back. For the blocker, step 1's Action
   reads the entry again where the repeat's item names another owner, another active volume or a tenure that
   the entry cannot stand at, and step 1's Deviation is judged on that entry again.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
@@ -167,8 +171,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
   evidence.
 - **Rollback or roll-forward:** none.
-- **Evidence:** each item's `ver` and read time and, for each item that was decoded, its `(g, owner, E)` and
-  standby.
+- **Evidence:** the read time of each saved item or reply with no usable item, its `ver` where present and, for each item
+  that was decoded, its `(g, owner, E)` and standby.
 
 ### Step 3: Decide what the write did
 

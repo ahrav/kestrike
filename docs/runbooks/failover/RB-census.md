@@ -99,12 +99,13 @@
   attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
   The three fields are a sample taken when the entry was built, and each of them can change inside one tenure.
-  So take the entry from a report that advances when the step decides: read the host's report twice then, two
+  So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
   sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
-  later read where it shows the same `writer.boot` as the earlier one at a higher `sequence`. A read that
+  later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
+  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval. A read that
   shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
   again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
-  earlier read of this pass showed before another boot. Where a pair of reads shows no advance, read the
+  earlier read of this pass showed before another boot. Where the first pair of reads shows no advance, read the
   report once more, two sealing periods on. Where the owner's report still does not advance, or none can be
   read, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
@@ -112,16 +113,19 @@
   One host's report can hold an entry of an earlier
   tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
   row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. A
-  report whose entry for the shard stands above the tenure of the record read before it shows no missing
-  entry: read the record again, and judge the entry only where its tenure equals the tenure that read names.
-  An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry stays
-  below, the report holds no entry at the record's tenure. Where the
+  report from the recorded owner whose entry for the shard and active volume stands above the tenure read
+  before it does not show a missing entry: read the shard record again, and take the entry at the owner and
+  active volume it now names. Judge it only at the tenure it now names; an entry still above that tenure
+  leaves the serving check undecided.
+  An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
+  the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
   report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
   not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
-  again, and the record of the active volume that it names then, and take the row's need from the two again,
-  as the first read took it. Take the entry at the owner, active volume and tenure that the record names then,
+  again, and the record of the active volume that it names then. Read the row again: where it still reads
+  `CensusFull`, take its printed need for `Enrolling`, or a `NoCandidate` row's need as far as the two
+  records give it. Take the entry at the owner, active volume and tenure that the record names then,
   by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
   another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
@@ -129,7 +133,7 @@
   pending shard, one further pair of reads of its owner's report
   in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
   advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
-  verification stays open for that shard, and a later pass starts again at this step's reads.
+  verification stays open for that shard unless its need is fresh. A later pass starts again at this step's reads.
   The pending reading and its later reads apply to a shard whose need is not fresh, a row recorded undecided
   included. A shard whose need is fresh has a lost owner, so a report of that owner that does not advance, or
   that cannot be read, is its expected reading: record what the first reads show and make no later read for
@@ -138,7 +142,7 @@
   `entries.withheld` reads true while the owner's
   serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded
   cause, or reads `admission`
-  where none is recorded, and shows that the owner's read gate refused reads when the entry was built. The
+  where none is recorded, and shows that the owner's read gate would refuse a read when the entry was built. The
   check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no
   traffic since the tenure began is no failed probe. A hit that an operator observed is no reading of the
@@ -146,8 +150,8 @@
 - **Expected invariant:** a full census changes no owner. A shard that needs only a standby runs without one and
   its exposure clock runs (`no-standby-past-target` after `standby_target_us`, 600 s); a shard with a fresh need has
   a lost owner and no serving owner until a fresh host takes over.
-- **Timeout:** none for the first reads. The later reads of a pending owner entry end at the bound that the
-  Action states, where the pass closes for that shard as pending.
+- **Timeout:** none for the first reads. The later reads of a pending owner entry end by the bound that the
+  Action states; if the shard is still pending, the pass closes for it as pending.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
   row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. An
@@ -155,12 +159,12 @@
   whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
   opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
 - **Retry or reconcile:** none, but the later reads that the Action states for an owner entry pending on the
-  serving check, within their bound; the entry and the two fields are recorded as each report read them, with
-  each report's `writer.boot` and `sequence`, or the record says that no report advanced.
+  serving check, within their bound; record each readable report's `writer.boot` and `sequence` and the entry
+  and the two fields as read, where present. Record where the reads showed no advance or a report could not be read.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the records and the entries, each entry with its report's `writer.boot` and `sequence` at each
-  of the reads that the advance is judged by; and, apart from the serving check, each hit an operator observed,
-  with its key and its time.
+- **Evidence:** the records and the entries, with each readable report's `writer.boot` and `sequence` at each
+  of the reads that the advance is judged by, even where it holds no matching entry; and, apart from the
+  serving check, each hit an operator observed, with its key and its time.
 
 ### Step 3: Raise the cap
 

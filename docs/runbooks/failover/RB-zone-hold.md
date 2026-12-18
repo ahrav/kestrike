@@ -59,10 +59,10 @@ hold.
   reads the hold's value as read `false` and its `version` stands at or below the `version` that the file
   reads under the lock. A rollback's write is such a change; an edit that the loop refused
   and that was restored is none. Where the latest recorded change is a clear, where a recorded change stands
-  above the file's current `version`, where a `version` between that change and the file's current `version`
-  stands in no Evidence as an edit that left `zone_hold` as it was, where no Evidence records
-  a change, or where the search of the earlier runs' Evidence fails, no evidence names the reason of the hold
-  now read: record that. A run changes the flag only
+  above the file's current `version`, where the locked file is not shown to follow that change in the same
+  directory history, where any later `version` through the file's current `version` stands in no Evidence as
+  an edit that left `zone_hold` as it was, where no Evidence records a change, or where the search of the
+  earlier runs' Evidence fails, no evidence names the reason of the hold now read: record that. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
