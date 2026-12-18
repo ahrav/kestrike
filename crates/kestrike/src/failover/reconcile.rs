@@ -2461,6 +2461,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.client.replace(&spare, activated)?;
         let named = active.value().state >= VolumeState::Active && active.value().shard == shard;
         if entries.is_some() && named {
+            // The same-value replace rejects the flip if a binding changes `active` between the read and the version
+            // check.
             self.client.replace(&active, active.value().clone())?;
         }
         if active.value().state < VolumeState::Active || active.value().shard != shard {
