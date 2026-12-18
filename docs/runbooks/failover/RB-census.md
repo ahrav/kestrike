@@ -98,11 +98,15 @@
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
   attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
-  The three fields are a sample taken when the entry was built, and the last two can change inside one tenure.
+  The three fields are a sample taken when the entry was built, and each of them can change inside one tenure.
   So take the entry from a report that advances when the step decides: read the host's report twice then, two
   sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
-  second read where it shows a higher `sequence`, or a new `writer.boot`, than the first. Where the owner's
-  report does not advance between the two, whether
+  later read where it shows the same `writer.boot` as the earlier one at a higher `sequence`. A read that
+  shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
+  again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
+  earlier read of this pass showed before another boot. Where a pair of reads shows no advance, read the
+  report once more, two sealing periods on. Where the owner's report still does not advance, or none can be
+  read, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
   serve.
   One host's report can hold an entry of an earlier
@@ -115,7 +119,11 @@
   again, take the entry at the owner, active volume and tenure that the record names then, and judge all three
   fields of the check on that entry: the wait ends only on an entry that passes the whole check, and an entry
   at a higher tenure than the record read earlier belongs to the record's later tenure and is no missing
-  entry. `entries.withheld` reads true while the owner's
+  entry. The later reads have a bound: for each pending shard, one further pair of reads of its owner's report
+  in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
+  advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
+  verification stays open for that shard, and a later pass starts again at this step's reads.
+  `entries.withheld` reads true while the owner's
   read gate answers each new GET as a miss. A label in `entries.refusal` names the last recorded cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate refused reads when the entry was built. The
   check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
@@ -125,17 +133,20 @@
 - **Expected invariant:** a full census changes no owner. A shard that needs only a standby runs without one and
   its exposure clock runs (`no-standby-past-target` after `standby_target_us`, 600 s); a shard with a fresh need has
   a lost owner and no serving owner until a fresh host takes over.
-- **Timeout:** none.
+- **Timeout:** none for the first reads. The later reads of a pending owner entry end at the bound that the
+  Action states, where the pass closes for that shard as pending.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
   row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. An
-  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal` is
-  not this deviation: whether its owner serves stays pending, and this step opens no RB-blocker for it
-  meanwhile.
+  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
+  whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
+  opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
 - **Retry or reconcile:** none, but the later reads that the Action states for an owner entry pending on the
-  serving check; the entry and the two fields are recorded as each report read them.
+  serving check, within their bound; the entry and the two fields are recorded as each report read them, with
+  each report's `writer.boot` and `sequence`, or the record says that no report advanced.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the records and the entries; and, apart from the serving check, each hit an operator observed,
+- **Evidence:** the records and the entries, each entry with its report's `writer.boot` and `sequence` at each
+  of the reads that the advance is judged by; and, apart from the serving check, each hit an operator observed,
   with its key and its time.
 
 ### Step 3: Raise the cap

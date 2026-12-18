@@ -277,6 +277,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   entry and ends the wait only on a later entry that passes the whole serving check; start no further batch
   meanwhile. A takeover still pending when `{restart_wait}` has passed since its entry was first read leaves the
   return stopped there, and the record names the entry and the two fields as each report read them.
+  A changed owner whose report does not advance, as step 4's Expected invariant reads a report, has not passed
+  the serving check either, whatever its entry reads: the takeover stays pending the same way, under the same
+  bound, and no further batch starts meanwhile.
   A changed owner whose entry serves at the
   record's tenure and does not show the warm load is no accepted takeover either: start no further batch, keep the
   hold and escalate to `{escalation_owner}` with the entry, as step 4's Deviation reads an owner entry that
@@ -348,7 +351,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   item of each shard of the batch.
 - **Action:** for every host of the batch, one that owns no shard included, read its instance running in
   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance ids>`
-  and a report issued after its start. Then, for each owner entry, read `entries.recovery.kind` (`restart`;
+  and a report issued after its start, by the reads that the Expected invariant states, with the report's
+  `writer.boot` and `sequence` at each read. Then, for each owner entry, read `entries.recovery.kind` (`restart`;
   `lineage` when its restart ran the lineage arm against another host's recorded holder, the pair of a predecessor
   owner, as after a handoff or a takeover that was in flight when the zone stopped; or `takeover` when a host that
   returned earlier took the shard over while its owner was still down, which step 3's comparison then records,
@@ -379,13 +383,23 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   generation is not above the record's. The origin rate at most `{origin_load_budget}` above
   `{origin_baseline}`. The serving check reads three fields of the owner entry at the record's owner, active
   volume and tenure: `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal`
-  reads null. The three fields are a sample taken when the entry was built, and the last two can change inside
+  reads null. The three fields are a sample taken when the entry was built, and each of them can change inside
   one tenure. So take the entry from a report that advances when the step decides: read the host's report
-  twice then, two sealing periods apart (`report_period_us` in the reconciler's configuration), and take the
-  entry from the second read where it shows a higher `sequence`, or a new `writer.boot`, than the first. A
-  report that does not advance between the two is the
-  reading of a host that does not report, which this step's Deviation names, even where its entry stands at the
-  record's tenure and reads the three fields. `entries.withheld` reads true while the owner's read gate
+  twice then, two sealing periods apart (`report_period_us` in the reconciler's configuration), each read
+  behind the host's start, and take the entry from the later read where it shows the same `writer.boot` as
+  the earlier one at a higher `sequence`. A read that shows another `writer.boot` is no advance by itself: a
+  boot is a nonce with no order, and `sequence` starts again with each boot, so such a read shows a writer
+  that started again or a late report of an earlier boot. Begin the comparison again from that read, and take
+  no entry from a boot that an earlier read of this run showed before another boot: that report went back.
+  Where a pair of reads shows no advance, read the report once more, two sealing periods on, before the host
+  counts as one that does not report: a seal can fall late, and a viewer can lag. A report that still does
+  not advance is the reading of a host that does not report, which this step's Deviation names, even where
+  its entry stands at the record's tenure and reads the three fields. The step takes a report as issued
+  after the host's start, and step 5 as issued after the last batch is verified, by these reads, each made
+  behind that event, and not by the time the report states: that time is its writer's best-effort wall clock
+  and orders against no time of the operator. The reads show that a later report of the host arrived between
+  them, and no more: they do not show when the host sealed it.
+  `entries.withheld` reads true while the owner's read gate
   answers each new GET as a miss, and a read admitted earlier still completes: its own read of the
   shard record is stale while a peer of its zone reports a successful shard-record read, of whatever shard
   ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). `entries.refusal` reads
@@ -433,7 +447,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the record again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entries, the shard records, the receipt items and the rate; and, apart from the serving
+- **Evidence:** the entries, each with its report's `writer.boot` and `sequence` at each of the reads that the
+  advance is judged by, the shard records, the receipt items and the rate; and, apart from the serving
   check, each hit an operator observed, with its key and its time.
 
 ### Step 5: Clear the hold
@@ -459,7 +474,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `assess`), so a row with a blocker of its own does not show a named standby that suspects itself. A row with
   none shows it only while the loop reads the owner other than live or the owner's host part reads `health`
   `unhealthy` (`Zone::standby_side`); the host part's read takes the standby's dwell itself, whatever the owner
-  reads. Step 4 reads the records and the receipt items of its own
+  reads. A report counts as issued after the last batch is verified, for an owner's entry and for a named
+  standby's host part alike, by step 4's reads of it, made behind that verification and showing the report
+  advance, and not by the time it states. Step 4 reads the records and the receipt items of its own
   batch alone, so this repetition is the one read of the earlier batches' shards between the last batch and the
   clearing. The hold clears, where the Action clears it, on the repetition that meets this precondition in every row, every owner entry and
   every named standby's host part, not on an earlier read of the other shards. Each of these clears nothing, with the hold still set, and step 2
@@ -502,6 +519,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     whole serving check. A clearing still pending when `{restart_wait}` has passed since the entry was first
     read leaves the return stopped there with the hold set, and the record names the entry and the two fields
     as each report read them.
+  - An owner entry whose report does not advance, as step 4's Expected invariant reads a report: the entry has
+    not passed the serving check, whatever it reads, and the clearing stays pending the same way, under the
+    same bound and with the hold set.
   - A named standby whose host part reads `detector.self_suspect_us` above 0: the standby suspects itself,
     whatever its shard's row reads. Open [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself)
     for that host. A named standby whose host part reads the field null, or that has no report issued after the
@@ -527,6 +547,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Rollback or roll-forward:** set the hold again, where this step cleared it. Where this step wrote nothing,
   there is nothing to return: make no edit of the directory file.
 - **Evidence:** the version, and the rows, the count, the records, the listing of volumes joined with its
-  status checks, the owner entries the precondition read and the host part of each named standby; and the three
+  status checks, the owner entries the precondition read and the host part of each named standby, each with
+  its report's `writer.boot` and `sequence` at each read; and the three
   things the Action records. Where this step clears an inherited hold, also what showed that its reason's event
   had ended, as step 1 of RB-zone-hold records it.
