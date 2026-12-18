@@ -427,14 +427,14 @@ fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
     );
 }
 
-/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps, and steps of -1, of null and of no member, both with every state kept and with none.
+/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps, and steps of -1, of 0, of null and of no member, both with every state kept and with none. Steps of 0 with no state is the one row whose count is a count, so the empty trace alone is what it refuses. A trace of its `init` state alone, with steps of 0, replays.
 #[test]
 fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_state() {
     let short = edited("readerBeforePass", |trace| {
         trace["states"].as_array_mut().unwrap().pop();
     });
     assert_eq!(short, Err("fixture length".into()));
-    for steps in [Some((-1).into()), Some(Value::Null), None] {
+    for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
         for emptied in [false, true] {
             let refused = edited("readerBeforePass", |trace| {
                 if emptied {
@@ -453,6 +453,11 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
             );
         }
     }
+    let first = edited("readerBeforePass", |trace| {
+        trace["states"].as_array_mut().unwrap().truncate(1);
+        trace["#meta"]["grace"]["steps"] = 0.into();
+    });
+    assert_eq!(first, Ok(vec![("init".to_owned(), String::new())]));
 }
 
 /// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the words the module holds: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order.
