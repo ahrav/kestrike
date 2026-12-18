@@ -3995,7 +3995,7 @@ fn a_load_whose_segments_wait_together_records_more_members_than_payload_command
         "a join size of 0 issues one member a command"
     );
     super::binding::head_form! {
-        let text = text.replace("}", r#","write_join":65536}"#);
+        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":65536,"table_depth":8,"metadata_commands":1,"write_join":65536}"#;
         let mut joined = super::phases_tests::planned(16 * 1024);
         joined.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
         let scratch = Scratch::new();
@@ -4014,6 +4014,7 @@ fn a_load_whose_segments_wait_together_records_more_members_than_payload_command
         let count = |member: &str| load[member].as_u64().unwrap();
         let (commands, members) = (count("commands"), count("members"));
         assert!(commands > 0 && members > commands, "{load}");
+        assert_eq!(members, single.members, "a join carries the load's members");
         assert!(
             commands < single.commands,
             "{commands} joined commands, {} single",

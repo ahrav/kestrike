@@ -310,6 +310,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return self.join_at(set, buffer, offset_units);
         }
+        if self.write_join > 0 {
+            self.flush_runs();
+            if !self.open_runs.is_empty() {
+                return Err((
+                    buffer,
+                    Refusal::TableFull {
+                        abandoned: self.table.report().abandoned,
+                    },
+                ));
+            }
+        }
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -407,18 +418,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ) else {
             return Err((buffer, Refusal::OutOfCapacity));
         };
-        assert!(
-            !buffer.device_held(),
-            "a buffer a device reads takes no device write"
-        );
         let refusal = if buffer.kind() == PoolKind::Reservation {
             Some(Refusal::ReservationBuffer)
         } else if !buffer.belongs_to(self.table.pools()) {
             Some(Refusal::ForeignArena)
-        } else if len as usize > buffer.capacity() {
-            Some(Refusal::SpanTooLong)
         } else {
-            None
+            assert!(
+                !buffer.device_held(),
+                "a buffer a device reads takes no device write"
+            );
+            (len as usize > buffer.capacity()).then_some(Refusal::SpanTooLong)
         };
         if let Some(refusal) = refusal {
             return Err((buffer, refusal));
@@ -499,12 +508,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// When `scratch` is empty, `flush_runs` seals every open run, then processes them in list order, issuing one write command per admitted run.
-    /// For each run, volume loss takes precedence and fails the run; otherwise, a closed volume, unopened metadata or a token that fails the `Fill` authority check refuses it.
+    /// When `scratch` is empty or the volume is lost, `flush_runs` seals every open run, then processes them in list order, issuing one write command per admitted run.
+    /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
     pub(super) fn flush_runs(&mut self) -> u32 {
         let mut submitted = 0;
-        if self.open_runs.is_empty() || !self.scratch.is_empty() {
+        if self.open_runs.is_empty() || (!self.scratch.is_empty() && !self.observe_recorded_loss())
+        {
             return submitted;
         }
         for &index in &self.open_runs {
@@ -512,9 +522,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
-            let ending = if self.lost {
+            let ending = if self.observe_recorded_loss() {
                 Some(Ending::Failed)
             } else if self.closed
+                || self.storage.closed().load(Ordering::Relaxed)
+                || matches!(
+                    self.storage.readiness.state(),
+                    super::super::readiness::State::Withheld
+                        | super::super::readiness::State::Closed
+                )
                 || !self.metadata.is_open()
                 || self
                     .admit_authority(crate::failover::serving::Operation::Fill, token)
@@ -572,6 +588,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         return submitted;
                     }
                     drop(buffer);
+                    if super::tick::lost(refusal) {
+                        self.lost = true;
+                        self.halt_metadata();
+                    }
+                    self.observe_recorded_loss();
                     self.end_run(index, Ending::Failed);
                 }
             }
