@@ -690,8 +690,11 @@ which it looks at no other command, reads no stop signal and copies no
 output, so that wait can keep the other streams and the handling of a stop
 from their turn. Where the kernel refuses that SIGKILL, or that wait fails,
 the tool waits no further for the command. Such a refused SIGKILL gets no
-line of a signal that could not be sent: the fault's line names it, and in
-the wait behind a fault it gets no line at all. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
+line of a signal that could not be sent: in a pass the fault's line gives the
+command's wait status, says that the tool could not end the command and gives
+the system's error, and names neither SIGKILL nor which of the two failed,
+the send or the wait; in the wait behind a fault, where a look's error is
+dropped, it gets no line at all. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait
 behind that fault, to each command the tool still waits for and has not sent
 it, whether it came ahead of the fault or during that wait; a stop

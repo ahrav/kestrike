@@ -268,8 +268,10 @@
 //! sends none a signal, reads no stop signal and copies no output, so it can keep the other streams
 //! and the handling of a stop from their turn. Where the kernel refuses that SIGKILL, or that wait
 //! fails, the tool does not wait for the command further and leaves it as it stands. A refused
-//! SIGKILL gets no line of a signal that could not be sent: in a pass the fault's line names the
-//! status and what failed, and in the wait behind a fault, where a look's error is dropped, it gets
+//! SIGKILL gets no line of a signal that could not be sent: in a pass the fault's line gives the
+//! command's wait status, says that the tool could not end the command and gives the system's
+//! error, and names neither SIGKILL nor which of the two failed, the send or the wait; in the
+//! wait behind a fault, where a look's error is dropped, it gets
 //! no line at all.
 //! Where the kernel refuses a stop signal or the fault's SIGTERM that the tool sends a command, the tool
 //! writes one line on standard error that names the signal, the command and the error, does not
