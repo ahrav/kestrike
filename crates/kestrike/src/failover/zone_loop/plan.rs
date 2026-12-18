@@ -653,14 +653,11 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 /// restart grace.
 pub(crate) const HOLD_GRACE_US: u64 = crate::host::agent::RESTART_GRACE_US;
 
-/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump, a
-/// device-failure hold, or an impaired or lost active volume beside an owner entry that is not serving.
+/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump or a
+/// device-failure hold. A lost or impaired active volume takes the replacement's path.
 fn fence_hold(records: &ShardRecords) -> bool {
-    let owner = Zone::owner_entry(records);
-    let hold = owner_side(records, owner);
-    let held = matches!(hold, Some(Blocker::RestartHeld | Blocker::DeviceFailureHold));
-    let failing = matches!(records.judgement.health, Some(Health::Impaired | Health::Lost));
-    held || (failing && !owner.is_some_and(serving))
+    let hold = owner_side(records, Zone::owner_entry(records));
+    matches!(hold, Some(Blocker::RestartHeld | Blocker::DeviceFailureHold))
 }
 
 fn serving(entry: &VolumeEntry) -> bool {

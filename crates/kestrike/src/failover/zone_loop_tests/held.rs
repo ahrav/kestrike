@@ -119,7 +119,12 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
         assert_eq!(run.tick.part.blockers[at], 1, "bumps {bumps}");
         assert_eq!(run.tick.part.stale_serving, 0, "bumps {bumps}");
         let steps = &run.tick.survey.plan().steps;
-        assert!(steps.is_empty(), "bumps {bumps}: {steps:?}");
+        let fence = crate::failover::zone_loop::plan::Step::End {
+            shard: read.shard,
+            host: read.owner,
+        };
+        let fenced = steps.iter().all(|step| *step == fence);
+        assert!(fenced, "bumps {bumps}: only the held owner's fence: {steps:?}");
         assert!(!run.wrote, "bumps {bumps}: the blocker writes no store key");
     }
 }
