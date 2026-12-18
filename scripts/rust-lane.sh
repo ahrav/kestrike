@@ -962,7 +962,7 @@ workspace() {
   # 9,533, 9,531, 10,896, 10,200 and 4,563 MiB. The deadlines of `build-failover`,
   # `build-storage` and `build-library`, 11, 11 and 15 minutes, sum to the 37 minutes the three had, and each
   # holds one and a half times its seconds of 2026-12-18 or more and at most three times them; the smallest
-  # of the three multiples is the 1.61 of `build-library`. The four other build steps keep the rule of twice
+  # of the three multiples is the 1.62 of `build-library`. The four other build steps keep the rule of twice
   # the build and at most three times it against their figures of 2026-12-11; `build-worker` and `build-net`
   # stood under twice their seconds in the frame at commit f173f41a851b, and in the read of 2026-12-18
   # `build-worker`, `build-tools-library` and `build` do. The deadlines of `check` and `clippy`

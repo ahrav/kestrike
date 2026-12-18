@@ -344,7 +344,7 @@ Pull requests and pushes to `main` run, in dependency order:
    The deadlines of `build-failover`, `build-storage` and `build-library`
    each hold one and a half times those seconds of 2026-12-18 or more and
    at most three times them; the smallest of the three multiples is the
-   1.61 of `build-library`. The four other build steps keep the rule of
+   1.62 of `build-library`. The four other build steps keep the rule of
    twice the build and at most three times it against their figures of
    2026-12-11; `build-worker` and `build-net` stood under twice their
    seconds in the frame at commit `f173f41a851b`, and in the read of
