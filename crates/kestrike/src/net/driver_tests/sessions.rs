@@ -2363,8 +2363,17 @@ fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
     }
 }
 
+/// What the rounds of an opening over a late link showed behind the lost session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Opened {
+    /// Whether a round ahead of the second generation read the engine's state `Failed` or the record down.
+    failed_first: bool,
+    /// HELLOs that left behind the lost session.
+    hellos: usize,
+}
+
 /// Opens the first session of a scene of `sizes` over a prompt link, then delivers every datagram `rounds` rounds late in each direction and shows the policy a lost session, which opens at once. Returns what the scene holds 20 of the fixtures' opening times on. The owner is healthy throughout and answers every frame in the round that delivers it, so a reply reaches the driver `2 × rounds` rounds behind the frame it answers.
-fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> Late {
+fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> (Late, Opened) {
     let mut left = None;
     scene_sized(0x1A7E, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
@@ -2377,10 +2386,20 @@ fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> Late {
         deliver_late(&scene, rounds);
         let now = scene.now();
         scene.driver.lose_session(now);
+        let sent = scene.hellos.len();
+        let mut failed_first = false;
         for _ in 0..20 * OPEN_US / ROUND_US {
             scene.round();
+            let down = matches!(scene.driver.record().standing, Standing::Down { .. });
+            failed_first |= scene.driver.session_generation() == 1
+                && (down || scene.driver.client().state() == SessionState::Failed);
         }
-        left = Some(late(&scene, first_epoch));
+        let hellos = scene.hellos.len() - sent;
+        let opened = Opened {
+            failed_first,
+            hellos,
+        };
+        left = Some((late(&scene, first_epoch), opened));
     });
     left.expect("the scene ran")
 }
@@ -2388,7 +2407,7 @@ fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> Late {
 /// The control of the limit of late handshake replies: a round trip of 4 ms stands inside the 5 ms between two bootstrap frames, so each reply echoes the last frame sent, and the one opening brings the second session at both ends.
 #[test]
 fn handshake_replies_inside_one_resend_interval_open_the_session() {
-    let left = an_opening_over_a_late_link(20, SIZES);
+    let (left, opened) = an_opening_over_a_late_link(20, SIZES);
     assert_eq!(
         (
             left.generation,
@@ -2398,12 +2417,20 @@ fn handshake_replies_inside_one_resend_interval_open_the_session() {
         (2, true, false),
         "{left:?}"
     );
+    let first_try = Opened {
+        failed_first: false,
+        hellos: 1,
+    };
+    assert_eq!(
+        opened, first_try,
+        "the one opening behind the loss activates, with no failed opening and no second HELLO ahead of it"
+    );
 }
 
 /// The limit of handshake replies later than one resend interval. A round trip of 6 ms passes the 5 ms between two bootstrap frames by one, and stands four times inside the opening time of 25 ms. Each CHALLENGE and each READY then reaches the client behind its next bootstrap frame, which bears a fresh bootstrap sequence, and the client refuses it as stale; only the CHALLENGE to the last HELLO of a spent train is taken, and the READY to the CONFIRM it brings is late again. No session opens in 20 opening times. The owner takes that CONFIRM each time and activates a session, which ends the one the client still holds, and each failed opening is reopened by its own late CHALLENGE, so no backoff stands between two of them.
 #[test]
 fn handshake_replies_later_than_one_resend_interval_open_no_session_and_end_the_owners_session() {
-    let left = an_opening_over_a_late_link(30, SIZES);
+    let (left, _) = an_opening_over_a_late_link(30, SIZES);
     assert_eq!(
         (left.generation, left.client_epoch),
         (1, left.first_epoch),
@@ -2426,7 +2453,7 @@ fn a_late_ready_to_the_last_confirm_of_a_spent_train_opens_the_session() {
         bootstrap_attempts: CONFIRM_REPEATS,
         ..SIZES
     };
-    let left = an_opening_over_a_late_link(30, sizes);
+    let (left, _) = an_opening_over_a_late_link(30, sizes);
     assert_eq!(
         (
             left.generation,
