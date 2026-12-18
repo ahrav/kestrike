@@ -419,6 +419,7 @@ fn a_later_tenure_in_the_view_ends_the_incarnation_deposed() {
                     let arena = arena_with(16, 9);
                     let clock = Ticking::default();
                     let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+                    crate::failover::takeover::tests::fence_owner(&store);
                     takeover_of(&store, c_host())
                         .run(&mut store_client(&store), &stored_c(), &mut fencer)
                         .expect("C's takeover");

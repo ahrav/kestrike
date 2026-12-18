@@ -26,9 +26,9 @@ use crate::failover::restart::tests::{
 };
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, bound_record, c_host, c_pair, d_host, designate, fence_page_zero, holder_of, holder_on,
-    instance_of, rewrite, shard_record, stored_b, stored_c, successor_record, taken, volume_now,
-    with_c, with_c_and_b,
+    b_host, bound_record, c_host, c_pair, d_host, designate, fence_owner, fence_page_zero,
+    holder_of, holder_on, instance_of, rewrite, shard_record, stored_b, stored_c, successor_record,
+    taken, volume_now, with_c, with_c_and_b,
 };
 use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
@@ -396,6 +396,7 @@ fn standby_role(store: &Shared) -> Role {
 #[test]
 fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -504,6 +505,7 @@ fn a_waiting_standby_issues_no_write_and_no_device_command() {
 fn an_unknown_takeover_write_reruns_with_no_device_command() {
     for commit in [false, true] {
         let store = store(shard_record(), with_c());
+        fence_owner(&store);
         let registry = own_holds();
         let witness = witness_of(&store);
         let armed = store.clone();
@@ -544,6 +546,7 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
 #[test]
 fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = shared_table(vec![
         registrant(own(), 1, false),
         registrant(c_pair(), 2, false),
@@ -574,6 +577,7 @@ fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
 #[test]
 fn a_report_withheld_after_the_acknowledged_takeover_write_reruns_with_the_table() {
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     registry.borrow_mut().budget = Some(0);
     let witness = witness_of(&store);
@@ -601,6 +605,7 @@ fn a_report_withheld_after_the_acknowledged_takeover_write_reruns_with_the_table
 fn a_takeover_that_unwinds_reruns_with_the_table_that_owns_its_report() {
     for bomb in [None, Some(Dropped::default())] {
         let store = store(shard_record(), with_c());
+        fence_owner(&store);
         let registry = own_holds();
         registry.borrow_mut().budget = Some(0);
         let witness = witness_of(&store);
@@ -748,6 +753,7 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
         (Some(d_host()), false),
     ] {
         let store = store(shard_record(), with_c());
+        fence_owner(&store);
         fence_page_zero(&store);
         let registry = own_holds();
         let witness = witness_of(&store);
@@ -1464,6 +1470,7 @@ fn c_window_over(
 /// the target once. Returns the run, the nominations delivered and the detector's nomination count.
 fn retried_takeover(registry: &Control) -> (Stood, usize, u64, Option<u32>) {
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let mut agent = c_agent(&store);
     let link = super::Link::default();
     let now = Cell::new(0);
@@ -1722,6 +1729,7 @@ fn a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volu
 #[test]
 fn a_silent_owners_standby_is_nominated_through_the_status_its_wait_publishes() {
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let mut agent = c_agent(&store);
     let link = super::Link::default();
@@ -1944,6 +1952,7 @@ fn a_refused_publication_is_retried_and_a_stale_read_is_published_no_more() {
 fn a_witness_within_a_long_view_period_starts_its_takeover_while_it_is_live() {
     use super::duties::STATUS_US;
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let now = Cell::new(0);
     let link = super::Link::default();
@@ -2014,6 +2023,7 @@ fn a_newer_witness_replaces_the_one_the_wait_took() {
 fn a_witness_of_a_window_shorter_than_the_status_period_starts_its_takeover_while_it_is_live() {
     const WINDOW_US: u64 = 1_000;
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let now = Cell::new(0);
     let link = super::Link::default();
@@ -2415,6 +2425,7 @@ fn takeover_part(
 fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
     use crate::failover::report::RecoveryOutcome;
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -2455,6 +2466,7 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         ..takeover_part(RecoveryOutcome::Refused, 1)
     };
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -2563,6 +2575,7 @@ fn a_wait_that_runs_no_takeover_marks_no_attempt() {
 fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     use crate::failover::report::RecoveryOutcome;
     let store = store(shard_record(), with_c());
+    fence_owner(&store);
     let registry = own_holds();
     registry.borrow_mut().budget = Some(0);
     let witness = witness_of(&store);
