@@ -220,6 +220,30 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
     assert_eq!(whole.found(), ["Terminated", "Terminated"]);
 }
 
+/// The bound counts a line as the judge's reader cuts one: a carriage return and each other line
+/// break of one byte end a line, as a line feed does. With a bound of 8 bytes, two markers that
+/// each end in a carriage return are taken and found, and so are two that a form feed and a file
+/// separator end, where a reader that counts between line feeds alone holds 14 bytes as one line
+/// and returns the fault. A line of 9 bytes with no break is the fault. A line break of more than
+/// one byte ends no line for the bound: two markers around U+2028 are the fault under 8 bytes, and
+/// under a bound that holds both the reader cuts them and both are found.
+#[test]
+fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
+    let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
+    for written in [&b"Killed\rKilled\r"[..], b"Killed\x0cKilled\x1c"] {
+        let mut returned = Markers::within(8);
+        returned.take(written).unwrap();
+        assert_eq!(returned.found(), ["Killed", "Killed"], "{written:?}");
+    }
+    let mut long = Markers::within(8);
+    assert_eq!(fault(long.take(b"Killed\r123456789\r")), said);
+    let wide = "Killed\u{2028}Killed\n".as_bytes();
+    assert_eq!(fault(Markers::within(8).take(wide)), said);
+    let mut both = Markers::within(32);
+    both.take(wide).unwrap();
+    assert_eq!(both.found(), ["Killed", "Killed"]);
+}
+
 /// A work file that holds fewer bytes than it held is a fault of the copy that finds it so. A copy
 /// hands over what the file holds up to its end as it stands when the copy starts, and a command
 /// only appends to a work file, so a file that ends ahead of that end has lost bytes that the judge

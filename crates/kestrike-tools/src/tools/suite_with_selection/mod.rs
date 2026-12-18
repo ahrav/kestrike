@@ -703,10 +703,12 @@ mod linux {
     /// a carriage return reads as a line end and each terminal control sequence is taken out. That
     /// text, cut again at each line break the judge's reader
     /// knows, with the space around it taken off, is a marker where the selector's reader of a run
-    /// refuses that line alone as a cancel or timeout marker. The tool cuts at a line feed ahead of
-    /// that reader, where the judge's input goes through it whole, and finds the same lines: a
-    /// control sequence holds no line break, so none stands across a line feed, and the reader turns a
-    /// carriage return into a line end ahead of the sequences in a line as in a whole text.
+    /// refuses that line alone as a cancel or timeout marker. The tool cuts at each line break of
+    /// one byte ahead of that reader, a line feed and a carriage return among them, where the
+    /// judge's input goes through it whole, and finds the same lines: a control sequence holds no
+    /// line break, so none stands across a cut. The three line breaks of more than one byte,
+    /// U+0085, U+2028 and U+2029, are the reader's alone to cut at, so the bound on a line counts
+    /// across them.
     ///
     /// The judge reads the carried line through that reader a second time, in the judged text. The
     /// reader takes the control sequences out in one pass, which can leave an escape character that
@@ -756,10 +758,13 @@ mod linux {
         }
 
         /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
-        /// passes the bound or that the selector's reader refuses.
+        /// passes the bound or that the selector's reader refuses. A line ends at each byte that
+        /// the crate's [`is_line_break`](crate::text::is_line_break) names: a byte below 0x80 is a
+        /// character of its own in UTF-8 text and in bytes that are none.
         pub(super) fn take(&mut self, piece: &[u8]) -> Result<(), End> {
+            let ends = |&byte: &u8| byte.is_ascii() && crate::text::is_line_break(u32::from(byte));
             let mut rest = piece;
-            while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+            while let Some(end) = rest.iter().position(ends) {
                 self.hold(&rest[..end])?;
                 self.close()?;
                 rest = &rest[end + 1..];
