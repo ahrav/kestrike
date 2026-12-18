@@ -102,6 +102,9 @@ pub(crate) struct Shared<T> {
     timer: T,
 }
 
+/// The bytes the allocator is asked for one entry's waiter, the condition its waits block on: the size this build gives the condition type this module uses. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>();
+
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
         Self {
