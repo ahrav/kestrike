@@ -1,0 +1,299 @@
+//! `paths` reads the paths of one Rust symbol in the v0 mangling (`_R...`) or the legacy one
+//! (`_ZN...E`): each path as its crate and its segments from the crate root, each with its namespace
+//! tag. A legacy name gives one path, its first component as the crate and each other component tagged
+//! `t`. `paths` returns `None` for an unrecognized prefix or a path parsing failure, and accepts the
+//! bytes that follow a v0 name's first path.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Path {
+    pub(super) crate_name: String,
+    pub(super) segments: Vec<(char, String)>,
+}
+
+const DEPTH: usize = 64;
+
+struct Walk<'s> {
+    text: &'s [u8],
+    at: usize,
+    depth: usize,
+    paths: Vec<Path>,
+}
+
+pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
+    if let Some(rest) = symbol.strip_prefix("_R") {
+        let mut walk = Walk {
+            text: rest.as_bytes(),
+            at: 0,
+            depth: 0,
+            paths: Vec::new(),
+        };
+        while walk.peek()?.is_ascii_digit() {
+            walk.at += 1;
+        }
+        let main = walk.path()?;
+        walk.paths.insert(0, main);
+        return Some(walk.paths);
+    }
+    legacy(symbol).map(|path| vec![path])
+}
+
+fn legacy(symbol: &str) -> Option<Path> {
+    let mut rest = symbol.strip_prefix("_ZN")?.as_bytes();
+    let mut segments = Vec::new();
+    while *rest.first()? != b'E' {
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let length: usize = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+        let end = digits.checked_add(length)?;
+        let name = rest.get(digits..end)?;
+        segments.push(('t', String::from_utf8_lossy(name).into_owned()));
+        rest = &rest[end..];
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let (_, crate_name) = segments.remove(0);
+    Some(Path {
+        crate_name,
+        segments,
+    })
+}
+
+impl Walk<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text.get(self.at).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.at += 1;
+        Some(byte)
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn base62(&mut self) -> Option<u64> {
+        if self.eat(b'_') {
+            return Some(0);
+        }
+        let mut value: u64 = 0;
+        loop {
+            let digit = match self.next()? {
+                byte @ b'0'..=b'9' => byte - b'0',
+                byte @ b'a'..=b'z' => byte - b'a' + 10,
+                byte @ b'A'..=b'Z' => byte - b'A' + 36,
+                b'_' => return value.checked_add(1),
+                _ => return None,
+            };
+            value = value.checked_mul(62)?.checked_add(u64::from(digit))?;
+        }
+    }
+
+    fn disambiguator(&mut self) -> Option<()> {
+        if self.eat(b's') {
+            self.base62()?;
+        }
+        Some(())
+    }
+}
+
+impl Walk<'_> {
+    fn identifier(&mut self) -> Option<String> {
+        self.disambiguator()?;
+        self.undisambiguated()
+    }
+
+    fn undisambiguated(&mut self) -> Option<String> {
+        let punycode = self.eat(b'u');
+        let start = self.at;
+        if !self.eat(b'0') {
+            while self.peek()?.is_ascii_digit() {
+                self.at += 1;
+            }
+        }
+        let digits = std::str::from_utf8(&self.text[start..self.at]).ok()?;
+        let length: usize = digits.parse().ok()?;
+        self.eat(b'_');
+        let end = self.at.checked_add(length)?;
+        let bytes = self.text.get(self.at..end)?;
+        self.at = end;
+        let name = String::from_utf8_lossy(bytes).into_owned();
+        Some(if punycode { format!("u{name}") } else { name })
+    }
+
+    fn backref<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let target = usize::try_from(self.base62()?).ok()?;
+        if target >= self.at || self.depth >= DEPTH {
+            return None;
+        }
+        let back = std::mem::replace(&mut self.at, target);
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        self.at = back;
+        read
+    }
+
+    fn path(&mut self) -> Option<Path> {
+        let path = match self.next()? {
+            b'C' => Path {
+                crate_name: self.identifier()?,
+                segments: Vec::new(),
+            },
+            b'M' => {
+                self.disambiguator()?;
+                let mut path = self.path()?;
+                self.ty()?;
+                path.segments.push(('i', String::new()));
+                path
+            }
+            b'X' => {
+                self.disambiguator()?;
+                let mut path = self.path()?;
+                self.ty()?;
+                let named = self.path()?;
+                self.paths.push(named);
+                path.segments.push(('i', String::new()));
+                path
+            }
+            b'Y' => {
+                self.ty()?;
+                self.path()?
+            }
+            b'N' => {
+                let namespace = char::from(self.next()?);
+                let mut path = self.path()?;
+                let name = self.identifier()?;
+                path.segments.push((namespace, name));
+                path
+            }
+            b'I' => {
+                let path = self.path()?;
+                while !self.eat(b'E') {
+                    self.generic()?;
+                }
+                path
+            }
+            b'B' => self.backref(Self::path)?,
+            _ => return None,
+        };
+        Some(path)
+    }
+
+    fn generic(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'L' => {
+                self.at += 1;
+                self.base62().map(|_| ())
+            }
+            b'K' => {
+                self.at += 1;
+                self.constant()
+            }
+            _ => self.ty(),
+        }
+    }
+}
+
+impl Walk<'_> {
+    fn ty(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'a'..=b'z' => {
+                self.at += 1;
+                Some(())
+            }
+            b'C' | b'M' | b'X' | b'Y' | b'N' | b'I' => {
+                let path = self.path()?;
+                self.paths.push(path);
+                Some(())
+            }
+            _ => self.composite(),
+        }
+    }
+
+    fn composite(&mut self) -> Option<()> {
+        match self.next()? {
+            b'A' => {
+                self.ty()?;
+                self.constant()
+            }
+            b'S' | b'P' | b'O' => self.ty(),
+            b'R' | b'Q' => {
+                if self.eat(b'L') {
+                    self.base62()?;
+                }
+                self.ty()
+            }
+            b'F' => self.signature(),
+            b'D' => {
+                self.bounds()?;
+                self.eat(b'L').then_some(())?;
+                self.base62().map(|_| ())
+            }
+            b'T' => {
+                while !self.eat(b'E') {
+                    self.ty()?;
+                }
+                Some(())
+            }
+            b'B' => self.backref(Self::ty),
+            _ => None,
+        }
+    }
+
+    fn binder(&mut self) -> Option<()> {
+        if self.eat(b'G') {
+            self.base62()?;
+        }
+        Some(())
+    }
+
+    fn signature(&mut self) -> Option<()> {
+        self.binder()?;
+        self.eat(b'U');
+        if self.eat(b'K') && !self.eat(b'C') {
+            self.undisambiguated()?;
+        }
+        while !self.eat(b'E') {
+            self.ty()?;
+        }
+        self.ty()
+    }
+
+    fn bounds(&mut self) -> Option<()> {
+        self.binder()?;
+        while !self.eat(b'E') {
+            let path = self.path()?;
+            self.paths.push(path);
+            while self.eat(b'p') {
+                self.undisambiguated()?;
+                self.ty()?;
+            }
+        }
+        Some(())
+    }
+
+    fn constant(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'p' => {
+                self.at += 1;
+                Some(())
+            }
+            b'B' => {
+                self.at += 1;
+                self.backref(Self::constant)
+            }
+            _ => {
+                self.ty()?;
+                self.eat(b'n');
+                while self.peek()?.is_ascii_hexdigit() {
+                    self.at += 1;
+                }
+                self.eat(b'_').then_some(())
+            }
+        }
+    }
+}
