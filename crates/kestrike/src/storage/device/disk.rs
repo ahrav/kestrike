@@ -367,6 +367,7 @@ pub unsafe trait Disk {
     fn service(&mut self) {}
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
+    /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
         false
     }
