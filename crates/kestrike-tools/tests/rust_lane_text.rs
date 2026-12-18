@@ -1465,8 +1465,12 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
 
 /// The deadlines of `build-failover`, `build-storage` and `build-library` hold one and a half times
 /// the seconds the comment records for the three steps' read of 2026-12-18 or more, and at most three
-/// times them. The four other build steps hold two to three times the seconds the comment records for
-/// the seven steps of 2026-12-11, and the lints hold above four times theirs.
+/// times them. The three hold the minutes the comment states for each, which sum to the minutes the
+/// comment says the three had, so no minute moves to or from another step; no other split of that
+/// sum in whole minutes gives the three a larger smallest multiple, and the comment names the step
+/// that holds the smallest and its multiple. The four other build steps hold two to three times the
+/// seconds the comment records for the seven steps of 2026-12-11, and the lints hold above four
+/// times theirs.
 #[test]
 fn three_build_steps_deadlines_hold_one_and_a_half_to_three_times_their_recorded_builds_four_hold_two_to_three_times_and_the_lints_above_four_times()
  {
@@ -1485,16 +1489,81 @@ fn three_build_steps_deadlines_hold_one_and_a_half_to_three_times_their_recorded
         r"`build-failover`, `build-storage` and `build-library` took (\d+) s, (\d+) s and (\d+) s ",
         &comment,
     );
-    for (index, name) in ["build-failover", "build-storage", "build-library"]
-        .into_iter()
-        .enumerate()
-    {
-        let (took, limit) = (int(&read[index + 1]), deadline(name));
+    let three = ["build-failover", "build-storage", "build-library"];
+    let took: Vec<i128> = (1..=3).map(|index| int(&read[index])).collect();
+    let limits = three.map(deadline);
+    for (index, name) in three.into_iter().enumerate() {
+        let (took, limit) = (took[index], limits[index]);
         assert!(
             times(took, 3) <= times(limit, 2) && limit <= times(took, 3),
             "{name} has {limit} s for a build of {took} s"
         );
     }
+    let stated = matched(
+        r"`build-failover`, `build-storage` and `build-library`, (\d+), (\d+) and (\d+) minutes, sum to the (\d+) minutes the three had",
+        &comment,
+    );
+    let minutes: Vec<i128> = (1..=3).map(|index| int(&stated[index])).collect();
+    assert_eq!(
+        limits.to_vec(),
+        minutes
+            .iter()
+            .map(|minutes| times(*minutes, 60))
+            .collect::<Vec<_>>(),
+        "the three steps have the minutes the comment states for them"
+    );
+    let sum = int(&stated[4]);
+    assert_eq!(
+        total(&minutes),
+        sum,
+        "the three deadlines sum to the minutes the comment says the three had"
+    );
+    // The smallest multiple of a split, as the pair of a deadline and its build's seconds, behind
+    // the place of the step that holds it. A pair stands under another where its quotient is smaller.
+    let under =
+        |left: (i128, i128), right: (i128, i128)| times(left.0, right.1) < times(right.0, left.1);
+    let smallest = |split: [i128; 3]| {
+        split
+            .iter()
+            .zip(&took)
+            .map(|(minutes, took)| (times(*minutes, 60), *took))
+            .enumerate()
+            .reduce(|least, next| if under(next.1, least.1) { next } else { least })
+            .expect("a split holds three steps")
+    };
+    let (place, held) = smallest([minutes[0], minutes[1], minutes[2]]);
+    for first in 1..sum - 1 {
+        for second in 1..sum - first {
+            let split = [first, second, sum - first - second];
+            assert!(
+                !under(held, smallest(split).1),
+                "the split {split:?} of the three's {sum} minutes holds a larger smallest multiple than {minutes:?}"
+            );
+        }
+    }
+    let multiple = matched(
+        r"the smallest of the three multiples is the (\d+)\.(\d\d) of `(build-[a-z]+)`",
+        &comment,
+    );
+    let hundredths = times(int(&multiple[1]), 100)
+        .checked_add(int(&multiple[2]))
+        .expect("the multiple fits in i128");
+    assert_eq!(
+        &multiple[3], three[place],
+        "the comment names the step that holds the smallest multiple"
+    );
+    let apart = times(held.0, 100)
+        .checked_sub(times(hundredths, held.1))
+        .expect("the difference fits in i128");
+    assert!(
+        apart.abs() < held.1,
+        "the comment states {}.{} as the smallest multiple, and {} has {} s for a build of {} s",
+        &multiple[1],
+        &multiple[2],
+        three[place],
+        held.0,
+        held.1
+    );
     for (index, name) in [
         (0, "build-worker"),
         (1, "build-net"),

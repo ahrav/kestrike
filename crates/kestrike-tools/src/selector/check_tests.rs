@@ -6302,7 +6302,8 @@ type Row = (&'static str, Change, Vec<String>);
 type Read = Vec<(usize, Vec<String>)>;
 
 /// `placements` gives each place that puts a name in the library's target, with the problem the
-/// rule of `tree` gives for it where `target` builds the name: a lane's list, an `ordinary` and a
+/// rule of `tree` gives for it where `target` builds the name: a lane's list, the Miri lane's
+/// tests, the test of one of its controls, an entry of the orderings record, an `ordinary` and a
 /// `miri` row of the registry, a hardware profile, and the library's `tests`, `modules` and asan
 /// `tests` in the inventory. `name` is a test of `tree` that `target` builds, and `module` a
 /// module of such tests.
@@ -6334,12 +6335,37 @@ fn placements(name: &'static str, module: &'static str, tree: &str, target: &str
         set(&mut case, "id", name);
         cases.push(case);
     });
+    let control: Change = Box::new(move |inventory| {
+        let Value::Array(controls) = at_mut(inventory, &["miri", "controls"]) else {
+            panic!("the Miri lane holds its controls");
+        };
+        let mut control = controls[0].clone();
+        set(&mut control, "test", name);
+        controls.push(control);
+    });
+    let ordering: Change = Box::new(move |orderings| {
+        let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+            panic!("the record holds its rows");
+        };
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("a row of the record is an object");
+        };
+        let killed = format!(r#"[{{"lane": "loom", "tests": ["{name}"]}}]"#);
+        row.insert("kill", parsed(&killed));
+    });
     let library_tests = &["ordinary", "kestrike", "required", "kestrike", "tests"];
     let library_modules = &["ordinary", "kestrike", "required", "kestrike", "modules"];
     vec![
         (
             INVENTORY,
             pushed(&["miri_sweep", "tests"], name),
+            named.clone(),
+        ),
+        (INVENTORY, pushed(&["miri", "tests"], name), named.clone()),
+        (INVENTORY, control, named.clone()),
+        (
+            "verification/orderings/expected.json",
+            ordering,
             named.clone(),
         ),
         (REGISTRY, row("ordinary"), named.clone()),
@@ -6376,6 +6402,7 @@ fn placed(rows: Vec<Row>, rule: super::Rule) -> (Read, Read) {
     for (at, (file, change, problems)) in rows.into_iter().enumerate() {
         let scratch = Top::new();
         own_copy(&scratch, "verification/barriers");
+        own_copy(&scratch, "verification/orderings");
         scratch.edit(file, |value| change(value));
         found.push((
             at,
@@ -6386,8 +6413,9 @@ fn placed(rows: Vec<Row>, rule: super::Rule) -> (Read, Read) {
     (found, expected)
 }
 
-/// A lane's list, a registry row, a hardware profile and the library's lists of the inventory each
-/// place a name in the library's target, which builds no test of `host`.
+/// A lane's list, a control of the Miri lane, the orderings record, a registry row, a hardware
+/// profile and the library's lists of the inventory each place a name in the library's target,
+/// which builds no test of `host`.
 #[test]
 fn a_name_that_places_a_test_of_host_in_the_library_s_target_is_a_problem() {
     let mut rows: Vec<_> = placements(HOSTED, "host::serve_tests", "host", "failover_unit")
@@ -6527,7 +6555,7 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
             format!("MOUNT_EXTRA={HOSTED} # the case runs in failover_unit\n"),
             true,
         ),
-        (format!("MOUNT_EXTRA=\"# {HOSTED}\"\n"), true),
+        (format!("MOUNT_EXTRA=\"a # {HOSTED}\"\n"), true),
         (format!("MOUNT_EXTRA=x#{HOSTED}\n"), true),
     ];
     let placed = format!(
@@ -6545,18 +6573,23 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 
 /// [`super::shell_code`] cuts a line at the first `#` that starts a shell word outside quotes: at
 /// the line's start, behind a blank or behind a character that ends a word. A `#` inside a word,
-/// inside single or double quotes or behind a backslash is text.
+/// inside single or double quotes or behind a backslash is text, and a blank behind a backslash
+/// starts no word.
 #[test]
 fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quotes() {
     let rows = [
         ("a=1 # b", "a=1 "),
+        ("# b", ""),
         ("  # b", "  "),
         ("a;# b", "a;"),
         ("a#b r#type $# ${#c} # d", "a#b r#type $# ${#c} "),
+        ("\"a # b\" # c", "\"a # b\" "),
+        ("'a # b' # c", "'a # b' "),
         ("'# a' \"# b\" # c", "'# a' \"# b\" "),
         ("\"a\\\" # b\" # c", "\"a\\\" # b\" "),
         ("'a\\' # b", "'a\\' "),
         ("a \\# b # c", "a \\# b "),
+        ("a\\ # b", "a\\ # b"),
         ("a=b", "a=b"),
     ];
     let found: Vec<&str> = rows
@@ -6934,8 +6967,9 @@ fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
     assert_eq!(found, expected);
 }
 
-/// A test under a returned prefix builds in `storage_unit`, so a lane's list, a registry row, a
-/// hardware profile, the barrier scan's record and the library's lists of the inventory each name
+/// A test under a returned prefix builds in `storage_unit`, so a lane's list, a control of the
+/// Miri lane, the orderings record, a registry row, a hardware profile, the barrier scan's record
+/// and the library's lists of the inventory each name
 /// a test the library's executable does not list, as they do for any other test of that target.
 /// A lane's filter names a returned module by its path, with no `::` behind it, and is refused
 /// the same way.
@@ -7063,9 +7097,10 @@ fn a_returned_name_is_no_name_a_lane_runs_under_the_keeper_above_its_returner() 
 }
 
 /// The returner's file is mounted by the `mod` items from the root of `storage` down to its own,
-/// which stands in the keeper's file. The check refuses an own item it does not read. Where a
-/// link above the keeper is unread, the keeper's problem stands for both, since the returner
-/// hangs on the same links.
+/// which stands in the keeper's file. The check refuses an own item it does not read, one under
+/// the holder's `cfg` of 64-bit Linux among them, which the check reads on a link above alone.
+/// Where a link above the keeper is unread, the keeper's problem stands for both, since the
+/// returner hangs on the same links.
 #[test]
 fn a_returner_whose_mount_the_check_does_not_read_is_a_problem() {
     const KEEPER_FILE: &str = "device/spdk/hardware_tests.rs";
@@ -7080,6 +7115,12 @@ fn a_returner_whose_mount_the_check_does_not_read_is_a_problem() {
             KEEPER_FILE,
             "\nmod cell;\n",
             "\n#[cfg(any())]\nmod cell;\n",
+            returner(&format!("declares the returner cell{UNREAD}")),
+        ),
+        (
+            KEEPER_FILE,
+            "\nmod cell;\n",
+            "\n#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod cell;\n",
             returner(&format!("declares the returner cell{UNREAD}")),
         ),
         (
