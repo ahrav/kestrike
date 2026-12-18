@@ -740,8 +740,15 @@ pub(super) struct Stopped {
     writer: Writer,
 }
 
-impl From<String> for Stopped {
-    fn from(why: String) -> Self {
+impl Stopped {
+    /// Failures before the runner starts `fio-run` carry [`Writer::Ended`].
+    fn unstarted(why: String) -> Self {
+        let writer = Writer::Ended;
+        Self { why, writer }
+    }
+
+    /// Failures after the runner reads exit code 0 from `fio-run` carry [`Writer::Ended`].
+    fn behind_exit_0(why: String) -> Self {
         let writer = Writer::Ended;
         Self { why, writer }
     }
@@ -787,7 +794,7 @@ impl Raw<'_> {
     /// The two tool runs: `fio-run` on the device's kernel node, which writes the job text, fio's output and the receipt under the run's three names, and then `fio` over that output with the receipt, whose lines are held to the judge's form of a line of the run's kind. Both tools are handed the sealed copy of the workload's bytes, so neither reads the workload file's name again behind the input check. The state directory's name is compared with the directory the lock holds ahead of the reading that admits `fio-run`, behind an exit 0 of `fio-run`, and behind an exit 0 of the judge whose lines parsed, and at the last two the tools are held to their sealed image; an earlier end makes no trailing comparison. Behind `fio-run` the file at fio's path is held to the digest it had at the input check; the two reads stand around the run of `fio-run` and do not pin the image that ran. Then the output and the receipt are read once, through the directory the lock holds, and sealed: the receipt is held to the digests and to the names this run handed `fio-run`, the judge is handed the two sealed copies, and `RECORD` states their digests, so the lines the judge prints are of the bytes those digests name. The names of the job text and of the output go to `fio-run` by the state directory's name, since it refuses a path through a descriptor's link for them, and the receipt's name goes the same way, so that the run's four entries stand in one directory. The runner is handed the directory the lock holds as its state, so it makes and removes the stage of each tool's output there, on the calling thread, whatever stands at the state path's name; a run with no lock stages under the state path. So a state path moved behind a comparison receives the creates of `fio-run`, which opens its three names itself, while the stages and the reads behind `fio-run` go through the directory the lock holds: the operator keeps the state path and its ancestors unchanged until the later of the command's return and the writers' end, at which `fio-run` and every fio process it started have exited and no process holds the node.
     fn collected(&self, clock: &mut dyn FnMut() -> Option<u64>) -> Result<Collected, Stopped> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
-        let tools = self.tools.as_ref().map_err(Clone::clone)?;
+        let tools = (self.tools.as_ref()).map_err(|refused| Stopped::unstarted(refused.clone()))?;
         // With a lock, the runner creates and removes each tool's stage in the locked directory even if the state path names a different directory.
         let staged = sealing_inputs(inputs, self.sealing);
         let names = self.names();
@@ -797,17 +804,20 @@ impl Raw<'_> {
             binding::state_held(self.sealing, &inputs.state)?;
             tools.unchanged((clock, limit_us))
         };
-        binding::state_held(self.sealing, &inputs.state)?;
+        binding::state_held(self.sealing, &inputs.state).map_err(Stopped::unstarted)?;
         // A run whose limit has passed starts no tool, so no writer is left where the runner's own refusal of a late start would read as an ended capture. Neither does a run whose limit leaves less than the timed jobs take: it would fill the span and then be ended.
         let left = (clock().filter(|now| *now < limit_us)).map(|now| limit_us - now);
         match left {
-            None => return Err("the limit passed ahead of fio-run".to_owned().into()),
+            None => {
+                let passed = "the limit passed ahead of fio-run".to_owned();
+                return Err(Stopped::unstarted(passed));
+            }
             Some(left) if left < self.timed_us => {
                 let timed_s = self.timed_us / 1_000_000;
                 let short = format!(
                     "the limit leaves less than the {timed_s} seconds of the raw run's timed jobs ahead of fio-run"
                 );
-                return Err(short.into());
+                return Err(Stopped::unstarted(short));
             }
             Some(_) => {}
         }
@@ -845,33 +855,39 @@ impl Raw<'_> {
                 writer: Writer::Exited,
             });
         }
-        held(&mut *clock)?;
+        held(&mut *clock).map_err(Stopped::behind_exit_0)?;
         // The exit of `fio-run` was read as 0, so the tool has closed its descriptor of the node: the name is held to the probed volume again, by its number and its serial, ahead of every read of the run's files.
         match (self.node)() {
             Ok(rdev) if rdev == self.rdev => {}
             Ok(_) => {
                 let other =
                     "the node at the device's name shows another device number behind fio-run";
-                return Err(other.to_owned().into());
+                return Err(Stopped::behind_exit_0(other.to_owned()));
             }
-            Err(refused) => return Err(format!("{refused}, behind fio-run").into()),
+            Err(refused) => {
+                let behind = format!("{refused}, behind fio-run");
+                return Err(Stopped::behind_exit_0(behind));
+            }
         }
-        self.fio_unchanged(&mut *clock)?;
+        (self.fio_unchanged(&mut *clock)).map_err(Stopped::behind_exit_0)?;
         // One read of the output and of the receipt is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again. The job text is read once and hashed against the receipt's digest alone: it is not sealed, not handed to the judge and not named in `RECORD` by a digest.
         let sealed = |name: &str| {
             let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
             Pinned::of(&self.read(name)?).map_err(failed)
         };
-        let (ran, receipt_read) = (sealed(&names[1])?, self.read(&names[2])?);
-        let job_sha256 = sha256_of(&self.read(&names[0])?);
+        let ran = sealed(&names[1]).map_err(Stopped::behind_exit_0)?;
+        let receipt_read = (self.read(&names[2])).map_err(Stopped::behind_exit_0)?;
+        let job_text = (self.read(&names[0])).map_err(Stopped::behind_exit_0)?;
+        let job_sha256 = sha256_of(&job_text);
         receipt_bound(
             &receipt_read,
             (self.workload.sha256(), &job_sha256, ran.sha256()),
             self.rdev,
             [fio, &inputs.device, &job, &output],
-        )?;
+        )
+        .map_err(Stopped::behind_exit_0)?;
         let stated = Pinned::of(&receipt_read)
-            .map_err(|error| format!("{}: {:?}", names[2], error.kind()))?;
+            .map_err(|error| Stopped::behind_exit_0(format!("{}: {:?}", names[2], error.kind())))?;
         let (ran_at, stated_at) = (ran.path(), stated.path());
         let words: [&OsStr; 8] = [
             "measure-judge".as_ref(),
@@ -884,12 +900,14 @@ impl Raw<'_> {
             stated_at.as_os_str(),
         ];
         let judge: Clock<'_> = (&mut *clock, limit_us);
-        let (code, text) = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;
+        let judged = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge);
+        let (code, text) = judged.map_err(Stopped::behind_exit_0)?;
         if code != 0 {
-            return Err(format!("measure-judge fio exited {code}").into());
+            let exited = format!("measure-judge fio exited {code}");
+            return Err(Stopped::behind_exit_0(exited));
         }
-        let lines = relayed(&text, self.kind)?;
-        held(&mut *clock)?;
+        let lines = relayed(&text, self.kind).map_err(Stopped::behind_exit_0)?;
+        held(&mut *clock).map_err(Stopped::behind_exit_0)?;
         Ok(Collected {
             lines,
             output_sha256: ran.sha256().to_owned(),

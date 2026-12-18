@@ -1394,7 +1394,7 @@ fn the_driver_hands_both_runner_calls_the_inputs_of_the_held_state() {
     let once = [
         "let staged = sealing_inputs(inputs, self.sealing);",
         "let ran = tool((&staged, tools), &words, (RUN, MEASURES_BYTES), run);",
-        "let (code, text) = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;",
+        "let judged = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge);",
     ];
     for text in once {
         assert_eq!(source.matches(text).count(), 1, "{text}");
