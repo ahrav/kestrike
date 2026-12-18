@@ -1591,9 +1591,9 @@ fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
 /// A mode step that reports success proves no mode. The making reads the entry behind the step
 /// and refuses one that is no directory of mode 0700, by a sentence that names the mode it read,
 /// and removes it: here the step leaves the mode 0755, and the judgment of the owner is not
-/// asked. The same name is then made with a step that sets the mode: the judgment is handed the
-/// status the mode was read from, a directory of mode 0700 with the inode the name reads, so the
-/// mode and the owner are those of one read.
+/// asked. The same name is then made with a step that sets the mode: the judgment is handed a
+/// status of the made entry, a directory of mode 0700 with the inode the name reads. The case
+/// does not tell one read of that entry from two.
 #[test]
 fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
     let scratch = Scratch::new("paths-mode");
