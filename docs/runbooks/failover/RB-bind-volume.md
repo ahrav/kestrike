@@ -194,8 +194,10 @@ statements, and what does not:
   among them, and none the error of an ended process. In that run a process had ended and was not reaped: the
   scans printed no line for its `net` directory, where scans that walked into it printed 6. The `sed` stages
   behind the scans came behind that run: the marks, the `?` in the place of a byte outside printable ASCII,
-  the one blank for a run of blanks and the `?` between the words of a mark ran 0 times under a caller's
-  locale other than C. The read ran 0 times
+  the one blank for a run of blanks and the `?` between the words of a mark ran under a caller's
+  locale other than C over the cases' trees alone: with `LC_ALL` set to `C.UTF-8`, to `en_US.UTF-8` and
+  to `de_DE.UTF-8`, on one aarch64 host (Linux 6.12) as an unprivileged user, the script printed for
+  each tree the lines it prints with no locale set, and exited with the same status. The read ran 0 times
   as root, so no run shows which
   error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
   has shown a holder of an NVMe namespace, or shown a namespace that no process holds.

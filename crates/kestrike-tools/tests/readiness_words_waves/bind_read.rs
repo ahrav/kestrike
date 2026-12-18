@@ -6,7 +6,8 @@
 //! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a caller that stops what a line
 //! names stops a holder that a device number confirmed. The cases that run the read take its commands
 //! from the committed script and run them with `/bin/sh`, through the crate's bounded start of a child:
-//! a case over fixtures runs a shell for each tree it reads, the two live cases share one read of the
+//! a case over fixtures runs a shell for each tree it reads, the locale's case one more for each locale
+//! it asks the host for, the two live cases share one read of the
 //! host, and the case of the runbook's routes compares text and runs no shell. The script
 //! takes no root as an input, so that no option or variable turns a read for a bind away from the host; a
 //! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
@@ -415,6 +416,19 @@ fn bind_read(
     arguments: &[&str],
     access: Access<'_>,
 ) -> Ran {
+    bind_read_under(scratch, sys_root, proc_root, arguments, access, &[])
+}
+
+/// [`bind_read`] with `variables` in the shell's environment beside the test process's `PATH`, as a
+/// caller's locale.
+fn bind_read_under(
+    scratch: &Path,
+    sys_root: &str,
+    proc_root: &str,
+    arguments: &[&str],
+    access: Access<'_>,
+    variables: &[(&str, &str)],
+) -> Ran {
     let mut text = read(SCRIPT);
     let answers = make_temp_dir("access-", scratch).expect("the access directory is made");
     if !access.own {
@@ -453,7 +467,7 @@ fn bind_read(
     } else {
         LIMIT
     };
-    shell_within(limit, &text, &words, &[])
+    shell_within(limit, &text, &words, variables)
 }
 
 /// A case's tree: `sys` and `proc` under the scratch directory, as text.
@@ -483,6 +497,7 @@ enum Holder {
     MappedBlank,
     MappedLinked,
     MappedVeiled,
+    MappedEdges,
     MappedPadded,
     MappedSpread,
     Ring,
@@ -599,6 +614,17 @@ impl Holder {
             Self::MappedVeiled => maps(&format!(
                 "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    {veiled}"
             )),
+            // The name holds the two bytes at each end of printable ASCII: the unit separator and the
+            // blank, the tilde and the delete character. The scan prints the blank and the tilde as
+            // they are and `?` for the two bytes outside them. The expected line is written out.
+            Self::MappedEdges => {
+                mapped(
+                    "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/a\x1f !~\x7fz/nvme7n1",
+                );
+                vec![format!(
+                    "{NAME_ONLY}{shown}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 /srv/a? !~?z/nvme7n1"
+                )]
+            }
             // The expected line is written out, and not taken from `printable`.
             Self::MappedPadded => {
                 mapped(&format!(
@@ -640,56 +666,102 @@ impl Holder {
     }
 }
 
+/// The holders of the table's rows, in the order the cases read them.
+const HOLDERS: [Holder; 17] = [
+    Holder::Nothing,
+    Holder::Descriptor,
+    Holder::MappedDevice,
+    Holder::MappedName,
+    Holder::MappedUnlinked,
+    Holder::MappedBare,
+    Holder::MappedBlank,
+    Holder::MappedLinked,
+    Holder::MappedVeiled,
+    Holder::MappedEdges,
+    Holder::MappedPadded,
+    Holder::MappedSpread,
+    Holder::Ring,
+    Holder::RingVeiled,
+    Holder::RingPadded,
+    Holder::Unreadable,
+    Holder::Ended,
+];
+
+/// One row of the table of holders: a tree shaped as `/proc`, read in the place of the host's with
+/// `variables` in the shell's environment. Process 100 holds near misses only: a node of another
+/// number, files whose names start or end with a wanted name, and a ring whose registered files are
+/// such files. Process 200 holds `holder`. The read prints its two headings and the holder's lines, and
+/// exits 0 with no line behind the headings and 1 with one.
+fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
+    let row = format!("{holder:?} under {variables:?}");
+    let scratch = Scratch::new();
+    let (sys_root, proc) = roots(&scratch);
+    let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
+    let other = scratch.0.join("other");
+    fs::write(&other, "other\n").expect("the other file is written");
+    let idle = task(&proc, "100");
+    let held = task(&proc, "200");
+    symlink(&other, idle.join("fd/3")).expect("the descriptor is linked");
+    symlink("/dev/null", idle.join("fd/4")).expect("the descriptor is linked");
+    symlink("anon_inode:[io_uring]", idle.join("fd/6")).expect("the ring is linked");
+    fs::write(idle.join("maps"), format!("{NEAR}\n")).expect("the maps is written");
+    fs::create_dir(idle.join("fdinfo")).expect("the listing's directory is made");
+    fs::write(
+        idle.join("fdinfo/6"),
+        "UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
+    )
+    .expect("the ring's listing is written");
+    let expected = holder.place(&held, &scratch.0);
+    let ran = bind_read_under(&scratch.0, &sys_root, &proc, &["nvme7"], HOST, variables);
+    assert_eq!(ran.err, "", "{row}");
+    let printed: Vec<String> = headings.iter().chain(&expected).cloned().collect();
+    assert_eq!(ran.lines(), printed, "{row}");
+    let code = if expected.is_empty() { 0 } else { 1 };
+    assert_eq!(ran.code, Some(code), "{row}");
+}
+
 /// A caller refuses a bind on the read's exit status, so the status follows the lines: 0 with none
-/// behind the two headings, 1 with a holder's line or an error's. Each row is a tree shaped as `/proc`,
-/// read in the place of the host's. Process 100 holds near misses only: a node of another number, files
-/// whose names start or end with a wanted name, and a ring whose registered files are such files. The
-/// row adds process 200 with its holder. A tree shows the script's comparisons and its status; it does
-/// not show what a kernel lists for the holder of a block device.
+/// behind the two headings, 1 with a holder's line or an error's. Each row of [`HOLDERS`] is a tree of
+/// [`reads_the_holder`], read with no variable but `PATH`. A tree shows the script's comparisons and its
+/// status; it does not show what a kernel lists for the holder of a block device.
 #[test]
 fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() {
-    for holder in [
-        Holder::Nothing,
-        Holder::Descriptor,
-        Holder::MappedDevice,
-        Holder::MappedName,
-        Holder::MappedUnlinked,
-        Holder::MappedBare,
-        Holder::MappedBlank,
-        Holder::MappedLinked,
-        Holder::MappedVeiled,
-        Holder::MappedPadded,
-        Holder::MappedSpread,
-        Holder::Ring,
-        Holder::RingVeiled,
-        Holder::RingPadded,
-        Holder::Unreadable,
-        Holder::Ended,
-    ] {
-        let scratch = Scratch::new();
-        let (sys_root, proc) = roots(&scratch);
-        let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
-        let other = scratch.0.join("other");
-        fs::write(&other, "other\n").expect("the other file is written");
-        let idle = task(&proc, "100");
-        let held = task(&proc, "200");
-        symlink(&other, idle.join("fd/3")).expect("the descriptor is linked");
-        symlink("/dev/null", idle.join("fd/4")).expect("the descriptor is linked");
-        symlink("anon_inode:[io_uring]", idle.join("fd/6")).expect("the ring is linked");
-        fs::write(idle.join("maps"), format!("{NEAR}\n")).expect("the maps is written");
-        fs::create_dir(idle.join("fdinfo")).expect("the listing's directory is made");
-        fs::write(
-            idle.join("fdinfo/6"),
-            "UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
-        )
-        .expect("the ring's listing is written");
-        let expected = holder.place(&held, &scratch.0);
-        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);
-        assert_eq!(ran.err, "", "{holder:?}");
-        let printed: Vec<String> = headings.iter().chain(&expected).cloned().collect();
-        assert_eq!(ran.lines(), printed, "{holder:?}");
-        let code = if expected.is_empty() { 0 } else { 1 };
-        assert_eq!(ran.code, Some(code), "{holder:?}");
+    for holder in HOLDERS {
+        reads_the_holder(holder, &[]);
+    }
+}
+
+/// The locales the locale's case names for the caller, where the host has them.
+const UTF_8_LOCALES: [&str; 3] = ["C.UTF-8", "en_US.UTF-8", "de_DE.UTF-8"];
+
+/// What the locale's case prints where the host has none of [`UTF_8_LOCALES`].
+const SKIPPED_WITHOUT_A_UTF_8_LOCALE: &str = "skipped: the read under a caller's UTF-8 locale needs a host that has one of the case's \
+     locales, and this host has none";
+
+/// The script sets the C locale for its scans and for the stages behind them, so the read prints the
+/// same lines and exits the same way whatever locale its caller has. Under a UTF-8 locale `sed` takes
+/// the two bytes of a character outside ASCII as one character and prints one `?` for them, `stat`
+/// can name a device's type in that locale's language, which the scan by device number does not look
+/// for, and a program's error for a file that is gone can read otherwise than the filter's two texts.
+/// The case reads each row of [`HOLDERS`] with `LC_ALL` set to each of [`UTF_8_LOCALES`] that the host
+/// has: a locale counts where `sed` under it prints one `?` for a character of two bytes. Where the host
+/// has none, the case prints [`SKIPPED_WITHOUT_A_UTF_8_LOCALE`] and reads no tree. A locale's row shows
+/// `stat`'s words only on a host whose `stat` is translated for it.
+#[test]
+fn the_bind_read_prints_the_same_lines_under_a_caller_s_utf_8_locale() {
+    let one_character = r"printf '\302\233\n' | sed 's/[^ -~]/?/g'";
+    let locales: Vec<&str> = UTF_8_LOCALES
+        .into_iter()
+        .filter(|locale| shell(one_character, &[], &[("LC_ALL", locale)]).out == "?\n")
+        .collect();
+    if locales.is_empty() {
+        println!("{SKIPPED_WITHOUT_A_UTF_8_LOCALE}");
+        return;
+    }
+    for locale in locales {
+        for holder in HOLDERS {
+            reads_the_holder(holder, &[("LC_ALL", locale)]);
+        }
     }
 }
 
