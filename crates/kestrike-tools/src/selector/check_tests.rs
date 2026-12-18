@@ -2,9 +2,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{Loaded, load, problems, put_census_problems};
+use super::{Loaded, ended, load, problem_of, put_census_problems, ruled, said};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::{Day, Error};
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -91,6 +92,13 @@ fn shown(found: &[Text]) -> Vec<String> {
     found.iter().map(ToString::to_string).collect()
 }
 
+fn problems(top: &Path) -> Vec<Text> {
+    match load(top) {
+        Ok(loaded) => ruled(&loaded),
+        Err(error) => vec![problem_of(&error)],
+    }
+}
+
 fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
     let mut out = Vec::new();
     let code = crate::selector::serve(top, &["check".into()], &mut out, err);
@@ -145,6 +153,119 @@ fn check_writes_each_problem_on_standard_error_and_exits_2() {
         "{err}"
     );
     assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
+}
+
+fn on(day: &str) -> Result<Day, Error> {
+    Ok(Day::parse(day).expect("a calendar day"))
+}
+
+#[test]
+fn a_policy_gap_is_a_line_behind_the_problems_and_leaves_the_exit_as_it_is() {
+    let gap = || vec![Text::from("unit::flaky expired on 2026-09-01")];
+    let line = "select-tests: policy gap: unit::flaky expired on 2026-09-01\n";
+    assert_eq!(ended(Vec::new(), Ok(gap())), (line.to_owned(), 0));
+    assert_eq!(
+        ended(vec![Text::from("a problem")], Ok(gap())),
+        (format!("select-tests: a problem\n{line}"), 2)
+    );
+    assert_eq!(ended(Vec::new(), Ok(Vec::new())), (String::new(), 0));
+    assert_eq!(
+        ended(
+            Vec::new(),
+            Err(Error::Fault(Text::from("the day is unknown")))
+        ),
+        (
+            "select-tests: unexpected the day is unknown\n".to_owned(),
+            2
+        )
+    );
+}
+
+fn quarantined(scratch: &Top, absent: &str) -> String {
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        id = field(row, "id").to_owned();
+        let cause = format!("flaky {}", field(row, "cause"));
+        set(row, "class", "flaky-quarantine");
+        set(row, "cause", &cause);
+        for (key, text) in [
+            ("ticket", "steady-the-case"),
+            ("date", "2026-06-01"),
+            ("expiry", "2026-08-01"),
+            ("recipe", "bash scripts/tool.sh reproduce-test"),
+            ("first_failure", "the workspace lane's run of 2026-06-01"),
+        ] {
+            if key != absent {
+                set(row, key, text);
+            }
+        }
+    });
+    id
+}
+
+#[test]
+fn check_writes_the_gap_of_a_quarantine_row_on_the_day_it_stands() {
+    let scratch = Top::new();
+    let id = quarantined(&scratch, "");
+    let top = &scratch.scratch.0;
+    let problems: String = shown(&problems(top))
+        .iter()
+        .map(|problem| format!("select-tests: {problem}\n"))
+        .collect();
+    assert!(!problems.is_empty(), "the edited cause is a problem");
+    assert_eq!(said(top, on("2026-08-01")), (problems.clone(), 2));
+    assert_eq!(
+        said(top, on("2026-08-02")),
+        (
+            format!("{problems}select-tests: policy gap: {id} expired on 2026-08-01\n"),
+            2
+        )
+    );
+    let unknown = Err(Error::Fault(Text::from("the local day is unknown")));
+    assert_eq!(
+        said(top, unknown),
+        (
+            format!("{problems}select-tests: unexpected the local day is unknown\n"),
+            2
+        )
+    );
+}
+
+#[test]
+fn a_registry_with_no_quarantine_row_is_checked_whatever_the_day() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| field(row, "class") != "flaky-quarantine");
+    });
+    let top = &scratch.scratch.0;
+    let problems: String = shown(&problems(top))
+        .iter()
+        .map(|problem| format!("select-tests: {problem}\n"))
+        .collect();
+    let code = if problems.is_empty() { 0 } else { 2 };
+    let unknown = Err(Error::Fault(Text::from("the local day is unknown")));
+    assert_eq!(said(top, unknown), (problems, code));
+}
+
+#[test]
+fn the_command_writes_a_gap_that_no_day_closes() {
+    let scratch = Top::new();
+    let id = quarantined(&scratch, "first_failure");
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    assert_eq!(code, 2, "the edited cause is a problem");
+    assert!(out.is_empty());
+    let err = String::from_utf8(err).expect("UTF-8");
+    let gap = format!("select-tests: policy gap: {id} lacks text for first_failure");
+    assert_eq!(err.lines().last(), Some(gap.as_str()), "{err}");
+    assert_eq!(
+        err.lines()
+            .filter(|line| line.contains("policy gap"))
+            .count(),
+        1,
+        "{err}"
+    );
 }
 
 #[test]

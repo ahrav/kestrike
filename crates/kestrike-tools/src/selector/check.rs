@@ -2,8 +2,12 @@
 //! checkout's top. It loads the declared inventory and the registry at its baseline; a refusal of the load
 //! is the one problem, since every rule reads what the load returns. Then each rule runs in the order of
 //! [`RULES`] and returns its problems, a fault of a rule being the one problem `unexpected <words>`.
-//! With no problem `check` writes nothing and exits 0; otherwise it writes `select-tests: <problem>` for
-//! each, in the rules' order, on standard error and exits 2.
+//! `check` writes `select-tests: <problem>` for each problem, in the rules' order, on standard error.
+//! It then writes `select-tests: policy gap: <gap>` for each gap [`policy_gaps`] returns for the loaded
+//! registry on the local day. A failed write exits [`STREAM_FAILED`]. Otherwise `check` exits 2 for any
+//! problem and 0 otherwise, regardless of gaps. Empty problem and gap lists leave standard error
+//! untouched. A fault of the gap search is the problem `unexpected <words>`. [`said`] uses its `day`
+//! result only when the registry contains a `flaky-quarantine` row.
 //!
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
@@ -20,11 +24,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::command::{STREAM_FAILED, TOOL, answered, day_of, load_documents, local_day, written};
 use super::input::read_plain_walked;
 use super::inventory::check_catalog;
 use super::samples::text_list;
-use super::{Error, READ_BYTES, Registry, cited_tests};
+use super::{Day, Error, READ_BYTES, Registry, cited_tests, policy_gaps};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
@@ -93,25 +97,56 @@ pub(super) fn command(
     if let Err(exit) = answered(reader.parse(args), out, err) {
         return exit;
     }
-    let lines: String = problems(top)
-        .iter()
-        .map(|problem| format!("{TOOL}: {problem}\n"))
-        .collect();
+    let (lines, code) = said(top, day_of(&local_day()));
     if lines.is_empty() {
-        return 0;
+        return code;
     }
-    written(err, &lines).map_or(STREAM_FAILED, |()| 2)
+    written(err, &lines).map_or(STREAM_FAILED, |()| code)
 }
 
-/// `problems` returns every problem of the rules in their order, or the load's one problem.
-pub(super) fn problems(top: &Path) -> Vec<Text> {
-    let loaded = match load(top) {
-        Ok(loaded) => loaded,
-        Err(error) => return vec![problem_of(&error)],
-    };
+/// `said` returns the lines `check` writes for the checkout at `top` on `day`, and its exit code: one
+/// line for each problem, then one for each policy gap, with code 2 for a problem and 0 otherwise. On a
+/// load the selector refuses, `said` returns exactly one line, the load's problem. `said` uses `day`
+/// only for a registry that holds a `flaky-quarantine` row; there an error in `day` and a fault of the
+/// gap search each add the problem `unexpected <words>` after the rules' problems.
+pub(super) fn said(top: &Path, day: Result<Day, Error>) -> (String, u8) {
+    match load(top) {
+        Ok(loaded) => {
+            let rows = loaded.registry.rows();
+            let gaps = if rows.iter().any(|row| row.class() == "flaky-quarantine") {
+                day.and_then(|day| policy_gaps(rows, day))
+            } else {
+                Ok(Vec::new())
+            };
+            ended(ruled(&loaded), gaps)
+        }
+        Err(error) => ended(vec![problem_of(&error)], Ok(Vec::new())),
+    }
+}
+
+/// Policy gap lines alone yield exit code 0; an error in `gaps` yields exit code 2.
+fn ended(mut problems: Vec<Text>, gaps: Result<Vec<Text>, Error>) -> (String, u8) {
+    let gaps = gaps.unwrap_or_else(|error| {
+        problems.push(problem_of(&error));
+        Vec::new()
+    });
+    let code = if problems.is_empty() { 0 } else { 2 };
+    let lines = problems
+        .iter()
+        .map(|problem| format!("{TOOL}: {problem}\n"))
+        .chain(
+            gaps.iter()
+                .map(|gap| format!("{TOOL}: policy gap: {gap}\n")),
+        )
+        .collect();
+    (lines, code)
+}
+
+/// A rule that faults contributes the one problem `unexpected <words>` in its place.
+fn ruled(loaded: &Loaded) -> Vec<Text> {
     let mut problems = Vec::new();
     for rule in RULES {
-        match rule(&loaded) {
+        match rule(loaded) {
             Ok(found) => problems.extend(found),
             Err(error) => problems.push(problem_of(&error)),
         }

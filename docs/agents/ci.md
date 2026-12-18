@@ -5101,8 +5101,9 @@ pull request that cites a mutation report, follow
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
   a reviewed registry edit whose pull request cites the
-  still-open ticket. The validator reports a row lacking these, or expired, as
-  a `policy gap`, and checks of the recipe only that its text is nonempty;
+  still-open ticket. `select-tests check` and each lane's judge report a row
+  lacking these, or expired, as a line `select-tests: policy gap:` on standard
+  error, and check of the recipe only that its text is nonempty;
   report a gap without blocking the pull request. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
   use turns the lane red. The nightly

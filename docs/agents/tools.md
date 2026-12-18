@@ -2435,8 +2435,11 @@ controls from `verification/obligations.json`.
   a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An
   argument fault writes the usage and exits 2 with no report.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
-  and the qualified rows to their sample lines. It writes nothing and exits 0 where every rule holds,
-  and otherwise writes `select-tests: <problem>` for each problem and exits 2. The pre-push hook's first
+  and the qualified rows to their sample lines. It writes `select-tests: <problem>` for each problem on
+  standard error and exits 2, and exits 0 where every rule holds. After the problems it writes
+  `select-tests: policy gap: <gap>` for each policy gap of the registry's `flaky-quarantine` rows on the
+  local day; a gap leaves the exit as it is. Where every rule holds and no row has a gap it writes
+  nothing. The pre-push hook's first
   row and the workflow's step run it. It runs no case of the selector library: after a change under
   `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`.
