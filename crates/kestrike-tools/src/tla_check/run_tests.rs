@@ -2615,7 +2615,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
             let count = self.0.read(buf)?;
             if count != 0 {
                 self.2.send(()).unwrap();
-                let _ = self.1.recv_timeout(Duration::from_secs(8));
+                let _ = self.1.recv_timeout(Duration::from_secs(60));
             }
             Ok(count)
         }
@@ -2624,7 +2624,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
     let scratch = Scratch::new("tlc-stalled-capture");
     let env = java(
         &scratch.0,
-        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 12\n",
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 120\n",
     );
     let job = Java {
         args: &[],
@@ -2662,7 +2662,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
         let env = if launches {
             java(
                 &scratch.0,
-                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n",
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 120\n",
             )
         } else {
             vec![("PATH".into(), scratch.0.as_os_str().to_owned())]
@@ -2689,7 +2689,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
                     assert!(java_pid(&ready).is_some());
                 }
                 entered.send(()).unwrap();
-                let _ = gate.recv_timeout(Duration::from_secs(5));
+                let _ = gate.recv_timeout(Duration::from_secs(60));
                 drop(writer);
             });
         assert_eq!(closing.try_recv(), Ok(()));
@@ -3257,6 +3257,71 @@ fn run_case_refuses_an_occupied_case_directory_and_a_missing_output_parent() {
         "{error:?}"
     );
     assert!(!missing.exists());
+}
+
+#[test]
+fn run_case_refuses_a_jar_path_that_holds_a_colon_or_a_byte_outside_ascii_ahead_of_the_case_directory_and_of_java()
+ {
+    let scratch = Scratch::new("tlc-colon-jar-case");
+    let source = scratch.0.join("source");
+    let output = scratch.0.join("output");
+    directory(&source);
+    directory(&output);
+    new_file(
+        &source.join("Small.tla"),
+        b"---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+    )
+    .unwrap();
+    new_file(
+        &source.join("Small.cfg"),
+        b"SPECIFICATION Spec\nINVARIANT TypeOK\n",
+    )
+    .unwrap();
+    let case = Case::new("bounded", "Small.cfg", "Small", "Small.tla", &[]);
+    let mut env = java(
+        &scratch.0,
+        "#!/bin/sh\n: > \"$STARTED\"\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n",
+    );
+    let started = scratch.0.join("started");
+    env.push(("STARTED".into(), started.clone().into_os_string()));
+    let run = |jar: &str, out: &mut Vec<u8>| {
+        run_case(
+            &case,
+            &source,
+            &output,
+            Path::new(jar),
+            &Integer::from(1_u64),
+            &env,
+            out,
+        )
+    };
+    let mut printed = Vec::new();
+    for (jar, refusal) in [
+        (
+            "held:apart/made.jar",
+            "the jar path held:apart/made.jar holds a colon, which splits a Java class path",
+        ),
+        (
+            "café/made.jar",
+            "the jar path café/made.jar holds a byte outside ASCII, which Java's decode of a class path can change",
+        ),
+    ] {
+        let error = run(jar, &mut printed).unwrap_err();
+        assert_eq!(
+            (error.class(), error.to_string().as_str()),
+            ("ValueError", refusal)
+        );
+        assert!(printed.is_empty(), "{jar}: no progress line");
+        assert!(names_in(&output).is_empty(), "{jar}: no case directory");
+        assert!(!started.exists(), "{jar}: no Java start");
+    }
+
+    let result = run("made.jar", &mut printed).unwrap();
+    assert!(started.is_file(), "the stand-in marks a Java start");
+    let Value::Array(command) = result.get("command").unwrap() else {
+        panic!("command is no array");
+    };
+    assert_eq!(command[3..5], [string("-cp"), string("made.jar")]);
 }
 
 #[test]

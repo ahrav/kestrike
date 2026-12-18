@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use super::case_tests::{array, fields, object, text};
 use super::dispatch::{DETECT_WITNESS_REPLAY, WitnessModel};
@@ -1094,14 +1095,33 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
+/// The checkout's listing of every case, built once for all calls of [`traced`].
+static LISTED: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&tree()).unwrap());
+
+/// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
+/// its declared directory, so a recording that holds such a case compares in a tree of models.
+fn traced(name: &str, scratch: &Path) {
+    let own = LISTED.iter().filter(|case| case.fields().family == name);
+    for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
+        let from = top().join(declared.directory());
+        let to = scratch.join(declared.directory());
+        fs::create_dir_all(&to).unwrap();
+        for trace in declared.traces() {
+            let leaf = format!("{}.itf.json", trace.name());
+            fs::copy(from.join(&leaf), to.join(&leaf)).unwrap();
+        }
+    }
+}
+
 /// `retired` compares the recording of the [`RUN_TABLE`] family `name` in a tree that holds the
-/// models and no family module: the comparison checks `count` case rows, and a recording that names
-/// another module blob is refused with the frozen blob.
+/// models, the traces the family's replay binds and no family module: the comparison checks `count`
+/// case rows, and a recording that names another module blob is refused with the frozen blob.
 pub(super) fn retired(document: &str, name: &str, count: usize) {
     assert!(RUN_TABLE.contains(&name), "{name}");
     let dir = Scratch::new(&format!("retired-{name}"));
     let quint = dir.0.join("quint");
     fs::create_dir(&quint).unwrap();
+    traced(name, &dir.0);
     let own = format!("{name}.qnt");
     let witnessed = DISPATCH
         .0
@@ -1464,7 +1484,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("allowance", include_str!("allowance_recorded.json"), 22),
         ("board", include_str!("board_recorded.json"), 20),
         ("burst", include_str!("burst_recorded.json"), 33),
-        ("capture", include_str!("capture_recorded.json"), 18),
+        ("capture", include_str!("capture_recorded.json"), 19),
         ("claims", include_str!("claims_recorded.json"), 31),
         ("custody", include_str!("custody_recorded.json"), 40),
         ("episode", include_str!("episode_recorded.json"), 47),
@@ -1492,6 +1512,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
+        traced(name, &dir.0);
         let module = format!("quint/{name}_check.py");
         assert!(!dir.0.join(&module).exists(), "{module}");
         assert_eq!(
@@ -1649,6 +1670,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             !matches!(
                 name,
                 "binder"
+                    | "capture"
                     | "creation"
                     | "detect"
                     | "keyops"

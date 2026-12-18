@@ -149,6 +149,25 @@ fn component(name: &str) -> Result<&Path, RunFailure> {
     }
 }
 
+/// Java on Linux splits the `-cp` operand at each colon, so a jar path that holds a colon names
+/// other entries than the one file whose digest the run records.
+pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
+    let bytes = jar.as_os_str().as_encoded_bytes();
+    if bytes.contains(&b':') {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a colon, which splits a Java class path",
+            shown(jar)
+        )));
+    }
+    if !bytes.is_ascii() {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a byte outside ASCII, which Java's decode of a class path can change",
+            shown(jar)
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
@@ -271,11 +290,23 @@ pub(super) fn write_with_close(
     data: &[u8],
     finish: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<(), RunFailure> {
+    write_created(path, data, finish, &mut false)
+}
+
+pub(super) fn write_created(
+    path: &Path,
+    data: &[u8],
+    finish: impl FnOnce(File) -> io::Result<()>,
+    created: &mut bool,
+) -> Result<(), RunFailure> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .and_then(|mut file| file.write_all(data).and(finish(file)))
+        .and_then(|mut file| {
+            *created = true;
+            file.write_all(data).and(finish(file))
+        })
         .map_err(at(path))
 }
 
@@ -938,6 +969,7 @@ pub(super) fn run_with(
     interrupt: Option<&process::Interrupt>,
 ) -> Result<Object, RunFailure> {
     check_interrupt(interrupt)?;
+    sole_entry(paths.jar)?;
     case.clone().checked()?;
     let directory = paths.output.join(component(&case.name)?);
     component(&case.module)?;

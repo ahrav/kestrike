@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::documents::emitted;
 use super::run::{
-    Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with, string,
-    strings, write_with_close,
+    Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with,
+    sole_entry, string, strings, write_created,
 };
 use super::{Case, PROFILES, RunFailure, cases, member};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -94,10 +94,14 @@ fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
         .map(pure)
         .ok_or_else(absent)?;
     match crate::ownership::is_file(&jar) {
-        Ok(true) => Ok(jar),
-        Ok(false) => Err(absent()),
-        Err(error) => Err(Unselected::Lookup(at(&jar)(error.into_error()))),
+        Ok(true) => {}
+        Ok(false) => return Err(absent()),
+        Err(error) => return Err(Unselected::Lookup(at(&jar)(error.into_error()))),
     }
+    let resolved =
+        crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
+    sole_entry(&resolved).map_err(|refusal| Unselected::Usage(refusal.to_string()))?;
+    Ok(resolved)
 }
 
 fn pure(path: &OsStr) -> PathBuf {
@@ -390,17 +394,18 @@ fn execute(
     facts: &Facts<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
+    created: &mut Option<PathBuf>,
 ) -> Result<(), RunFailure> {
     check_interrupt(facts.interrupt)?;
     let evidence = output(selection.output.as_deref(), facts.environ)?;
     let source = top.join("tla");
     let source = crate::paths::resolve(&source).map_err(at(&source))?;
-    let jar = crate::paths::resolve(&selection.jar).map_err(at(&selection.jar))?;
+    let jar = &selection.jar;
     out.write_all(b"Evidence: ")
         .and_then(|()| out.write_all(evidence.as_os_str().as_encoded_bytes()))
         .map_err(RunFailure::Stream)?;
     progress(out, "")?;
-    let mut summary = record(&jar, facts)?;
+    let mut summary = record(jar, facts)?;
     let mut results = Vec::new();
     let ran = selection.selected.iter().try_for_each(|case| {
         let result = run_with(
@@ -408,7 +413,7 @@ fn execute(
             Paths {
                 source: &source,
                 output: &evidence,
-                jar: &jar,
+                jar,
             },
             &selection.workers,
             facts.environ,
@@ -427,11 +432,14 @@ fn execute(
     #[cfg(test)]
     tests::encoded();
     check_interrupt(facts.interrupt)?;
-    let published = write_with_close(
-        &evidence.join("results.json"),
-        bytes.as_bytes(),
-        facts.close,
-    );
+    #[cfg(test)]
+    tests::checked();
+    let path = evidence.join("results.json");
+    let mut made = false;
+    let published = write_created(&path, bytes.as_bytes(), facts.close, &mut made);
+    if made {
+        *created = Some(path);
+    }
     match (ran, published) {
         (Err(stream @ RunFailure::Stream(_)), Err(error)) => {
             progress(err, &format!("tla-check: {error}"))?;
@@ -550,6 +558,31 @@ fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let mut created = None;
+    let code = answer(top, args, facts, out, err, &mut created);
+    let signal = facts.interrupt.and_then(process::Interrupt::recorded);
+    #[cfg(test)]
+    tests::settled();
+    let Some(signal) = signal else {
+        return code;
+    };
+    match created.map(|path| fs::remove_file(&path).map_err(at(&path))) {
+        Some(Err(error)) => {
+            let _ = emitted(err, format!("tla-check: {error}\n").as_bytes(), 1);
+            1
+        }
+        Some(Ok(())) | None => signal_exit(signal),
+    }
+}
+
+fn answer(
+    top: &Path,
+    args: &[OsString],
+    facts: &Facts<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    created: &mut Option<PathBuf>,
+) -> u8 {
     let reader = Reader::new("tla-check", USAGE, HELP, Prefixes::Select, &OPTIONS);
     let parsed = if args.iter().any(|arg| arg.to_str().is_none()) {
         reader.refuse("an argument is not UTF-8".to_owned())
@@ -562,7 +595,7 @@ fn command(
         Parsed::Refused { code, text } => return emitted(err, text.as_bytes(), code),
     };
     let ran = match select(&values, facts.available, facts.environ) {
-        Ok(selection) => execute(top, &selection, facts, out, err),
+        Ok(selection) => execute(top, &selection, facts, out, err, created),
         Err(Unselected::Usage(error)) => {
             let Parsed::<()>::Refused { code, text } = reader.refuse(error) else {
                 unreachable!("a usage fault always returns Refused");
@@ -625,19 +658,13 @@ fn run_at(
         interrupt: Some(&process::INTERRUPT),
         close: crate::fixtures::close,
     };
-    let code = command(
+    command(
         top,
         args,
         &facts,
         &mut EntryStream(out, None),
         &mut EntryStream(err, None),
-    );
-    if code == 120
-        && let Some(signal) = process::INTERRUPT.recorded()
-    {
-        return signal_exit(signal);
-    }
-    code
+    )
 }
 
 #[cfg(test)]
