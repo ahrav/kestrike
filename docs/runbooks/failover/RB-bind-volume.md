@@ -709,7 +709,7 @@ What the read does not see:
   compared or not. No read of this step holds the record between the compare and that lock. So run that
   release right behind the compare, with nothing else changing `{bind_state_dir}`, the entry `mappings` in
   it or the driver of the controller at step 1's address between the two: no other bind, release or start
-  of a client of that directory, and no other command of root on one of the three, as the operator who
+  of a client of that directory, and no other command of root or of the directory's owner on one of the three, as the operator who
   makes both confirms. Ahead of each
   retry of it, the retries the Rollback states among them, and wherever another command touched one of
   the three since the compare,
