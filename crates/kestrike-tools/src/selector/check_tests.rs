@@ -237,6 +237,40 @@ fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
     assert!(found[0].ends_with(&tree), "{found:?}");
 }
 
+/// The rule reads the catalog again as the load read it: through each directory below the top
+/// with no link followed. A directory of the catalog that becomes a link behind the load, to a
+/// directory whose catalog holds the same bytes, is refused for the link, in the words of the
+/// load's own refusal. A second read that guards the last component alone would follow the link,
+/// find the bytes of the loaded document and pass.
+#[test]
+fn the_rule_of_the_catalog_s_form_refuses_a_directory_linked_behind_the_load() {
+    let scratch = Top::new();
+    let top = &scratch.scratch.0;
+    let path = top.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    assert_eq!(
+        shown(&catalog_form(&loaded).expect("the rule reads its inputs")),
+        Vec::<String>::new()
+    );
+    fs::rename(top.join("verification"), top.join("verification-held"))
+        .expect("the directory is moved");
+    symlink("verification-held", top.join("verification")).expect("the link is made");
+    assert_eq!(
+        fs::read_to_string(&path).expect("the catalog reads through the link"),
+        formed
+    );
+    let refused = catalog_form(&loaded).expect_err("the rule refuses the linked directory");
+    assert_eq!(
+        super::problem_of(&refused).to_string(),
+        format!(
+            "unreadable input {}: {} is a symbolic link",
+            path.display(),
+            top.join("verification").display()
+        )
+    );
+}
+
 /// A writer whose every write fails.
 struct Failing;
 

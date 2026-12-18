@@ -14,7 +14,8 @@
 //! If the file ends early, [`read`] keeps the bytes it received. [`read`] then closes the descriptor, and a
 //! close error takes precedence over the result of the checks and the read. On success, [`read`] decodes
 //! the bytes as UTF-8, replaces `\r\n` and then `\r` with `\n`, and removes the terminal control sequences
-//! of [`without_ansi`] in one pass.
+//! of [`without_ansi`] in one pass. [`read_raw_walked`] walks as [`read_walked`] does and returns the
+//! decoded bytes with neither change.
 //!
 //! The read holds a buffer of `size` and one byte and, where the file's bytes end short of a whole block,
 //! a buffer of one block of at most [`READ_BYTES`]. A read that keeps fewer than half of its buffer's bytes
@@ -85,6 +86,19 @@ pub(super) fn read_plain_walked(top: &Path, path: &Path) -> Result<Text, Error> 
     walked(top, path, false)
 }
 
+/// `read_raw_walked` opens `path` as [`read_walked`] does, holds the file to the same status and the
+/// same bound, and returns its bytes as the UTF-8 they are: every line ending and every terminal
+/// control sequence stays as the file holds it.
+///
+/// # Errors
+///
+/// `read_raw_walked` shares the errors of [`read_walked`].
+pub(super) fn read_raw_walked(top: &Path, path: &Path) -> Result<String, Error> {
+    let file = opened(top, path, &mut |_| {})?;
+    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
+    decoded(file, path, READ_BYTES, reading, close)
+}
+
 /// `anchored` returns the root a walk of `path` starts at and the name it walks below that root. The
 /// root is `top` for a `path` whose leading components are those of `top`, the root directory for
 /// any other absolute path, and the working directory for any other relative path. An empty `top`
@@ -105,27 +119,32 @@ fn walked(top: &Path, path: &Path, strip: bool) -> Result<Text, Error> {
     walked_with(top, path, strip, &mut |_| {})
 }
 
-/// `walked_with` preserves path resolution semantics: a `path` ending in `/` or `/.` must resolve
-/// to a directory.
 fn walked_with(
     top: &Path,
     path: &Path,
     strip: bool,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Text, Error> {
+    let file = opened(top, path, step)?;
+    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
+    read_open(file, path, READ_BYTES, strip, reading, close)
+}
+
+/// `opened` opens `path` through [`walk::open`] from the root that [`anchored`] gives for `top` and
+/// `path`. It preserves path resolution semantics: a `path` ending in `/` or `/.` must resolve to a
+/// directory.
+fn opened(top: &Path, path: &Path, step: &mut dyn FnMut(&Path)) -> Result<File, Error> {
     let spelled = path.as_os_str().as_bytes();
     let directory = spelled.ends_with(b"/") || spelled.ends_with(b"/.");
     let (root, name) = anchored(top, path);
     let opened = walk::open(root, name, directory, step);
-    let file = opened.map_err(|unopened| match unopened {
+    opened.map_err(|unopened| match unopened {
         Unopened::Linked(link) => refused(path, text!(root.join(link), " is a symbolic link")),
         Unopened::Unnamed => refused(path, text!("it names no file below ", root)),
         Unopened::System(error) | Unopened::Status(error) | Unopened::Reopened(error) => {
             unreadable(path, error)
         }
-    })?;
-    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
-    read_open(file, path, READ_BYTES, strip, reading, close)
+    })
 }
 
 /// The fields of a file's status that [`bytes_of`] judges: whether the file is regular, its size and its
@@ -160,27 +179,37 @@ fn read_through(
     read_open(file, path, bound, strip, reading, closing)
 }
 
-/// `read_open` hands the open `file` and each buffer of [`in_blocks`] to `reading`, and closes the file
-/// through `closing` once [`bytes_of`] returns, whatever it returns. `strip` applies [`without_ansi`].
-/// `path` names the file in each error.
+/// `read_open` gives the text of [`decoded`] with `\r\n` and `\r` read as `\n`. `strip` applies
+/// [`without_ansi`].
 fn read_open(
     file: File,
     path: &Path,
     bound: u64,
     strip: bool,
-    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
     closing: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Text, Error> {
+    let lines = text::newlines(decoded(file, path, bound, reading, closing)?);
+    Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
+}
+
+/// `decoded` hands the open `file` and each buffer of [`in_blocks`] to `reading`, closes the file
+/// through `closing` once [`bytes_of`] returns, whatever it returns, and decodes the bytes it kept
+/// as UTF-8, with no change to one of them. `path` names the file in each error.
+fn decoded(
+    file: File,
+    path: &Path,
+    bound: u64,
+    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    closing: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String, Error> {
     let outcome = status_of(&file)
         .map_err(|error| unreadable(path, error))
         .and_then(|status| bytes_of(path, &status, bound, |buffer| reading(&file, buffer)));
     if let Err(error) = closing(file) {
         return Err(unreadable(path, error));
     }
-    let decoded =
-        String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))?;
-    let lines = text::newlines(decoded);
-    Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
+    String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))
 }
 
 /// `normalized` gives a decoded text as [`read`] and [`read_bytes`] give it.

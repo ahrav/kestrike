@@ -182,7 +182,7 @@ fn rust_source(path: &Path) -> Result<String, Error> {
 /// they are, with no change to a line ending. It returns an `Error::Fault` that names `path` where
 /// the open, the status or the read fails, the opened entry is no regular file, it holds more than
 /// `READ_BYTES` bytes or it is no UTF-8.
-pub(super) fn read(path: &Path) -> Result<String, Error> {
+fn read(path: &Path) -> Result<String, Error> {
     let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut file = fs::File::options()
         .read(true)

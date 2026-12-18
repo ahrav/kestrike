@@ -31,6 +31,7 @@
 use std::path::Path;
 
 use super::check::{at, fault};
+use super::input::read_raw_walked;
 use super::registry::{MAX_REGISTRY_DEPTH, depth};
 use super::{CATALOG, Error};
 use crate::json::{self, Value};
@@ -69,18 +70,23 @@ const CLEAN_HOME: &str = "run this command with `HOME` set for this invocation t
 /// `catalog_form` reads the catalog under the top with no change to its bytes, where the loaders
 /// of [`Loaded`](super::check::Loaded) read `\r\n` and `\r` as `\n`, and judges those bytes against
 /// the document the check loaded: a file that is not the layout of that document is refused, one
-/// replaced since the load included. The refusal holds the line of [`REWRITE`] only where the
-/// file's text still reads as that document, as a file with other line endings does; a text that
-/// reads as another document, or as no JSON, is refused as a catalog that changed since the load,
-/// with no line. A refusal that holds the line names the top, the tree the line is run in.
+/// replaced since the load included. It reads through [`read_raw_walked`], which opens each
+/// directory below the top with no link followed, as the load's reader does: a catalog that a
+/// linked directory holds is refused for the link, a link made behind the load included, so the
+/// rule judges no file that the load would not read. The refusal holds the line of [`REWRITE`]
+/// only where the file's text still reads as that document, as a file with other line endings
+/// does; a text that reads as another document, or as no JSON, is refused as a catalog that
+/// changed since the load, with no line. A refusal that holds the line names the top, the tree
+/// the line is run in.
 ///
 /// # Errors
 ///
-/// `catalog_form` returns the fault of [`read`](super::check::read) for a catalog whose open,
-/// status or read fails, or that is no regular file of UTF-8 within the selector's bound, and the
-/// fault of [`form_problem`] for a layout that finds no room.
+/// `catalog_form` returns the refusal or the fault of [`read_raw_walked`] for a catalog below a
+/// linked directory or that is itself a link, whose open, status, read or close fails, or that is
+/// no regular file of UTF-8 within the selector's bound, and the fault of [`form_problem`] for a
+/// layout that finds no room.
 pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, Error> {
-    let text = super::check::read(&loaded.top.join(CATALOG))?;
+    let text = read_raw_walked(loaded.top, &loaded.top.join(CATALOG))?;
     Ok(judged(&text, &loaded.catalog, Some(loaded.top))?
         .into_iter()
         .collect())
