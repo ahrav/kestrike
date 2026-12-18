@@ -7,8 +7,8 @@ use super::config::{Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
-    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FetchConfig, PacketPool,
-    PacketPoolError, UploadConfig,
+    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FetchConfig, FetchLadderError,
+    PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -167,6 +167,16 @@ const ROWS: &[Row] = &[
         change: |config| config.clients[0].batch = config.dataplane.reserve + 1,
     },
     RESERVE,
+    Row {
+        bound: "a fetch retry time under the engine's low end",
+        field: "clients.fetch.retry_us",
+        change: |config| config.clients[0].fetch.retry_us = FetchConfig::MIN_RETRY_US - 1,
+    },
+    Row {
+        bound: "fetch resends under the engine's low end",
+        field: "clients.fetch.attempts",
+        change: |config| config.clients[0].fetch.attempts = FetchConfig::MIN_ATTEMPTS - 1,
+    },
     Row {
         bound: "bootstrap resends at the engine's CONFIRM repeats",
         field: "clients.bootstrap_attempts",
@@ -496,6 +506,44 @@ fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
         assert_eq!(refused, ConfigError::Peers);
         assert_eq!(refused.field(), "dataplane.peers");
     }
+}
+
+/// The engine's check of the fetch ladder is the configuration's: a retry time or a resend count one under the engine's low end is refused with the engine's own error and by its field, the retry time first where both are under, and both values at their low ends pass. The low ends are the engine's constants by name.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_low_ends_pass() {
+    let checked = |retry_us: u64, attempts: u32| {
+        let mut config = config();
+        let fetch = &mut config.clients[0].fetch;
+        (fetch.retry_us, fetch.attempts) = (retry_us, attempts);
+        config.validate().map(|_| ())
+    };
+    let (retry_us, attempts) = (FetchConfig::MIN_RETRY_US, FetchConfig::MIN_ATTEMPTS);
+    assert_eq!(
+        checked(retry_us, attempts),
+        Ok(()),
+        "both values at their low ends pass"
+    );
+    let short = FetchLadderError::RetryUs {
+        found: retry_us - 1,
+    };
+    let refused = checked(retry_us - 1, attempts).expect_err("a retry time under its low end");
+    assert_eq!(refused, ConfigError::FetchLadder(short));
+    assert_eq!(refused.field(), "clients.fetch.retry_us");
+    let few = FetchLadderError::Attempts {
+        found: attempts - 1,
+    };
+    let refused = checked(retry_us, attempts - 1).expect_err("a resend count under its low end");
+    assert_eq!(refused, ConfigError::FetchLadder(few));
+    assert_eq!(refused.field(), "clients.fetch.attempts");
+    assert_eq!(
+        checked(retry_us - 1, attempts - 1),
+        Err(ConfigError::FetchLadder(short)),
+        "the retry time is judged first"
+    );
 }
 
 /// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's.

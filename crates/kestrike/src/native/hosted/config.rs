@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`] and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
@@ -21,7 +21,7 @@ use crate::net::driver::Limits;
 use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    PacketPoolError, ValidEndpointConfig,
+    FetchLadderError, PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -142,6 +142,8 @@ pub enum ConfigError {
     Principal,
     /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
     Endpoint(EndpointConfigError),
+    /// The engine's check of the client's fetch ladder refused the retry time or the resend count as under its low end. The engine's client takes any ladder, so the refusal is made here, ahead of any native step.
+    FetchLadder(FetchLadderError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
     BootstrapAttempts,
     /// The arena holds no `ReadResponse` buffer. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
@@ -179,6 +181,8 @@ impl ConfigError {
                 | EndpointConfigError::Receive(_),
             ) => "dataplane.pools",
             Self::Endpoint(_) => "clients.caps",
+            Self::FetchLadder(FetchLadderError::RetryUs { .. }) => "clients.fetch.retry_us",
+            Self::FetchLadder(FetchLadderError::Attempts { .. }) => "clients.fetch.attempts",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
             Self::Sources => "dataplane.pools",
             Self::Entries | Self::EntryBytes(_) => "entries",
@@ -267,6 +271,8 @@ impl Config {
             batch: client.batch,
         };
         let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        // CALLED, NOT COPIED: the engine's own check holds the fetch ladder to its low ends, the retry time first.
+        (client.fetch.check_ladder()).map_err(ConfigError::FetchLadder)?;
         if client.bootstrap_attempts <= CONFIRM_REPEATS {
             return Err(ConfigError::BootstrapAttempts);
         }
