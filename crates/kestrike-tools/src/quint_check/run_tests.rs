@@ -117,9 +117,20 @@ impl Ran {
     }
 }
 
-fn sampled(limit: Instant, pause: Duration, mut probe: impl FnMut() -> bool) -> bool {
+fn sampled(limit: Instant, pause: Duration, probe: impl FnMut() -> bool) -> bool {
+    sampled_on(Instant::now, limit, pause, probe)
+}
+
+/// `sampled_on` reads `now` ahead of each call of `probe`: the sample that begins at or behind
+/// `limit` is the poll's last.
+fn sampled_on(
+    now: impl Fn() -> Instant,
+    limit: Instant,
+    pause: Duration,
+    mut probe: impl FnMut() -> bool,
+) -> bool {
     loop {
-        let last = Instant::now() >= limit;
+        let last = now() >= limit;
         if probe() {
             return true;
         }
@@ -188,21 +199,19 @@ fn a_poll_takes_one_sample_at_or_behind_its_limit() {
     assert_eq!(calls.get(), 4, "each poll sampled once behind its limit");
     let took = passed.elapsed();
     assert!(took < LONG, "a poll behind its limit pauses: {took:?}");
-    let limit = Instant::now() + Duration::from_millis(100);
-    let mut begun = Vec::new();
+    let limit = passed + SHORT;
+    let (clock, taken) = (Cell::new(passed), Cell::new(0_u32));
     let spanning = || {
-        let at = Instant::now();
-        let sampled = begun.last().is_some_and(|last| *last >= limit);
-        assert!(!sampled, "a poll samples once at or behind its limit");
-        begun.push(at);
-        thread::sleep(limit.saturating_duration_since(at));
+        let sampled = taken.replace(taken.get() + 1);
+        assert!(sampled < 2, "a poll samples once at or behind its limit");
+        clock.set(limit);
         false
     };
-    assert!(!sampled(limit, Duration::ZERO, spanning));
-    assert!(
-        begun.last().is_some_and(|last| *last >= limit),
-        "the last sample of a poll begins at or behind its limit: of {} taken, none did",
-        begun.len()
+    assert!(!sampled_on(|| clock.get(), limit, Duration::ZERO, spanning));
+    assert_eq!(
+        taken.get(),
+        2,
+        "a probe that begins ahead of the limit and returns at it is followed by one sample"
     );
 }
 
