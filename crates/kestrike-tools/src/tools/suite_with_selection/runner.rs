@@ -52,10 +52,10 @@
 //! than a start over an empty FILE, and where that open is made for file offsets of 32 bits, as
 //! on a 32-bit GNU target in the libc crate's default build, it refuses a FILE of 2 GiB
 //! or more, as `line_ended` states. Where the line feed cannot be written, the program does not
-//! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
-//! then lays that signal's action back as it stood, with its flags and its mask, so the program
-//! gets the disposition that Cargo gave the entry. An instance of the signal that stood pending
-//! when the entry set ignore is discarded by that change, and the program starts without it.
+//! start. The entry writes it with SIGXFSZ blocked in its thread, so a write past the file size
+//! limit fails and no signal ends the entry, and changes no disposition of that signal; behind
+//! the write it sets its mask back. The program so gets the signal's disposition, the mask and a
+//! pending instance of the signal as the entry got them.
 //!
 //! The program is started by one `execve` of its path, or of each candidate path of a bare name, through
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
@@ -293,19 +293,22 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// built for 64-bit time on such a target, it links the call to the C library's call for file
 /// offsets of 64 bits, which refuses no file for that size.
 ///
-/// The write runs with SIGXFSZ ignored, so a write past the soft file size limit fails with `EFBIG`
-/// and no signal ends the entry. Behind the write, failed or not, `line_ended` lays the signal's
-/// action back as it stood, whole: the disposition with its flags and its mask, as the
-/// `sigaction` call that set ignore returned them. In the entry as Cargo starts it that action is
-/// the default one or ignore, since an `execve` leaves no handler standing and the entry sets its
-/// own handler of the signal only at a refusal, behind this call. An instance of the signal that
-/// stood pending at the change to ignore is discarded by that change and does not come back
-/// with the action: a program that starts then starts without it.
+/// The write runs with SIGXFSZ blocked in the calling thread, and `line_ended` changes no
+/// disposition. The kernel sends the signal of a write past the soft file size limit to the
+/// thread that writes, where it then stands pending: the write fails with `EFBIG` and no signal
+/// ends the entry, whatever action the signal has. Ahead of the write `line_ended` reads whether
+/// an instance of the signal stands pending. Where the write fails and none stood pending ahead
+/// of it, `line_ended` takes the instance that stands pending then, without waiting for one:
+/// the one that the write raised, or one that another sender raised in that moment, since the
+/// two fall into one. It takes none where none stands, and none where one stood pending ahead
+/// of the write, which stays pending. Behind the write, failed or not, `line_ended` sets the
+/// thread's mask back to what it was. A program that starts so gets the signal's disposition,
+/// the mask and a pending instance of the signal as the entry got them.
 ///
 /// # Errors
 ///
-/// The file's status, the open for reading, the read or the write fails, or `sigaction` refuses
-/// one of the two changes of the action.
+/// The file's status, the open for reading, the read or the write fails, or `pthread_sigmask`
+/// or `sigpending` fails.
 fn line_ended(mut errors: &File) -> io::Result<()> {
     let entry = errors.metadata()?;
     let length = entry.len();
@@ -320,25 +323,50 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
     if ends_line(tail) {
         return Ok(());
     }
-    // SAFETY: the zeroed bytes are a valid `sigaction`, and `sigemptyset` initializes the mask of
-    // the one that ignores the signal, which runs no handler. `sigaction` reads that action and
-    // writes the action that stood through the second pointer; both name live values.
-    let (changed, earlier) = unsafe {
-        let mut ignore: libc::sigaction = std::mem::zeroed();
-        ignore.sa_sigaction = libc::SIG_IGN;
-        libc::sigemptyset(&raw mut ignore.sa_mask);
-        let mut earlier: libc::sigaction = std::mem::zeroed();
-        let changed = libc::sigaction(libc::SIGXFSZ, &raw const ignore, &raw mut earlier);
-        (changed, earlier)
+    // SAFETY: the zeroed bytes are a valid `sigset_t`, which `sigemptyset` initializes and to
+    // which `sigaddset` adds the one signal. `pthread_sigmask` reads that set and writes the
+    // calling thread's mask as it stood through the second pointer; both name live values.
+    let (only, earlier, blocked) = unsafe {
+        let mut only: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut only);
+        libc::sigaddset(&raw mut only, libc::SIGXFSZ);
+        let mut earlier: libc::sigset_t = std::mem::zeroed();
+        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const only, &raw mut earlier);
+        (only, earlier, blocked)
     };
-    if changed != 0 {
-        return Err(io::Error::last_os_error());
+    if blocked != 0 {
+        return Err(io::Error::from_raw_os_error(blocked));
     }
-    let written = errors.write_all(b"\n");
-    // SAFETY: `sigaction` reads `earlier`, the whole action that the call above wrote for this
-    // process's SIGXFSZ, and takes a null pointer for the action it replaces.
-    if unsafe { libc::sigaction(libc::SIGXFSZ, &raw const earlier, std::ptr::null_mut()) } != 0 {
-        return Err(io::Error::last_os_error());
+    // No step from here to the mask's restore returns: each hands its result on.
+    // SAFETY: the zeroed bytes are a valid `sigset_t`; `sigpending` writes the pending signals
+    // of the thread and of the process through the pointer, and `sigismember` reads that set.
+    let ahead = unsafe {
+        let mut pending: libc::sigset_t = std::mem::zeroed();
+        match libc::sigpending(&raw mut pending) {
+            0 => Ok(libc::sigismember(&raw const pending, libc::SIGXFSZ) == 1),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    let written = ahead.and_then(|ahead| {
+        let written = errors.write_all(b"\n");
+        if written.is_err() && !ahead {
+            // SAFETY: the zeroed bytes are a valid `timespec`, a time of zero. `sigtimedwait`
+            // reads the set of the one signal and that time, so it returns at once, with the
+            // instance it took or with none; a null pointer takes no description of the signal.
+            unsafe {
+                let no_time: libc::timespec = std::mem::zeroed();
+                libc::sigtimedwait(&raw const only, std::ptr::null_mut(), &raw const no_time);
+            }
+        }
+        written
+    });
+    // SAFETY: `pthread_sigmask` reads `earlier`, the mask that the call above wrote for this
+    // thread, and takes a null pointer for the mask it replaces.
+    let restored = unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const earlier, std::ptr::null_mut())
+    };
+    if restored != 0 {
+        return Err(io::Error::from_raw_os_error(restored));
     }
     written
 }

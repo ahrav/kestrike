@@ -4313,6 +4313,30 @@ fn default_sigxfsz() -> io::Result<()> {
     dispose(libc::SIGXFSZ, Action::Default)
 }
 
+/// Blocks SIGXFSZ in the process that calls it and sends that process one instance of the signal,
+/// which then stands pending, with the signal at its default action: the state in which a
+/// program starts that inherits the signal blocked and pending.
+fn pend_sigxfsz() -> io::Result<()> {
+    dispose(libc::SIGXFSZ, Action::Default)?;
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
+    // initialized set, and `sigprocmask` reads it; a null old set makes it write nothing back.
+    let blocked = unsafe {
+        libc::sigemptyset(set.as_mut_ptr());
+        libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ);
+        libc::sigprocmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut())
+    };
+    if blocked != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `getpid` takes no argument, and `kill` takes two integers: the calling process
+    // sends itself a signal that it has blocked, which runs no handler and ends nothing.
+    if unsafe { libc::kill(libc::getpid(), libc::SIGXFSZ) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Unblocks the signal `number` in the thread that calls it, which may have inherited it blocked.
 fn unblock(number: i32) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -4992,7 +5016,8 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 /// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
 /// knows the line feed alone appends one. Each
 /// program records the signals it ignores, and each record equals that of the program started
-/// with no entry: the entry, which writes its line feed with SIGXFSZ ignored, hands the program the
+/// with no entry: the entry, which writes its line feed with SIGXFSZ blocked in its thread and
+/// changes no disposition, hands the program the
 /// disposition it was started with. The case holds that for two dispositions, each set in the
 /// started process: the default action, under which the record of the program started with no
 /// entry holds no SIGXFSZ, and SIGXFSZ ignored, under which the record of the program started with no
@@ -5071,6 +5096,62 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     assert_eq!(ignored(Some(&file), "open", Some(ignore_sigxfsz)), kept);
     assert_eq!(ignored(Some(&file), "closed\n", Some(ignore_sigxfsz)), kept);
     assert_eq!(stands(), format!("{held}open\nclosed\n"));
+}
+
+/// A program that the entry starts gets a blocked signal and a pending instance of it as the
+/// entry got them, also where the entry writes its line feed: the entry blocks SIGXFSZ in its
+/// thread for that write, sets its mask back and changes no disposition. The case starts the
+/// entry with SIGXFSZ blocked and one instance of it pending, both set in the started process,
+/// over a file whose last line stands open, so the entry appends its line feed. The program
+/// records the masks of its blocked and of its pending signals from its own status: SIGXFSZ is
+/// blocked there and pending there, and the stream's file holds the line feed and the program's
+/// line. An entry that sets the signal to ignore for its write discards the pending instance,
+/// and the program's record holds none; one that leaves the signal unblocked behind its write
+/// hands on another mask.
+#[test]
+fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pending() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "open").expect("the stream's file is made");
+    let [recorder, record] = ["recorder", "record"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(
+        &recorder,
+        "#!/bin/sh\ngrep -E '^(SigBlk|SigPnd|ShdPnd):' \"/proc/$$/status\" > \"$1\"\n\
+         printf 'a line\\n' >&2\n",
+    );
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .args([&file, &recorder, &record]);
+    // SAFETY: `pend_sigxfsz` makes async-signal-safe system calls alone, sets no handler and
+    // touches no memory the parent shares.
+    unsafe { command.pre_exec(pend_sigxfsz) };
+    let (status, printed, errors) = ran(command, "the program did not end");
+    assert_eq!(
+        (status.code(), printed.as_str(), errors.as_str()),
+        (Some(0), "", ""),
+        "{status:?}"
+    );
+    let recorded = fs::read_to_string(&record).expect("the program's record is read");
+    let mask = |name: &str| {
+        let line = recorded.lines().find_map(|line| line.strip_prefix(name));
+        let mask = line.unwrap_or_else(|| panic!("the record holds no {name}: {recorded:?}"));
+        u64::from_str_radix(mask.trim(), 16).expect("the record holds a mask of signals")
+    };
+    let signal = 1 << (libc::SIGXFSZ - 1);
+    assert_ne!(
+        mask("SigBlk:") & signal,
+        0,
+        "SIGXFSZ is not blocked in the program: {recorded:?}"
+    );
+    assert_ne!(
+        (mask("SigPnd:") | mask("ShdPnd:")) & signal,
+        0,
+        "no SIGXFSZ stands pending in the program: {recorded:?}"
+    );
+    let held = fs::read_to_string(&file).expect("the stream's file is read");
+    assert_eq!(held, "open\na line\n");
 }
 
 /// An entry that cannot end its file's open last line starts no program. The stream's file stands
