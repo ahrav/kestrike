@@ -137,6 +137,7 @@ patterns! {
     STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
     DEPTH = r"\A\.?\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
+    HEADING = r"(?m)^State[ \t]+[^\s:]+[ \t]*:.?";
 }
 
 macro_rules! refuse {
@@ -203,6 +204,19 @@ fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
         states.insert(number(&header[1])?, &log[header.get_match().end()..end]);
     }
     Ok(states)
+}
+
+/// `stray_header` returns the first line of `log` that opens as a state header does, with `State`, spaces
+/// or tabs, a label, spaces or tabs and a colon, in another form than `State <label>: `: a header whose
+/// colon no space follows, or whose label stands behind a tab or a second space or ahead of either. It
+/// returns the line through the character behind the colon. Neither [`blocks`] nor the labels of
+/// [`violated`] count such a line, so a trace that holds one would be read as shorter than it is.
+fn stray_header(log: &str) -> Option<&str> {
+    let label = |at: usize| LABEL.find_at(log, at);
+    let canonical = |at: usize| label(at).is_some_and(|label| label.start() == at);
+    let mut headings = HEADING.find_iter(log);
+    let stray = headings.find(|heading| !canonical(heading.start()));
+    stray.map(|heading| heading.as_str())
 }
 
 /// `events` collects the event of each consecutive state number from `from` while `within` holds. The
@@ -283,7 +297,9 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
 /// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
 /// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
-/// follow; only the lasso's walk over the trace's states returns [`Refused::Key`].
+/// follow. Among them, a violation's log is refused as a mismatch where a line opens as a state header
+/// in another form than `State <label>: `, ahead of the count of the trace's states. Only the lasso's
+/// walk over the trace's states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -518,6 +534,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
     if !ok {
+        if let Some(header) = stray_header(log) {
+            let header = python::repr(&Value::String(header.into()));
+            refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
+        }
         let trace = blocks(log)?.len();
         facts.insert("trace", Value::Integer(Integer::from(trace)));
         violated(case, log, trace, bound)?;
