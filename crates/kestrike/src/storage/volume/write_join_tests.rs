@@ -904,8 +904,8 @@ fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_
                 }
                 ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => {
                     assert!(
-                        record.payload.starts_with(&delivered.bytes),
-                        "seed {seed}: member {index} delivers only verified bytes"
+                        delivered.bytes.is_empty(),
+                        "seed {seed}: member {index}'s one chunk delivers no unverified byte"
                     );
                     refused += 1;
                 }
