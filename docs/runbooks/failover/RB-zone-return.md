@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 28 |
 | Status | DRAFT |
-| Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
+| Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). That part states the time of that provider listing as well, which step 2 takes as the time of the read of `{zone_baseline}`. A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
@@ -13,10 +13,10 @@
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
-| Verification | By the branch taken. A completed return: each owner entry passes the serving check of step 4 (`entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null), the shard records and the receipts show no new generation (step 4's reads), and each shard row of the zone reads one of the six states step 2 passes, judged by its state. `Protected` or `Enrolling` completes the verification for its shard with nothing open. `NoCandidate` or `Closed` beside an owner entry that passes that check completes it with one item open: the shard serves, and the plan cannot enroll a host for its need; read the need by the row's blocker in the standby-capacity guide ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and record it as open. `StandbyUnknown` or `OwnerUnknown` does not complete it: the row shows a host the loop reads unknown or in conflict; read later ticks until the row reads one of the four states above, and escalate a row that stays so to `{escalation_owner}` with `verdicts` and `complete`. A row in any other state, or one whose `blocker` reads `RestartHeld`, is step 2's deviation, and a row whose `blocker` reads `QuorumUnreachable`, `SelfSuspect`, `RecordedHolderHold` or `DeviceFailureHold` holds step 5's precondition open, and so does an owner entry that step 5's precondition reads short of the serving check at the record's tenure, whatever its row reads, and a named standby whose host part that precondition reads with `detector.self_suspect_us` above 0, whatever its shard's row reads. The active volume of a record of `Shared` or `Attached` reach, or the listed device of a record of `Instance` reach, that step 2's joined listing does not read available, which is state `in-use` or `available` with a status check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record of `Instance` reach whose owner's instance was stopped, started again or replaced since the read of `{zone_baseline}`. So is one whose owner's instance the provider recovered automatically since that read, by an event of the Health Dashboard, or whose events cannot be read. A return stopped before a batch, before the hold clears or at an unverified batch (a deviation of step 2, step 3 or step 4): `holds.operator` reads true, each batch before the stop reads as step 4 verified it, `{instance_control}` lists the hosts not yet started stopped, the receipts show no new generation unless a receipt stopped the return, and the record names the batches started and what stopped the return: the shard row, the count, the record or the receipt, with the runbook step 2's Deviation opens for it or its escalation; the shard that held or parked, with its blocker and the [RB-blocker](RB-blocker.md) step or the escalation it stands at; the owner entry that serves without a warm load, with its escalation; the host that does not run or report, with its escalation; or the origin rate read against `{origin_load_budget}`, with its escalation. |
+| Verification | By the branch taken. A completed return: each owner entry passes the serving check of step 4 (`entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null), the shard records and the receipts show no new generation (step 4's reads), and each shard row of the zone reads one of the six states step 2 passes, judged by its state. `Protected` or `Enrolling` completes the verification for its shard with nothing open. `NoCandidate` or `Closed` beside an owner entry that passes that check completes it with one item open: the shard serves, and the plan cannot enroll a host for its need; read the need by the row's blocker in the standby-capacity guide ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and record it as open. `StandbyUnknown` or `OwnerUnknown` does not complete it: the row shows a host the loop reads unknown or in conflict; read later ticks until the row reads one of the four states above, and escalate a row that stays so to `{escalation_owner}` with `verdicts` and `complete`. A row in any other state, or one whose `blocker` reads `RestartHeld`, is step 2's deviation, and a row whose `blocker` reads `QuorumUnreachable`, `SelfSuspect`, `RecordedHolderHold` or `DeviceFailureHold` holds step 5's precondition open, and so does an owner entry that step 5's precondition reads short of the serving check at the record's tenure, whatever its row reads, and a named standby whose host part that precondition reads with `detector.self_suspect_us` above 0, whatever its shard's row reads. The active volume of a record of `Shared` or `Attached` reach, or the listed device of a record of `Instance` reach, that step 2's joined listing does not read available, which is state `in-use` or `available` with a status check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record of `Instance` reach whose owner's instance was stopped, started again or replaced since the read of `{zone_baseline}`. So is one whose owner's instance the provider recovered automatically since that read, by an event of the Health Dashboard, or whose events cannot be read. A return stopped before a batch, before the hold clears or at an unverified batch (a deviation of step 2, step 3 or step 4): `holds.operator` reads true, each batch before the stop reads as step 4 verified it, `{instance_control}` lists the hosts not yet started stopped, the receipts show no new generation unless a receipt stopped the return, and the record names the batches started and what stopped the return: the shard row, the count, the record or the receipt, with the runbook step 2's Deviation opens for it or its escalation; the shard that held or parked, with its blocker and the [RB-blocker](RB-blocker.md) step or the escalation it stands at; the owner entry that serves with a withhold or a refusal label, with `entries.withheld` and `entries.refusal` as each report read them; the owner entry that serves without a warm load, with its escalation; the host that does not run or report, with its escalation; or the origin rate read against `{origin_load_budget}`, with its escalation. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone. |
 | Entry points | A planned action after a zone outage; game day `GD-5`. |
-| Evidence | The documents, the order of host starts, the origin baseline with its window and the origin rate of each batch, in `{evidence_store}`. |
+| Evidence | The documents, the order of host starts, the origin baseline with its window and the origin rate of each batch, and what steps 1 and 5 record of the hold, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -63,19 +63,22 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Precondition:** the entry conditions.
 - **Target proof:** `{zone_name}`.
 - **Action:** set the operator hold with [RB-zone-hold](RB-zone-hold.md), so no fresh host attaches to a shard
-  whose owner is about to return. Under the directory lock of that edit and ahead of the write, record the three
-  things its step 1 asks: the hold's value as read, the reason recorded for it, and whether this run changes it.
-  A hold that already reads true is an inherited hold, which another incident set: this run writes nothing,
-  records the hold as inherited with its reason, and goes on under it.
+  whose owner is about to return. Under the directory lock of that runbook's edit and ahead of the write, record
+  the three things that runbook's step 1 asks: the hold's value as read, the reason recorded for it, and whether
+  this run changes it. A hold that already reads true is an inherited hold, which another run set: this run
+  writes nothing, records the hold as inherited with its reason, and goes on under it. The run that set an
+  inherited hold can clear it. So under an inherited hold, read `holds.operator` in the document of each
+  repetition of step 2: where it reads false, run this step again before the next batch, which then sets the
+  hold as this run's own.
 - **Expected invariant:** `holds.operator` reads true.
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** clear the hold that this run set. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
-  that runbook states.
-- **Evidence:** the version, and the three records: the hold's value as read, the reason recorded for it and
-  whether this run changed it.
+  RB-zone-hold states.
+- **Evidence:** the version, and the three things the Action records; where this run set the hold, also its own
+  reason for the hold, as step 1 of RB-zone-hold records it.
 
 ### Step 2: Confirm nothing was replaced
 
@@ -261,8 +264,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `serving` at the record's tenure, because it parks or fails in its recovery, is no accepted takeover: start no
   further batch and open [RB-blocker](RB-blocker.md) for the shard. A changed owner whose entry reads
   `completed` and `serving` at the record's tenure with `entries.withheld` true, or with a label in
-  `entries.refusal`, is not accepted yet: the takeover stays pending until a later report passes the serving
-  check, as step 4's Deviation keeps a batch pending on such an entry; start no further batch meanwhile.
+  `entries.refusal`, is not accepted yet: the takeover stays pending until a later report reads
+  `entries.withheld` false and `entries.refusal` null, as step 4's Deviation keeps a batch pending on such an
+  entry; start no further batch meanwhile.
   A changed owner whose entry serves at the
   record's tenure and does not show the warm load is no accepted takeover either: start no further batch, keep the
   hold and escalate to `{escalation_owner}` with the entry, as step 4's Deviation reads an owner entry that
@@ -341,7 +345,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and that host reads `restart` or `lineage` where its takeover's write committed and its next incarnation
   finished by the restart; `entries.recovery.outcome` says whether the arm completed), its tenure
   `entries.tenure.g` and `entries.tenure.a`, `entries.coverage`, `entries.times.loaded_us`, the three fields of
-  the serving check, `entries.serving`, `entries.withheld` and `entries.refusal`, and the fields that say how
+  the serving check (`entries.serving`, `entries.withheld` and `entries.refusal`), and the fields that say how
   the volume loaded: `entries.readiness`, `entries.metadata`,
   `entries.load_refusal`, the retention account `entries.retention` with its `installed` and `first_damage`,
   and `entries.times.retained_us`
@@ -355,18 +359,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `entries.recovery.outcome` `completed`, passes the serving check, and shows a warm load from the
   checkpoint step 2 found in its record: `entries.readiness` `live`, `entries.metadata` `open`,
   `entries.load_refusal` null, and a retention account `entries.retention` whose `installed` is above 0 and
-  whose `first_damage` reads null. The serving check reads three fields of the owner entry at the record's
-  owner, active volume and tenure: `entries.serving` reads `serving`, `entries.withheld` reads false and
-  `entries.refusal` reads null. `entries.withheld` reads true while the owner answers every GET as a miss: its
-  own read of the shard record is stale while a peer of its zone reads the record
-  ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). `entries.refusal` reads
-  null while the owner's read gate admitted a read when the entry was built; a label there on a serving entry
-  names the last recorded cause and shows that the owner's read gate refused reads when the entry was built.
-  These are three of the readings that the rollout gate's grade asks of a serving host. The check does not ask
-  the entry's served count `entries.served`, which that grade asks above 0: no traffic in the window is no
-  failed probe. A hit that a responder observed is no reading of the entry: it is recorded apart from the
-  check, which it neither passes nor fails.
-  The account decides the warm load. `entries.times.retained_us` is set beside
+  whose `first_damage` reads null. The account decides the warm load. `entries.times.retained_us` is set beside
   such an account where the entry's times are available, and a null beside it is the Deviation's reading, which
   leaves the batch verified. The entry also carries its load time
   `entries.times.loaded_us`, which shows no warm load: a cold start carries it too. Coverage fenced before the
@@ -374,7 +367,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and generation; its owner entry stands at the record's tenure, `entries.tenure.g` that generation and
   `entries.tenure.a` twice the record's attempt counter; and the shard has no receipt, or one whose request's
   generation is not above the record's. The origin rate at most `{origin_load_budget}` above
-  `{origin_baseline}`.
+  `{origin_baseline}`. The serving check reads three fields of the owner entry at the record's owner, active
+  volume and tenure: `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal`
+  reads null. `entries.withheld` reads true while the owner answers every GET as a miss: its own read of the
+  shard record is stale while a peer of its zone reads the record
+  ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). `entries.refusal` reads
+  null while the owner's read gate admitted a read when the entry was built; a label there on a serving entry
+  names the last recorded cause, or reads `admission` where none is recorded, and shows that the owner's read
+  gate refused reads when the entry was built. These are three of the readings that the rollout gate's grade
+  asks of a serving host. The check does not ask the entry's served count `entries.served`, which that grade
+  asks above 0: the count is of the tenure's completed reads, so an owner that no read reached since its tenure
+  began counts none, and no traffic in that window is no failed probe. A hit that an operator observed is no
+  reading of the entry: record it apart from the check, which it neither passes nor fails.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
   escalate. A host of the batch does not run or report: the batch is not verified; start no further batch and
@@ -383,7 +387,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   [RB-blocker](RB-blocker.md) for that shard. A warm load that refused is such an entry: it never reads `serving`.
   An owner entry that reads `serving` with `entries.withheld` true, or with a label in `entries.refusal`, keeps
   the batch pending until a later report reads `entries.withheld` false and `entries.refusal` null: the batch is
-  not verified, so start no further batch and keep the hold.
+  not verified, so start no further batch and keep the hold. A batch still pending when the Timeout ends is a
+  return stopped at an unverified batch, and the record names the entry and the two fields as each report read
+  them.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
   keep the hold and escalate to `{escalation_owner}` with the entry. `entries.retention` reads null: the tenure ran
   no warm load and started cold, the global abort. The account reads `installed` 0: the load committed and restored
@@ -404,8 +410,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the record again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entries, the shard records, the receipt items and the rate; and, apart from the check, each
-  hit a responder observed, with its key and its time.
+- **Evidence:** the entries, the shard records, the receipt items and the rate; and, apart from the serving
+  check, each hit an operator observed, with its key and its time.
 
 ### Step 5: Clear the hold
 
@@ -467,9 +473,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     verified, whatever its row reads. Judge the entry as step 4's Deviation does, which reads a later report for
     an entry of an earlier incarnation and opens [RB-blocker](RB-blocker.md) for the shard.
   - An owner entry that reads `serving` at the record's tenure with `entries.withheld` true, or with a label in
-    `entries.refusal`, whatever its row reads: the serving check has not passed, and the clearing stays pending
-    until a later report reads `entries.withheld` false and `entries.refusal` null, as step 4's Deviation keeps
-    a batch pending on such an entry.
+    `entries.refusal`, whatever its row reads: the entry has not passed the serving check, and the clearing
+    stays pending until a later report reads `entries.withheld` false and `entries.refusal` null, as step 4's
+    Deviation keeps a batch pending on such an entry.
   - A named standby whose host part reads `detector.self_suspect_us` above 0: the standby suspects itself,
     whatever its shard's row reads. Open [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself)
     for that host. A named standby whose host part reads the field null, or that has no report issued after the
@@ -477,10 +483,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     `{escalation_owner}` with its last report.
 - **Target proof:** as [RB-zone-hold](RB-zone-hold.md).
 - **Action:** clear the operator hold with [RB-zone-hold](RB-zone-hold.md), where step 1 recorded that this
-  run set it. Under the directory lock of that edit and ahead of the write, record again the hold's value as
-  read, the reason recorded for it, and whether this run changes it. An inherited hold, one that step 1
+  run set it. Under the directory lock of that runbook's edit and ahead of the write, record again the hold's
+  value as read, the reason recorded for it, and whether this run changes it. An inherited hold, one that step 1
   recorded as set before this run, stays set at the return's completion: this step clears it only where its
-  original reason is accounted for, as step 1 of that runbook reads it, and the two persons of this step agree
+  original reason is accounted for, as step 1 of RB-zone-hold states, and the two persons of this step agree
   to clear it. Otherwise this step writes nothing, and the return is complete with the hold left set and
   recorded as inherited.
 - **Expected invariant:** the loop resumes enrollment for shards that lost a standby. Under an inherited hold
@@ -492,4 +498,4 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Rollback or roll-forward:** set the hold again.
 - **Evidence:** the version, and the rows, the count, the records, the listing of volumes joined with its
   status checks, the owner entries the precondition read and the host part of each named standby; and the three
-  records of the Action: the hold's value as read, the reason recorded for it and whether this run changed it.
+  things the Action records.

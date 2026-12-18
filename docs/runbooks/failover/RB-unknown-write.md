@@ -73,21 +73,26 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   entry whose `entries.exit.status` reads `restarting-transfer-unknown`.
 - **Target proof:** the alarm's series names the writer host, the shard and the volume; for the blocker, the
   shard's row names the shard, and the host and volume are the owner and active volume its shard record names.
-- **Action:** this step makes two reads, the shard record first. First read the record of the shard that the
-  alarm's series names (for the blocker, the shard its row names), strongly consistent, by the command of
+- **Action:** this step makes two reads. First read the record of the shard that the alarm's series names
+  (for the blocker, the shard its row names), strongly consistent, by the command of
   [reading a store record](README.md#reading-a-store-record) with the key `shard#<shard>`. Save the item raw,
   with its `ver` and the time of the read, before any other read or act; step 2 decodes it. Then read the host
-  report entry of that series ([reading a host report](README.md#reading-a-host-report)).
+  report entry of that series ([reading a host report](README.md#reading-a-host-report)). For the blocker the
+  series is the owner's host and the active volume that the decoded record names, so that entry's read follows
+  step 2's decode.
   For the alarm: `entries.recovery.kind` (`restart`, `lineage`, `takeover` or `fresh`), `entries.recovery.check`,
   `entries.recovery.store` and `entries.recovery.next`. For a planned transfer: `entries.exit.status` and the
   exit's operation; a planned transfer's unknown outcome lives in the exit, and its entry sets no
-  `entries.recovery.store`. Neither read leads to a write by hand or to a retry of the write: the record
-  decides (step 3), and the operator writes nothing.
-- **Expected invariant:** the record's read, issued after the unknown reply, returns one item with its `ver`;
+  `entries.recovery.store`. Where the report that carries the entry was issued after the saved read, read the
+  record again and save that item in place of the first: a record read issued before the unknown reply is no
+  evidence. Neither read leads to a write by hand or to a retry of the write: the record decides (step 3), and
+  the operator writes nothing.
+- **Expected invariant:** the record read, issued after the unknown reply, returns one item with its `ver`;
   the alarm's entry reads `entries.recovery.store` `unknown`, and its kind names the
   sequence whose write is unknown; the transfer's entry reads `restarting-transfer-unknown`.
-- **Timeout:** none; both are reads, and the record's read keeps the deadline step 2 states.
-- **Deviation:** the record's read fails: step 2's Deviation applies, and this step starts again at that read.
+- **Timeout:** the record read: step 2's Timeout, its one repeat after a store error included. The report
+  entry's read: none.
+- **Deviation:** the record read fails: step 2's Deviation applies, and this step starts again at that read.
   The alarm's `entries.recovery.store` reads another class: leave this runbook for the
   [store hold](RB-blocker.md#a-restart-held-on-a-store-error). For the blocker: the owner the shard record names
   holds no held restart's entry and reads `entries.recovery.kind` `takeover` at a later `E`: the named standby
@@ -97,7 +102,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   agent's latch cleared (an agent restart, or a new incarnation's start), the owner no longer reads live, or a
   blocker the plan prints first hides this one. Take the record's owner as the writer, go on to step 2, and let
   step 3 decide by the record.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** the record read repeats as step 2's Retry or reconcile states. The report entry's
+  read: none.
 - **Rollback or roll-forward:** none; nothing changed.
 - **Evidence:** the shard record's raw item with its `ver` and the time of its read, then the report entry's
   fields and its sequence number.
@@ -111,9 +117,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Action:** decode the item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
   states. The decode step reads `TBD - BLOCKS EXECUTION`.
   Step 1 made the first read of the record, ahead of the report entry, so this step makes no first read: it
-  reads what the saved item names. A read this step repeats (Retry or reconcile) is the same strongly
+  takes what the saved item names. A read this step repeats (Retry or reconcile) is the same strongly
   consistent read, saved raw with its `ver` and the time of the read, and its item is decoded in place of the
-  earlier one. Neither the item nor its decode leads to a write by hand or to a retry of the write.
+  earlier one.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and

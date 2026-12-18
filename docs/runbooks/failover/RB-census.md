@@ -98,27 +98,32 @@
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
   attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
-  `entries.withheld` reads true while the owner answers every GET as a miss, and a label in `entries.refusal`
-  names the last recorded cause and shows that the owner's read gate refused reads when the entry was built.
-  These are three of the readings that the rollout gate's grade asks of a serving host. The check does not ask
-  the entry's served count `entries.served`: no traffic in the window is no failed probe. A hit that a
-  responder observed is recorded apart from the check. One host's report can hold an entry of an earlier
+  One host's report can hold an entry of an earlier
   tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
   row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. Where the
   report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
   not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
-  `entries.refusal`, the check has not passed: read the owner as not serving until a later report passes the
-  check.
+  `entries.refusal`, it has not passed the check: the owner's reading stays pending until a later report reads
+  `entries.withheld` false and `entries.refusal` null. `entries.withheld` reads true while the owner answers
+  every GET as a miss. A label in `entries.refusal` names the last recorded cause, or reads `admission` where
+  none is recorded, and shows that the owner's read gate refused reads when the entry was built. These are
+  three of the readings that the rollout gate's grade asks of a serving host. The check does not ask the
+  entry's served count `entries.served`: the count is of the tenure's completed reads, so no traffic since the
+  tenure began is no failed probe. A hit that an operator observed is no reading of the entry: record it apart
+  from the check, which it neither passes nor fails.
 - **Expected invariant:** a full census changes no owner. A shard that needs only a standby runs without one and
   its exposure clock runs (`no-standby-past-target` after `standby_target_us`, 600 s); a shard with a fresh need has
   a lost owner and no serving owner until a fresh host takes over.
 - **Timeout:** none.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
   row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
-  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well.
+  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. An
+  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal` is
+  not this deviation: its reading stays pending, and this step opens no RB-blocker for it meanwhile.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the records and the entries; and, apart from the check, each hit a responder observed.
+- **Evidence:** the records and the entries; and, apart from the serving check, each hit an operator observed,
+  with its key and its time.
 
 ### Step 3: Raise the cap
 

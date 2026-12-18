@@ -52,15 +52,17 @@ hold.
   current file and record three things: the hold's value as read, the reason recorded for it, and whether this
   run changes it. The directory file holds the hold as one flag and has no field for a reason (`zone_hold` in
   `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
-  file's fields), so the reason of a hold stands in the Evidence of the run that set it: read it there, and
-  record that no evidence names a reason where none does. A run is one execution of this runbook by itself, or
-  of the runbook that sets or clears the hold through this step. A run changes the flag only where the value
-  read is the opposite of the value it sets; a run that reads the value it was to set writes nothing. A hold
-  that already reads `true` when the run begins is an inherited hold: another run set it, for that run's reason.
-  A run leaves an inherited hold set, at its rollback and at its completion, unless the hold's original reason
-  is accounted for and the two persons of this step agree to clear it. The reason is accounted for where the
-  evidence of the run that set the hold names it and the event it names has ended; a hold whose reason no
-  evidence names is not accounted for. Then set `zone_hold` to `true` (or `false`) as
+  file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
+  there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
+  the runbook that sets or clears the hold through this step, and the run that set a hold is the latest one
+  whose evidence reads the hold `false` and the flag changed. A run changes the flag only where the value read
+  is the opposite of the value it sets, and writes nothing otherwise. A hold that already reads `true` when the
+  run begins is an inherited hold: another run set it, for that run's reason. A run leaves an inherited hold
+  set, at its rollback and at its completion, unless the hold's original reason is accounted for and the two
+  persons of this step agree to clear it. The reason is accounted for where the evidence of the run that set
+  the hold names the reason and the event that reason names has ended, by a record or a reading that this run
+  names in its Evidence. A reason that no evidence names is not accounted for, and its hold stays set under
+  step 2's reviews. Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
@@ -71,9 +73,9 @@ hold.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set.
-- **Evidence:** both versions, and the three records of the Action: the hold's value as read, the reason
-  recorded for it and whether this run changed it. A run that sets the hold records its own reason here, where a
-  later run reads it as the hold's reason.
+- **Evidence:** both versions, and the three things the Action records. A run that sets the hold records its
+  own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
+  what showed that the reason's event had ended.
 
 ### Step 2: Watch what waits
 

@@ -472,14 +472,12 @@ table its name names for the life of the run. Keep the configured `table`
 bound to one table for that life: stop the service before you delete,
 restore or repoint the table, as steps R1 to R3 of
 [RB-store-degraded](../runbooks/failover/RB-store-degraded.md#store-restore)
-state. Behind an actual restore of the table the units stay stopped: those
-steps start none again, and that runbook has no step that reopens the
-fleet on the restored table. The one exception they state is step R1's
-rollback: before a planned restore, while the table still reads the
-`TableId` that step recorded, the rollback starts again each unit whose
-recorded state read `active`, `activating` or `reloading` before the
-stop. A restart against a restored table whose shard records name the
-old table's namespace withdraws under `Namespace` and exits 3.
+state. Those steps start a unit again in one case alone, step R1's
+rollback before a planned restore. Behind an actual restore of the table
+each unit they stopped stays stopped: that runbook has no step that
+reopens the fleet on the restored table. A restart against a restored
+table whose shard records name the old table's namespace withdraws under
+`Namespace` and exits 3.
 
 The service reads its AWS credentials from the instance role, through
 IMDSv2, and from no other source. Grant the role these actions and no
