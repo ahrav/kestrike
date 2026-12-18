@@ -11832,10 +11832,15 @@ fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs:
             Err(error) => {
                 use std::io::Write;
                 let path = path.display();
-                let _ = writeln!(
-                    io::stderr(),
-                    "the writer of {path} could not open it: {error}"
-                );
+                let _ = match error.raw_os_error() {
+                    Some(libc::ENXIO) => {
+                        writeln!(io::stderr(), "no reader opened {path} within {bound:?}")
+                    }
+                    _ => writeln!(
+                        io::stderr(),
+                        "the writer of {path} could not open it: {error}"
+                    ),
+                };
                 std::process::abort();
             }
         }
@@ -11976,31 +11981,38 @@ fn a_writer_of_a_path_that_holds_no_fifo_panics_with_the_path() {
     assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
 }
 
+pub(crate) const UNREAD_WRITER: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::binding_tests::",
+    "a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo",
+);
+
 #[test]
 fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo() {
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::process::ExitStatusExt;
     const UNREAD: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO";
     if let Some(unread) = std::env::var_os(UNREAD) {
+        super::tools_tests::coreless();
         writer_within(std::path::Path::new(&unread), std::time::Duration::ZERO);
         return;
     }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let unread = scratch.path().join("unread");
     fifo(&unread);
     let said = scratch.path().join("stderr");
-    let module = module_path!().split_once("::").expect("a module").1;
-    let case = format!(
-        "{module}::a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo"
-    );
-    let status = super::commands_tests::child_of(&case, |child| {
+    let status = super::commands_tests::child_of(UNREAD_WRITER, |child| {
         let stream = std::fs::File::create_new(&said).unwrap();
         child.env(UNREAD, &unread).stderr(stream);
     });
     let said = std::fs::read_to_string(&said).unwrap();
     assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
-    let words = format!("the writer of {} could not open it: ", unread.display());
-    assert!(said.contains(&words), "{said}");
+    assert!(
+        !status.core_dumped(),
+        "{status}: the child's abort dumped core"
+    );
+    let words = format!("no reader opened {} within 0ns", unread.display());
+    assert!(said.lines().any(|line| line == words), "{said}");
     let kind = std::fs::symlink_metadata(&unread).unwrap().file_type();
     assert!(kind.is_fifo(), "the FIFO stands: {kind:?}");
     let mut left: Vec<_> = std::fs::read_dir(scratch.path())
