@@ -8221,12 +8221,14 @@ fn an_entry_past_the_bound_of_the_report_s_file_is_no_report() {
 }
 
 /// What the park of a held tenure found: the trip record that stood, the lines of the writes record behind
-/// its header, the medium's bytes and the count of the commands the tenure's devices had accepted.
+/// its header, the medium's bytes, the count of the commands the tenure's devices had accepted and the
+/// names of the state directory's entries.
 struct AtPark {
     trip: Option<Trip>,
     lines: Vec<Value>,
     medium: Vec<u8>,
     accepted: u64,
+    entries: Vec<String>,
 }
 
 /// A cycle's first tenure as [`hung`] ran it: its outcome, what its park found, or `None` where no hold
@@ -8247,6 +8249,16 @@ fn lines_behind(dir: &Path) -> Vec<Value> {
     lines
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// The names of the entries of `dir`, in their order.
+fn entries_of(dir: &Path) -> Vec<String> {
+    let named = |entry: io::Result<std::fs::DirEntry>| entry.unwrap().file_name().into_string();
+    let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| named(entry).unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 /// `hung` runs the cycle's first tenure over the simulated disk, recorded under `instant`, with the hold
@@ -8288,6 +8300,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
                 lines: lines_behind(&dir),
                 medium: media.borrow().clone(),
                 accepted: count(),
+                entries: entries_of(&dir),
             });
             raised.store(true, Ordering::Release);
         });
@@ -8561,9 +8574,24 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let (mut rig, _) = rig(&arena);
         let hung = hung(&setup, &mut rig, instant, true);
         let dir = setup.state.clone();
-        assert!(hung.at_park.is_some(), "{name}: {:?}", hung.tenured);
+        let at_park =
+            (hung.at_park.as_ref()).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
         assert_eq!(hung.tenured.open, Opened::Refused, "{name}: no open");
         std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+        // The fresh sequence's retained refusal stands at the park, where a unit's tenure stays, behind
+        // the activation write alone. The case's park returns, and the tenure it returns into adds the
+        // refused open record and no other entry.
+        let retained = |entries: &[String]| {
+            let refusal = |entry: &String| entry.starts_with("authority-refused-");
+            entries.iter().any(refusal)
+        };
+        let activating = instant == Instant::ActivationWrite;
+        assert_eq!(
+            retained(&at_park.entries),
+            activating,
+            "{name}: at the park"
+        );
+        assert_eq!(entries_of(&dir), at_park.entries, "{name}: behind the park");
         restarted(&dir);
         let (scratch, medium) = (Scratch::new(), rig.media.borrow().clone());
         let host = hosted(&scratch);
@@ -8581,10 +8609,10 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let mut doubled = hung.doubled;
         let event = (Event::Plain, Arm::Event);
         if instant == Instant::ActivationWrite {
-            let retained = (std::fs::read_dir(&dir).unwrap())
-                .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
-                .any(|entry| entry.starts_with("authority-refused-"));
-            assert!(retained, "the fresh sequence's retained refusal stands");
+            assert!(
+                retained(&entries_of(&dir)),
+                "the retained refusal stands at the second start"
+            );
             let run = Run {
                 pattern: counted(&acts()),
                 ..Run::of(2)
