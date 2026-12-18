@@ -289,8 +289,8 @@ its `shards` directory keeps the shard files it received under `shards/` of
 its own artifact, both shard runs where both reached it, for the 14 days of a
 passing join or the 90 of any other, and a refused join's shards are also
 kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join that received both
-shard runs is re-derivable while those artifacts or a saved copy of them
-exist.
+shard runs and wrote its saved files is re-derivable while those artifacts
+or a saved copy of them exist.
 
 Outside GitHub the two shards and their join run under a host run, which
 names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
