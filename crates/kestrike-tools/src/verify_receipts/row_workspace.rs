@@ -20,7 +20,7 @@ use super::evidence::read_once;
 use super::fault::Fault;
 use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
-use super::row::{Arm, Run, Verdict};
+use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
@@ -566,9 +566,9 @@ fn stored(
 /// runner takes out of its builds' environment alike; and without the caller's directory of a
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
 /// Cargo would compile the copy, and start its test executables, outside the copy. The
-/// function takes those variables out and reads no Cargo configuration file: a
-/// `resolver.lockfile-path` or a `build.build-dir` that a configuration file of the caller's
-/// states stays in force for a child whose environment names no directory or path over it. A home of
+/// function takes those variables out and reads no Cargo configuration file. The lane's
+/// steps run under what it returns; the command's own two children hold both names again,
+/// set to their copy's places by [`children`]. A home of
 /// [`HOMES`] that the caller names by a relative path is joined behind the directory this
 /// process runs in, the caller's: a child starts in its copy's worktree, where the path as
 /// written would name a place inside the copy and not the caller's install.
@@ -597,20 +597,27 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 }
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
-/// arm inherits, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
-/// beside the copy's worktree, the lane's compiler and profile, by [`built`] over the judged
-/// commit's workflow, and
-/// without the caller's run names and evidence.
+/// arm inherits of `caller`, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
+/// beside the copy's worktree, [`LOCKFILE_PATH`] naming the lock file of the copy's worktree,
+/// the one beside the workspace's manifest and no nested workspace's, the lane's compiler and profile, by [`built`] over `workflow`, the judged
+/// commit's, and
+/// without the caller's run names and evidence. The two children that hold it, the reading
+/// of the package's targets and the reproducer, so resolve under `--locked` from the lock
+/// file of their copy, over a lock file that a Cargo configuration file names. The
+/// reproducer hands its environment to the test executable: a selected test that starts
+/// Cargo on another workspace has that Cargo resolve from the copy's lock file as well, and
+/// fails under `--locked`.
 ///
 /// # Errors
 ///
-/// The refusals of [`inherited`], of [`workflow`] and of [`built`].
-fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Environ, Fault> {
-    let mut environ = inherited(run.environ)?;
+/// The refusals of [`inherited`] and of [`built`].
+fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Environ, Fault> {
+    let mut environ = inherited(caller)?;
     for name in BUILD_DIRECTORIES {
         environ::set(&mut environ, name, copy.beside("target").into());
     }
-    built(&mut environ, &workflow(run)?)?;
+    environ::set(&mut environ, LOCKFILE_PATH, copy.tree().join(LOCK).into());
+    built(&mut environ, workflow)?;
     for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
@@ -624,10 +631,11 @@ fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Environ, Fault> {
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed; and the refusal of [`children`].
+/// what it printed; and the refusals of [`workflow`] and of [`children`].
 fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
-    let status = match child(copy, "metadata", &argv, &children(run, copy)?)? {
+    let environ = children(run.environ, &workflow(run)?, copy)?;
+    let status = match child(copy, "metadata", &argv, &environ)? {
         Ended::Signal(signal) => {
             let reading = "the reading of the package's targets";
             return Ok(Err(format!("signal {signal} stopped {reading}")));
@@ -897,7 +905,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         }
     };
     alone()?;
-    let environ = children(run, copy)?;
+    let environ = children(run.environ, &workflow(run)?, copy)?;
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         match step(run, copy, &environ, at, *selected)? {

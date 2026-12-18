@@ -72,7 +72,7 @@ const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// reads the files and the index of the checkout that the command judges.
 const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
 /// The lock file from which the Cargo of a scratch copy resolves its build.
-const LOCK: &str = "Cargo.lock";
+pub(super) const LOCK: &str = "Cargo.lock";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";

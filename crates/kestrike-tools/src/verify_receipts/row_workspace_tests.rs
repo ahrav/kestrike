@@ -12,7 +12,7 @@ use super::super::row_copy::Scratch;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
     Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne, built,
-    child, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -271,9 +271,13 @@ fn no_child_inherits_a_step_file_or_a_shell_s_start_up_file() {
     assert_eq!(kept, ["PATH", "HOME", "ENVIRONMENT"]);
 }
 
-/// No variable of the caller's gives a child of the arm a lock file outside its copy: what a
+/// No variable of the caller's gives a child of the arm a lock file outside its copy. What a
 /// child inherits holds no `CARGO_RESOLVER_LOCKFILE_PATH`, the name the tool's plant runner
-/// takes out of its builds' environment. Cargo's other variables stay the caller's.
+/// takes out of its builds' environment, and the lane's steps run under that; Cargo's other
+/// variables stay the caller's. The two children that the command starts itself, the
+/// reading of the package's targets and the reproducer, hold the name again, set to the lock
+/// file of their copy's worktree, whether the caller's environment holds none or another
+/// path: Cargo then resolves from the copy's lock file over any configuration file.
 #[test]
 fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     assert_eq!(LOCKFILE_PATH, "CARGO_RESOLVER_LOCKFILE_PATH");
@@ -284,6 +288,34 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     assert_eq!(environ::get(&inherited, LOCKFILE_PATH), None);
     let home = environ::get(&inherited, "CARGO_HOME");
     assert_eq!(home, Some(&"/caller/cargo".into()));
+    let repository = repository("row-lock", &[("Cargo.lock", b"version = 4\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Directory(make_temp_dir("row-lock-tmp-", beside).expect("a directory"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
+    for caller in [None, Some("/elsewhere/Cargo.lock")] {
+        let mut environ = tracked_tree::environ();
+        environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+        if let Some(path) = caller {
+            environ::set(&mut environ, LOCKFILE_PATH, path.into());
+        }
+        let held = Scratch::within(top, &environ, &head, |copy| {
+            let children = children(&environ, workflow, copy)?;
+            let held = environ::get(&children, LOCKFILE_PATH).cloned();
+            Ok((held, copy.tree().join("Cargo.lock")))
+        });
+        let (held, own) = held.expect("the copy is made and closed");
+        assert!(own.ends_with("tree/Cargo.lock"), "{own:?}");
+        assert_eq!(held, Some(own.into()), "the caller holds {caller:?}");
+    }
 }
 
 /// A child of the arm starts in its copy's worktree, where a home of the toolchain or of Cargo

@@ -368,16 +368,21 @@ exec "$git" "$@"
 /// and no library, `library-renamed` a library of another name beside an integration test of
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
 /// Started in a scratch copy
-/// with the name of a shell's start-up file or the path of a lock file in its environment, it
-/// leaves a file in the receipts' directory that says which, and so it does where
-/// `ROW_STANDIN=linked-lock`, under which no Cargo may start.
+/// with the name of a shell's start-up file in its environment, it leaves a file in the
+/// receipts' directory that says so. Each call in a scratch copy is one of the two children
+/// that the command starts itself, the reading of the package's targets and the reproducer
+/// with its build, and requires the path of the copy's own lock file under Cargo's name for
+/// it: a file in the receipts' directory says that it held none or another. So it does where
+/// `ROW_STANDIN=linked-lock`, under which no Cargo may start. A word that opens with `+`, by
+/// which a caller names a toolchain, is stepped past.
 const CARGO: &str = r#"#!/bin/sh
+case "$1" in +*) shift ;; esac
 case "$PWD" in
   */tmp/verify-receipts-row-*/tree)
     [ -z "${BASH_ENV-}${ENV-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
-    [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
-      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file"
+    [ "${CARGO_RESOLVER_LOCKFILE_PATH-}" = "$PWD/Cargo.lock" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy"
     [ "${ROW_STANDIN-}" != linked-lock ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-ran-over-a-linked-lock-file" ;;
 esac
@@ -1662,7 +1667,7 @@ const SCRATCH: &[Case] = &[
         shows: "the mutant: the children of a rerun inherit the name of no start-up file",
         standin: "startup-file", said: REJECTION, ..REJECTED },
     Case { name: "a caller whose environment names a lock file outside the copy",
-        shows: "one full commit: neither the lane's child nor a rerun's Cargo holds the path of another lock file than its copy's, from which Cargo would resolve the dependencies of a build that a receipt names by the judged commit",
+        shows: "one full commit: the lane's child holds the path of no lock file, and the command's own two children, the reading of the package's targets and a rerun's Cargo, hold the path of their copy's lock file under Cargo's name for it, whatever path the caller holds there: no Cargo of a run resolves the dependencies of a build that a receipt names by the judged commit from a lock file outside its copy",
         stored: false, standin: "lock-path", said: REJECTION, ..REJECTED },
     Case { name: "a caller whose environment names a build directory outside the copy",
         shows: "RW4: a file written outside the copy: Cargo keeps a build's intermediate units, the test executable among them, in its build directory, which the caller's variable would place outside the copy; the lane's child holds no such variable and a rerun's Cargo holds the copy's own",
