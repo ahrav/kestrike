@@ -1672,31 +1672,65 @@ fn every_torn_landing_of_a_compact_unit_across_a_window_s_room_reads_old_new_or_
     torn_landings_read_old_new_or_unit_header_or_unit_chunk(&images, 1..2);
 }
 
+/// The decoder classifies units in `2..named` as failed when `failed` is true and as unread otherwise.
+fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
+    let mut fed = Fed::in_slot(slot.write, (named, named as u32), (READER, CAPTURE));
+    let unit = |at: usize| slot.units[at.min(1)].clone();
+    match (failed, one) {
+        (true, true) => fed.land_window(0, &(0..named).map(unit).collect::<Units>()),
+        (false, true) => fed.land_short(0, named, &slot.units[..2]),
+        (true, false) => (0..named).for_each(|at| fed.land(at, &unit(at)[..])),
+        (false, false) => (0..2).for_each(|at| fed.land(at, &slot.units[at][..])),
+    }
+    fed.finish()
+}
+
 #[test]
-fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_unit_loads_cold_under_any_charge()
+fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_units_loads_cold_under_any_charge()
 {
     use super::checkpoint::CHARGED as CHARGE;
     for write in BOTH {
         let (least, run) = (capacity(write, 0), capacity(write, ALL & !(1 << 5)));
-        for (rest, warm) in [(run, true), (run + 1, false)] {
-            let case = format!("{write:?}, a rest of {rest} rows");
+        let arms = [1, 2].into_iter().flat_map(|hidden| {
+            let gaps = [false, true]
+                .into_iter()
+                .flat_map(move |failed| [false, true].map(|one| (hidden, failed, one)));
+            gaps.flat_map(move |arm| {
+                [(hidden * run, true), (hidden * run + 1, false)].map(|rest| (arm, rest))
+            })
+        });
+        for ((hidden, failed, one), (rest, warm)) in arms {
+            let case = format!(
+                "{write:?}, a rest of {rest} rows over {hidden} {} units in {}",
+                if failed { "failed" } else { "unread" },
+                if one {
+                    "one window"
+                } else {
+                    "one-unit windows"
+                }
+            );
+            let (named, rows) = (2 + hidden, least + rest);
             let entries = one_tenure(least, sized);
-            let rows = least + rest;
             let slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
                 if at == 0 {
                     set(payload, 0, rows as u64);
-                    payload[16..20].copy_from_slice(&3u32.to_le_bytes());
+                    payload[16..20].copy_from_slice(&(named as u32).to_le_bytes());
                 } else {
                     let count = 8 + (least - 1) * row_len(0) + 80;
                     payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());
                 }
             });
-            let fed = [Some(&slot.units[0][..]), Some(&slot.units[1][..]), None];
-            CHARGE.set(Some(rows as u64 + 81));
-            let load = slot.read_in(3, &fed);
+            CHARGE.set(Some(rows as u64 + 81 * hidden as u64));
+            let load = read_tail(&slot, named, failed, one);
             CHARGE.set(None);
             let (damage, load) = damaged(load);
-            assert_eq!(damage.unread, [2], "{case}");
+            let tail: Vec<u32> = (2..named as u32).collect();
+            let lost = if failed {
+                &damage.failed
+            } else {
+                &damage.unread
+            };
+            assert_eq!(lost, &tail, "{case}");
             match warm {
                 true => assert_eq!(
                     load,
@@ -1704,12 +1738,14 @@ fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_unit_loads_cold
                     "{case}"
                 ),
                 false => {
-                    assert_eq!(damage.first, UnitDamage::Content { unit: 1 }, "{case}");
+                    if !failed {
+                        assert_eq!(damage.first, UnitDamage::Content { unit: 1 }, "{case}");
+                    }
                     assert!(cold(&load), "{case}: {load:?}");
                 }
             }
             assert!(
-                cold(&damaged(slot.read_in(3, &fed)).1),
+                cold(&damaged(read_tail(&slot, named, failed, one)).1),
                 "{case}, the charged rows"
             );
         }

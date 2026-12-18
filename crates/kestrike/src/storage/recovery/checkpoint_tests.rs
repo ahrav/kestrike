@@ -323,9 +323,14 @@ impl Fed {
 
     /// Lands `units` as one window from unit `first`.
     pub(crate) fn land_window(&mut self, first: usize, units: &[Box<[u8; UNIT_LEN]>]) {
-        self.fed[first..first + units.len()].fill(true);
+        self.land_short(first, units.len(), units);
+    }
+
+    /// When `units.len() < count`, the decoder treats units in `first + units.len()..first + count` as unread.
+    pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
+        self.fed[first..first + count].fill(true);
         let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
-        let job = self.decode.window(first as u32, units.len() as u32, bytes);
+        let job = self.decode.window(first as u32, count as u32, bytes);
         settle(&mut self.decode, Some(job));
     }
 
