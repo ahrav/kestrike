@@ -256,7 +256,9 @@ statements, and what does not:
   namespace, by a relative path and by a path from `/`, `regular file 0:0`, on a link `symbolic link 0:0`,
   and on a path that leads to no file an error, with exit 1. It ran 0 times as root, 0
   times on a path taken from a line of the read, and 0 times for a file that a process in another mount
-  namespace holds. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
+  namespace holds. On a path whose directory was a link to another directory it printed `regular file 0:0`,
+  the type of the file under that other directory, and on that link itself `symbolic link 0:0`: the read
+  follows a link in a directory above the path's last name, and none at the last name. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
   once on that host, as that user, on a mapping of a process of that user: the kernel refused it with
   `Operation not permitted`, as it refuses a caller without `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`,
   and the entry's name was the range as `maps` printed it. It ran 0 times as root. Those reads carried no
@@ -412,31 +414,39 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   task stands: `ls -d /proc/PID/task/TID`. Where that prints an error that ends `No such file or directory`,
   the task has
   ended: run this step again from its start. Where it prints the directory, the kernel refused the read of
-  a task that stands: the read cannot be made, as below, and no read of the path is made. For a line of `maps`, first read the mapping itself, as root
+  a task that stands, and no read of that line's path can be made, as below. For a line of `maps`, first read the mapping itself, as root
   in the same shell: `LC_ALL=C stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
   `maps:`, each of its two numbers without leading zeros. The `LC_ALL=C` of this read and of the read of a
   path has `stat` print a type in the words of the script's second heading, whatever the shell's locale. Where that read prints a type and a number, they
-  are those of the file the task holds, and no read of the path is made. Where it prints an error, the
-  process's first thread has exited or the mapping is gone, and the read of the path follows, as it does
-  for a ring's line. Make no read of the path where one of these holds: the path does not start
+  are those of the file the task holds, and no read of the path is made. Where it prints one of the
+  entries of the script's second heading, as `block special file 103:7`, the file the task holds is a
+  device of the namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Only
+  this read confirms a line. Where it prints another type or number, the file the task holds is no device
+  of the namespace. Where it prints an error, the line stays unconfirmed: the read shows neither the file
+  the task holds nor that the task still maps one, and no read of a path stands in for it. A ring's line
+  has no read of this kind and stays unconfirmed as well. For a line that stays unconfirmed, the read of
+  its path is evidence for the escalation and asks no stop. Make no read of the path where one of these holds: the path does not start
   with `/`; the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an
   unlinked file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does; or
   `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`. A path with
   such a character is typed into no shell, and the path of a task in another mount namespace is a path of
   that namespace's tree, where the shell's tree can hold another file or none. Otherwise read the device
   type and number of the entry at the path, as root in the same shell, with the path between single
-  quotes: `LC_ALL=C stat -c '%F %t:%T' '<path>'`. Where a read prints one
-  of the entries of the script's second heading, as `block special file 103:7`, the file is a device of the
-  namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Where a read
-  prints another type or number, the file is no device of the namespace; a path that reads `symbolic link`
-  was replaced since the task opened its file. Where no read printed a type and a number, because one of
-  the conditions above rules the read of the path out, the read of the path prints an error, or a read does
-  not return within `{bind_wait}`, the read cannot be made. In both
-  cases stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output
-  and the reads' output. The read of a path shows the entry the shell finds there at that instant: a file
-  that was opened in another mount namespace and then handed to the task, or an entry that was replaced by
-  another file or mounted over since the task opened its file, can be another file than the one the task
-  holds. For a line that is read by its path, no read of this step shows that.
+  quotes: `LC_ALL=C stat -c '%F %t:%T' '<path>'`. That read follows a link in each directory above the
+  path's last name, and it shows the entry the shell finds there at that instant: a file
+  that was opened in another mount namespace and then handed to the task, an entry that was replaced by
+  another file or mounted over since the task opened its file, or a directory above it that was replaced
+  by a link, makes it another file than the one the task
+  holds, and no read of this step shows that. So where the read of a path prints one of the entries of the
+  second heading, the entry at that path is a device of the namespace and is not shown to be the file the
+  task holds: stop nothing on it. Where it
+  prints another type or number, the entry is no device of the namespace; a path that reads `symbolic link`
+  was replaced since the task opened its file. Where no read printed a type and a number, because the task
+  stands and its `ns/mnt` cannot be read, one of
+  the conditions above rules the read of the path out, a read prints an error, or a read does
+  not return within `{bind_wait}`, the read cannot be made. For every line by name that the read of its
+  mapping did not confirm, whatever a read of its path printed: stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output
+  and the reads' output.
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to

@@ -33,7 +33,7 @@
 # on a terminal, and no name puts a mark at the start of a terminal's row or pads a row with blanks, whatever
 # the row's width. An error's line carries no mark. The script makes no
 # read of its own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the
-# runbook states the read the operator makes of the file such a line names.
+# runbook states the read the operator makes of the mapping such a line names, which alone confirms it.
 #
 # Exit 0: no line behind the two headings: the four passes, each over one listing of the process table, matched
 # no descriptor, mapping or registered file, and no scan printed an error that the filter keeps. The script reads
