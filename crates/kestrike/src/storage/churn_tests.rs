@@ -3317,9 +3317,10 @@ fn a_reorder_without_a_second_read_checks_the_first() {
     churn.reorder(token, op, &key, &mut w);
 }
 
-/// A fresh churn and a fill of the churn's largest body on it that received
-/// its payload: the three writes the device accepted are held. Returns the
-/// churn, the fill and the held writes.
+/// A fresh churn and a fill of the churn's largest body on it that was
+/// offered its payload in one receive call that must succeed: its three
+/// pending, unexecuted writes are held. Returns the churn, the fill and
+/// the held writes.
 fn held_writes_of_the_largest_fill() -> (
     Churn,
     WritableFill<'static, 'static, TestPlatform>,
@@ -3333,10 +3334,10 @@ fn held_writes_of_the_largest_fill() -> (
     (churn, fill, held)
 }
 
-/// A fresh churn with one aborted fill of the churn's largest body: every
-/// write the device accepted was held, and one of them failed beside the
-/// two still held. Returns the churn, the fill's allocation and the held
-/// writes.
+/// A fresh churn with one aborted fill of the churn's largest body: its
+/// three pending, unexecuted writes were held, and one of them failed
+/// beside the two still held. Returns the churn, the fill's allocation and
+/// the held writes.
 fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
     let (mut churn, fill, mut held) = held_writes_of_the_largest_fill();
     let id = fill.id();
