@@ -12,6 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use super::behind_open::Opened;
 use super::walk::{Directory, RECORDS};
 
 /// An `O_PATH` descriptor of a directory. Its open needs search permission on the directories above and none on
@@ -234,10 +235,11 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `link_metadata` returns `NotFound` for an absent entry and preserves the kind of each metadata read error.
+    /// `link_metadata` propagates lookup errors from [`entry`](Self::entry), including `NotFound` for an absent
+    /// entry and `PermissionDenied` when the held directory denies search.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
-            .metadata()
+        let entry = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// `target_metadata` follows a symbolic link at `name` and returns the target's metadata.
@@ -247,7 +249,8 @@ impl HeldDirectory {
     /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
     /// and for a dangling link.
     pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH, 0)?.metadata()
+        let entry = self.entry(name, libc::O_PATH, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// # Errors
@@ -344,7 +347,8 @@ impl HeldDirectory {
     ///
     /// `links` propagates the lookup error, including `NotFound` when `name` is absent.
     pub(crate) fn links(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.link_metadata(name)?, file.metadata()?);
+        let named = self.link_metadata(name)?;
+        let own = Opened::Descriptor(file).read("fstat", || file.metadata())?;
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
