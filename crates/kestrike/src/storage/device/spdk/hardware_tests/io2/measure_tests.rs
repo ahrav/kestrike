@@ -3985,6 +3985,47 @@ fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     assert!(publishes(&claimed(), true), "a claim read since");
 }
 
+/// A claim keeps each entry it read open while it lives. With a record and a mark in the locked directory, no descriptor of this process stands on either entry ahead of the claim's read, and one stands on each behind it. Behind the removal of both entries the two descriptors still stand on them, so the file system hands their numbers to no other file: a record and a mark made at the names since have other numbers, and the claim does not stand. Behind the claim's drop no descriptor stands on either. A claim that held the numbers alone would let a file made at the name take them.
+#[test]
+fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
+    use super::super::cell::record::IDENTITY;
+    use super::measure::Claim;
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let names = [IDENTITY.to_owned(), format!("{IDENTITY}.tmp")];
+    let [record, mark] = names.map(|name| state.path().join(name));
+    let made = || {
+        let numbers = |entry: &PathBuf| {
+            std::fs::write(entry, "a run's line\n").unwrap();
+            let entry = std::fs::symlink_metadata(entry).unwrap();
+            (entry.dev(), entry.ino())
+        };
+        [numbers(&record), numbers(&mark)]
+    };
+    let open_on = |held: [(u64, u64); 2]| {
+        let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+        let stood: Vec<(u64, u64)> = open
+            .filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok())
+            .map(|entry| (entry.dev(), entry.ino()))
+            .collect();
+        held.map(|entry| stood.iter().filter(|stood| **stood == entry).count())
+    };
+    let first = made();
+    assert_eq!(open_on(first), [0, 0], "premise: none ahead of the read");
+    let claim = Claim::under(&lock).expect("the claim is read");
+    assert_eq!(open_on(first), [1, 1], "one descriptor on each entry");
+    assert!(claim.stands(&lock), "premise: the claim as it was read");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    assert_eq!(open_on(first), [1, 1], "behind the entries' removal");
+    let second = made();
+    assert!(second[0] != first[0] && second[1] != first[1], "{second:?}");
+    assert!(!claim.stands(&lock), "a record and a mark made since");
+    drop(claim);
+    assert_eq!(open_on(first), [0, 0], "none behind the claim's drop");
+}
+
 /// A claim that cannot be read refuses the run by the state's variable, ahead of the retirement of an earlier run's files and of the bind. The read of the claim's two entries returns every error of an open but a missing entry: a level that is no directory is such an error, and a directory with no entry at either name reads as a claim of nothing at both. The run's step turns an error of that read into the refusal by the state's variable, with the error's kind, for an admission that left nothing unsynced as for one that left its own record unsynced, and with the entries read it goes on. An admission that left the identity unsynced in a directory that states no record of the run reads nothing. An earlier run's record, samples and capture samples stand as they stood behind the refusal. No device-free case can run the driver, so its order is held by its source: the input checks behind the admission, the claim's read with its refusal through `usage`, whose status is 2 as for every refused input, then the retirement, then the bind.
 #[test]
 fn a_claim_that_cannot_be_read_refuses_the_run_ahead_of_the_retirement_and_the_bind() {
