@@ -1683,10 +1683,11 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     assert_eq!(root_id(), owner);
 }
 
-/// A FIFO with no writer gives no id and holds no caller, at the root's place and at the last
-/// name beneath an ordinary root: each call returns 0. The calls run on a thread whose answer
-/// the case awaits for five seconds, so an open that waits fails the case where it would
-/// otherwise hang it.
+/// A FIFO with no writer gives no id, at the root's place and at the last name beneath an
+/// ordinary root: each call returns 0. Neither call opens the FIFO. At the root's place the open
+/// as a directory refuses it, and beneath an ordinary root the procfs test returns ahead of any
+/// name's open. The calls run on a thread whose answer the case awaits for five seconds, so a
+/// call that did not return would fail the case and not hang it.
 #[test]
 fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
     let scratch = Scratch::new("paths-fifo");
