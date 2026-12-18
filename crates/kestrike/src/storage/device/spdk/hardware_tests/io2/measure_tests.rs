@@ -1074,7 +1074,7 @@ fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
     );
 }
 
-/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
+/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. The two reads of an input's level are told apart by a link: an input that is a link to the entry at such a name is refused by the read that follows it, and an input whose own entry, a link, also stands at the name by the read that does not. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
 #[test]
 fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
     use super::super::cell::record::{RECORD, SAMPLES};
@@ -1138,6 +1138,30 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
         refusals += 1;
     }
     assert_eq!(refusals, 6, "each name, and each variable by its own");
+
+    // A hard link has the entry's numbers by either read of its level. A link tells the two apart: an input that is a link to the record has the record's numbers only where the link is followed, and an input whose own entry, a link, also stands at the record's name has them only where it is not.
+    let record = held.join(RECORD);
+    std::fs::write(&record, "an earlier run's\n").unwrap();
+    let followed = outside.path().join("followed");
+    std::os::unix::fs::symlink(&record, &followed).unwrap();
+    let through = Inputs {
+        workload: followed,
+        ..given.clone()
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(aliased_input(&var, &through, held), refused, "followed");
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(aliased_input(&var, &through, held), None, "to nothing");
+    let link = outside.path().join("link");
+    std::os::unix::fs::symlink(&given.wc_manifest, &link).unwrap();
+    std::fs::hard_link(&link, &record).unwrap();
+    let itself = Inputs {
+        workload: link,
+        ..given.clone()
+    };
+    assert_eq!(aliased_input(&var, &itself, held), refused, "not followed");
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(aliased_input(&var, &itself, held), None, "the link alone");
 
     let missing = Inputs {
         workload: outside.path().join("no-file"),
