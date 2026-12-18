@@ -43,6 +43,23 @@
 //!   record `takeover-history-preserves-the-retained-set`). Each `Recovered`
 //!   step's cut equals the durable cut of its tenure's `Fenced` step.
 //!
+//!   The monitor holds the retired cuts, a set that only grows, and at most
+//!   one inherited cut. A `Dropped` step counts when its tenure is the latest
+//!   fenced tenure, its cut is the durable cut that fence read, a `Recovered`
+//!   step of that tenure named that cut and passed, no counted drop retired
+//!   the cut before, and its cause is `Saved` or `Limit`
+//!   ([`LoadCause::counts`]). A counted drop adds its cut to the retired cuts
+//!   and clears the inherited cut. An uncounted drop keeps the inherited cut
+//!   if present; otherwise, the monitor inherits the cut the latest fence
+//!   expected. A fence expects its durable cut, or the inherited cut where the
+//!   fence reads no durable cut, and a fence that reads a durable cut no
+//!   counted drop retired clears the inherited cut. A `Recovered` step that
+//!   names a cut passes where that cut is its fence's durable cut and no
+//!   counted drop retired that cut, and one that names no cut passes where
+//!   its fence expects none: a recovery that names a retired cut fails O3,
+//!   and so does one that names no cut under a fence that expects a cut. A
+//!   `Dropped` step of a tenure that no earlier step fenced is malformed.
+//!
 //! The monitor returns [`Inconclusive::Malformed`] with the tenure field for
 //! any of these steps, wherever it lies in the list: a fence at or below an
 //! earlier one, a step of a tenure never fenced, an accepted count below the

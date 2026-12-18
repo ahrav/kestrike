@@ -189,9 +189,9 @@ fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
 
 /// `regular` opens `path` once and returns an error if its final component is a symbolic link.
 /// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
-/// regular files of at most [`DIGESTED`] bytes and returns an error for a longer file and for
-/// every other file type.
-fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
+/// regular files of at most `bound` bytes and returns an error for a longer file and for every
+/// other file type.
+fn regular(path: &Path, bound: u64) -> std::io::Result<Vec<u8>> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -200,9 +200,10 @@ fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("the entry is no regular file"));
     }
     let mut data = Vec::new();
-    file.take(DIGESTED + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > DIGESTED {
-        return Err(std::io::Error::other("the file holds more than 2^28 bytes"));
+    file.take(bound.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        let error = format!("the file holds more than {bound} bytes");
+        return Err(std::io::Error::other(error));
     }
     Ok(data)
 }
@@ -221,7 +222,7 @@ impl Owed<'_> {
             if !Tree::plain(path) {
                 return Err(format!("{path} names no entry below the tree"));
             }
-            let data = regular(&self.tree.below(path))
+            let data = regular(&self.tree.below(path), DIGESTED)
                 .map_err(|error| format!("{path} has no digest: {error}"))?;
             out.push_str(before);
             out.push_str(&hexdigest(&data));
@@ -733,7 +734,8 @@ fn words(place: &Path, name: &str) -> Vec<OsString> {
 /// `process` starts this test executable again on [`CASE`] from the tree's top with SIGXFSZ
 /// ignored. It writes the top, the arguments and the variables into the token's directory, where
 /// the started process writes both streams and the exit code of `run_under`. It sends the signals
-/// of `sends` to the started process.
+/// of `sends` to the started process. `process` captures the started process's own two streams
+/// apart from the `run_under` output that [`results`] reads from the token's directory.
 fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
     let kept = beside(tree);
     let ((stdout, out), (stderr, err)) =
@@ -780,26 +782,36 @@ fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
             "start: the row's process ended by {status}: {said}{more}"
         ));
     }
-    let exit = fs::read_to_string(place.join("exit")).unwrap_or_default();
-    let exit = exit.parse::<u8>().unwrap_or_else(|_| {
-        faults.push(format!("start: the row's process left the exit {exit:?}"));
-        u8::MAX
-    });
-    let mut stream = |name: &str| {
-        fs::read(place.join(name)).unwrap_or_else(|error| {
-            faults.push(format!("start: the row's process left no {name}: {error}"));
-            Vec::new()
-        })
-    };
-    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
+    let outcome = results(place, &mut faults);
     Ran {
-        outcome: Outcome {
-            stdout,
-            stderr,
-            exit,
-        },
+        outcome,
         sent,
         faults,
+    }
+}
+
+/// The [`CAPTURED`] read limit applies separately to `exit`, `stdout` and `stderr` in the token's
+/// directory `place`. `results` records read errors by filename in `faults`, and an `exit` that
+/// is invalid as a decimal `u8`. `results` uses `u8::MAX` for an unreadable or malformed `exit`
+/// and an empty byte sequence for each unreadable stream.
+fn results(place: &Path, faults: &mut Vec<String>) -> Outcome {
+    let mut read = |name: &str| {
+        let read = regular(&place.join(name), CAPTURED);
+        let fault = |error| format!("start: the row's process left no {name}: {error}");
+        read.map_err(|error| faults.push(fault(error))).ok()
+    };
+    let (exit, stdout, stderr) = (read("exit"), read("stdout"), read("stderr"));
+    let exit = exit.map_or(u8::MAX, |exit| {
+        let exit = String::from_utf8_lossy(&exit);
+        exit.parse::<u8>().unwrap_or_else(|_| {
+            faults.push(format!("start: the row's process left the exit {exit:?}"));
+            u8::MAX
+        })
+    });
+    Outcome {
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+        exit,
     }
 }
 
@@ -1335,6 +1347,49 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
             "{other}"
         );
     }
+}
+
+/// [`results`] must report each invalid result entry by name, even when the `stdout` FIFO has no
+/// writer.
+#[test]
+fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wait() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-place-");
+    let made = |name: &str, bytes: &[u8]| {
+        let mut file = File::create_new(place.join(name)).expect("a file of the case is made");
+        std::io::Write::write_all(&mut file, bytes).expect("a file of the case is written");
+    };
+    made("held", b"err\n");
+    made(
+        "exit",
+        &vec![b'0'; usize::try_from(CAPTURED + 1).expect("the cap fits")],
+    );
+    std::os::unix::fs::symlink("held", place.join("stderr")).expect("the link is made");
+    let fifo = CString::new(place.join("stdout").as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `fifo`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (told, answer) = std::sync::mpsc::channel();
+    let read = place.clone();
+    let worker = std::thread::spawn(move || {
+        let mut faults = Vec::new();
+        let outcome = results(&read, &mut faults);
+        told.send((outcome.exit, outcome.stdout, outcome.stderr, faults))
+    });
+    let answered = answer.recv_timeout(Duration::from_secs(10));
+    if answered.is_ok() {
+        let _ = worker.join();
+    }
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let (exit, stdout, stderr, faults) = answered.expect("the reads answer with no FIFO writer");
+    assert_eq!((exit, stdout, stderr), (u8::MAX, Vec::new(), Vec::new()));
+    let lead = "start: the row's process left no";
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let owed = [
+        format!("{lead} exit: the file holds more than {CAPTURED} bytes"),
+        format!("{lead} stdout: the entry is no regular file"),
+        format!("{lead} stderr: {looped}"),
+    ];
+    assert_eq!(faults, owed);
 }
 
 #[test]

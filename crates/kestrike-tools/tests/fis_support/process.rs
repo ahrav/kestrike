@@ -14,6 +14,7 @@ use super::lane_shape::{BDF, approved_envelope, mappings_format};
 use super::role::{FAILED, plant};
 use super::role_aws::{get, object, string};
 use super::{Scratch, VOLUME, hardware_manifest, operator, value};
+use crate::process_support::report;
 
 pub(crate) const LIMIT: Duration = Duration::from_secs(120);
 
@@ -140,22 +141,6 @@ pub(crate) struct Running {
     stdout: Option<JoinHandle<Vec<u8>>>,
     stderr: Option<JoinHandle<Vec<u8>>>,
     shown: String,
-}
-
-/// `report` calls `waitid` for `id` with `options | WNOHANG` and returns the report's code and
-/// status, or `None` while the child has nothing to report.
-pub(crate) fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
-    // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
-    let (found, pid, code, status) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
-        (found, info.si_pid(), info.si_code, info.si_status())
-    };
-    if found != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((pid != 0).then_some((code, status)))
 }
 
 /// `terminal` returns `Some(ExitStatus)` for `CLD_EXITED`, `CLD_KILLED`, or `CLD_DUMPED`. A stop

@@ -8,9 +8,10 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+use rustix::process::{Pid, Signal, kill_process};
 
 use super::own_proc;
+use crate::process_support::report;
 use crate::stand_in::{LIMIT, install_with};
 
 /// The shell holds the staged file open as standard output across the stop, and `cat` inherits
@@ -58,31 +59,31 @@ pub(super) fn install_beside_with(
     })
 }
 
-/// `WNOWAIT` leaves each report for the writer's next waiter.
+/// `WNOWAIT` leaves each report for the writer's next waiter. The caller must leave `writer`
+/// unreaped so its process id identifies the writer throughout polling and the procfs reads.
 ///
 /// # Errors
 ///
-/// `stopped_at_its_open` propagates errors from `report` and the procfs reads. A writer exit
+/// `stopped_at_its_open` propagates errors from [`report`] and the procfs reads. A writer exit
 /// report produces an error. If `report` returns `None` and elapsed time exceeds `limit`, the
 /// function returns `TimedOut`. The function requires descriptor 1 of the stopped writer to
 /// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
 /// produces an error.
 pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
-    let asked = WaitIdOptions::EXITED
-        | WaitIdOptions::STOPPED
-        | WaitIdOptions::NOWAIT
-        | WaitIdOptions::NOHANG;
-    let report = || waitid(WaitId::Pid(Pid::from_child(writer)), asked);
+    let asked = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT;
     let begun = Instant::now();
     loop {
-        match report()? {
-            Some(seen) if seen.stopped() => break,
-            Some(seen) => {
-                let ended = seen.exit_status().or_else(|| seen.terminating_signal());
-                let status = ended.map_or_else(String::new, |status| format!(", status {status}"));
+        match report(writer.id(), asked)? {
+            Some((libc::CLD_STOPPED, _)) => break,
+            Some((code, status)) => {
+                let ended = matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED);
+                let status = if ended {
+                    format!(", status {status}")
+                } else {
+                    String::new()
+                };
                 return Err(io::Error::other(format!(
-                    "the writer ended ahead of its stop: code {}{status}",
-                    seen.raw_code()
+                    "the writer ended ahead of its stop: code {code}{status}"
                 )));
             }
             None if begun.elapsed() > limit => {

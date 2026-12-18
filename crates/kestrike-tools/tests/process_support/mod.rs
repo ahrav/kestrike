@@ -4,7 +4,8 @@
 //! blocking, requires a regular file and bounds its size. It names a process it may signal by a
 //! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, or one opened on a published id
 //! and confirmed by the case's token in that process's environment. A signal through the pidfd reaches
-//! that process alone, whatever became of its id.
+//! that process alone, whatever became of its id. A case polls for a child's state change through
+//! [`report`], which returns `None` at once while the child has no change to report.
 
 #![cfg(target_os = "linux")]
 
@@ -132,6 +133,26 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
             })
         })
         .collect()
+}
+
+/// `report` polls the child `id` once for the state changes `options` selects and returns the
+/// report's code and status, or `None` while the child has none of them to report.
+///
+/// # Errors
+///
+/// `report` returns the error of `waitid`, as for an `id` that names no child of the caller.
+pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
+    // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
+    let (found, pid, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
+        (found, info.si_pid(), info.si_code, info.si_status())
+    };
+    if found != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((pid != 0).then_some((code, status)))
 }
 
 /// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd, unless
