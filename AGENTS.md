@@ -16,7 +16,8 @@ block device.
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
   `--test net_unit` or `--test failover_unit` beside `--lib`, and a change
-  under `host/` runs `--test failover_unit` beside `--lib`), and add the tests of any module whose
+  under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
+  `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before

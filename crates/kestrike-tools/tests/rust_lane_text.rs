@@ -1468,7 +1468,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
 /// times them. The four other build steps hold two to three times the seconds the comment records for
 /// the seven steps of 2026-12-11, and the lints hold above four times theirs.
 #[test]
-fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_the_lints_hold_above_four_times_theirs()
+fn three_build_steps_deadlines_hold_one_and_a_half_to_three_times_their_recorded_builds_four_hold_two_to_three_times_and_the_lints_above_four_times()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
