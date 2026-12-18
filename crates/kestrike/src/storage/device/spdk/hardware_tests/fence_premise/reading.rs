@@ -27,8 +27,9 @@ pub(super) enum Word {
     /// fence, and a witness among the writes in flight at the meeting. In the other keys' form the witness is a
     /// write that the fence aborted. In the restart's form it is a write that had no end when the controller's
     /// disable met it, which shows no status of the fence. The word is needed for a counted trial and does not
-    /// make one: whether a stamped write of the trial completed ahead of the fence's start is read over both
-    /// sides' records.
+    /// make one. In the other keys' form, whether a stamped write of the trial completed ahead of the fence's
+    /// start is read over the holder's record and the fencing side's together. In the restart's form one
+    /// process holds the writes and the fence, so no second side's record stands to be read beside this one.
     Counted,
 }
 

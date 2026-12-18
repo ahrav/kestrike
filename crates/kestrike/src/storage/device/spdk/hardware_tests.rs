@@ -290,7 +290,11 @@ fn attach_as<'a, 'l>(
 
 /// The attach of [`attach_as`] and the steps behind it, over any native: `attach` leases its device from
 /// `registration`, which is unmapped. Each of the two diagnostics is one write that standard error may refuse,
-/// and a refusal is dropped: an unwind there would end the process with the controller attached.
+/// and a refusal is dropped: an unwind there would end the process with the controller attached. The calling
+/// thread blocks the file size signal ahead of each write and keeps it blocked, so a diagnostic past the file
+/// size limit is such a refusal and no signal, whose default action would end the process the same way. A
+/// thread whose mask call fails writes neither diagnostic. The map, the verification and the enabling run
+/// whatever became of a diagnostic.
 ///
 /// # Errors
 ///
@@ -311,10 +315,9 @@ fn readied<'a, 'l, N: Native>(
     if let Some(facts) = disk.attach_facts() {
         let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
         let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
-        let _ = writeln!(
-            std::io::stderr(),
+        crate::soak::complain(format_args!(
             "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
-        );
+        ));
     }
     let verified = registration.map().and_then(|()| registration.verify());
     let report = match verified {
@@ -325,10 +328,7 @@ fn readied<'a, 'l, N: Native>(
         }
     };
     let geometry = disk.geometry();
-    let _ = writeln!(
-        std::io::stderr(),
-        "startup: {report:?} {disk:?} {geometry:?}"
-    );
+    crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
     if let Err(error) = disk.enable_reservations(&registration) {
         let reason = format!("enable reservations: {error:?}");
         return Err(refused.stopped(reason, (disk, registration)));

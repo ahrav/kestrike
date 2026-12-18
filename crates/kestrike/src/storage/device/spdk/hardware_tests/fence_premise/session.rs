@@ -488,10 +488,12 @@ pub(super) fn hold<'a, D: Disk>(
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting and only behind the issuer's word on the trial just ended,
 /// as [`admitted`] reads it, and none follows a landing, a failure or a line the record refused. The loop
-/// returns no sooner than the window and five seconds behind the last meeting either, so the case's stop,
-/// which writes a controller disable, stays out of the issuer's window: a reset of the deposed host inside the
-/// window would be a second act on the write attempts the fence is to end. A trial that stopped the run is
-/// followed by the stop at once.
+/// returns no sooner than the window and five seconds behind the last meeting either, on the holder's own
+/// clock. The case's stop, which follows the loop, writes a controller disable, and a reset of the deposed host
+/// inside the issuer's window would be a second act on the write attempts the fence is to end. The wait starts
+/// at the holder's first refused completion and not at the issuer's end of its fence, which the holder does not
+/// see: it keeps the stop out of that window only where the fence ended within five seconds of the meeting. A
+/// trial that stopped the run is followed by the stop at once.
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop

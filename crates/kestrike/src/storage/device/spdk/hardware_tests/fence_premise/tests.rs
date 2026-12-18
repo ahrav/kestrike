@@ -159,8 +159,19 @@ impl Rig {
     }
 
     /// The side of `role`, 1 the holder and 2 the issuer, whose trial 0 owns the four units behind the volume's
-    /// first, with its scans on `plan`, a window and an interval.
-    fn side(&self, role: u8, seed: u64, (window, interval): (u64, u64)) -> Side<'_> {
+    /// first, with its scans on `plan`, a window and an interval, and its lines kept by the rig.
+    fn side(&self, role: u8, seed: u64, plan: (u64, u64)) -> Side<'_> {
+        self.side_saying(role, seed, plan, Box::new(self.lines.clone()))
+    }
+
+    /// The side that [`side`](Self::side) opens, with its lines on `lines`.
+    fn side_saying(
+        &self,
+        role: u8,
+        seed: u64,
+        (window, interval): (u64, u64),
+        lines: Box<dyn std::io::Write>,
+    ) -> Side<'_> {
         let name = ["holder", "issuer"][usize::from(role) - 1];
         let inputs = Inputs {
             record: self.dir.clone(),
@@ -174,7 +185,6 @@ impl Rig {
         };
         let steps = Steps::new(pair(role), limits(), &self.pace);
         let about = ("boot", &[(name, pair(role))][..]);
-        let lines = Box::new(self.lines.clone());
         Side::open((Form::OtherKeys, name), inputs, steps, about, lines)
     }
 

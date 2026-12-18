@@ -15,6 +15,7 @@ use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, masks, readied};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Disk, PoolKind};
 
 /// The patience of a stop that is to be proven.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -184,6 +185,91 @@ fn a_diagnostic_standard_error_refuses_is_dropped_and_the_bring_up_goes_on() {
     );
 }
 
+/// Whether the calling thread blocks the file size signal.
+fn blocks_the_file_size_signal() -> bool {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: with a null new set, `pthread_sigmask` only writes the calling thread's mask into `mask`, which
+    // `sigismember` then reads.
+    unsafe {
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr());
+        assert_eq!(read, 0);
+        libc::sigismember(mask.as_ptr(), libc::SIGXFSZ) == 1
+    }
+}
+
+/// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
+/// the process's file size limit, and each bring-up runs on a thread of its own that starts with the file size
+/// signal at its default action and unblocked: there a write past the limit ends the process. Under either
+/// failure policy the bring-up passes both diagnostics and returns its driver with the signal blocked on its
+/// thread, the driver stops clean, and the file took no byte.
+#[test]
+fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
+    in_child(
+        "a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal",
+        || {
+            use std::io::{Seek, SeekFrom};
+            use std::os::fd::AsFd;
+            const LIMIT: u64 = 1 << 20;
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-limit", 0o700);
+            let mut at_limit = std::fs::File::create(dir.join("standard-error")).unwrap();
+            at_limit.set_len(LIMIT).unwrap();
+            assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);
+            let limit = libc::rlimit {
+                rlim_cur: LIMIT,
+                rlim_max: LIMIT,
+            };
+            // SAFETY: `SIG_DFL` selects the kernel's default action for the file size signal alone, and
+            // `setrlimit` reads `limit`.
+            unsafe {
+                assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+            }
+            let brought_up = |bdf: &'static str, refused: Refused| {
+                let bring_up = move || {
+                    let signal = crate::net::serving::only(libc::SIGXFSZ);
+                    // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes
+                    // the mask of this thread alone, which holds no pending signal.
+                    let unblocked = unsafe {
+                        libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut())
+                    };
+                    assert_eq!(unblocked, 0);
+                    assert!(
+                        !blocks_the_file_size_signal(),
+                        "the premise: the bring-up starts with the signal unblocked"
+                    );
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let registration = registration_tests::registered(&env, &arena);
+                    let Ok((registration, disk)) = readied(scripted(bdf), registration, refused)
+                    else {
+                        panic!("the bring-up failed behind a diagnostic past the file size limit");
+                    };
+                    assert!(
+                        blocks_the_file_size_signal(),
+                        "the bring-up left the signal blocked on its thread"
+                    );
+                    assert!(connect::stop(disk, registration, WITHIN).is_ok());
+                    assert!(!attached().contains(bdf));
+                };
+                std::thread::spawn(bring_up).join()
+            };
+            let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
+                [
+                    brought_up("0000:ab:12.0", Refused::Unwinds),
+                    brought_up("0000:ab:13.0", Refused::Stops(WITHIN)),
+                ]
+            });
+            let [unwinds, stops] = ran.expect("both bring-ups were joined");
+            assert!(
+                unwinds.is_ok() && stops.is_ok(),
+                "a bring-up failed past the limit"
+            );
+            let taken = std::fs::metadata(dir.join("standard-error")).unwrap().len();
+            assert_eq!(taken, LIMIT, "the diagnostics added no byte to the file");
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
 /// A stop that failed behind its proven disable is named beside the step that failed, so the bring-up reads as
 /// a failure of both: the table's refusal hands its driver to the stop, whose detach the script refuses.
 #[test]
@@ -238,27 +324,49 @@ fn a_stop_that_stays_unproven_parks_the_failed_bring_up_with_its_controller() {
 }
 
 /// An attach whose grant leaves no write beside the reservation commands ends through the table's refusal and
-/// the proven stop, and no writer starts over it: four commands granted beside four of the reservation steps
-/// are refused by the table for its reservation share, the table hands its driver back, and the controller is
-/// detached behind its proven disable.
+/// the proven stop, and no writer starts over it. The scripted driver's reservation share is two commands, and
+/// the arena's reservation pool holds the share's two buffers, each as long as a Report of the driver's limits,
+/// so the pool refuses no table here. A grant of two is then refused by the table for its depth: the table
+/// hands its driver back, and the controller is detached behind its proven disable. The control is a grant of
+/// three, which is a table three deep that keeps one write in flight and then stops clean.
 #[test]
 fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop() {
     in_child(
         "a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop",
         || {
-            const BDF: &str = "0000:ab:0f.0";
-            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            const REFUSED: &str = "0000:ab:0f.0";
+            const TAKEN: &str = "0000:ab:14.0";
+            let env = Environment::detached();
+            let arena = arena_on(TestPlatform::heap(4096), 16, 5);
             let mut registration = registration_tests::ready(&env, &arena);
-            let disk = scripted(BDF)(&mut registration).unwrap();
+            let disk = scripted(REFUSED)(&mut registration).unwrap();
+            let limits = disk.reservation_limits();
+            let limits = limits.expect("the scripted driver runs reservation commands");
+            let pool = arena.report(PoolKind::Reservation);
+            assert_eq!(limits.commands(), 2);
+            assert!(
+                pool.free >= 2 && pool.buffer_len >= limits.report_bytes(),
+                "the premise: the pool holds the share's buffers, {pool:?}"
+            );
             let held = (registration, disk);
-            let Err(reason) = tabled(held, &arena, (4, 4), Refused::Stops(WITHIN)) else {
+            let Err(reason) = tabled(held, &arena, (2, 2), Refused::Stops(WITHIN)) else {
                 panic!("a grant that leaves no write is refused");
             };
             assert_eq!(reason, "the table: ReservationReserve");
             assert!(
-                !attached().contains(BDF),
+                !attached().contains(REFUSED),
                 "the proven stop detached the controller"
             );
+            let mut registration = registration_tests::ready(&env, &arena);
+            let disk = scripted(TAKEN)(&mut registration).unwrap();
+            let granted = tabled((registration, disk), &arena, (3, 2), Refused::Stops(WITHIN));
+            let (registration, table, in_flight) = match granted {
+                Ok(tabled) => tabled,
+                Err(reason) => panic!("a grant of three beside two commands is taken: {reason}"),
+            };
+            assert_eq!((table.report().depth, in_flight), (3, 1));
+            assert!(connect::stop_table(table, registration, WITHIN).is_ok());
+            assert!(!attached().contains(TAKEN));
         },
     );
 }

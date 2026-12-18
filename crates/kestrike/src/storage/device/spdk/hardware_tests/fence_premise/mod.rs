@@ -9,12 +9,14 @@
 //! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
 //! the next trial, no sooner than the window and five seconds later and only behind the issuer's word on the
-//! trial just ended. Its stop follows its last meeting by no
-//! less than the window and five seconds as well. The stop writes a controller disable, and a reset of the
-//! deposed host inside the issuer's window would be a second act on the write attempts the fence is to end, so
-//! a run with no landing would speak for the fence and the reset together. The holder's record alone shows the
-//! wait, on that side's one clock: its end line, written ahead of the stop of the driver, holds
-//! `end.clocks.monotonic_ns`, and the last trial's line holds the meeting as `writes.fence_met.at`.
+//! trial just ended. Its stop follows its last meeting by no less than the window and five seconds as well, on
+//! the holder's own clock. The stop writes a controller disable, and a reset of the deposed host inside the
+//! issuer's window would be a second act on the write attempts the fence is to end, so a run with no landing
+//! would speak for the fence and the reset together. The wait is counted from the holder's meeting and not from
+//! the fence's end, which the issuer alone sees: it keeps the stop out of the issuer's window only where the
+//! fence ended within five seconds of the meeting. The holder's record shows the wait alone, on that side's one
+//! clock: its end line, written ahead of the stop of the driver, holds `end.clocks.monotonic_ns`, and the last
+//! trial's line holds the meeting as `writes.fence_met.at`.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
