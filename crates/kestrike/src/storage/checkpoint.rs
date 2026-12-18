@@ -1054,6 +1054,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
+            let checkpointed = read.value().checkpoint.is_some();
             let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
@@ -1066,8 +1067,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
                 if log.tenure().is_none() && suffix.start < floor {
                     return Err(WriteRefused::Manifest);
                 }
-                // The record names a checkpoint here: the opening returned ahead of this point otherwise.
-                log.inherits(inherited, true);
+                log.inherits(inherited, checkpointed);
                 Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
             });
             opened.unwrap_or(Ok(false))?

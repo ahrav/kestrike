@@ -546,8 +546,9 @@ fn install<'s, P: Platform>(
         }
         // A tenure whose warm load omitted entries also bounds the units: the stored record still names those
         // entries, and a later load counts their units beside the membership's. The membership the publication
-        // leaves adds the candidate's units and loses its incumbent's when the incumbent is a member. The capacity
-        // is the one that load holds its set to: the pool's payload units less its reserve.
+        // leaves adds the candidate's units and loses its incumbent's when the incumbent is a member; the log asks
+        // for it only while it charges omitted units. The capacity is the one that load holds its set to: the
+        // pool's payload units less its reserve.
         let units = || {
             let leaving = incumbent
                 .filter(|&old| member(old))
@@ -561,7 +562,7 @@ fn install<'s, P: Platform>(
         let charged = recording;
         #[cfg(test)]
         let charged = charged && !UNCHARGED.with(std::cell::Cell::get);
-        if charged && capture.suffix.past_unit_capacity(units(), capacity) {
+        if charged && capture.suffix.past_unit_capacity(units, capacity) {
             return Err(FillPublishError::History);
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.

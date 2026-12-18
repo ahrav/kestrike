@@ -330,17 +330,16 @@ impl SuffixLog {
     }
 
     /// Whether the units a replay of the stored record could rebuild, after a recorded fill publication that leaves
-    /// a membership of `units` units, pass `capacity`, the unit capacity of the pool: its payload units less its
-    /// reserve, the bound a warm load's final rule holds the units of its set to. Those units are `units` and the
+    /// a membership of `units()` units, pass `capacity`, the unit capacity of the pool: its payload units less its
+    /// reserve, the bound a warm load's final rule holds the units of its set to. Those units are `units()` and the
     /// units of the entries the tenure's warm load omitted ([`omits`](Self::omits)). A sum equal to `capacity` is
     /// within it, as that rule admits it, and a sum that overflows is past it. False while admission is not open,
     /// when `record` refuses every change, and while the load omitted no unit, so a tenure with nothing omitted is
-    /// refused nothing under this bound.
-    pub fn past_unit_capacity(&self, units: u64, capacity: u64) -> bool {
-        let rebuilt = units.checked_add(self.omitted_units);
+    /// refused nothing under this bound; `units` is called in neither case.
+    pub fn past_unit_capacity(&self, units: impl FnOnce() -> u64, capacity: u64) -> bool {
         self.open.is_some()
             && self.omitted_units > 0
-            && rebuilt.is_none_or(|rebuilt| rebuilt > capacity)
+            && (units().checked_add(self.omitted_units)).is_none_or(|rebuilt| rebuilt > capacity)
     }
 
     /// Whether the bound on the set a replay could rebuild, after a publication that leaves a membership of `rows`
