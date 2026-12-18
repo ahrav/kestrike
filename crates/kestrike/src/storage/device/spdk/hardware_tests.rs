@@ -1004,6 +1004,9 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
+/// Each diagnostic is one write that standard error may refuse, and a
+/// refusal is dropped: an unwind between the disable's start and its proof
+/// would end the process with writes outstanding.
 fn stop_outstanding<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -1013,7 +1016,7 @@ fn stop_outstanding<'a, N: Native>(
     let mut reports = Vec::new();
     let leased = table.driver_witness().leased;
     let mut progress = table.quiesce(out);
-    eprintln!("first stop call: {progress:?}");
+    let _ = writeln!(std::io::stderr(), "first stop call: {progress:?}");
     let first_outstanding = match progress {
         QuiesceProgress::Draining { outstanding } if outstanding > 0 => outstanding,
         _ => return Err(StopFailure::NotDraining(progress)),
@@ -1021,9 +1024,12 @@ fn stop_outstanding<'a, N: Native>(
     loop {
         let report = table.driver_witness().stop;
         if let Some(report) = report {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "registers: CC {:#010x} CSTS {:#010x} proven {}",
-                report.cc, report.csts, report.proven
+                report.cc,
+                report.csts,
+                report.proven
             );
             reports.push(report);
         }
@@ -1054,7 +1060,10 @@ fn stop_outstanding<'a, N: Native>(
         _ => 0,
     };
     while let QuiesceProgress::Delivering { remaining } = progress {
-        eprintln!("delivering after the proof: {remaining} remaining");
+        let _ = writeln!(
+            std::io::stderr(),
+            "delivering after the proof: {remaining} remaining"
+        );
         progress = table.quiesce(out);
     }
     assert_eq!(progress, QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
