@@ -17,9 +17,9 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniError, EniRequest, Host,
     IdentityError, Imds, KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault,
-    StateDirFault, StateDirRefusal, SysfsKernel, VfioPosture, WcError, WcManifest, identities,
-    is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir,
-    serial_of,
+    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    prepare_state_dir, serial_of,
 };
 use kestrike::net::MAX_PEERS;
 
@@ -759,22 +759,48 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
 }
 
 fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>) -> Option<Slip> {
-    let lined = |manifest: &WcManifest| manifest.modules.iter().any(|m| m.name == name);
     let approving = "give --wc-manifest the manifest the approving deployment wrote";
-    if let (Some(path), Some(manifest)) = (arguments.manifest(), manifest)
-        && name == "vfio_pci"
-        && !lined(manifest)
-    {
-        return Slip::of(
-            format!(
-                "the manifest {} holds no module=vfio_pci: line",
-                path.display()
-            ),
-            format!(
-                "{approving}, which holds the approved vfio_pci module's line \
-                 module=vfio_pci:<file>:<sha256>:<srcversion>"
-            ),
-        );
+    if let (Some(path), Some(manifest)) = (arguments.manifest(), manifest) {
+        let path = path.display();
+        match manifest.modules.iter().find(|m| m.name == name) {
+            Some(line) => {
+                return Slip::of(
+                    format!(
+                        "the manifest {path} approves {name} at srcversion {}, and \
+                         /sys/module/{name}/srcversion reads none (the module is not loaded, is \
+                         loaded with none, stands under a mount, or is read beside an unreadable \
+                         mount table) or another",
+                        line.srcversion
+                    ),
+                    format!(
+                        "load the approved {name} module from {}, the file its line names",
+                        line.file.display()
+                    ),
+                );
+            }
+            None if name == "vfio_pci" => {
+                return Slip::of(
+                    format!("the manifest {path} holds no module=vfio_pci: line"),
+                    format!(
+                        "{approving}, which holds the approved vfio_pci module's line \
+                         module=vfio_pci:<file>:<sha256>:<srcversion>"
+                    ),
+                );
+            }
+            None if VFIO_MODULES.contains(&name) => {
+                return Slip::of(
+                    format!(
+                        "the module {name} is loaded, or its initstate could not be observed, \
+                         and the manifest {path} holds no module={name}: line"
+                    ),
+                    format!(
+                        "{approving} for the loaded modules, which holds a module={name}: line, \
+                         or unload {name}"
+                    ),
+                );
+            }
+            None => {}
+        }
     }
     let whose = arguments.whose();
     let remedy = match arguments.manifest() {
@@ -1642,48 +1668,80 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_refusal_reads_the_manifest_for_vfio_pci_at_a_bind_alone() {
+    fn a_loaded_refusal_at_a_bind_names_the_one_condition_of_the_manifest_it_read() {
         let refused = |name: &str| BindError::Wc(WcError::Loaded(name.into()));
-        let first = "kestrike-bind: Wc(Loaded(\"vfio_pci\"))";
+        let first = |name: &str| format!("kestrike-bind: Wc(Loaded(\"{name}\"))");
         let (bind, release) = (bind_request(&[]), release_request(&[]));
         let unlined = approving("");
-        let lined = approving("module=vfio_pci:/lib/vfio-pci.ko:abc:DEF\n");
+        let lined = approving(
+            "module=vfio_pci:/lib/vfio-pci.ko:abc:DEF\nmodule=vfio:/lib/vfio.ko:abc:GHI\n",
+        );
         let set = [
-            "is loaded, or its state cannot be read, with no module=vfio_pci: line",
+            "is loaded, or its state cannot be read, with no module=",
             "is not loaded",
             "srcversion",
         ];
         assert_slip(
             &bind_lines(&refused("vfio_pci"), &bind, Some(&unlined)),
-            first,
+            &first("vfio_pci"),
             &["the manifest /etc/kestrike/wc.manifest holds no module=vfio_pci: line"],
             &[
                 "the manifest the approving deployment wrote",
                 "the approved vfio_pci module's line",
             ],
         );
-        let with_line = bind_lines(&refused("vfio_pci"), &bind, Some(&lined));
-        assert_slip(
-            &with_line,
-            first,
-            &set,
-            &["load the approved vfio_pci module", "approving deployment"],
-        );
-        let other = bind_lines(&refused("vfio"), &bind, Some(&unlined));
-        assert_slip(
-            &other,
-            "kestrike-bind: Wc(Loaded(\"vfio\"))",
-            &["the module vfio is loaded", "/sys/module/vfio/srcversion"],
-            &["unload a VFIO module the manifest approves on no line"],
-        );
-        assert!(
-            !other[1].contains("holds no module=vfio_pci: line"),
-            "{other:#?}"
-        );
+        for (name, srcversion, file) in [
+            ("vfio_pci", "DEF", "/lib/vfio-pci.ko"),
+            ("vfio", "GHI", "/lib/vfio.ko"),
+        ] {
+            let listed = bind_lines(&refused(name), &bind, Some(&lined));
+            assert_slip(
+                &listed,
+                &first(name),
+                &[
+                    &format!(
+                        "the manifest /etc/kestrike/wc.manifest approves {name} at srcversion \
+                         {srcversion}"
+                    ),
+                    &format!("/sys/module/{name}/srcversion reads none"),
+                    "is read beside an unreadable mount table) or another",
+                ],
+                &[&format!(
+                    "load the approved {name} module from {file}, the file its line names"
+                )],
+            );
+            assert!(!listed[1].contains("with no module="), "{listed:#?}");
+        }
+        for name in ["vfio", "vfio_pci_core"] {
+            let unlisted = bind_lines(&refused(name), &bind, Some(&unlined));
+            assert_slip(
+                &unlisted,
+                &first(name),
+                &[&format!(
+                    "the module {name} is loaded, or its initstate could not be observed, and \
+                     the manifest /etc/kestrike/wc.manifest holds no module={name}: line"
+                )],
+                &[
+                    "the manifest the approving deployment wrote",
+                    &format!("module={name}: line, or unload {name}"),
+                ],
+            );
+            assert!(!unlisted[1].contains("is not loaded"), "{unlisted:#?}");
+        }
+        for (name, arguments, manifest) in [
+            ("vfio_iommu_type1", &bind, Some(&unlined)),
+            ("vfio", &bind, None),
+            ("vfio_pci", &release, None),
+            ("vfio_pci", &release, Some(&lined)),
+        ] {
+            let lines = bind_lines(&refused(name), arguments, manifest);
+            assert_eq!(lines[0], first(name), "{lines:#?}");
+            assert_slip(&lines, &first(name), &set, &[]);
+        }
         let recorded = bind_lines(&refused("vfio_pci"), &release, None);
         assert_slip(
             &recorded,
-            first,
+            &first("vfio_pci"),
             &[
                 "the manifest the record /run/kb/mappings holds",
                 "is not loaded",
