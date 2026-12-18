@@ -243,12 +243,13 @@ statements, and what does not:
   controller, its lines and that controller's `driver` link and `(null)` override; for a record that also
   names an ENI address of no device, that address's two `No such file or directory` lines; for a key of two
   lines, one of them empty, and for values outside the address form, a `not one PCI address` line and no read;
-  for a record of another boot or of none, its `record:` line and no read; and for a record one byte over the
-  bound and for one in a directory its group can write, the two `ls` lines. The blocks ran 0 times as root, 0
-  times with a guest IOMMU, a VFIO module loaded or an unreadable mount table, and 0 times ahead of a bind;
-  the timeout's reads ran 0 times beside a running bind, so no run shows an override read held by a driver
-  write. The timeout's reads ran 0 times as root, on a record root owns, and for a device on no driver, on
-  `vfio-pci` or with an override written.
+  for a record of another boot, of none or of two `boot=` lines, its `record:` line and no read; for a record
+  the user cannot read, its `record: unread:` line and no read; and for a record one byte over the bound, for
+  one in a directory its group can write and for a relative `dir`, the two `ls` lines. The blocks ran 0 times
+  as root, 0 times with a guest IOMMU, a VFIO module loaded or an unreadable mount table, and 0 times ahead of
+  a bind; the timeout's reads ran 0 times beside a running bind, so no run shows an override read held by a
+  driver write. The timeout's reads ran 0 times as root, on a record root owns, and for a device on no driver,
+  on `vfio-pci` or with an override written.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -597,28 +598,30 @@ What the read does not see:
   escalation). The read opens the record once, where `find` names it a regular file root owns and alone can
   write, of no more bytes than the tool's bound for it (`MAPPINGS_BYTES`, 3276766), in a directory that, with
   each directory above it, root owns and alone can write, so that only root can replace the entry between the
-  check and the read; it lists the directory's and the entry's own lines otherwise, and a failed read of the
-  file keeps no text:
-  `dir={bind_state_dir}; rec=$dir/mappings; r=; ok=y; d=$dir; while [ -n "$d" ]; do [ -n "$(find "$d" -maxdepth 0 -type d -user 0 ! -perm /022 2>/dev/null)" ] || ok=; [ "$d" = / ] && d= || { d=${d%/*}; d=${d:-/}; }; done; if [ -n "$ok" ] && [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 -size -3276767c 2>/dev/null)" ] && r=$(LC_ALL=C head -c 3276766 "$rec" 2>&1); then printf '%s\n' "$r"; else r=; LC_ALL=C ls -lnd "$dir" "$rec" 2>&1; fi`.
+  check and the read; it lists the directory's and the entry's own lines otherwise, and for a `dir` that is no
+  absolute path. A read of the file that fails or passes 10 seconds prints its `record: unread:` line, keeps
+  no text and shows no device's state:
+  `dir={bind_state_dir}; rec=$dir/mappings; r=; ok=y; d=$dir; case $d in /*) ;; *) ok=; d= ;; esac; while [ -n "$d" ]; do [ -n "$(find "$d" -maxdepth 0 -type d -user 0 ! -perm /022 2>/dev/null)" ] || ok=; [ "$d" = / ] && d= || { d=${d%/*}; d=${d:-/}; }; done; if [ -n "$ok" ] && [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 -size -3276767c 2>/dev/null)" ]; then if r=$(LC_ALL=C timeout 10 head -c 3276766 "$rec" 2>&1); then printf '%s\n' "$r"; else printf 'record: unread: %s\n' "$r"; r=; fi; else r=; LC_ALL=C ls -lnd "$dir" "$rec" 2>&1; fi`.
   Where `ls` prints `No such file or directory` for the record, the path held no record at that read, and the
   read shows no device's state: a bind refused behind its count removes its record, and a block size it set
   can stand behind such a refusal (What the code does). Where `ls` prints the entry's line, the entry, its
   directory or one above it is not as the read requires: the read opened it not and shows no device's state.
   Then read the driver link and the override at each address the captured record names once, in the form the
   tool's record holds an address in (`canonical_bdf`), `nvme.bdf=` for the controller and, where the bind
-  takes the ENI, `eni.bdf=` for the ENI, and only where the record's `boot=` line equals the running boot's
-  ID; a key that stands twice, an empty one included, or holds another value prints its `not one PCI address`
-  line and no read, and a record of another boot prints its `record:` line and no read:
-  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
+  takes the ENI, `eni.bdf=` for the ENI, and only where the record holds one `boot=` line and it equals the
+  running boot's ID, which the read prints; a key that stands twice, an empty one included, or holds another
+  value prints its `not one PCI address` line and no read, and a record of another boot prints its `record:`
+  line and no read:
+  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ -n "$b" ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c '^boot=')" = 1 ] && [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
   Each override is read in a job of its own, since the kernel takes the device's lock to print it: an override
   line that has not printed a few seconds behind the prompt's return shows the lock held, as a driver write in
   progress holds it, and no key ends its read. Each line is a read of its own moment, and the tool can write
   between two of them: a driver line that ends in `No such file or directory` shows no driver link at its
   read, the device on no driver or no device at that address; one that ends in `/vfio-pci` or in the original
   driver shows the device there at its read, and an override of `(null)` shows none written at its read. Where
-  the record's `nvme.volume=` names another volume than `{volume_id}`, its `nvme.bdf=` another address than
-  step 1's address line, or it names `eni.bdf=` for a bind that takes no ENI, the reads show another bind's
-  devices: say so in the escalation.
+  the record's `nvme.volume=` names another volume than `{volume_id}` in its `vol-` form, its `nvme.bdf=`
+  another address than step 1's address line, or it names `eni.bdf=` for a bind that takes no ENI, the reads
+  show another bind's devices: say so in the escalation.
   Escalate to `{escalation_owner}` with those reads and the tool's output. Where the tool returns behind the
   escalation, give its output and exit status to `{escalation_owner}`, who rules on the branch that follows.
   Each confirmation the Deviation and the Rollback wait for within `{bind_wait}`, another owner's operator's
