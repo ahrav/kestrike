@@ -94,7 +94,8 @@ for one that states a digest there and, for either arm, an owed row that is none
 with no targets file, or one row twice. Exit 1 as well, at every exit, for a capture arm that states an owed
 list and relays a target that is none of its ids, and for an arm none that does so in a record whose
 targets_sha256 is a digest. With no targets file the arm none relays every line its judge prints, the two
-recovery lines among them, beside the rows it owes. Exit 1 as
+recovery lines among them, beside the rows it owes, and is held to no list, since the judge prints every line
+of the kind for such a run. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
