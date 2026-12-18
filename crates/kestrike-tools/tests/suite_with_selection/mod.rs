@@ -5097,7 +5097,11 @@ fn an_entry_that_cannot_end_its_file_s_open_last_line_starts_no_program() {
 /// at each of which the judge's reader ends a line: the entry writes nothing, the program starts,
 /// by its status and the file it makes, and the stream's file holds its bytes. An entry that knows
 /// the line breaks of one byte alone writes its line feed past the limit there and starts no
-/// program. The last byte of such a character with no lead byte ahead of it is no line break: the
+/// program. A fourth file ends in U+00E9 and U+0085, so the three bytes that the entry reads
+/// start inside the character ahead of the line break and are no UTF-8 text as a whole: the
+/// program starts there too, where an entry that reads the three bytes as one text finds no
+/// line break, writes its line feed past the limit and starts none. The last byte of such a
+/// character with no lead byte ahead of it is no line break: the
 /// entry's line feed fails at the limit, and no program starts.
 #[test]
 fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_the_limit() {
@@ -5130,7 +5134,7 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
         }
         (status.code(), errors, ran)
     };
-    for ending in ["\u{85}", "\u{2028}", "\u{2029}"] {
+    for ending in ["\u{85}", "\u{2028}", "\u{2029}", "\u{e9}\u{85}"] {
         assert_eq!(
             start(ending.as_bytes()),
             (Some(0), String::new(), true),

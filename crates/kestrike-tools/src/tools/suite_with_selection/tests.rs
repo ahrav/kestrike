@@ -359,10 +359,14 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
 /// The entry takes its file's last line as ended at each line break of the judge's reader, whole:
 /// the line breaks of one byte, and U+0085, U+2028 and U+2029 in their UTF-8 forms. A byte of such
 /// a form alone, a lead byte with a part of its form, and a character that ends in the byte
-/// `0x85` and is no line break each leave the line open, as does a byte behind a line break.
+/// `0x85` and is no line break each leave the line open, as does a byte behind a line break. The
+/// entry reads three bytes, which can start inside the character ahead of the line break and are
+/// then no UTF-8 text as a whole: the last byte of U+00E9 ahead of U+0085, and the last two bytes
+/// of U+4E2D ahead of a line feed, end a line all the same, where a reading of the three bytes as
+/// one text finds no line break in them.
 #[test]
 fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_character() {
-    let ended: [&[u8]; 10] = [
+    let ended: [&[u8]; 12] = [
         b"\n",
         b"a\r",
         b"\x0b",
@@ -373,6 +377,8 @@ fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_cha
         "\u{85}".as_bytes(),
         "a\u{2028}".as_bytes(),
         "\u{2029}".as_bytes(),
+        b"\xa9\xc2\x85",
+        b"\xb8\xad\n",
     ];
     for tail in ended {
         assert!(ends_line(tail), "{tail:?}");
