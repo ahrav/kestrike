@@ -183,7 +183,9 @@ impl<'a> Context<'a> {
 }
 
 /// The `status.json` document of `status` in `context`. Each shard's row carries as `class` the class
-/// `context.classes` holds at the row's place, under its variant name.
+/// `context.classes` holds at the row's place, under its variant name. The caller passes the status of the tick
+/// the context was made of: a row's class is its own shard's only then, and of that pairing this function checks
+/// the count alone.
 ///
 /// # Panics
 ///

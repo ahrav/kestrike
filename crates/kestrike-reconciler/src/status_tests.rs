@@ -32,12 +32,13 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     }
 }
 
-/// A class for each row of [`status`], in the rows' order, as a tick's builder counts one for each row. The writer
-/// prints the classes its context holds.
+/// A class for each row of [`status`], in the rows' order. The writer prints the classes its context holds: the third
+/// row's class is one that its state, `Replacing`, does not fix, so a writer that took a row's class from its state
+/// would print another.
 static ROWS: [Class; 6] = [
     Class::Served,
     Class::Recovering,
-    Class::Cold,
+    Class::Withdrawn,
     Class::Silent,
     Class::Silent,
     Class::Silent,
@@ -145,7 +146,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
         "class": "Recovering",
     });
-    let mut replacing = empty(3, "Replacing", "Cold");
+    let mut replacing = empty(3, "Replacing", "Withdrawn");
     replacing["phase"] = json!("Created");
     replacing["volume"] = json!("vol-0a");
     let mut directory = empty(4, "Unobserved", "Silent");
@@ -177,14 +178,15 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
 }
 
-/// Each row's `class` is the class the context holds at the row's place, under its variant name: seven rows of one
-/// state, one of each class, print the seven names in the classes' order, so the context alone decides a row's
-/// class.
+/// Each row's `class` is the class the context holds at the row's place, under its variant name. Seven rows of the
+/// state `Initial`, which alone fixes the class `Fresh`, under a context with one of each class, print the seven
+/// names in the classes' order: the context alone decides a row's class, and a writer that asked the row's state
+/// first would print `Fresh` seven times.
 #[test]
 fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
     let mut status = status();
     status.shards = (1..=7)
-        .map(|shard| row(shard, ShardState::Protected, None))
+        .map(|shard| row(shard, ShardState::Initial, None))
         .collect();
     let context = Context {
         classes: CLASSES,
@@ -210,6 +212,7 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
 
 /// The document pairs rows with classes by place, and panics on a context whose class count differs from the
 /// status's row count, fewer or more: such a pairing would name for a shard a class the tick counted for another.
+/// The panic is the count check's own, by its message, so a pairing that ran past a short list does not pass for it.
 #[test]
 fn a_context_with_another_count_of_classes_than_rows_is_refused() {
     let status = status();
@@ -219,8 +222,14 @@ fn a_context_with_another_count_of_classes_than_rows_is_refused() {
             classes: &classes,
             ..context(StoreAlarm::Clear)
         };
-        let refused = std::panic::catch_unwind(|| document(&status, &context));
-        assert!(refused.is_err(), "{count} classes for six rows");
+        let refused = std::panic::catch_unwind(|| document(&status, &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the context holds one class for each row of the status"),
+            "{count} classes for six rows: {message}"
+        );
     }
 }
 

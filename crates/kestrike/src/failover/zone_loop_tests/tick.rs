@@ -123,6 +123,38 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     assert_eq!(second.part.rows[0].standby, Standby::Named);
 }
 
+/// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
+/// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
+/// put `Silent` first. Each kept class is also the class of the part's exception row for the same shard.
+#[test]
+fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
+    let mut fixture = Fixture::new(3, 2);
+    let lost = (volume(1), Health::Lost);
+    reconciler(&fixture.store)
+        .replacement(
+            &StandbyGate::qualified(),
+            Shard::new(1).unwrap(),
+            lost,
+            1,
+            layout(),
+        )
+        .unwrap();
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    let rows = &tick.survey.status().shards;
+    let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
+    assert_eq!(shards, [1, 2]);
+    assert_eq!(tick.classes, [Class::Cold, Class::Silent]);
+    for (row, kept) in rows.iter().zip(&tick.classes) {
+        let listed = tick
+            .part
+            .rows
+            .iter()
+            .find(|listed| listed.shard == row.shard);
+        assert_eq!(listed.map(|listed| listed.class), Some(*kept), "{row:?}");
+    }
+}
+
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
 /// enrollment would open an attach reads `enrolling` when the plan reserves its candidate, and under the operator's
 /// zone hold, where the plan leaves it `Enrolling` in phase `Unreserved` and issues no `Reserve`, it reads by its
