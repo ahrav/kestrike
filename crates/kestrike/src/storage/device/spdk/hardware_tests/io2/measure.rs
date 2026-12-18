@@ -537,7 +537,7 @@ pub(super) fn colliding_input(
     given(targets.as_ref(), inputs).iter().find_map(taken)
 }
 
-/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved directory entry in `held` by device and inode. The reserved names are `record::RECORD`, `SAMPLES`, `CAPTURE_SAMPLES` and `record::IDENTITY`, each also with the suffix `.tmp`. The comparison uses the reserved entry's own metadata, so it catches hard links, alternate mounts, and case-folded names that the checks by path ([`reserved_input`], [`colliding_input`]) pass. The `.tmp` entries stage outputs, except that `record::IDENTITY`'s `.tmp` entry is the cell's claim mark. The run reads the entries under the owner lock twice: inside the admission's probe ([`probing`]), before the cell's admission removes a claim mark, and again before the retirement. A missing input passes; other input lookup errors return the input variable. An error other than absence in reading a reserved entry returns the state variable. The targets path is read from `var`, as [`reserved_input`] reads it.
+/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved directory entry in `held` by device and inode. The reserved names are `record::RECORD`, `SAMPLES`, `CAPTURE_SAMPLES`, `record::IDENTITY` and the bind's mappings file ([`crate::bind::MAPPINGS_NAME`]), each also with the suffix `.tmp`. The comparison uses the reserved entry's own metadata, so it catches hard links, alternate mounts, and case-folded names that the checks by path ([`reserved_input`], [`colliding_input`]) pass. The `.tmp` entries stage outputs, except that `record::IDENTITY`'s `.tmp` entry is the cell's claim mark; the bind's record write unlinks the entry at the mappings file's `.tmp` name and renames its staged file over the mappings file. The other names that the cell reserves by spelling are not compared. The run reads the entries under the owner lock twice: inside the admission's probe ([`probing`]), before the cell's admission removes a claim mark, and again before the retirement. A missing input passes; other input lookup errors return the input variable. An error other than absence in reading a reserved entry returns the state variable. The targets path is read from `var`, as [`reserved_input`] reads it.
 pub(super) fn aliased_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -547,7 +547,14 @@ pub(super) fn aliased_input(
     use std::os::unix::fs::MetadataExt;
     let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
     let mut named = Vec::new();
-    for name in [record::RECORD, SAMPLES, CAPTURE_SAMPLES, record::IDENTITY] {
+    let compared = [
+        record::RECORD,
+        SAMPLES,
+        CAPTURE_SAMPLES,
+        record::IDENTITY,
+        crate::bind::MAPPINGS_NAME,
+    ];
+    for name in compared {
         for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
             match std::fs::symlink_metadata(entry) {
                 Ok(entry) => named.push(numbers(&entry)),

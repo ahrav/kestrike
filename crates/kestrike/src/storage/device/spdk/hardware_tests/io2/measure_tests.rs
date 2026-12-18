@@ -1125,7 +1125,7 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
-/// An external hard link can pass path checks while sharing a device and inode with the claim mark or identity record. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
+/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record, the bind's mappings file or that file's staging entry. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
 #[test]
 fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside_the_probe() {
     use super::super::cell::record::IDENTITY;
@@ -1162,7 +1162,9 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     drop(entry);
 
     let mark = format!("{IDENTITY}.tmp");
-    for name in [IDENTITY, mark.as_str()] {
+    let mappings = crate::bind::MAPPINGS_NAME;
+    let staged = format!("{mappings}.tmp");
+    for name in [IDENTITY, mark.as_str(), mappings, staged.as_str()] {
         let entry = held.join(name);
         std::fs::write(&entry, "a cut claim's\n").unwrap();
         assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");

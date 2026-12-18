@@ -326,7 +326,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` at lookup time. [`aliased_input`] compares both the input path and its resolved target by device and inode. The reserved names include the capture samples and their staging file, which a later measure run removes. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
+/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` at lookup time. [`aliased_input`] compares both the input path and its resolved target by device and inode. The reserved names include the capture samples and their staging file, which a later measure run removes, and the bind's mappings file and its staging file, which a later measure run's bind renames over and unlinks. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
 pub(super) fn aliased(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
