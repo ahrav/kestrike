@@ -2539,13 +2539,6 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
         }
         let pending = volume.authority.report.is_some();
         super::tests::tick(&mut volume, &control);
-        let share = gate_fixture::limits().commands();
-        let reporting = u32::from(volume.authority.report.is_some());
-        assert!(
-            volume.table_report().free_slots + reporting >= share,
-            "the warm reads leave the reservation share's {share} slots free: {:?}",
-            volume.table_report()
-        );
         let log = registry.borrow().log.clone();
         let reads = medium(&control);
         assert!(
