@@ -383,7 +383,7 @@ mod linux {
         /// A stop signal arrived, and each command that ran then has ended or no command ran.
         Stop(i32),
         /// A write to a caller's stream failed; a command did not start, or the look at a running command
-        /// failed; `uname` printed no UTF-8 text or more than the tool reads of it; the system did not
+        /// failed; `uname` printed no UTF-8 text or more than the tool takes of it; the system did not
         /// name the tools binary; the path of
         /// the tools binary, of the top level or of the work directory is no UTF-8 text; a work file's
         /// name held an entry; a line of a standard-error file held more bytes than the selector's

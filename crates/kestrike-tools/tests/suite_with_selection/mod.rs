@@ -3197,7 +3197,8 @@ fn an_architecture_that_is_no_utf_8_text_ends_the_tool_1_and_starts_no_judge() {
     assert_eq!(sorted_steps(&ended.records), whole());
 }
 
-/// The tool reads 256 bytes of what `uname -m` prints and takes no more as an architecture. Output of
+/// The tool takes at most 256 bytes of what `uname -m` prints as an architecture, and reads one
+/// byte more to see longer output. Output of
 /// 257 bytes, a name of 256 letters and a line end, ends the tool 1 behind one line, with its directory
 /// removed and no judge started, as output that is no UTF-8 text does: the run's text stands on
 /// standard output with no report behind it. Output of 256 bytes, a name of 255 letters and a line end,
@@ -3242,7 +3243,8 @@ const UNAME_PRINTS_ON: &str = "#!/bin/bash\n\
     end=$((SECONDS + 10))\n\
     while [ \"$SECONDS\" -lt \"$end\" ]; do sleep 0.05; done\n";
 
-/// A `uname` that has printed more than the tool takes of it is not waited for to its own end. The
+/// A `uname` that has printed more than the tool takes of it is not waited for to its own end,
+/// where it ends on SIGTERM. The
 /// tool looks at the length of `uname`'s output while `uname` runs, and a length above 256 bytes is
 /// the fault then: the tool sends `uname` SIGTERM, waits for it, and ends 1 behind the one line,
 /// with no judge started and its directory removed. The stand-in here prints 301 bytes and runs
