@@ -2,10 +2,13 @@
 //! make theirs through it: a directory the test process made itself, with mode 0700, which it
 //! tries to remove by name on drop. The drop ignores a failed removal, so a case that must show
 //! its tree removed hands its value to [`Scratch::removed`], which returns the removal's error. A
-//! case that takes its directory from its name hands the value to one of the two consuming
-//! entries, behind either of which the drop removes nothing: [`Scratch::removed`] where its own
-//! tree still stands at the made path and is to go, and [`Scratch::released`] where the case has
-//! renamed or replaced its directory.
+//! value keeps the path its directory was made at until [`Scratch::disowned`] takes it, and a
+//! value whose path was taken removes nothing. A case that acts on its directory by hand under a
+//! live value, by a removal, a rename or a replacement, calls [`Scratch::disowned`] ahead of its
+//! first act. A case that is done with its value hands it to one of the two consuming entries,
+//! which take the path through `disowned`: [`Scratch::removed`] where its own tree still stands
+//! at the made path and is to go, and [`Scratch::released`] where the case has renamed or
+//! replaced its directory.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
@@ -55,16 +58,19 @@ use super::SHARED;
 /// drop: the drop ignores a failed removal. A name that already exists is left as it is and the
 /// next name is tried.
 ///
-/// Every value holds a directory that this process made by [`private_dir`]: the second field is
-/// private, so this text alone builds a value, and it keeps the path at which the directory was
-/// made until one of the two consuming entries takes it. On drop a value removes by that path,
-/// whatever a holder writes into `.0`, and a value that an entry consumed removes nothing.
+/// Every value holds a directory that this process made by [`made_private`], with a read of the
+/// made directory's owner behind the mode step, as [`Scratch::unchecked`] does: the second field
+/// is private, so this text alone builds a value, and it keeps the path at which the directory
+/// was made until [`Scratch::disowned`] takes it, called by a case or through one of the two
+/// consuming entries. On drop a value removes by that path, whatever a holder writes into `.0`,
+/// and a value whose path was taken removes nothing.
 ///
-/// The rule for a holder: one that takes the directory from its name hands the value in. A
-/// removal goes through [`Scratch::removed`], which removes the tree and returns the removal's
+/// The rule for a holder: one that acts on its directory by hand under a live value calls
+/// [`Scratch::disowned`] ahead of its first act, and one that is done with its value hands it in.
+/// A removal goes through [`Scratch::removed`], which removes the tree and returns the removal's
 /// error. A holder that has renamed its directory away hands the value to [`Scratch::released`],
 /// which gives the path up with no removal. A directory that stands at a name given up through
-/// either entry is not removed by this value.
+/// any of the three is not removed by this value.
 ///
 /// What the rule does not show: a value holds no descriptor of its directory, since cases count
 /// the descriptors their process holds at or under a scratch, so a removal by the made path does
