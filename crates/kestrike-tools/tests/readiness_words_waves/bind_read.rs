@@ -482,6 +482,7 @@ enum Holder {
     MappedLinked,
     MappedVeiled,
     MappedPadded,
+    MappedSpread,
     Ring,
     RingVeiled,
     RingPadded,
@@ -605,6 +606,19 @@ impl Holder {
                     "{NAME_ONLY}{shown}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 {unpadded}"
                 )]
             }
+            // The name holds the words of each mark with two blanks between them, and each mark once
+            // more as it is written: the scan prints one blank for the run ahead of its break of a
+            // mark's words, and breaks each place of a mark. The expected line is written out.
+            Self::MappedSpread => {
+                mapped(
+                    "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/x device  confirmed: \
+                     name  match only: device confirmed: name match only: /nvme7n1",
+                );
+                vec![format!(
+                    "{NAME_ONLY}{shown}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 /srv/x device?confirmed: \
+                     name?match?only: device?confirmed: name?match?only: /nvme7n1"
+                )]
+            }
             Self::Ring => ring("    0: /dev/nvme7n1"),
             Self::RingVeiled => ring(&format!("    0: {veiled}")),
             Self::RingPadded => {
@@ -643,6 +657,7 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         Holder::MappedLinked,
         Holder::MappedVeiled,
         Holder::MappedPadded,
+        Holder::MappedSpread,
         Holder::Ring,
         Holder::RingVeiled,
         Holder::RingPadded,
