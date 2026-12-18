@@ -5091,7 +5091,12 @@ pull request that cites a mutation report, follow
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference. The row's `ticket` member names the work that owns
+  first-failure reference. Its row has the class `flaky-quarantine`, a cause
+  that opens with `flaky`, and the members `ticket`, `date`,
+  `expiry`, `recipe` and `first_failure`, each a nonempty text, with the two
+  days written as `YYYY-MM-DD`. An ignored test of the target `kestrike` has a
+  second row of the cfg `miri` with the same class and cause, since the Miri
+  build keeps the ignore. The row's `ticket` member names the work that owns
   the flaky test by what it delivers, in lowercase words joined by hyphens,
   and holds no tracker number or link; the pull request names the ticket.
   Review holds the row to that form and the pull request to that citation;
