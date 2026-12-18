@@ -75,6 +75,7 @@ pub(super) const RULES: &[Rule] = &[
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
+    super::catalog_form::catalog_form,
 ];
 
 pub(super) fn command(

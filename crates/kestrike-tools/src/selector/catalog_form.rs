@@ -50,7 +50,6 @@ const SURROGATE: &str =
 /// `catalog_form` returns the fault of [`read`](super::check::read) for a catalog whose open,
 /// status or read fails, or that is no regular file of UTF-8 within the selector's bound, and the
 /// fault of [`form_problem`] for a layout that finds no room.
-#[cfg(test)]
 pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, Error> {
     let text = super::check::read(&loaded.top.join(CATALOG))?;
     Ok(judged(&text, &loaded.catalog)?.into_iter().collect())
