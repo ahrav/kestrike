@@ -115,6 +115,10 @@ pub(super) struct LocalStore {
 }
 
 impl LocalStore {
+    fn over(dir: HeldDir, owner: u32) -> Self {
+        Self { dir, owner }
+    }
+
     fn path(&self, key: &Key) -> PathBuf {
         let name = match key {
             Key::Shard(shard) => format!("shard-{}", shard.get()),
@@ -200,7 +204,7 @@ fn standing(path: &Path, file: &File) -> bool {
 /// slots sends a slot written by a process that exited before its own sync returned to the device before an
 /// exact-version write overwrites the other slot.
 fn current(file: &File) -> io::Result<(u64, Item)> {
-    file.sync_data()?;
+    sync_slots(file)?;
     let mut held: Option<(u64, Item)> = None;
     for at in [0, SECOND] {
         if let Some(item) = read_slot(file, at)?
@@ -212,6 +216,54 @@ fn current(file: &File) -> io::Result<(u64, Item)> {
         }
     }
     held.ok_or(io::ErrorKind::InvalidData.into())
+}
+
+/// In test builds, `write_slot` calls the thread's installed [`SlotHook`], if any, before `write_all_at` and
+/// propagates any hook error.
+fn write_slot(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
+    #[cfg(test)]
+    slot_step(
+        file,
+        SlotStep::Write {
+            at,
+            len: bytes.len(),
+        },
+    )?;
+    file.write_all_at(bytes, at)
+}
+
+/// In test builds, `sync_slots` calls the thread's installed [`SlotHook`], if any, before `sync_data` and
+/// propagates any hook error.
+fn sync_slots(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    slot_step(file, SlotStep::Sync)?;
+    file.sync_data()
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotStep {
+    Write { at: u64, len: usize },
+    Sync,
+}
+
+/// Returning `Err` aborts the step before I/O and propagates the hook's error.
+#[cfg(test)]
+type SlotHook = Box<dyn FnMut(&File, SlotStep) -> io::Result<()>>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_STEPS: std::cell::Cell<Option<SlotHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_step(file: &File, step: SlotStep) -> io::Result<()> {
+    let Some(mut hook) = SLOT_STEPS.take() else {
+        return Ok(());
+    };
+    let heard = hook(file, step);
+    SLOT_STEPS.set(Some(hook));
+    heard
 }
 
 /// The item the slot at offset `at` holds, or `None` when it holds none.
@@ -325,8 +377,8 @@ impl Store for LocalStore {
                 if !standing(&path, &file) {
                     return Outcome::NotCommitted(Refusal::Denied);
                 }
-                file.write_all_at(&bytes, target)
-                    .and_then(|()| file.sync_data())
+                write_slot(&file, &bytes, target)
+                    .and_then(|()| sync_slots(&file))
                     .map(|()| version)
             }
             (Write::Create(_) | Write::Exact { .. }, ..) => {
@@ -642,7 +694,7 @@ fn open_typed(
 ) -> Result<Opened, Unopened> {
     let mut log = HeldLog::in_dir(&dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
-    let store = LocalStore { dir, owner };
+    let store = LocalStore::over(dir, owner);
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
@@ -759,7 +811,7 @@ pub(crate) fn gated_client(
 > {
     let (dir, owner) = store_dir(lock)?;
     let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
-    let store = LocalStore { dir, owner };
+    let store = LocalStore::over(dir, owner);
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let absent = store

@@ -43,10 +43,7 @@ pub(in crate::soak) fn remove(state: &Path) {
 }
 
 pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
-    let store = LocalStore {
-        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
-        owner: owner(),
-    };
+    let store = LocalStore::over(HeldDir::open(&state.join(STORE_DIR)).unwrap(), owner());
     let item = store
         .load(&store.path(&Key::Shard(Shard::new(SHARD).unwrap())))
         .unwrap()
@@ -155,7 +152,7 @@ fn successive_soak_runs_take_increasing_sessions() {
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
     let (dir, owner) = store_dir(&lock).unwrap();
-    let mut store = LocalStore { dir, owner };
+    let mut store = LocalStore::over(dir, owner);
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
     assert_eq!(item.value.len(), crate::failover::records::SHARD_LEN);
@@ -303,10 +300,7 @@ fn a_watermark_linked_behind_a_client_s_open_fails_the_bump_s_raise_and_withdraw
     let bumped = client.bump(&read).map(|_| ());
     let next = client.read::<ShardRecord>(key).map(|_| ());
     drop(client);
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state.join(STORE_DIR)).unwrap(), owner());
     let stored = store.read(&key).unwrap().map(|item| item.version);
     assert_eq!(
         (bumped, next, stored),
@@ -377,7 +371,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
 
 fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
     let (dir, owner) = store_dir(lock).unwrap();
-    let mut store = LocalStore { dir, owner };
+    let mut store = LocalStore::over(dir, owner);
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
     assert_eq!(
@@ -555,10 +549,7 @@ fn records_and_directories_other_than_private_files_refuse() {
 #[test]
 fn local_store_writes_commit_only_on_their_condition() {
     let state = state("writes");
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let path = store.path(&key);
     let create = |value: &[u8]| Write::Create(value.to_vec());
@@ -721,10 +712,7 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
 #[test]
 fn a_record_loads_up_to_the_item_limit() {
     let state = state("limit");
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let full = |version: Version| Item {
         version,
@@ -767,10 +755,7 @@ fn a_record_loads_up_to_the_item_limit() {
 #[test]
 fn an_overwrite_leaves_the_other_slot_intact() {
     let state = state("slots");
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let path = store.path(&key);
     let item = |version: u64, value: &[u8]| Item {
@@ -826,10 +811,7 @@ fn an_overwrite_leaves_the_other_slot_intact() {
 #[test]
 fn an_exact_write_at_the_last_version_refuses() {
     let state = state("last-version");
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let last = Version::new(u64::MAX).unwrap();
     let bytes = slot(
@@ -863,10 +845,7 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     volume_session(&mut lock, "vol-0a").unwrap();
     let (record, second) = (state.join("soak-store/shard-1"), state.join("second-name"));
     let key = Key::Shard(Shard::new(SHARD).unwrap());
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state.join(STORE_DIR)).unwrap(), owner());
     let item = store.read(&key).unwrap().expect("the shard record");
     ShardRecord::decode(&item.value).expect("a valid shard record");
     let exact = Write::Exact {
@@ -921,10 +900,7 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
 #[test]
 fn a_name_linked_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
     let state = state("linked-late");
-    let mut store = LocalStore {
-        dir: HeldDir::open(&state).unwrap(),
-        owner: owner(),
-    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let (record, second) = (state.join("shard-1"), state.join("second-name"));
     assert_eq!(
@@ -978,10 +954,7 @@ fn a_record_file_renamed_or_replaced_after_a_write_s_open_refuses_the_write_ahea
         "control",
     ] {
         let state = state(&format!("displaced-{}", case.replace(' ', "-")));
-        let mut store = LocalStore {
-            dir: HeldDir::open(&state).unwrap(),
-            owner: owner(),
-        };
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
         let [record, replacement, first, second] =
             ["shard-1", "shard-2", "first-name", "second-name"].map(|name| state.join(name));
         for (key, value) in [(&key, b"a"), (&other, b"r")] {
@@ -1567,10 +1540,7 @@ fn a_linked_record_or_watermark_refuses_with_its_target_unopened() {
     };
     let unlink = |name: &str| fs::rename(targets.join(name), store.join(name)).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
-    let mut local = LocalStore {
-        dir: HeldDir::open(&store).unwrap(),
-        owner: owner(),
-    };
+    let mut local = LocalStore::over(HeldDir::open(&store).unwrap(), owner());
     let item = local.read(&key).unwrap().expect("the shard record");
     let exact = Write::Exact {
         expect: item.version,
