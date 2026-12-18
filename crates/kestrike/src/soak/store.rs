@@ -810,11 +810,14 @@ type Named = (Shard, Host, Namespace);
 /// shard record stays without one. The constructor takes `lock` exclusively for the client's life and returns
 /// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
 /// local records and the disk through the view while the client lives, and no second call takes the lock
-/// until the client and the view are gone, so a lock has one client at a time. The lock excludes another
-/// process's writer and this borrow a second client of this process, and the store's exact-version write and
-/// the watermark log's slot table are right only with one writer: two clients over one directory can
-/// acknowledge one bump twice or lose a mark. The client is `Send`, so a lane thread of a scope the lock
-/// outlives can own it while the caller's thread keeps the view.
+/// until the client and the view are gone, so a lock has one client at a time. This borrow excludes a second
+/// client of this process. The lock excludes another process's writer for a store directory that stays under
+/// its name in the locked state directory from this call's open through the client's last use, and keeping
+/// it there is the caller's duty, which no type holds: a directory moved under another state directory is
+/// reached under that directory's lock as well, while this client keeps writing the directory it opened.
+/// The store's exact-version write and the watermark log's slot table are right only with one writer: two
+/// clients over one directory can acknowledge one bump twice or lose a mark. The client is `Send`, so a lane
+/// thread of a scope the lock outlives can own it while the caller's thread keeps the view.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
 /// The call itself works, and not the client's first request. It reads the mappings record of the locked
@@ -865,13 +868,27 @@ type Named = (Shard, Host, Namespace);
 /// # Errors
 ///
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
-/// line names it: a mapping whose [`reach`] is not `Shared`, by the comparison the bound soak makes before it
-/// opens its store (`policy::admitted`) and with that refusal's text and code, since a lab owner fences
-/// through reservations alone; a mapping the driver does not attach, by the rule and with the text of
-/// [`open`]'s own check, so a record whose kind and identity state no ownership mechanism yields no client;
-/// a mappings record of the locked directory that does not read, or that records another binding than `nvme`,
-/// so the binding judged is the one the lock serializes and a binding of another directory or of an earlier
-/// bind opens no store. These three stand ahead of the store directory. Then, each with the soak store's
+/// line names it:
+///
+/// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
+///    (`policy::admitted`) and with that refusal's text and code, since a lab owner fences through
+///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
+///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
+///    driver attaches the mapping.
+/// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
+///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
+///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
+///    not a canonical `vol-` name, with the text `soak store: the mappings' volume ID`, which refuses a
+///    spelling the driver's identity rule alone would take; a kind and serial whose identity row the driver
+///    refuses for the volume; a namespace ID that names no single namespace; and a sector size and capacity
+///    no attach accepts.
+/// 3. A mappings record of the locked directory that does not read, that records no NVMe binding, or whose
+///    NVMe binding differs from `nvme` in any field, so the binding judged equals the one that record holds
+///    when the call reads it. Equal values do not show which bind or which boot produced `nvme`: the call
+///    checks neither the record's instance nor its boot, so an equal binding of an earlier bind or of
+///    another directory is admitted.
+///
+/// These three stand ahead of the store directory. Then, each with the soak store's
 /// text: a state directory or a store directory the store's rule refuses; a shard record or a watermark that
 /// does not load; a shard record absent while the watermark holds its mark; and a watermark log that
 /// `Client::open` refuses.
