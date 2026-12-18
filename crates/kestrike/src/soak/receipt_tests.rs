@@ -792,6 +792,41 @@ fn an_existing_receipt_beside_a_soak_store_it_cannot_list_is_refused_and_keeps_i
 }
 
 #[test]
+fn an_existing_receipt_beside_a_store_spelling_it_cannot_list_is_refused_under_that_spelling() {
+    // Root lists a directory whatever its mode, so only another user reaches the refusal.
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        return;
+    }
+    let state = state("receipt-spelling-unlisted");
+    let spelled = state.join("Soak-Store");
+    fs::create_dir(&spelled).unwrap();
+    let apart = lookup(&state.join(STORE_DIR));
+    let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+    fs::set_permissions(&spelled, mode(0o300)).unwrap();
+    let existing = state.join("receipt");
+    fs::write(&existing, b"an earlier receipt").unwrap();
+    let refusal = open(&existing, &state).err();
+    let kept = fs::read(&existing).unwrap();
+    fs::set_permissions(&spelled, mode(0o700)).unwrap();
+    fs::remove_dir(&spelled).unwrap();
+    remove(&state);
+    assert_eq!(
+        apart,
+        Some(std::io::ErrorKind::NotFound),
+        "premise: the scratch directory tells the spellings apart"
+    );
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        (refusal, kept.as_slice()),
+        (
+            Some(format!("receipt: the Soak-Store directory: {denied}")),
+            &b"an earlier receipt"[..]
+        ),
+        "the alias scan names the spelling it cannot list and leaves the receipt's bytes"
+    );
+}
+
+#[test]
 fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() {
     let state = state("receipt-store-absent");
     let store = state.join(STORE_DIR);
@@ -1177,8 +1212,8 @@ fn a_receipt_is_refused_where_a_store_spelling_in_another_case_leaves_its_name_b
     let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(
         refused,
-        Some(format!("receipt: the {STORE_DIR} directory: {missing}")),
-        "a listed spelling of the store's name whose lookup finds no entry refuses the receipt"
+        Some(format!("receipt: the Soak-Store directory: {missing}")),
+        "a listed spelling of the store's name whose lookup finds no entry refuses the receipt under that spelling"
     );
     assert_eq!(
         kept.as_deref(),
@@ -1319,8 +1354,8 @@ fn another_spelling_of_the_store_s_name_admits_an_outside_receipt_where_it_names
         let Some((refused, kept)) = inside else {
             assert_eq!(
                 opened,
-                Err(no_store_directory()),
-                "{case}: an entry at the spelling that is no directory refuses the receipt"
+                Err(no_store_directory().replace(STORE_DIR, "Soak-Store")),
+                "{case}: an entry at the spelling that is no directory refuses the receipt under that spelling"
             );
             assert_eq!(
                 left, b"an earlier receipt",

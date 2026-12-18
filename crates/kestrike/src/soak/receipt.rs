@@ -400,11 +400,12 @@ enum Listed {
 /// If `listed` holds [`STORE_DIR`] itself and its lookup returns `NotFound`, `listed_store` propagates that error.
 /// Otherwise it propagates [`store`]'s errors and the first failed open of a listed name: `NotFound` for an absent
 /// entry, and `NotADirectory` for a symlink or other non-directory entry.
-fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> io::Result<Listed> {
+/// The refusal for a failed open of a listed name contains that name.
+fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, String> {
     let missing = match state.subdirectory(OsStr::new(STORE_DIR)) {
         Ok(store) => return Ok(Listed::Store(store)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => error,
-        Err(error) => return Err(bare(error)),
+        Err(error) => return Err(store_lookup(bare(error))),
     };
     #[cfg(test)]
     if let Some(pause) = BEHIND_STORE_LOOKUP.take() {
@@ -414,12 +415,15 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> io::Result<Listed
         .iter()
         .any(|name| name.as_bytes() == STORE_DIR.as_bytes())
     {
-        return Err(missing);
+        return Err(store_lookup(missing));
     }
     let spelled = listed
         .iter()
-        .map(|name| Ok((name.clone(), state.subdirectory(name).map_err(bare)?)))
-        .collect::<io::Result<_>>()?;
+        .map(|name| match state.subdirectory(name) {
+            Ok(directory) => Ok((name.clone(), directory)),
+            Err(error) => Err(spelled_lookup(name, bare(error))),
+        })
+        .collect::<Result<_, String>>()?;
     Ok(Listed::Spelled(spelled))
 }
 
@@ -478,7 +482,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         }
     }
     let scan = |directory: &HeldDirectory, spelling: &OsStr| {
-        let names = directory.names().map_err(store_lookup)?;
+        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -494,7 +498,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         }
         Ok(())
     };
-    let store = match listed_store(state, &listed).map_err(store_lookup)? {
+    let store = match listed_store(state, &listed)? {
         Listed::Store(store) => store,
         Listed::Spelled(spelled) => {
             for (spelling, directory) in &spelled {
@@ -572,7 +576,14 @@ fn state_lookup(error: io::Error) -> String {
 }
 
 fn store_lookup(error: io::Error) -> String {
-    format!("receipt: the {STORE_DIR} directory: {error}")
+    spelled_lookup(OsStr::new(STORE_DIR), error)
+}
+
+fn spelled_lookup(spelling: &OsStr, error: io::Error) -> String {
+    format!(
+        "receipt: the {} directory: {error}",
+        spelling.to_string_lossy()
+    )
 }
 
 const FIXED: [&str; 4] = [
