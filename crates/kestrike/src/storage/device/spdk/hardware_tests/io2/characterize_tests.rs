@@ -2646,12 +2646,13 @@ fn a_node_is_held_to_the_probed_volume_by_the_number_and_the_serial_of_its_own_o
 #[test]
 fn the_serial_s_read_takes_a_bounded_regular_file_on_the_mount_of_the_host_s_sysfs() {
     use super::cell_form::serial_shown;
-    let online = Path::new("/sys/devices/system/cpu/online");
-    let text = std::fs::read_to_string(online).unwrap();
+    // The kernel fixes the `possible` CPU set at boot.
+    let possible = Path::new("/sys/devices/system/cpu/possible");
+    let text = std::fs::read_to_string(possible).unwrap();
     let (real, version) = (Path::new("/sys"), Path::new("/proc/version"));
     assert!(text.ends_with('\n') && std::fs::read(version).is_ok());
     assert_eq!(
-        serial_shown(real, online).as_deref(),
+        serial_shown(real, possible).as_deref(),
         text.strip_suffix('\n')
     );
     assert_eq!(serial_shown(real, version), None, "another mount");
