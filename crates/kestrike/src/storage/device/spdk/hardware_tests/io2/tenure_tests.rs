@@ -32,7 +32,7 @@ pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
 /// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor it opens on it, following no link, and takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, whatever a base that hands its group down adds to it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
-pub(super) struct Dir {
+pub(in super::super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
     /// The descriptor on the root, opened as a directory with no following of a link.
@@ -40,7 +40,7 @@ pub(super) struct Dir {
 }
 
 impl Dir {
-    pub(super) fn new() -> Self {
+    pub(in super::super) fn new() -> Self {
         let base = cell_form::scratch_base();
         Self::rooted(&base).unwrap_or_else(|entry| {
             let (base, entry) = (base.display(), entry.display());
@@ -120,7 +120,7 @@ impl Dir {
         Self::unmade(&self.root, &self.held)
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(in super::super) fn path(&self) -> &Path {
         &self.dir
     }
 }
