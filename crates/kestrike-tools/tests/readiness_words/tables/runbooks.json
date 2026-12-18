@@ -903,6 +903,8 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "2"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
    "in": ["Do not bind.",
+          "A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or `/proc/PID/map_files/...` for a mapping by device number).",
+          "The path is text that the process chose.",
           "A mark counts at the start of a line of the script's output alone, and a terminal wraps a line that is longer than its row.",
           "No file's name puts a mark at the start of a terminal's row, whatever the row's width, and none pads a row with blanks: behind its own mark, a line of the two scans by name holds the words of a mark with `?` in the place of each blank between them, as `device?confirmed:`, and no two blanks in a row.",
           "Where a line wraps, run this step again with its output written to a new file in `/run`, which root alone writes: first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then `{ date -u; sh scripts/bind-holders.sh \"$ctrl\"; echo \"exit $?\"; } >| \"$out\" 2>&1`, and read that file with wrapping off, `less -S \"$out\"`.",
