@@ -50,6 +50,7 @@ use super::values::{members, said};
 use crate::args::Values;
 use crate::chaos_judges::core::receipt::stamp_now;
 use crate::environ::{self, Environ};
+use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
@@ -66,11 +67,6 @@ const PASSED_OVER: [&str; 3] = ["selection-refused", "raw-failed", "zero-executi
 const MISSING: &str = "missing-result";
 /// The refusals of a run that stopped ahead of a verdict.
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
-/// The variables by which a caller's environment, a hook of Git among the callers, names
-/// another work tree or another index than the checkout's own. The command's Git calls and
-/// its children run without them, so the check that the checkout holds no tracked change
-/// reads the files and the index of the checkout that the command judges.
-const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
 /// The lock file from which the Cargo of a scratch copy resolves its build.
 pub(super) const LOCK: &str = "Cargo.lock";
 /// The section of the declared test inventory that lists each package's test targets by the
@@ -734,7 +730,13 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let (started, clock) = (stamp_now(), Instant::now());
     let mut environ = environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    for name in GIT_REDIRECTS {
+    // A caller's environment, a hook of Git among the callers, can name another repository,
+    // work tree, index or object store than the checkout's own. The command's Git calls and
+    // its children run without those variables: the check that the checkout holds no tracked
+    // change reads the files and the index of the checkout that the command judges, and the
+    // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for the
+    // tree's status and revision, read the repository of the scratch copy they run in.
+    for name in REPOSITORY_VARIABLES {
         environ::remove(&mut environ, name);
     }
     let environ = &environ;

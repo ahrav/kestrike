@@ -59,8 +59,10 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// `caller-build` a toolchain that the workflow does not state and a level of the dev profile
 /// that the lane does not build at; under `caller-terminal` the settings of Cargo's terminal
 /// under which Cargo colors its lines, prints no header and no test name, and prints each
-/// header as a command line.
-const CALLER: [(&str, &str, &str); 12] = [
+/// header as a command line; under `git-dir` the Git directory of another repository, a valid
+/// one with a commit of its own, and under `git-stores` that repository's directory as the
+/// common directory and its object store.
+const CALLER: [(&str, &str, &str); 15] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -77,6 +79,13 @@ const CALLER: [(&str, &str, &str); 12] = [
     ("caller-terminal", "CARGO_TERM_COLOR", "always"),
     ("caller-terminal", "CARGO_TERM_QUIET", "true"),
     ("caller-terminal", "CARGO_TERM_VERBOSE", "true"),
+    ("git-dir", "GIT_DIR", "{work}/other/.git"),
+    ("git-stores", "GIT_COMMON_DIR", "{work}/other/.git"),
+    (
+        "git-stores",
+        "GIT_OBJECT_DIRECTORY",
+        "{work}/other/.git/objects",
+    ),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -245,7 +254,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// a file in the receipts' directory that names the pin and the value, and the caller's place
 /// of the native install; with `ROW_STANDIN=caller-terminal` it requires Cargo's terminal
 /// settings in the plain form under which the lane's listing and run read as the hosted
-/// job's, where another value leaves a file that names the setting and the value; a lane that holds the path of a lock file or a build directory of
+/// job's, where another value leaves a file that names the setting and the value; a lane that holds one of the five variables by which a caller points Git at another repository, or the path of a lock file or a build directory of
 /// Cargo's in its environment leaves
 /// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
@@ -306,6 +315,8 @@ case "${1-}:${ROW_STANDIN-}" in
       done
     fi
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
+    [ -z "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_COMMON_DIR-}${GIT_OBJECT_DIRECTORY-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-a-repository-variable-of-git"
     [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-the-path-of-a-lock-file"
     [ -z "${CARGO_BUILD_BUILD_DIR-}" ] \
@@ -371,7 +382,8 @@ exec "$git" "$@"
 /// and no library, `library-renamed` a library of another name beside an integration test of
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
 /// Started in a scratch copy
-/// with the name of a shell's start-up file in its environment, it leaves a file in the
+/// with the name of a shell's start-up file in its environment, or with one of the five
+/// variables by which a caller points Git at another repository, it leaves a file in the
 /// receipts' directory that says so. Its reading of the configuration in effect, which the
 /// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
 /// prints the table of the files Cargo reads for the working directory: the `resolver`
@@ -391,6 +403,8 @@ case "$PWD" in
   */tmp/verify-receipts-row-*/tree)
     [ -z "${BASH_ENV-}${ENV-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
+    [ -z "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_COMMON_DIR-}${GIT_OBJECT_DIRECTORY-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-repository-variable-of-git"
     case "$1" in
       -Zunstable-options)
         [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
@@ -820,6 +834,15 @@ fn ran(case: &Case) -> Ran {
             let named = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
             fs::write(directory.join("config.toml"), named).expect("the configuration is written");
         }
+    }
+    // Another repository than the checkout's, with a commit of its own, which the caller's
+    // environment names by Git's variables.
+    if ["git-dir", "git-stores"].contains(&case.standin) {
+        let other = work.join("other");
+        fs::create_dir(&other).expect("the other repository's directory is made");
+        git(&other, &["init", "-q", "-b", "main", "--template="]).expect("it is a repository");
+        let told = "another repository's commit";
+        git(&other, &["commit", "-q", "--allow-empty", "-m", told]).expect("it holds a commit");
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -1726,6 +1749,12 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names a lock file outside the copy",
         shows: "one full commit: the lane's child holds the path of no lock file, and the command's own two children, the reading of the package's targets and a rerun's Cargo, hold the path of their copy's lock file under Cargo's name for it, whatever path the caller holds there: no Cargo of a run resolves the dependencies of a build that a receipt names by the judged commit from a lock file outside its copy",
         stored: false, standin: "lock-path", said: REJECTION, ..REJECTED },
+    Case { name: "a caller whose environment names another repository's Git directory",
+        shows: "one full commit: a child that reads another repository than the checkout's: the lane, the reading of the package's targets and a rerun, whose reproducer asks Git for the tree's status and revision, inherit none of the five variables by which a caller points Git at another repository; the verdict is the checkout's own",
+        stored: false, standin: "git-dir", said: REJECTION, ..REJECTED },
+    Case { name: "a caller whose environment names another repository's common directory and object store",
+        shows: "one full commit: the same for the two variables that name a repository's common directory and its object store",
+        stored: false, standin: "git-stores", said: REJECTION, ..REJECTED },
     Case { name: "a caller whose environment names a build directory outside the copy",
         shows: "RW4: a file written outside the copy: Cargo keeps a build's intermediate units, the test executable among them, in its build directory, which the caller's variable would place outside the copy; the lane's child holds no such variable and a rerun's Cargo holds the copy's own",
         stored: false, standin: "build-directory", said: REJECTION, ..REJECTED },
