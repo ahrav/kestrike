@@ -145,7 +145,8 @@ pub enum BindError {
     /// recorded kind must hold, and an ENI's must be a supported ENA pair.
     /// Release accepts three driver states there: unbound, bound to
     /// `vfio-pci`, or bound to the recorded original driver. A mismatch
-    /// yields `NotRecorded`.
+    /// yields `NotRecorded`, except at the address of a recorded controller
+    /// whose PCI function has left the host.
     NotRecorded(DeviceState),
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
@@ -1107,15 +1108,25 @@ impl<K: Kernel> Binder<K> {
         nvme.and(eni)
     }
 
-    /// Restores every recorded device under the device locks the caller
-    /// holds, the ENI with its network state, unbinding from `vfio-pci` only
-    /// the devices in `guarded`.
-    fn restore_recorded(&self, mappings: &Mappings, guarded: &[&String]) -> Result<(), BindError> {
+    /// The caller holds the device locks. `restore_recorded` restores the
+    /// recorded ENI and its network state. It restores the recorded NVMe
+    /// controller only when `left` is false. Only devices in `guarded`
+    /// qualify for unbinding from `vfio-pci`.
+    fn restore_recorded(
+        &self,
+        mappings: &Mappings,
+        guarded: &[&String],
+        left: bool,
+    ) -> Result<(), BindError> {
         let unbind = VfioUnbind::Guarded(guarded);
-        let nvme = mappings.nvme.as_ref().map_or(Ok(()), |n| {
-            let (driver, original) = (&n.original_driver, n.original_override.as_deref());
-            self.restore(&n.bdf, driver, original, unbind)
-        });
+        let nvme = mappings
+            .nvme
+            .as_ref()
+            .filter(|_| !left)
+            .map_or(Ok(()), |n| {
+                let (driver, original) = (&n.original_driver, n.original_override.as_deref());
+                self.restore(&n.bdf, driver, original, unbind)
+            });
         let eni = mappings
             .eni
             .as_ref()
@@ -1477,7 +1488,11 @@ impl<K: Kernel> Binder<K> {
     /// group guard for every recorded device on `vfio-pci`. It holds the
     /// guards and the device locks through every unbind and restore, so no
     /// process opens one of those groups meanwhile. A device already on its
-    /// recorded driver, or unbound, goes straight to restore. Once it holds
+    /// recorded driver, or unbound, goes straight to restore. A recorded
+    /// controller whose PCI function has left the host
+    /// (`Host::function_left`) has no driver or override to restore:
+    /// release writes for the record's other devices alone and then removes
+    /// the record. Once it holds
     /// every recorded device's lock, release refuses with `OtherOwner` when
     /// the mappings file of one of `others`, the state directories of this
     /// host's other owners, records one of those devices, before any device
@@ -1504,7 +1519,8 @@ impl<K: Kernel> Binder<K> {
     /// recorded device on `vfio-pci`, its original driver or none, or its
     /// driver lookup fails, or when the controller's live PCI pair differs
     /// from the recorded pair or falls outside the PCI pairs the recorded
-    /// kind's identity rows list;
+    /// kind's identity rows list, each unless the address is the recorded
+    /// controller's and `Host::function_left` shows its function gone;
     /// `VfioInUse` while the kernel refuses a recorded device's VFIO group
     /// file because a process holds that file or one of the group's devices;
     /// `VfioGroup` when a guard cannot be verified; `Changed` when a device
@@ -1570,12 +1586,18 @@ impl<K: Kernel> Binder<K> {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
         }
         let mut on_vfio = Vec::new();
+        let mut left = false;
         for (bdf, original, ids) in devices {
             let state = self.state(bdf);
             let driver_ok = self.host.driver_link(bdf).is_some_and(|driver| {
                 matches!(driver.as_deref(), None | Some(VFIO)) || driver.as_ref() == Some(original)
             });
             if !self.host.pci_id(bdf).is_some_and(|id| ids.contains(&id)) || !driver_ok {
+                let controller = mappings.nvme.as_ref().is_some_and(|n| &n.bdf == bdf);
+                if controller && self.host.function_left(bdf) {
+                    left = true;
+                    continue;
+                }
                 return Err(BindError::NotRecorded(state));
             }
             if state.driver.as_deref() == Some(VFIO) {
@@ -1586,7 +1608,7 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
-        self.restore_recorded(&mappings, &on_vfio)?;
+        self.restore_recorded(&mappings, &on_vfio, left)?;
         drop(guards);
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.

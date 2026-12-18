@@ -40,7 +40,9 @@
 //!   status, and holds every guard from before its first write through the
 //!   restores. It restores exactly the recorded driver and override,
 //!   verifies them, and reports each device's actual state when a step
-//!   fails.
+//!   fails. A recorded controller whose PCI function has left the host,
+//!   as after a detach of its volume, has nothing to restore: the release
+//!   restores the record's other devices and removes the record.
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
@@ -198,6 +200,8 @@
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
 
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 pub(crate) mod authority_tests;
