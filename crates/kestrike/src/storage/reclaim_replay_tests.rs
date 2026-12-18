@@ -409,7 +409,7 @@ const STEP: &str = "  action step = any {someEnter, someExit, lease, unlease, re
 
 /// Requires the model's `step` line to match the choices the replay drives.
 ///
-/// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration.
+/// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration. The count reads no comment as one: a live declaration whose two words a comment parts is not counted, so a text that holds such a declaration beside a copy of [`STEP`] on a comment's line of its own passes.
 ///
 /// # Errors
 ///
@@ -529,7 +529,7 @@ fn negative_control_a_trace_altered_in_a_recorded_event_fails_at_its_step() {
     }
 }
 
-/// A state altered in one of the members the replay compares fails the replay at that state, through the comparison of the storage with the model's state: the era, a pin, the slot's incarnation, its count, its stamp, each field of the pass, and what is outstanding. Each row changes what one member of that comparison reads and no other: the anchor's flag cleared beside one right lowers the count and leaves it above zero, and one more right with the anchor's flag cleared keeps the count and raises the leases outstanding.
+/// A state altered in one of the members the replay compares fails the replay at that state, through the comparison of the storage with the model's state: the era, a pin, the slot's incarnation, its count, a retired slot's stamp, the pass's flag, an active pass's recorded start, smallest pin and next record, and what is outstanding. Each row changes what one member of that comparison reads and no other: the anchor's flag cleared beside one right lowers the count and leaves it above zero, and one more right with the anchor's flag cleared keeps the count and raises the leases outstanding.
 #[test]
 fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state() {
     let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
@@ -544,6 +544,10 @@ fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state()
             vec![("/anchored", anchored.clone(), cleared.clone())],
         ),
         ("the stamp", vec![("/stamp", number(1), number(2))]),
+        (
+            "the pass's flag",
+            vec![("/pass/on", Value::from(true), Value::from(false))],
+        ),
         (
             "the pass's start",
             vec![("/pass/start", number(2), number(1))],
@@ -634,13 +638,22 @@ fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
     );
 }
 
-/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps, and steps of -1, of 0, of null and of no member, each with every state kept, with the `init` state alone and with none. Steps of 0 with no state is the one row of an empty trace whose count is a count, so the empty trace alone is what it refuses. The `init` state alone fits steps of 0 and replays; beside it, steps of -1, of null and of no member are refused for the count alone, which is no count.
+/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps at its end, one short at its start, whose first state is then another action than `init` and is not what the refusal names, and steps of -1, of 0, of null and of no member, each with every state kept, with the `init` state alone and with none. Steps of 0 with no state is the one row of an empty trace whose count is a count, so the empty trace alone is what it refuses. The `init` state alone fits steps of 0 and replays; beside it, steps of -1, of null and of no member are refused for the count alone, which is no count.
 #[test]
 fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_state() {
     let short = edited("pinnedReaderHolds", |trace| {
         trace["states"].as_array_mut().unwrap().pop();
     });
     assert_eq!(short, Err("fixture length".into()));
+    let headless = edited("pinnedReaderHolds", |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        assert_eq!(
+            states[0][STATE]["ev"]["act"], "enter",
+            "premise: the first state left is no `init`"
+        );
+    });
+    assert_eq!(headless, Err("fixture length".into()));
     let zero = Value::from(0);
     for steps in [
         Some((-1).into()),
@@ -669,7 +682,7 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
     }
 }
 
-/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order. The fifth holds the committed rows and a further row of reader 1 behind them, which decodes by reader to the same pins and which a check of the first two rows passes.
+/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order. The fifth holds the committed rows and a further row of reader 1 behind them, which decodes by reader to the same pins and which a check of the first two rows passes. The sixth holds the committed pins by position and names reader 2 in reader 1's place, which a check of the rows' count and of their order passes.
 #[test]
 fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_its_state() {
     let row = |reader: i64, era: i64| {
@@ -690,6 +703,7 @@ fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_
             vec![row(0, 1), row(1, 0), row(1, 0)],
             "[Some(0), Some(1), Some(1)]",
         ),
+        (vec![row(0, 1), row(2, 0)], "[Some(0), Some(2)]"),
     ] {
         let altered = edited("pinnedReaderHolds", |trace| {
             let table = &mut trace["states"][1][STATE]["pins"]["#map"];
@@ -736,12 +750,16 @@ fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
     }
 }
 
-/// A text of the model whose `step` holds one more choice, ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line. So is a text that keeps the committed line, byte for byte, in a line comment or in a block comment above that grown `step`.
+/// A text of the model whose `step` holds one more choice, the model's own `init` ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line. So is a text that keeps the committed line, byte for byte, in a line comment or in a block comment above that grown `step`.
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     let model = std::str::from_utf8(MODEL).unwrap();
     let refused = Err("the model's step chooses among other actions than the replay drives");
-    for (at, grown) in [("any {", "any {rest, "), ("}", ", rest}")] {
+    assert!(
+        model.contains("\n  action init = ") && !STEP.contains("init"),
+        "premise: the model defines `init`, which its step does not choose"
+    );
+    for (at, grown) in [("any {", "any {init, "), ("}", ", init}")] {
         let grown = STEP.replacen(at, grown, 1);
         let text = model.replacen(STEP, &grown, 1);
         assert_ne!(text, model, "premise: the text holds the step line");
