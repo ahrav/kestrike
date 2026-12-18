@@ -710,8 +710,9 @@ struct Warm {
     /// or of the opening `reopen` runs in its place, where its unit bound still charges the units its load omitted
     /// ([`probed`]).
     unstepped: Option<u8>,
-    /// With `checkpoint`, the tenure opens its suffix again over the record its Publish committed and runs no
-    /// store step: the opening finds the tenure's log open and tells it what that record names.
+    /// With `checkpoint`, the tenure opens its suffix again (`open_suffix`) over the record its Publish committed,
+    /// in place of the store step of its suffix (`suffix_step`): the opening finds the tenure's log open and tells
+    /// it what that record names.
     reopen: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
     foreign_step: bool,
@@ -3209,11 +3210,11 @@ fn a_successor_charges_its_omitted_units_behind_a_removal_and_behind_its_publish
 
 /// The omitted units return to zero where the tenure opens its suffix again over the record of its own Publish.
 /// The second tenure publishes a checkpoint of its 48 members and attempts the wide fill, which it refuses at
-/// 48 + 16 + 1 units: its log has read no record of that checkpoint. It runs no store step. It opens its suffix
-/// again over the record the Publish committed, which names that checkpoint and suffixes of this tenure alone;
-/// the opening finds the log open and tells it what the record names. The tenure then acknowledges the same fill
-/// at 48 + 16 units, the capacity itself. The third tenure loads the second's checkpoint and serves every judged
-/// key, the wide fill's among them.
+/// 48 + 16 + 1 units: its log has read no record of that checkpoint. It runs no `suffix_step`. It opens its suffix
+/// again through `open_suffix` over the record the Publish committed, which names that checkpoint and suffixes of
+/// this tenure alone; the opening finds the log open and tells it what the record names. The tenure then
+/// acknowledges the same fill at 48 + 16 units, the capacity itself. The third tenure loads the second's checkpoint
+/// and serves every judged key, the wide fill's among them.
 #[test]
 fn a_successor_charges_no_omitted_unit_behind_an_opening_over_the_record_of_its_own_checkpoint() {
     let second = Warm {
