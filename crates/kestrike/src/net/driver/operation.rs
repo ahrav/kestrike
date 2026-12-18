@@ -175,7 +175,7 @@ pub struct Terminal {
     pub status: Option<Status>,
     /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
-    /// The object of a `Complete` get; `None` under every other outcome.
+    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,
     /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,
@@ -257,8 +257,13 @@ impl Terminal {
 
     /// Whether the terminal's buffer is the one `place` names by its address and its length. A buffer moves from holder to holder and is never copied, so while it lives the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
     pub(super) fn stands_at(&self, place: (usize, usize)) -> bool {
-        (self.buffer.as_ptr().addr(), self.buffer.len()) == place
+        place_of(&self.buffer) == place
     }
+}
+
+/// The place of `buffer`, its address and its length, by which the completion table holds a buffer that comes back to the one that left.
+pub(super) fn place_of(buffer: &[u8]) -> (usize, usize) {
+    (buffer.as_ptr().addr(), buffer.len())
 }
 
 /// What a take of an operation's terminal found.
