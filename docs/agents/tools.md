@@ -1320,13 +1320,19 @@ the jar path its caller names and refuses one that holds a colon or a byte outsi
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
-SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
-Behind the summary's encode the runner reads the signal record for the last time ahead of the
-summary write, and a signal recorded by that read leaves no `results.json`. A signal recorded behind
-that read leaves `results.json` whole and stops the next write of a standard stream, so the command
-exits 129, 130 or 143 beside a whole file. Exit 0, and not the file's presence, shows an
-uninterrupted run, and the TLC judge refuses a nonzero exit ahead of its read of the summary. Once the
-entry's stream writer observes a recorded signal, it refuses further writes.
+SIGINT or SIGTERM, respectively. Behind the summary's encode the runner reads the signal record
+ahead of the summary write, and a signal recorded by that read leaves no `results.json`. The
+command reads the record for the last time behind the closing line or the line of its failure,
+and a signal recorded by that read takes precedence over every other exit: the command removes the
+`results.json` its exclusive create made and exits 129, 130 or 143, or exits 1 where the removal
+fails. A `results.json` the run did not create stays. Exits 129, 130 and 143 thus stand beside no
+`results.json` of the run, and a signal recorded behind the last read leaves the exit that read
+found beside the file, exit 0 beside a whole file where every case passed. A SIGKILL, or the loss
+of the host, between the summary write and the exit leaves a whole file beside the kill's exit
+status or beside no recorded exit. Exit 0, and not the file's
+presence, shows an uninterrupted run: the TLC judge refuses a nonzero exit, and evidence with no
+recorded exit, ahead of its read of the summary. Once the entry's stream writer observes a
+recorded signal, it refuses further writes.
 A failure of a step on a Java child, the pipe of its captured output, the reader thread, a read of
 the output or the wait for and the end of the child, names that step ahead of the system's error,
 and output that is not UTF-8 names its source: `java -version output`, `SANY output`, the model a

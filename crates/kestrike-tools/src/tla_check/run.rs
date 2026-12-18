@@ -290,11 +290,23 @@ pub(super) fn write_with_close(
     data: &[u8],
     finish: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<(), RunFailure> {
+    write_created(path, data, finish, &mut false)
+}
+
+pub(super) fn write_created(
+    path: &Path,
+    data: &[u8],
+    finish: impl FnOnce(File) -> io::Result<()>,
+    created: &mut bool,
+) -> Result<(), RunFailure> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .and_then(|mut file| file.write_all(data).and(finish(file)))
+        .and_then(|mut file| {
+            *created = true;
+            file.write_all(data).and(finish(file))
+        })
         .map_err(at(path))
 }
 

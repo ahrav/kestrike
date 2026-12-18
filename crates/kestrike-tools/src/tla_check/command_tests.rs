@@ -1057,61 +1057,99 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
     }
 }
 
-#[test]
-fn a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrupt_exit() {
-    use crate::genmc::refusal::{Code, Error};
+const LATE_ROLE: &str = "KESTRIKE_TLC_LATE_SIGNAL_ROLE";
+const LATE_ROOT: &str = "KESTRIKE_TLC_LATE_SIGNAL_FIXTURE";
+const LATE_HOOK: &str = "KESTRIKE_TLC_LATE_SIGNAL_HOOK";
+
+fn late_role() {
+    let Some(root) = std::env::var_os(LATE_ROLE).and(std::env::var_os(LATE_ROOT)) else {
+        return;
+    };
+    let top = PathBuf::from(root);
+    let evidence = top.join("evidence");
+    let marker = top.join("raised");
+    let raise: Box<dyn FnOnce()> = Box::new(move || {
+        // SAFETY: `raise` takes the signal's number by value.
+        let raised = unsafe { libc::raise(libc::SIGINT) };
+        assert_eq!(raised, 0);
+        File::create_new(&marker).unwrap();
+    });
+    match std::env::var(LATE_HOOK).unwrap().as_str() {
+        "checked" => CHECKED.with(|slot| *slot.borrow_mut() = Some(raise)),
+        "settled" => SETTLED.with(|slot| *slot.borrow_mut() = Some(raise)),
+        other => panic!("no hook is named {other}"),
+    }
+    let args: [OsString; 8] = [
+        "--jar".into(),
+        top.join("tlc.jar").into_os_string(),
+        "--workers".into(),
+        "8".into(),
+        "--tier".into(),
+        "pr".into(),
+        "--output".into(),
+        evidence.join("tlc").into_os_string(),
+    ];
+    let sink = OpenOptions::new()
+        .append(true)
+        .open(evidence.join("tlc.txt"))
+        .unwrap();
+    std::process::exit(i32::from(run_at(
+        &top,
+        &args,
+        &available(),
+        sink.as_fd(),
+        io::stderr().as_fd(),
+    )));
+}
+
+struct LateRun {
+    scratch: Scratch,
+    code: Option<i32>,
+    stderr: String,
+    printed: String,
+}
+
+impl LateRun {
+    fn evidence(&self) -> PathBuf {
+        self.scratch.0.join("evidence")
+    }
+
+    fn result(&self) -> PathBuf {
+        self.evidence().join("tlc").join("results.json")
+    }
+
+    fn raised(&self) -> bool {
+        self.scratch.0.join("raised").is_file()
+    }
+
+    fn passed(&self) -> Vec<&str> {
+        self.printed
+            .lines()
+            .filter_map(|line| line.strip_prefix("PASS "))
+            .filter_map(|rest| rest.split(' ').next())
+            .collect()
+    }
+}
+
+fn late_run(test: &str, hook: &str, tlc: &str) -> LateRun {
     use crate::process_support::Pinned;
     use std::process::Stdio;
 
-    const ROLE: &str = "KESTRIKE_TLC_LATE_SIGNAL_ROLE";
-    const ROOT: &str = "KESTRIKE_TLC_LATE_SIGNAL_FIXTURE";
-    const TEST: &str = "tla_check::command::tests::a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrupt_exit";
-    if std::env::var_os(ROLE).is_some() {
-        let top = PathBuf::from(std::env::var_os(ROOT).unwrap());
-        let evidence = top.join("evidence");
-        CHECKED.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(|| {
-                // SAFETY: `raise` takes the signal's number by value.
-                let raised = unsafe { libc::raise(libc::SIGINT) };
-                assert_eq!(raised, 0);
-            }));
-        });
-        let args: [OsString; 8] = [
-            "--jar".into(),
-            top.join("tlc.jar").into_os_string(),
-            "--workers".into(),
-            "8".into(),
-            "--tier".into(),
-            "pr".into(),
-            "--output".into(),
-            evidence.join("tlc").into_os_string(),
-        ];
-        let sink = OpenOptions::new()
-            .append(true)
-            .open(evidence.join("tlc.txt"))
-            .unwrap();
-        std::process::exit(i32::from(run_at(
-            &top,
-            &args,
-            &available(),
-            sink.as_fd(),
-            io::stderr().as_fd(),
-        )));
-    }
-
     let records = rows("command_recorded.json", DOCUMENT);
     let mut arguments = records[0].arguments.clone();
-    arguments[1] = string(
-        "#!/bin/sh\ncase $1 in -version) printf '%s\\n' 'openjdk version \"21\"'; exit 0;; esac\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n",
+    let script = format!(
+        "#!/bin/sh\ncase $1 in -version) printf '%s\\n' 'openjdk version \"21\"'; exit 0;; esac\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) {tlc}printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n"
     );
+    arguments[1] = string(script.as_str());
     let scratch = Scratch::new("tlc-late-signal");
-    let top = &scratch.0;
-    let Invocation { mut env, .. } = placed(top, &arguments);
+    let top = scratch.0.clone();
+    let Invocation { mut env, .. } = placed(&top, &arguments);
     let evidence = top.join("evidence");
     directory(&evidence);
     new_file(&evidence.join("tlc.txt"), b"").unwrap();
-    env.push((ROLE.into(), "1".into()));
-    env.push((ROOT.into(), top.clone().into_os_string()));
+    env.push((LATE_ROLE.into(), "1".into()));
+    env.push((LATE_ROOT.into(), top.into_os_string()));
+    env.push((LATE_HOOK.into(), hook.into()));
     let exe = std::env::current_exe().unwrap();
     let mut role = process::spawned(
         OsStr::new("/usr/bin/env"),
@@ -1120,7 +1158,7 @@ fn a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrup
         &mut |cmd| {
             cmd.args(["--default-signal=INT", "--"])
                 .arg(&exe)
-                .args(["--exact", TEST])
+                .args(["--exact", test])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
@@ -1134,21 +1172,71 @@ fn a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrup
         .unwrap();
     let stderr = String::from_utf8(role.wait_with_output().unwrap().stderr).unwrap();
     pin.released();
-    assert_eq!(status.code(), Some(130), "{stderr}");
-    assert_eq!(stderr, "");
-    let output = evidence.join("tlc");
     let printed = fs::read_to_string(evidence.join("tlc.txt")).unwrap();
+    LateRun {
+        scratch,
+        code: status.code(),
+        stderr,
+        printed,
+    }
+}
+
+#[test]
+fn a_signal_recorded_behind_the_last_check_and_ahead_of_the_closing_line_leaves_no_result_file_beside_the_interrupt_exit()
+ {
+    const TEST: &str = "tla_check::command::tests::a_signal_recorded_behind_the_last_check_and_ahead_of_the_closing_line_leaves_no_result_file_beside_the_interrupt_exit";
+    late_role();
+    for (label, tlc, passed) in [
+        ("a run whose cases pass", "", &["first", "last"][..]),
+        (
+            "a run whose last case fails",
+            "case $PWD in */last) exit 12;; esac; ",
+            &["first"][..],
+        ),
+    ] {
+        let run = late_run(TEST, "checked", tlc);
+        assert!(
+            run.raised(),
+            "{label}: the hook behind the check raises SIGINT"
+        );
+        assert_eq!(run.code, Some(130), "{label}: {}", run.stderr);
+        assert_eq!(run.stderr, "", "{label}");
+        assert_eq!(run.passed(), passed, "{label}: {}", run.printed);
+        assert!(
+            run.evidence().join("tlc/last/tlc.log").is_file(),
+            "{label}: the last case ran"
+        );
+        assert!(
+            !run.printed.contains("expected outcomes verified"),
+            "{label}: {}",
+            run.printed
+        );
+        assert!(
+            !run.result().exists(),
+            "{label}: a signal recorded ahead of the closing line leaves no result file"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_behind_the_last_read_leaves_exit_0_beside_the_whole_result_file() {
+    use crate::genmc::refusal::{Code, Error};
+
+    const TEST: &str = "tla_check::command::tests::a_signal_recorded_behind_the_last_read_leaves_exit_0_beside_the_whole_result_file";
+    late_role();
+    let run = late_run(TEST, "settled", "");
+    assert!(run.raised(), "the hook behind the last read raises SIGINT");
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stderr, "");
     assert!(
-        printed.lines().any(|line| line.starts_with("PASS last ")),
-        "{printed}"
+        run.printed.ends_with("All 2 expected outcomes verified.\n"),
+        "{}",
+        run.printed
     );
-    assert!(!printed.contains("expected outcomes verified"), "{printed}");
-    let result = output.join("results.json");
-    assert!(
-        result.is_file(),
-        "a signal recorded behind the last check leaves the result file"
-    );
-    let results = fs::read(&result).unwrap();
+    let results = fs::read(run.result()).unwrap();
+    let evidence = run.evidence();
+    let output = evidence.join("tlc");
+    let top = &run.scratch.0;
 
     let jar = top.join("tlc.jar");
     let object = |members: Vec<(&str, Value)>| {
@@ -1193,18 +1281,39 @@ fn a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrup
     .unwrap();
     new_file(&evidence.join("results.json"), &results).unwrap();
     let cases: BTreeSet<String> = ["first", "last"].map(str::to_owned).into();
-    let judged = |exit: &str| {
-        fs::write(evidence.join("tlc.exit"), format!("{exit}\n")).unwrap();
+    let judged = |exit: Option<&str>| {
+        let path = evidence.join("tlc.exit");
+        match exit {
+            Some(exit) => fs::write(&path, format!("{exit}\n")).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
         crate::judge_tlc::command_rules(&evidence, &registry, &record, "pr", &cases, false)
     };
-    let Err(Error::Refusal(refused)) = judged("130") else {
-        panic!("the judge takes the run that exited 130");
-    };
-    assert_eq!(
-        (refused.code(), refused.reason()),
-        (Code::Incomplete, "the run was interrupted (exit 130)")
-    );
-    let credited = judged("0").unwrap_or_else(|error| panic!("the result file is whole: {error}"));
+    for (exit, code, reason) in [
+        (
+            Some("130"),
+            Code::Incomplete,
+            "the run was interrupted (exit 130)",
+        ),
+        (Some("137"), Code::Mismatch, "the runner exited 137: "),
+        (
+            None,
+            Code::ToolFailure,
+            "the lane recorded no runner command or exit: ",
+        ),
+    ] {
+        let Err(Error::Refusal(refused)) = judged(exit) else {
+            panic!("the judge takes the whole result file beside the exit {exit:?}");
+        };
+        assert_eq!(refused.code(), code, "{exit:?}");
+        assert!(
+            refused.reason().starts_with(reason),
+            "{exit:?}: {}",
+            refused.reason()
+        );
+    }
+    let credited =
+        judged(Some("0")).unwrap_or_else(|error| panic!("the result file is whole: {error}"));
     assert_eq!(
         credited
             .results
@@ -1212,6 +1321,92 @@ fn a_signal_behind_the_last_check_leaves_a_whole_result_file_beside_the_interrup
             .map(ToString::to_string)
             .collect::<Vec<_>>(),
         ["first", "last"]
+    );
+}
+
+thread_local! {
+    static WITHDRAWN: process::Interrupt = const { process::Interrupt::new() };
+}
+
+fn locking_close(file: File) -> io::Result<()> {
+    let path = fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the result file has no parent"))?;
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o500))?;
+    WITHDRAWN.with(|interrupt| interrupt.record(libc::SIGINT));
+    crate::fixtures::close(file)
+}
+
+#[test]
+fn the_last_read_removes_only_the_result_file_the_run_created_and_a_failed_removal_exits_1() {
+    let records = rows("command_recorded.json", DOCUMENT);
+    let available = available();
+    WITHDRAWN.with(|interrupt| {
+        let scratch = Scratch::new("tlc-withdrawal");
+        let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
+        let facts = Facts {
+            interrupt: Some(interrupt),
+            close: locking_close,
+            ..made_facts(&available, &env)
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = output.join("results.json");
+        assert_eq!(
+            (exit, String::from_utf8(err).unwrap()),
+            (
+                1,
+                format!(
+                    "tla-check: {}: Permission denied (os error 13)\n",
+                    result.display()
+                )
+            ),
+            "a removal that fails behind a recorded signal exits 1"
+        );
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .ends_with("All 3 expected outcomes verified.\n")
+        );
+        assert!(result.is_file(), "the file the removal failed on stays");
+    });
+
+    let scratch = Scratch::new("tlc-withdrawal-kept");
+    let mut arguments = records[0].arguments.clone();
+    arguments[1] = string(text_of(&arguments[1]).replace(
+        "tla2sany.SANY)",
+        "tla2sany.SANY) [ -e ../results.json ] || printf old > ../results.json;",
+    ));
+    let Invocation { args, env, output } = placed(&scratch.0, &arguments);
+    let interrupt = std::sync::Arc::new(process::Interrupt::new());
+    let recorded = std::sync::Arc::clone(&interrupt);
+    CHECKED.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || recorded.record(libc::SIGINT)));
+    });
+    let facts = Facts {
+        interrupt: Some(&interrupt),
+        ..made_facts(&available, &env)
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
+    let result = output.join("results.json");
+    assert_eq!(
+        (exit, String::from_utf8(err).unwrap()),
+        (
+            130,
+            format!(
+                "tla-check: {}: File exists (os error 17)\n",
+                result.display()
+            )
+        ),
+        "a signal recorded behind the last check sets the exit of a run whose write failed"
+    );
+    assert_eq!(
+        fs::read(&result).unwrap(),
+        b"old",
+        "the last read leaves a result file the run did not create"
     );
 }
 
@@ -2046,6 +2241,17 @@ thread_local! {
 
 pub(super) fn checked() {
     if let Some(hook) = CHECKED.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+thread_local! {
+    static SETTLED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn settled() {
+    if let Some(hook) = SETTLED.with(|slot| slot.borrow_mut().take()) {
         hook();
     }
 }
