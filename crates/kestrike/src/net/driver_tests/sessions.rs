@@ -1558,6 +1558,67 @@ fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() 
     });
 }
 
+/// An opening the session table refuses fails in the next turn and backs off as any failed opening. The client's bootstrap sequence stands at its last value when a refusal for no session opens: the engine's `session` finds no sequence to draw and reads `Failed` at once, with no HELLO to send. The turn behind the one that opened shows the policy that state, though the engine read `Failed` when the turn began: the record goes down for one opening time with one failed opening counted. The opening at that next-open time is refused alike, and the record goes down for two opening times. No HELLO leaves beside the first session's, and the generation stays 1.
+#[test]
+fn an_opening_the_session_table_refuses_fails_in_the_next_turn_and_backs_off() {
+    scene_built(0x5EA, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        let owner = crate::net::datagram::PeerId(0);
+        let sessions = scene.driver.client_mut().sessions_mut();
+        let issued = sessions.view(owner).issued;
+        sessions.set_counters(owner, issued, u64::MAX);
+        sessions.set_send(owner, u64::MAX);
+        let asked = Request::Invalidate { low: 0, high: 1 };
+        let spent = scene.submit(key(1), asked, &[], 40_000);
+        scene.round();
+        let refused = scene.end(spent, 1);
+        let opened_us = refused.decided_us;
+        let read = |scene: &Scene<'_, '_>| {
+            let record = scene.driver.record();
+            (
+                record.standing,
+                record.failed,
+                scene.driver.client().state(),
+            )
+        };
+        let opening = Standing::Opening {
+            began_us: opened_us,
+        };
+        assert_eq!(
+            (refused.outcome, read(&scene)),
+            (
+                Outcome::OwnerUnavailable,
+                (opening, 0, SessionState::Failed)
+            ),
+            "premise: a refusal for no session opened, and the session table refused the opening at once"
+        );
+        scene.round();
+        let next_open_us = opened_us + ROUND_US + OPEN_US;
+        let down = Standing::Down { next_open_us };
+        assert_eq!(
+            read(&scene),
+            (down, 1, SessionState::Failed),
+            "the refused opening fails in the next turn and backs off one opening time"
+        );
+        while scene.now() <= next_open_us + ROUND_US {
+            scene.round();
+        }
+        let again = Standing::Down {
+            next_open_us: next_open_us + ROUND_US + 2 * OPEN_US,
+        };
+        assert_eq!(
+            read(&scene),
+            (again, 2, SessionState::Failed),
+            "the next opening is refused alike and backs off two opening times"
+        );
+        assert_eq!(
+            (scene.hellos.len(), scene.driver.session_generation()),
+            (1, 1),
+            "no HELLO left beside the first session's"
+        );
+    });
+}
+
 /// A get that its session ends inside a turn's offers shows the session policy the lost session in that turn. A get's GET has left, and no reply reaches the driver, when the session's send sequence is set to its end. The offer of an invalidate finds no sequence: the engine ends the session there, behind the turn's step, and the get with it, and the INVALIDATE stays unsent. The turn's second read writes the get's terminal at that turn's time and shows the policy its ending ahead of the request's retirement, so the record reads an opening begun in that turn and the HELLO leaves in the next. With that ending unshown the record stood up until the invalidate's next offer was refused, one turn later.
 #[test]
 fn a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn() {
@@ -2077,6 +2138,50 @@ fn a_put_ended_unknown_behind_an_accepted_datagram_shows_no_silence() {
         while scene.now() <= until_us {
             scene.round();
             assert_eq!(reads(&scene), FIRST_UP, "the heard put opened a session");
+        }
+        scene.drain();
+    });
+}
+
+/// A get that a reply of the owner decided shows the policy nothing, whatever status the reply bore. Six gets of one stored key are submitted at once, more than the owner serves one peer at a time: the owner completes some and refuses the others under pressure, each by a reply of its own. In every round to the last terminal, and through the floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves.
+#[test]
+fn a_get_the_owner_refuses_under_pressure_shows_the_policy_nothing() {
+    let stored = payload(30_000, 7);
+    scene_built(0x4E, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
+        scene.open(1);
+        let ids: Vec<_> = (0..super::ENTRIES)
+            .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
+            .collect();
+        let mut ended = Vec::new();
+        for id in ids {
+            let terminal = loop {
+                if let Taken::Done(terminal) = scene.take(id) {
+                    break terminal;
+                }
+                scene.round();
+                assert_eq!(
+                    reads(&scene),
+                    FIRST_UP,
+                    "a get the owner decided showed the policy an ending"
+                );
+            };
+            ended.push((terminal.outcome, terminal.endpoint));
+        }
+        let by = |outcome| {
+            ended
+                .iter()
+                .filter(|got| **got == (outcome, Some(0)))
+                .count()
+        };
+        let (complete, refused) = (by(Outcome::Complete), by(Outcome::Pressure));
+        assert!(
+            refused >= 1 && complete >= 1 && complete + refused == ended.len(),
+            "premise: the owner's own reply decided each get, some complete and some under pressure: {ended:?}"
+        );
+        let until_us = scene.now() + POLICY.silence_floor_us + 2 * OPEN_US;
+        while scene.now() <= until_us {
+            scene.round();
+            assert_eq!(reads(&scene), FIRST_UP, "a refused get opened a session");
         }
         scene.drain();
     });
