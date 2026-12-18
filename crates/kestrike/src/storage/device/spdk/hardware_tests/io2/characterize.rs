@@ -90,7 +90,7 @@ const UNSTOPPED_NOTE: &str = concat!(
         "a reboot of the host lifts the mark, or the operator's removal of the entry once this run's command has \
          returned, they have exited and no process holds the node, where no other command of the cell has run in \
          this state directory since this record; where one has, a reboot alone lifts the mark; the operator \
-         removes the entry only where the state path has named the same directory since that RECORD; where a \
+         removes the entry only where the state path has named the same directory since this record; where a \
          mount, a link or a name on that path changed in between, a reboot alone lifts the entry"
     )
 );
