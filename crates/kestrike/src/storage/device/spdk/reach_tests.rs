@@ -3507,15 +3507,15 @@ fn released_driver<'l>(mut volume: NativeVolume<'_, '_, 'l>) -> SpdkDisk<'l, Scr
 /// `body` runs with a sealed warm attempt on the native fake. The attempt submitted its slot read at `T0`, the native
 /// layer owes that read's success, and elapsed time since `T0` exceeds the bound. `body` receives a snapshot of the
 /// fake's sector map after `copy_into_fake` copies tenure A's medium.
-fn warm_overdue<R>(
+fn warm_overdue(
     bdf: &str,
     body: impl FnOnce(
         &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
         &mut NativeVolume<'_, '_, '_>,
         Overdue,
         std::collections::BTreeMap<u64, Vec<u8>>,
-    ) -> R,
-) -> R {
+    ),
+) {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::warm_sim::{block_unit, carrying, inline, layout, storage};
     use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority, Volume};
@@ -3586,7 +3586,7 @@ fn warm_overdue<R>(
         label,
         "premise: the attempt decides its root pair under the committed label"
     );
-    let seen = inline(|| {
+    inline(|| {
         let mut out = Vec::with_capacity(16);
         for _ in 0..32 {
             let _ = volume.poll_storage(0, &mut out);
@@ -3639,10 +3639,9 @@ fn warm_overdue<R>(
                 metadata_done,
             },
             copied,
-        )
+        );
     });
     finish(released_driver(volume), registration);
-    seen
 }
 
 #[test]
@@ -3712,12 +3711,11 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             (MetadataOutcome::Open, false),
             "the sealed warm attempt opens"
         );
-        let crate::storage::recovery::Labeled::Committed(committed) = volume.label() else {
-            panic!("premise: the attempt opens under a committed label");
-        };
         assert_eq!(
-            volume.format_id(),
-            Some(committed),
+            volume
+                .format_id()
+                .map(crate::storage::recovery::Labeled::Committed),
+            Some(volume.label()),
             "the root gate opens on roots that carry the committed label's format ID"
         );
         let warm = volume.recovery_report().warm;
