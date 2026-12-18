@@ -255,5 +255,5 @@
   {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Revision"}],
-   "equals": "32"}
+   "equals": "33"}
 ]}
