@@ -10,7 +10,8 @@ use std::process::Stdio;
 
 use super::fault::Fault;
 use super::lane::{
-    Arch, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values, no_scope, unweighed,
+    Arch, LANE_FEATURES_OFF, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values,
+    no_scope, unweighed,
 };
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
@@ -507,4 +508,36 @@ fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
         }
     }
     assert!(lane_values("target_arch", Arch::X86_64).is_none());
+}
+
+#[test]
+fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
+    assert_eq!(
+        both(|arch| cfg_holds("any(test, feature = \"measure\")", arch)),
+        (true, true)
+    );
+    assert_eq!(
+        both(|arch| cfg_holds("feature = \"measure\"", arch)),
+        (false, false)
+    );
+    assert_eq!(
+        both(|arch| cfg_holds("not(any(test, feature = \"measure\"))", arch)),
+        (false, false)
+    );
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/Cargo.toml"),
+    )
+    .unwrap();
+    let document = toml::de::DeTable::parse(&manifest).unwrap();
+    let Some(toml::de::DeValue::Table(features)) = document
+        .get_ref()
+        .get("features")
+        .map(|value| value.get_ref())
+    else {
+        panic!("the kestrike manifest holds a features table")
+    };
+    for feature in LANE_FEATURES_OFF {
+        assert!(features.get(feature).is_some(), "{feature}");
+    }
+    assert!(features.get("default").is_none());
 }

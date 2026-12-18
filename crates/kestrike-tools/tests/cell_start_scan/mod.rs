@@ -188,8 +188,19 @@ fn definition(text: &str) -> Result<String, String> {
     if all != 1 {
         return Err(format!("{all} token sequences {SEQUENCES} at any depth"));
     }
-    if !item.attrs.iter().all(|attr| attr.path().is_ident("doc")) {
-        return Err("head_form is defined under an attribute other than a doc comment".to_owned());
+    let held = |attr: &syn::Attribute| {
+        attr.path().is_ident("doc")
+            || (attr.path().is_ident("cfg")
+                && attr
+                    .meta
+                    .require_list()
+                    .is_ok_and(|list| list.tokens.to_string() == "test"))
+    };
+    if !item.attrs.iter().all(held) {
+        return Err(
+            "head_form is defined under an attribute other than a doc comment or cfg(test)"
+                .to_owned(),
+        );
     }
     Ok(item.mac.tokens.to_string())
 }

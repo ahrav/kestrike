@@ -1,6 +1,7 @@
 //! The tool's build model for `cfg`, `cfg_attr` and test attributes: a
-//! non-test build of the crate, which treats every option of [`FALSE`] as
-//! false and every other option as unknown.
+//! non-test build of the crate, which treats every option of [`FALSE`] and
+//! the predicate `feature = "measure"` as false and every other option as
+//! unknown.
 //!
 //! Invariant: `gated` returns true only when the attributes exclude the item
 //! from every such build. An unknown predicate leaves the item eligible for
@@ -103,6 +104,16 @@ fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
             name if FALSE.contains(&name) => Some(false),
             _ => None,
         },
+        [
+            TokenTree::Ident(name),
+            TokenTree::Punct(equals),
+            TokenTree::Literal(literal),
+        ] if name == "feature"
+            && equals.as_char() == '='
+            && literal.to_string() == "\"measure\"" =>
+        {
+            Some(false)
+        }
         [TokenTree::Ident(name), TokenTree::Group(group)]
             if group.delimiter() == Delimiter::Parenthesis =>
         {

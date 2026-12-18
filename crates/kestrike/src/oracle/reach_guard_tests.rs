@@ -43,6 +43,28 @@ const FALSE: [&str; 8] = [
     "kestrike_lab",
 ];
 
+/// The build model treats `feature = "measure"` as false.
+const MEASURE: &str = "feature = \"measure\"";
+
+/// `measure_read` collapses `feature = "measure"` to [`MEASURE`] so `evaluate` can match it as a
+/// single token.
+fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
+    let mut read = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if let ["feature", "=", "\"\"", ..] = tokens[at..]
+            && literal_after(text, tokens[at]).as_deref() == Some("measure")
+        {
+            read.push(MEASURE);
+            at += 3;
+        } else {
+            read.push(tokens[at]);
+            at += 1;
+        }
+    }
+    read
+}
+
 const KEYS: [&str; 8] = [
     "enum", "variant", "sites", "state", "count", "measured", "reason", "cause",
 ];
@@ -176,7 +198,7 @@ fn evaluate(predicate: &[&str]) -> Option<bool> {
     match predicate {
         ["true"] => Some(true),
         ["false"] => Some(false),
-        [name] if FALSE.contains(name) => Some(false),
+        [name] if FALSE.contains(name) || *name == MEASURE => Some(false),
         [name, "(", inner @ .., ")"] => {
             let values: Vec<Option<bool>> = arguments(inner).into_iter().map(evaluate).collect();
             match *name {
@@ -314,7 +336,7 @@ impl Scan<'_> {
         if !self.walked.insert(rel.to_owned()) {
             return;
         }
-        let tokens = tokens(text);
+        let tokens = measure_read(text, tokens(text));
         let directory = rel.rsplit_once('/').map_or("", |(directory, _)| directory);
         let stem = rel
             .rsplit('/')
