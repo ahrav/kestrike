@@ -13712,7 +13712,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 74] = [
+const SOCKET_CASES: [&str; 75] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13722,10 +13722,10 @@ const SOCKET_CASES: [&str; 74] = [
     "channel_tests::a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row",
     "channel_tests::a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request",
     "channel_tests::a_foreign_reply_is_an_identity_error_through_ops_and_call",
-    "channel_tests::a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit",
+    "channel_tests::a_get_the_owner_judged_mismatched_ends_mismatched_at_the_remote_with_or_without_its_bytes",
     "channel_tests::a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial",
     "channel_tests::a_line_past_its_bound_with_no_line_feed_is_refused_at_once_and_the_failed_remote_closes_its_stream",
-    "channel_tests::a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_bytes_for_a_call",
+    "channel_tests::a_remote_read_the_owner_judged_no_hit_settles_mismatched_and_keeps_its_bytes_for_a_call",
     "channel_tests::a_reply_for_a_client_that_left_reaches_only_that_client",
     "channel_tests::a_reply_line_written_behind_an_answered_request_is_refused_ahead_of_the_next_send",
     "channel_tests::a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call",
@@ -13749,6 +13749,7 @@ const SOCKET_CASES: [&str; 74] = [
     "channel_tests::bind_replaces_a_stale_socket_and_keeps_any_other_entry",
     "channel_tests::each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone",
     "channel_tests::each_operation_of_a_remote_waits_its_own_span_from_its_start",
+    "channel_tests::each_reply_to_a_get_and_to_a_write_ends_through_ops_by_its_outcome_version_and_bytes",
     "channel_tests::each_wait_of_a_remote_ends_at_its_limit",
     "channel_tests::socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened",
     "channel_tests::the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation",

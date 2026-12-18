@@ -1506,7 +1506,7 @@ pub(crate) fn judged_under(
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
-                Replied::Refused | Replied::Error => {
+                Replied::Refused | Replied::Error | Replied::Mismatched => {
                     return Err(format!(
                         "the owner answered {:?} to the read of key {key}",
                         reply.replied
