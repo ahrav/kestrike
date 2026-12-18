@@ -400,6 +400,61 @@ decoder it would call is `Record::decode` of
 `crates/kestrike/src/failover/records.rs` (shard and volume records),
 `failover/standbys.rs` (the census) and `failover/loss.rs` (the receipt).
 
+### Evaluating a status row
+
+No shipped program evaluates the alarm catalog. A monitor that evaluates the
+rows whose `source` is `status` reads each accepted status through the view of
+`crates/kestrike/src/failover/report/status_contract.json` and keeps to these
+rules, which the rows of `crates/kestrike/src/failover/report/alarms.json`
+assume:
+
+- **Acceptance.** The monitor takes the statuses of one `writer.host` and
+  `writer.boot` in `sequence` order and drops a status at or below the highest
+  sequence it holds of that boot.
+- **Series.** A row forms one series per zone part, keyed by `writer.host` and
+  the part's `zone`. A new boot of the writer continues the series.
+- **Condition.** `positive` holds on a count above 0. `in` holds on a value
+  among `values`. `ratio` holds on a reading whose `limit` is above 0 and whose
+  `used` of `limit` is at least `at_least`, or above `above`. A null reading
+  does not hold for a row whose `missing` is `quiet`.
+- **Window of reports.** A row of those three conditions fires once, when its
+  condition has held on `window.reports` statuses of the series in a row. It
+  fires again only after a status of the series on which the condition did not
+  hold.
+- **Where.** Every filter of `where` holds on a status the row reads. A status
+  on which one does not hold ends the run, unless a guard filter on a source
+  flag matches it, which holds it.
+- **Guard.** A guard filter on a hold flag (`zones.flags.warm-up`,
+  `zones.flags.zone-host`, `zones.flags.operator`) holds every status it
+  matches. A guard filter on a source flag (`zones.flags.reports`,
+  `zones.flags.instances`, `zones.flags.volumes`, `zones.flags.store`) holds a
+  status it matches only where the row's condition does not hold on that
+  status: on a tick that read a part of its sources, a positive count is proven
+  by the part read and a zero is inconclusive. Where the condition holds, the
+  status counts as any other, so a paging row fires on it. A held status
+  leaves the series as it stood: it adds nothing to a run, ends none and fires
+  nothing. One matching filter holds the status.
+- **An omitted part.** A status of the same writer that carries no part for the
+  series' zone counts as a status on which the condition did not hold, and for
+  a `delta` row as a status with no rise.
+- **Delta.** A count rises within one `writer.host`, `writer.boot` and zone as
+  `reset_identities` of the status contract states. The row fires once, when
+  the rises of the last `window.reports` statuses of the series, or of the
+  statuses the monitor received within `window.us` on its own clock, sum to at
+  least `at_least`, and again only after that sum fell below it.
+- **Absent.** The monitor judges the row at each accepted status and at each
+  instant it evaluates between statuses; a dropped status is no such instant.
+  The row fires once for a series the monitor has held, at the first of those
+  instants at which more than `window.us` have passed on the monitor's own
+  clock since the last accepted status that carried the zone. The monitor
+  judges that before an arriving status refreshes the zone, so a status that
+  ends such a gap fires the row at its own arrival and then counts as the
+  zone's return, after which the row can fire again. A zone that never
+  reported forms no series, so the monitor holds the list of the writers and
+  zones it expects.
+- **Severity.** A row whose `basis` names an `assumed` number is raised as a
+  ticket at most.
+
 ## Parameters
 
 Every name in braces is a parameter, resolved from the operator file outside

@@ -1015,7 +1015,7 @@
              "field": "Deviation",
              "in": ["Only `status.sealed` holds the count: `status.json` prints no count of volumes by health, the alarm record carries none, and the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)).",
                     "(`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it leaves out a replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in `failover/zone_loop/plan.rs`).",
-                    "on a record whose store read was incomplete the row's guard on `zones.flags.store` leaves the alarm's series as it stood (`failover/report/alarms.json`).",
+                    "on a record whose store read was incomplete the row's guard on `zones.flags.store` holds a count of zero, which leaves the alarm's series as it stood, and a positive count fires as on any other record ([evaluating a status row](README.md#evaluating-a-status-row); `failover/report/alarms.json`).",
                     "(`volume_health` and `VolumeMemory::health` in `failover/zone_loop/evidence.rs`)",
                     "(`assess` and `Zone::protected` in the same file)"]}},
   {"case": "the_committed_device_guide_reads_the_lost_count_from_the_sealed_status_alone",
