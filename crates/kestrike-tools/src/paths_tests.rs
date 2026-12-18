@@ -1762,9 +1762,10 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of a
 /// procfs, which the case takes from readings that call nothing of the helper, and the file
 /// opens on it as a regular file, `root_id` is that file's owner, and in every other case
-/// `root_id` is 0. That last assertion has two limits. The case reads the file by its name, a
-/// lookup of its own beside the helper's, so the two can read different files where the name
-/// changes between them. And where the file belongs to the id 0, as on a host outside a user
+/// `root_id` is 0. That last assertion has two limits. The case reads the file by its names
+/// beneath the root it holds, each with no link followed, a lookup of its own beside the
+/// helper's, so the two can read different files where a name changes between them. And where
+/// the file belongs to the id 0, as on a host outside a user
 /// namespace, a `root_id` that returned a constant 0 would pass it.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
@@ -1787,45 +1788,70 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
         "the stand-in's owner gains the trust of the root"
     );
     assert_eq!(kernel_owner(&scratch.0, &["absent"]), 0);
-    let kernel = procfs_root().and_then(|_| {
-        let file = unwaited(0).open("/proc/sys/kernel/overflowuid").ok()?;
+    let kernel = procfs_root(Path::new("/proc")).and_then(|root| {
+        let file = beneath(root, &["sys", "kernel", "overflowuid"])?;
         let status = file.metadata().ok()?;
         (status.is_file() && on_procfs(&file)).then_some(status)
     });
     assert_eq!(root_id(), kernel.map_or(0, |status| status.uid()));
 }
 
-/// `unwaited` is the open the cases make of a name under `/proc` for a reading of their own: for
-/// reading, with no link followed at the last name and no wait for a writer, as `kernel_owner`
-/// opens each of its names, and with the flags of `more` beside those.
-fn unwaited(more: i32) -> fs::OpenOptions {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = fs::OpenOptions::new();
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
-    options.read(true).custom_flags(flags | more);
-    options
+/// `beneath` opens `names` one by one beneath the held directory `root`, each for reading with
+/// no link followed and no wait for a writer, as `kernel_owner` opens its names, and returns the
+/// last one it opened. A link or an absent name on the way gives `None`.
+fn beneath(root: fs::File, names: &[&str]) -> Option<fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let plain = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut held = std::os::fd::OwnedFd::from(root);
+    for name in names {
+        held = openat(&held, *name, plain | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    }
+    Some(fs::File::from(held))
 }
 
-/// `procfs_root` returns `/proc`, opened as `kernel_owner` opens its root, as a directory with no
+/// `procfs_root` returns `root`, opened as `kernel_owner` opens its root, as a directory with no
 /// link followed and no wait, where that name is the root of a procfs that numbers this process
 /// by its own id: the state in which `kernel_owner` reads this process's files beneath it. It
-/// takes that state from readings that call nothing of the helper: the name's own status, with
-/// no link followed, is a directory of inode 1, and its link `self` names this process's id. In
-/// that state the open must succeed and the helper's predicate must read the root as a procfs,
-/// so a predicate that read none fails the case that asks and does not skip its reading. A link,
-/// a FIFO, another file system or a procfs of another process namespace at that name gives
-/// `None`, and holds no caller.
-fn procfs_root() -> Option<fs::File> {
+/// takes that state from readings that call nothing of the helper and open nothing: the name's
+/// own status, with no link followed, is a directory of inode 1, and its link `self` names this
+/// process's id. In that state the open must succeed and the helper's predicate must read the
+/// root as a procfs, so a predicate that read none fails the case that asks and does not skip
+/// its reading. A link, a FIFO, another file system or a procfs of another process namespace at
+/// that name gives `None`, and holds no caller.
+fn procfs_root(root: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
     let id = std::process::id().to_string();
-    let top =
-        fs::symlink_metadata("/proc").is_ok_and(|status| status.is_dir() && status.ino() == 1);
-    if !(top && fs::read_link("/proc/self").is_ok_and(|to| to == Path::new(&id))) {
+    let top = fs::symlink_metadata(root).is_ok_and(|status| status.is_dir() && status.ino() == 1);
+    if !(top && fs::read_link(root.join("self")).is_ok_and(|to| to == Path::new(&id))) {
         return None;
     }
-    let root = unwaited(libc::O_DIRECTORY).open("/proc");
-    let root = root.expect("the root of a procfs opens");
-    assert!(on_procfs(&root), "the root of a procfs reads as one");
-    Some(root)
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(flags | libc::O_CLOEXEC);
+    let opened = options.open(root).expect("the root of a procfs opens");
+    assert!(on_procfs(&opened), "the root of a procfs reads as one");
+    Some(opened)
+}
+
+/// The cases' own gate takes a name for the root of a procfs by no open that follows a link or
+/// waits for a writer: a link to `/proc` and a FIFO with no writer each give none. The calls run
+/// on a thread whose answer the case awaits for five seconds, so a gate that waited would fail
+/// the case and not hang it.
+#[test]
+fn the_cases_own_gate_takes_no_link_and_no_fifo_for_the_root_of_a_procfs() {
+    let scratch = Scratch::new("paths-gate");
+    let link = scratch.0.join("proc");
+    symlink("/proc", &link).expect("the link is made");
+    let fifo = scratch.0.join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        answer.send((procfs_root(&link).is_some(), procfs_root(&fifo).is_some()))
+    });
+    let gates = read.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(gates, Ok((false, false)), "a gate follows a link or waits");
 }
 
 /// A FIFO with no writer gives no id, at the root's place and at the last name beneath an
@@ -1867,7 +1893,7 @@ fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
 fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
     let id = std::process::id().to_string();
     let own = PathBuf::from(format!("/proc/{id}"));
-    if procfs_root().is_some() {
+    if procfs_root(Path::new("/proc")).is_some() {
         let plain = kernel_owner(Path::new("/proc"), &[id.as_str(), "status"]);
         assert_eq!(plain, real_uid(), "this process's file beneath the root");
     }
