@@ -361,7 +361,7 @@ pub(super) fn aliased(
     }
 }
 
-/// `fio-run` passes the fio path to `/usr/bin/env`, which interprets a path containing `=` as an environment assignment.
+/// The path `KESTRIKE_CELL_FIO` names, by its form alone: set, UTF-8, absolute and holding no `=`. The driver reads it ahead of the state directory's creation, so a variable of another form is refused by its name with no entry made. `fio-run` passes the fio path to `/usr/bin/env`, which interprets a path containing `=` as an environment assignment.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let path = Reader(var).path("FIO")?;
     match path.as_os_str().as_encoded_bytes().contains(&b'=') {
