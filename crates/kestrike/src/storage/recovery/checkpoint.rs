@@ -2569,12 +2569,14 @@ impl Context {
         } else {
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             let mask = payload[5];
-            let Some(form) =
-                Form::of(u32::from(payload[4])).filter(|_| payload[6..ROWS_AT] == [0; 2])
-            else {
+            let Some(form) = Form::of(u32::from(payload[4])) else {
                 return Err(content);
             };
+            // A unit with nonzero reserved bytes still contributes to the form tally.
             tally.form(form, unit);
+            if payload[6..ROWS_AT] != [0; 2] {
+                return Err(content);
+            }
             let from = rows.len();
             let whole = match form {
                 Form::Rows => {
@@ -2714,6 +2716,9 @@ impl SlotDecode {
             broken,
             foreign,
             starts,
+            cut,
+            hidden,
+            proven: (above, below),
             ..
         } = self.regroup;
         let Replayed {
@@ -2738,6 +2743,15 @@ impl SlotDecode {
                 high.saturating_add(most as u64),
             )
         });
+        // When `cut` is present, the remaining entry rows beyond the trailing hidden units' minimum raise `low`.
+        let trail = cut.map_or(0, |(_, _, next, count)| {
+            let least = (hidden as u64).saturating_sub(1) * fewest as u64 + 1;
+            u64::from(count.saturating_sub(next)).saturating_sub(least)
+        });
+        let (low, high) = (
+            low.saturating_add(above).saturating_add(trail),
+            high.saturating_sub(below),
+        );
         let contradicts = counts.is_some_and(|(counted, whole)| {
             let rows_contradict = match compact {
                 false => tail_rows.is_some_and(|filled| {
@@ -2837,6 +2851,9 @@ struct Regroup {
     /// The undecoded data units since the last regrouped row; while nonzero, the next row may continue the entry those
     /// units cut.
     hidden: usize,
+    /// `proven.0` totals each judged gap's rows above `hidden * counts.fewest`, and `proven.1` each exact gap's room
+    /// below `hidden * counts.most`.
+    proven: (u64, u64),
     /// `counts[form as usize]` bounds the rows per undecoded or upcoming unit under the slot's block-write encoding.
     counts: [Counts; 2],
     starts: u64,
@@ -2938,8 +2955,9 @@ impl Regroup {
 
     /// Judges `row`, the first row at unit `at` after the open entry was lost, against the entry an undecoded unit cut
     /// and the `hidden` undecoded units. A row continues the cut entry across `hidden` units of [`Counts::fewest`] to
-    /// [`Counts::run`] rows each. `hidden * counts.most` bounds the total rows in the undecoded units. `resumes`
-    /// returns whether `row` continues the cut entry.
+    /// [`Counts::run`] rows each. For an accepted continuation, the hidden units account for exactly `index - next`
+    /// rows of the cut entry. A separate entry fits the gap when `!names_cut` and the cut entry's remaining rows plus
+    /// `index` total at most `hidden * counts.run`, and the hidden units then account for at least that total.
     fn resumes(&mut self, at: usize, held: bool, row: &Row) -> bool {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
         let counts = self.counts[row.form as usize];
@@ -2948,19 +2966,25 @@ impl Regroup {
             hidden * counts.run,
             hidden * counts.most,
         );
-        let index = row.index;
+        let index = usize::from(row.index);
         let names_cut = cut.as_ref().is_some_and(|(entry, ..)| row.continues(entry));
-        let continues = names_cut
-            && cut.as_ref().is_some_and(|(_, _, next, count)| {
-                row.count == *count
-                    && index >= *next
-                    && (fewest..=run).contains(&usize::from(index - next))
-            });
-        let rest = cut.map_or(0, |(_, _, next, count)| usize::from(count - next));
-        let fits = continues || (!names_cut && rest + usize::from(index) <= widest);
+        let gap = cut.as_ref().and_then(|(_, _, next, count)| {
+            let gap = index.checked_sub(usize::from(*next))?;
+            (names_cut && row.count == *count && (fewest..=run).contains(&gap)).then_some(gap)
+        });
+        let continues = gap.is_some();
+        let rest = cut.map_or(0, |(_, _, next, count)| {
+            usize::from(count.saturating_sub(next))
+        });
+        let fits = continues || (!names_cut && rest.saturating_add(index) <= run);
         if held || index != 0 || !fits {
             self.broken.get_or_insert(at);
             self.foreign |= held || hidden == 0 || !fits;
+        }
+        let rows = gap.unwrap_or(rest.saturating_add(index));
+        self.proven.0 = (self.proven.0).saturating_add(rows.saturating_sub(fewest) as u64);
+        if continues {
+            self.proven.1 = (self.proven.1).saturating_add(widest.saturating_sub(rows) as u64);
         }
         continues
     }
@@ -2980,6 +3004,10 @@ impl Regroup {
         self.broken = self.broken.or(later.broken);
         self.foreign |= later.foreign;
         self.starts += later.starts;
+        self.proven = (
+            (self.proven.0).saturating_add(later.proven.0),
+            (self.proven.1).saturating_add(later.proven.1),
+        );
         (self.open, self.orphan) = (later.open, later.orphan);
         (self.cut, self.hidden) = (later.cut, later.hidden);
     }

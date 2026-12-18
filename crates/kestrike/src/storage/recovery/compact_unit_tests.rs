@@ -918,10 +918,9 @@ fn a_torn_or_unread_compact_unit_loses_only_the_entries_with_a_row_on_it() {
     }
 }
 
-/// A cut entry resumes after an unread compact unit only at a gap of `least` to `run` rows: one entry's rows in a unit
-/// before the last are at least `capacity(write, 0)` and at most `capacity(write, ALL & !(1 << 5))`. Unit 0 is unread
-/// as well. Each row after the gap retains its offset from the first resumed index, so the gap determines whether the
-/// load is warm or cold.
+/// The test varies the gap at which the cut entry resumes after unit 2. With unit 0 unread or torn it expects a warm
+/// load for tested gaps in `least..=least + 5` and a cold load for tested gaps outside that range; with unit 0 intact,
+/// it expects a warm load at `least` alone.
 #[test]
 fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold() {
     const LONG: usize = 190;
@@ -954,11 +953,14 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
                 }
             })
         };
-        for (gap, warm) in [
-            (least, true),
-            (least - 1, false),
-            (run, true),
-            (run + 1, false),
+        for gap in [
+            least - 1,
+            least,
+            least + 1,
+            least + 5,
+            least + 6,
+            run,
+            run + 1,
         ] {
             let slot = resumed(gap);
             let mut fed = every(&slot.units);
@@ -966,19 +968,30 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
             let mut torn = slot.units.clone();
             torn[0][UNIT_LEN - 1] ^= 1;
             torn[2][UNIT_LEN - 1] ^= 1;
+            let mut counted = slot.units.clone();
+            counted[2][UNIT_LEN - 1] ^= 1;
             let place = (CAPTURE, units_of_rows(&entries));
             let whole_window = slot.units.len();
-            for (how, load, lost) in [
-                ("unread", slot.read(&fed), (vec![], vec![0, 2])),
+            let charged = (least..=least + 5).contains(&gap);
+            for (how, load, lost, warm) in [
+                ("unread", slot.read(&fed), (vec![], vec![0, 2]), charged),
                 (
                     "torn in windows of 1",
                     read(write, place, &every(&torn), 1),
                     (vec![0, 2], vec![]),
+                    charged,
                 ),
                 (
                     "torn in one window",
                     read(write, place, &every(&torn), whole_window),
                     (vec![0, 2], vec![]),
+                    charged,
+                ),
+                (
+                    "torn beside an intact unit 0",
+                    read(write, place, &every(&counted), 1),
+                    (vec![2], vec![]),
+                    gap == least,
                 ),
             ] {
                 let case = format!("{write:?}, resumed {gap} rows past the cut, {how}");
@@ -988,6 +1001,101 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
                     true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
                     false => assert!(cold(&load), "{case}: {load:?}"),
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_after_an_unread_compact_unit_past_one_entry_s_rows_there_loads_cold() {
+    for write in BOTH {
+        let (run, shared) = (capacity(write, ALL & !(1 << 5)), ALL & !(1 << 5));
+        let mut long = entry(0, SESSION, 60_000, 2048);
+        long.extents = (0..run as u64 + 2)
+            .map(|at| ExtentLocator::new(100_000 + 8 * at, 1).unwrap().bits())
+            .collect();
+        let entries = vec![long, entry(1, SESSION, 60_000, 2048)];
+        let plan = [(shared, run), (0, 3)];
+        let place = (CAPTURE, units_of_rows(&entries));
+        assert_eq!(place.1, 3, "{write:?}");
+        for (past, warm) in [(0, true), (1, false)] {
+            let slot = Slot::of((write, CAPTURE), &entries, &plan, move |at, payload| {
+                if at != 2 {
+                    return;
+                }
+                for row in 0..2 {
+                    let at = 8 + row * row_len(0) + 78;
+                    let index = u16::from_le_bytes([payload[at], payload[at + 1]]) + past;
+                    payload[at..at + 2].copy_from_slice(&index.to_le_bytes());
+                    let count = run as u16 + 2 + past;
+                    payload[at + 2..at + 4].copy_from_slice(&count.to_le_bytes());
+                }
+            });
+            let mut unread = every(&slot.units);
+            (unread[0], unread[1]) = (None, None);
+            let mut torn = slot.units.clone();
+            torn[1][UNIT_LEN - 1] ^= 1;
+            let mut beside = every(&torn);
+            beside[0] = None;
+            for (how, load, lost) in [
+                (
+                    "units 0 and 1 unread",
+                    slot.read(&unread),
+                    (vec![], vec![0, 1]),
+                ),
+                (
+                    "unit 1 torn, unit 0 unread",
+                    read(write, place, &beside, 1),
+                    (vec![1], vec![0]),
+                ),
+                (
+                    "unit 1 torn",
+                    read(write, place, &every(&torn), 1),
+                    (vec![1], vec![]),
+                ),
+                (
+                    "unit 1 torn, one window",
+                    read(write, place, &every(&torn), 3),
+                    (vec![1], vec![]),
+                ),
+            ] {
+                let case = format!("{write:?}, {past} rows past the run, {how}");
+                let (damage, load) = damaged(load);
+                assert_eq!((damage.failed, damage.unread), lost, "{case}");
+                match warm {
+                    true => assert_eq!(load, GuardedLoad::Warm(slot.outside(1)), "{case}"),
+                    false => assert!(cold(&load), "{case}: {load:?}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_cut_before_an_unread_last_compact_unit_counts_its_rest_toward_the_charge() {
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let room = 2 * CHARGED - least;
+        for (rest, warm) in [(room, true), (room + 1, false)] {
+            let mut entries = one_tenure(least - 1, sized);
+            let mut long = entry(least - 1, SESSION, 60_000, 2048);
+            long.extents = (0..rest as u64 + 1)
+                .map(|at| ExtentLocator::new(100_000 + 8 * at, 1).unwrap().bits())
+                .collect();
+            entries.push(long);
+            let slot = Slot::whole(write, &entries, &[(0, least), (0, rest)]);
+            let mut unread = every(&slot.units);
+            (unread[0], unread[2]) = (None, None);
+            let case = format!("{write:?}, {rest} rows after the cut");
+            let (damage, load) = damaged(slot.read(&unread));
+            assert_eq!(
+                (damage.failed, damage.unread),
+                (vec![], vec![0, 2]),
+                "{case}"
+            );
+            match warm {
+                true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
+                false => assert!(cold(&load), "{case}: {load:?}"),
             }
         }
     }
@@ -1238,14 +1346,19 @@ fn a_one_unit_checkpoint_charges_one_held_window_s_rows_and_a_spare_its_bytes() 
 
 #[test]
 fn a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_cold() {
-    for write in BOTH {
+    for (write, reserved) in BOTH
+        .into_iter()
+        .flat_map(|write| [(write, 5), (write, 6), (write, 7)])
+    {
         let entries = one_tenure(200, sized);
         let plan = fixed(write, entries.len(), SHAPE);
         let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
             if at == 2 {
                 payload[4] = 0;
+                payload[reserved] |= 1;
             }
         });
+        let write = format!("{write:?}, byte {reserved} set");
         let load = slot.load();
         assert_eq!(load.cause, Some(super::LoadCause::Saved), "{write:?}");
         let (damage, load) = damaged(load);

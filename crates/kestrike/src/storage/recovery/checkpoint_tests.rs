@@ -2829,18 +2829,30 @@ fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
     }
 }
 
-/// The decoder counts form 1 toward mixed-form detection even when the unit fails its content check, so a form-0
-/// slot with such a unit loads cold by the stale-write refusal.
+/// The decoder counts a unit's form 1 marker toward mixed-form detection even when the unit fails its content check, so
+/// a form-0 slot with such a unit loads cold by the stale-write refusal.
 #[test]
 fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_slot_cold() {
-    let units = resealed(|payload| payload[4] = 1);
-    let slot = decode(&units, 0..units.len()).finish();
-    let unit = DAMAGED as u32;
-    let damage = slot.damage.clone().expect("unit 2 fails its content check");
-    assert_eq!(damage.first, UnitDamage::Content { unit });
-    assert_eq!((damage.failed, damage.unread), (vec![unit], vec![]));
-    assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite));
-    assert_eq!(slot.cause, Some(super::LoadCause::Saved));
+    for reserved in [None, Some(6), Some(7)] {
+        let units = resealed(|payload| {
+            payload[4] = 1;
+            if let Some(at) = reserved {
+                payload[at] = 1;
+            }
+        });
+        let slot = decode(&units, 0..units.len()).finish();
+        let unit = DAMAGED as u32;
+        let damage = slot.damage.clone().expect("unit 2 fails its content check");
+        let case = format!("reserved byte {reserved:?} set");
+        assert_eq!(damage.first, UnitDamage::Content { unit }, "{case}");
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![unit], vec![]),
+            "{case}"
+        );
+        assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite), "{case}");
+        assert_eq!(slot.cause, Some(super::LoadCause::Saved), "{case}");
+    }
 }
 
 /// Bit 0 of byte 4 selects form 1, so the mixed-form test checks for `LoadRefusal::StaleWrite` in that case.
