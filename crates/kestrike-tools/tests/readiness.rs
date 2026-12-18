@@ -16,6 +16,7 @@ use kestrike_tools::paths::DEPTH;
 use kestrike_tools::readiness::{PINS, RECORD};
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::launcher;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -29,7 +30,8 @@ const BUILT_WITHIN: Duration = Duration::from_secs(1800);
 const LIMIT: usize = 4096;
 /// `STACK_LIMIT` is the soft stack limit of a run under `prlimit`, in bytes.
 const STACK_LIMIT: usize = 256 << 10;
-/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
+/// `KEPT` names the variables of the test process that reach the launcher beside the entries of
+/// Cargo's incremental setting that [`launcher::kept`] hands on: `PATH` holds rustup,
 /// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
 /// registry, `RUSTUP_TOOLCHAIN` names the toolchain of the Cargo that builds the lister,
 /// `CARGO_BUILD_JOBS` caps the jobs of both builds, and `TMPDIR` names the directory of their
@@ -203,10 +205,10 @@ fn pin_repairs_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of
     assert!(kept.file_type().is_symlink());
 }
 
-/// The launcher checks the live catalog and record under an environment of the variables of `KEPT`
-/// alone, each with the test process's value. The launcher's shell, Cargo, Python and Git then read
-/// their defaults where the test process names a startup file, a trace, a locale, a repository or a
-/// target directory.
+/// The launcher checks the live catalog and record under an environment of the entries that
+/// [`launcher::kept`] gives for `KEPT` alone, each with the test process's value. The launcher's
+/// shell, Cargo, Python and Git then read their defaults where the test process names a startup
+/// file, a trace, a locale, a repository or a target directory.
 #[test]
 fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
     let top = tree();
@@ -215,10 +217,7 @@ fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
         .arg(top.join("scripts/tool.sh"))
         .args(["readiness", "check"])
         .env_clear()
-        .envs(
-            KEPT.iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?))),
-        )
+        .envs(launcher::kept(&KEPT, std::env::vars_os()))
         .current_dir(&top);
     let checked = bounded(command, BUILT_WITHIN);
     let report = text(checked.stdout);
