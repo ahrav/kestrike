@@ -278,17 +278,22 @@ fn the_block_reader_walks_a_cr_lf_log_s_lines_without_holding_them() {
         .replace('\n', "\r\n")
     };
     let log = crlf(value);
-    let _ = super::trace(&crlf("/\\ x = 1\n"));
-    let (found, bytes) = crate::heap::asked(|| super::trace(&log));
-    assert_eq!(found, Some((vec!["Exclude".to_owned()], "")));
+    let _ = steps(&crlf("/\\ x = 1\n"));
+    let (found, bytes) = crate::heap::asked(|| steps(&log));
+    assert_eq!(found, ["Exclude"]);
+    assert_eq!(super::trace_block(&log).map(|(_, behind)| behind), Some(""));
     assert!(
         bytes < 1_024,
         "{bytes} bytes asked for a log of {}",
         log.len()
     );
     let wide = crlf(&format!("/\\ x = \"{}\"\n", "a".repeat(2_000)));
-    let (found, bytes) = crate::heap::asked(|| super::trace(&wide));
-    assert_eq!(found, Some((vec!["Exclude".to_owned()], "")));
+    let (found, bytes) = crate::heap::asked(|| steps(&wide));
+    assert_eq!(found, ["Exclude"]);
+    assert_eq!(
+        super::trace_block(&wide).map(|(_, behind)| behind),
+        Some("")
+    );
     assert!(
         bytes < 1_024,
         "{bytes} bytes asked for a log of {}",
@@ -471,6 +476,10 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
                 starts,
                 "{line:?}"
             );
+            assert!(
+                super::state_header(&line, 0).is_none() || !starts.is_empty(),
+                "{line:?}"
+            );
             let places = closed.find_iter(&line).count();
             assert_eq!(super::closed_places(&line), places, "{line:?}");
             assert_eq!(
@@ -491,7 +500,8 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
                     .as_ref()
                     .filter(|found| found["number"] == number.to_string())
                     .map(|found| found["action"].to_owned());
-                assert_eq!(super::step(&line, &text, number), expected, "{line:?}");
+                let found = super::step(&line, &text, number).map(str::to_owned);
+                assert_eq!(found, expected, "{line:?}");
                 matched[1] += usize::from(expected.is_some());
             }
         }
@@ -564,6 +574,10 @@ fn a_parsed_module_line_stands_between_line_breaks_or_the_ends_of_the_log() {
     assert!(parsed(&case, &line));
     assert!(!parsed(&case, &format!("{line} {line}")));
     assert!(!parsed(&case, &format!("{line}\u{a0}\n")));
+    assert!(parsed(&case, &format!("{line}X\n{line}\n")));
+    assert!(parsed(&case, &format!("x {line}\n{line}")));
+    assert!(parsed(&case, &format!("{line}X\n{line}\nx {line}")));
+    assert!(!parsed(&case, &format!("{line}X\nx {line}")));
 }
 
 #[test]
@@ -725,4 +739,265 @@ fn a_coverage_line_needs_both_counts_a_nonempty_text_behind_line_and_its_closer(
     assert_eq!(read("<A line 3\n<B line>: 0:2\n"), ["B"]);
     assert_eq!(read(&format!("<A {place}>: :1\n<B {place}>: 0:2\n")), ["A"]);
     assert!(read("<A line3>: 0:1\n<B line4>: 0:1\n").is_empty());
+}
+
+#[test]
+fn listed_asks_for_the_same_bytes_whatever_the_count_of_ignored_headers_in_the_report() {
+    let place = "line 3, col 1 to line 3, col 9 of module M";
+    let number = |value: u64| Integer::from(value);
+    let at = Location {
+        module: "M".to_owned(),
+        first: (number(3), number(1)),
+        last: (number(3), number(9)),
+    };
+    let kept = [
+        Section {
+            name: "Next".to_owned(),
+            ran: true,
+            spans: vec![(0, at, number(5))],
+        },
+        Section {
+            name: "Last (3 1 3 9)".to_owned(),
+            ran: false,
+            spans: Vec::new(),
+        },
+    ];
+    let ignored = format!(
+        "<Init {place}>: 1:1\n  {place}: 4\n<Seen {place} (3 1 3 9)>: 6\n  |{place}: 8:9\n<Bare {place}>\n"
+    );
+    let asked = |headers: usize| {
+        let log = format!(
+            "The coverage statistics at 1\n<Next {place}>: 2:5\n  {place}: 5\n{}<Last {place} (3 1 3 9)>: 0:0\nEnd of statistics.\n",
+            ignored.repeat(headers)
+        );
+        let (found, bytes) = crate::heap::asked(|| listed(&log));
+        assert_eq!(found.expect("the report reads"), kept, "{headers}");
+        bytes
+    };
+    let _ = asked(1);
+    let (few, many) = (asked(16), asked(20_000));
+    assert_eq!(
+        few, many,
+        "bytes asked for 48 and for 60,000 ignored headers"
+    );
+    assert!(many < 4_096, "{many} bytes asked");
+    let first =
+        format!("The coverage statistics at 1\n{ignored}<Next {place}>: 2:5\nEnd of statistics.\n");
+    let sections = listed(&first).expect("a span under an ignored first header is skipped");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(
+        (sections[0].name.as_str(), sections[0].spans.len()),
+        ("Next", 0)
+    );
+}
+
+#[test]
+fn a_count_past_the_digit_limit_is_refused_from_its_length_with_no_copy_of_it() {
+    for digits in [
+        "1".repeat(4_301),
+        "1".repeat(1 << 20),
+        "\u{663}".repeat(4_301),
+        "\u{663}".repeat(1 << 18),
+    ] {
+        let expected = crate::python::decimal(&digits).map_err(|sentence| sentence.to_string());
+        let (found, bytes) =
+            crate::heap::asked(|| super::count(&digits).map_err(|error| error.to_string()));
+        assert_eq!(found, expected, "{} bytes of digits", digits.len());
+        assert!(found.is_err());
+        assert!(
+            bytes < 1_024,
+            "{bytes} bytes asked for {} bytes of digits",
+            digits.len()
+        );
+    }
+    let most = "\u{663}".repeat(4_300);
+    let found = super::count(&most).expect("4,300 digits convert");
+    assert_eq!(Ok(found), crate::python::decimal(&most));
+    for text in [
+        format!("{}x", "1".repeat(5_000)),
+        format!("{}_1", "1".repeat(5_000)),
+        format!("{}\u{b2}", "\u{663}".repeat(5_000)),
+    ] {
+        let expected = crate::python::decimal(&text).map_err(|sentence| sentence.to_string());
+        let found = super::count(&text).map_err(|error| error.to_string());
+        assert_eq!(found, expected, "{}", &text[text.len() - 8..]);
+    }
+    let case = covering(&["Next"]);
+    let long = "1".repeat(1 << 20);
+    let last = format!("<Next line 3>: 1:{long}\n");
+    let (found, bytes) = crate::heap::asked(|| uncovered(&case, &last));
+    assert_eq!(
+        found
+            .expect_err("the last count is past the limit")
+            .to_string(),
+        "a string of 1048576 digits passes the limit of 4300 for integer conversion"
+    );
+    assert!(bytes < 4_096, "{bytes} bytes asked");
+    let superseded = format!("{last}<Next line 3>: 1:5\n<Other line 3>: 1:{long}\n");
+    assert!(
+        uncovered(&case, &superseded)
+            .expect("a count that no answer reads stays unconverted")
+            .is_empty()
+    );
+}
+
+/// An action name that counts each comparison a reader makes with it.
+struct Compared<'a>(&'a str, &'a std::cell::Cell<usize>);
+
+impl AsRef<str> for Compared<'_> {
+    fn as_ref(&self) -> &str {
+        self.1.set(self.1.get() + 1);
+        self.0
+    }
+}
+
+#[test]
+fn the_readers_that_answer_a_flag_keep_no_action_of_the_trace() {
+    let place = "line 1, col 1 to line 1, col 2 of module M";
+    let summary = "10 states generated, 7 distinct states found, 0 states left on queue.";
+    let trace = |steps: &str, behind: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{steps}{summary}\n{behind}",
+            super::TRACE_HEADINGS[0]
+        )
+    };
+    let _ = ends_with(
+        &trace(&format!("State 2: <A {place}>\n"), "State 3: x\n"),
+        &["A"],
+    );
+    let long = "A".repeat(1 << 20);
+    let step = format!("State 2: <{long} {place}>\n");
+    let compared = std::cell::Cell::new(0);
+    let actions = [Compared(&long, &compared)];
+    let stray = trace(&step, "State 3: x\n");
+    let (found, bytes) = crate::heap::asked(|| ends_with(&stray, &actions));
+    assert!(!found, "a state header behind the block");
+    assert!(bytes < 1_024, "{bytes} bytes asked");
+    assert_eq!(compared.get(), 0, "the line behind the block is read first");
+    let clean = trace(&step, "Finished in 01s\n");
+    let (found, bytes) = crate::heap::asked(|| ends_with(&clean, &actions));
+    assert!(found && compared.get() > 0);
+    assert!(bytes < 1_024, "{bytes} bytes asked");
+    let (found, bytes) = crate::heap::asked(|| takes_step(&stray, &actions));
+    assert!(found, "takes_step reads the block alone");
+    assert!(bytes < 1_024, "{bytes} bytes asked");
+    let many: String = (2..20_002)
+        .map(|number| format!("State {number}: <Step {place}>\n"))
+        .collect();
+    let log = trace(&many, "");
+    for reader in [takes_step::<&str>, ends_with::<&str>] {
+        let (found, bytes) = crate::heap::asked(|| reader(&log, &["Step"]));
+        assert!(found);
+        assert!(bytes < 1_024, "{bytes} bytes asked for 20,000 steps");
+    }
+    let broken = trace(&format!("{many}State 7: <Step {place}>\n"), "");
+    assert!(!takes_step(&broken, &["Step"]) && !ends_with(&broken, &["Step"]));
+    assert!(steps(&broken).is_empty());
+    assert_eq!(steps(&log).len(), 20_000);
+}
+
+#[test]
+fn an_offset_on_a_line_s_terminator_or_end_yields_no_line_again() {
+    let text = "a\r\nb";
+    let lines: Vec<(usize, &str)> = super::lines_at(text, 0..=text.len()).collect();
+    assert_eq!(lines, [(0, "a"), (3, "b")]);
+    let lines: Vec<(usize, &str)> =
+        super::lines_at("a\n\nb\n", [1, 2, 3, 4, 5].into_iter()).collect();
+    assert_eq!(lines, [(0, "a"), (2, ""), (3, "b"), (5, "")]);
+}
+
+#[test]
+fn a_trace_heading_counts_only_as_a_whole_line() {
+    let [first, second] = super::TRACE_HEADINGS;
+    let states =
+        "State 1: <Initial predicate>\nState 2: <A line 1, col 1 to line 1, col 2 of module M>\n";
+    for heading in [first, second] {
+        let valid = format!("{heading}\n{states}");
+        assert_eq!(steps(&valid), ["A"]);
+        assert!(steps(&format!("note {valid}")).is_empty());
+        assert_eq!(steps(&format!("{valid}note {heading}\n")), ["A"]);
+        assert!(ends_with(&format!("{valid}note {heading}\n"), &["A"]));
+        assert!(takes_step(&format!("note {heading}\n{valid}"), &["A"]));
+        assert_eq!(steps(&format!("{heading} x\n{valid}")), ["A"]);
+        assert_eq!(steps(&format!("{valid}{heading} x\n")), ["A"]);
+        assert!(steps(&format!("{valid}{heading}\n")).is_empty());
+    }
+    assert!(steps(&format!("{first}\n{second}\n{states}")).is_empty());
+    assert!(steps(&format!("{second}\n{first}\n{states}")).is_empty());
+}
+
+#[test]
+fn a_closing_line_closes_the_report_opened_since_the_closing_line_before_it() {
+    let section = "<A line 1, col 1 to line 1, col 2 of module M>: 1:1\n";
+    let report = format!("The coverage statistics at 1\n{section}End of statistics.\n");
+    for log in [
+        format!("{report}x\nEnd of statistics.\n"),
+        format!("{report}End of statistics (x)\n"),
+        format!("End of statistics.\n{report}"),
+    ] {
+        let sections = listed(&log).expect("the one report stays complete");
+        assert_eq!(sections.len(), 1, "{log:?}");
+        assert_eq!(
+            (sections[0].name.as_str(), sections[0].ran),
+            ("A", true),
+            "{log:?}"
+        );
+    }
+    let near =
+        format!("The coverage statistics at 1\n{section}End of statistics\nEnd of statistics.\n");
+    let refusal = listed(&near).expect_err("the near closing line stands inside the report");
+    assert_eq!(
+        refusal.to_string(),
+        "tlc.log's coverage report holds a line that is neither a header nor a span line: 'End of statistics'"
+    );
+}
+
+#[test]
+fn a_queue_line_that_is_no_summary_leaves_the_block_open_up_to_the_summary() {
+    let summary = "10 states generated, 7 distinct states found, 0 states left on queue.";
+    let step = "State 2: <A line 1, col 1 to line 1, col 2 of module M>";
+    let log = format!(
+        "{}\nState 1: <Initial predicate>\nx queue.\n{step}\n{summary}\nState 3: <B>\n",
+        super::TRACE_HEADINGS[0]
+    );
+    assert_eq!(steps(&log), ["A"]);
+    assert!(takes_step(&log, &["A"]));
+    assert!(
+        !ends_with(&log, &["A"]),
+        "a state header behind the summary"
+    );
+    let log = log.replace("State 3: <B>\n", "");
+    assert_eq!(steps(&log), ["A"]);
+    assert!(ends_with(&log, &["A"]));
+}
+
+#[test]
+fn the_outcomes_of_alternating_heads_keep_the_log_s_order() {
+    let [completed, error] = super::TERMINAL_HEADS;
+    let lines: Vec<String> = (0..2_000)
+        .map(|at| match at % 3 {
+            0 => format!("{error}{at}"),
+            1 => format!("{completed} {at}"),
+            _ => format!("x {error}{at} {completed}"),
+        })
+        .collect();
+    let expected: Vec<&String> = lines.iter().filter(|line| !line.starts_with('x')).collect();
+    assert_eq!(
+        outcomes(&lines.join("\n")).iter().collect::<Vec<_>>(),
+        expected
+    );
+    let tail = format!("{completed}\n{error}a\n{error}b\n{error}a\n");
+    assert_eq!(
+        outcomes(&tail),
+        [completed, "Error: a", "Error: b", "Error: a"]
+    );
+    let head = format!("{error}a\n{completed} 1\n{completed} 2\n");
+    assert_eq!(
+        outcomes(&head),
+        [
+            "Error: a",
+            "Model checking completed. 1",
+            "Model checking completed. 2"
+        ]
+    );
 }

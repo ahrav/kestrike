@@ -12,7 +12,7 @@ use regex::{Captures, Regex};
 
 use super::{Case, Error};
 use crate::classes::{self, SPACE};
-use crate::json::Integer;
+use crate::json::{Integer, MAX_INTEGER_DIGITS};
 use crate::python;
 use crate::text::{self, Text};
 
@@ -42,27 +42,35 @@ fn occurrences<'a>(log: &'a str, text: &'a str) -> impl Iterator<Item = usize> +
         .filter(move |&at| log[at..].starts_with(text))
 }
 
+/// `merged` yields the offsets of two ascending streams in ascending order.
+fn merged(
+    left: impl Iterator<Item = usize>,
+    right: impl Iterator<Item = usize>,
+) -> impl Iterator<Item = usize> {
+    let (mut left, mut right) = (left.peekable(), right.peekable());
+    std::iter::from_fn(move || match (left.peek(), right.peek()) {
+        (Some(first), Some(second)) if second < first => right.next(),
+        (Some(_), _) => left.next(),
+        (None, _) => right.next(),
+    })
+}
+
 /// `outcomes` returns the lines of `log` that start with `Model checking completed.` or `Error: `, in
 /// log order, skipping the two whole-line trace headings TLC prints ahead of a trace. A carriage
 /// return ends a line of its own,
 /// so `\r\n` leaves an empty line between its two code points.
 pub fn outcomes(log: &str) -> Vec<String> {
     let is_break = |c: char| text::is_line_break(u32::from(c));
-    let mut found: Vec<(usize, &str)> = Vec::new();
-    for head in TERMINAL_HEADS {
-        for at in occurrences(log, head) {
-            if log[..at].chars().next_back().is_some_and(|c| !is_break(c)) {
-                continue;
-            }
+    let [completed, error] = TERMINAL_HEADS;
+    merged(occurrences(log, completed), occurrences(log, error))
+        .filter(|&at| log[..at].chars().next_back().is_none_or(is_break))
+        .map(|at| {
             let line = &log[at..];
-            let line = &line[..line.find(is_break).unwrap_or(line.len())];
-            if !TRACE_HEADINGS.contains(&line) {
-                found.push((at, line));
-            }
-        }
-    }
-    found.sort_unstable_by_key(|&(at, _)| at);
-    found.into_iter().map(|(_, line)| line.to_owned()).collect()
+            &line[..line.find(is_break).unwrap_or(line.len())]
+        })
+        .filter(|line| !TRACE_HEADINGS.contains(line))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `parsed` is true where `log` contains neither `*** Errors:` nor `Fatal errors` and one of its lines
@@ -80,6 +88,8 @@ pub fn parsed(case: &Case, log: &str) -> bool {
 }
 
 /// A run of at most 19 ASCII digits spells a `u64`, the integer [`python::decimal`] reads from it.
+/// `count` refuses a run of more than 4,300 decimal digits from its count of code points, ahead of
+/// any copy of the run.
 ///
 /// # Errors
 ///
@@ -95,6 +105,15 @@ fn count(digits: &str) -> Result<Integer, Error> {
         if ascii {
             return Ok(Integer::from(value));
         }
+    }
+    if digits.len() > MAX_INTEGER_DIGITS
+        && digits.chars().all(classes::is_digit)
+        && let run = digits.chars().count()
+        && run > MAX_INTEGER_DIGITS
+    {
+        return Err(refused(format!(
+            "a string of {run} digits passes the limit of {MAX_INTEGER_DIGITS} for integer conversion"
+        )));
     }
     python::decimal(digits).map_err(refused)
 }
@@ -360,6 +379,16 @@ fn refused(sentence: String) -> Error {
     Error::Refused(Text::from(sentence))
 }
 
+/// `Above` determines how `listed` handles a span line of a coverage report.
+enum Above {
+    /// `listed` refuses a span line before the first header.
+    Opening,
+    /// `listed` skips a span line when its header has operator `Init` or `header.generated` is `None`.
+    Ignored,
+    /// `listed` adds a span line to the section its header opened.
+    Kept,
+}
+
 /// `line_starts` returns, in ascending order, the byte offsets where `text` stands at the start of
 /// `log` or directly behind a line feed.
 fn line_starts<'a>(log: &'a str, text: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -413,31 +442,38 @@ pub fn listed(log: &str) -> Result<Vec<Section>, Error> {
     let last = last_report(log)
         .ok_or_else(|| refused("tlc.log has no complete coverage report".to_owned()))?;
     let zero = Integer::from(0u64);
-    let mut report: Vec<Option<Section>> = Vec::new();
+    let mut sections: Vec<Section> = Vec::new();
+    let mut above = Above::Opening;
     for line in last.split_terminator('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if let Some(header) = header(line) {
             let operator = header.operator;
+            let Some(generated) = header.generated.filter(|_| operator != "Init") else {
+                above = Above::Ignored;
+                continue;
+            };
             let name = match header.located {
                 Some(located) => format!("{operator} ({located})"),
                 None => operator.to_owned(),
             };
-            report.push(match header.generated {
-                Some(generated) if operator != "Init" => Some(Section {
-                    name,
-                    ran: count(generated)? > zero,
-                    spans: Vec::new(),
-                }),
-                _ => None,
+            sections.push(Section {
+                name,
+                ran: count(generated)? > zero,
+                spans: Vec::new(),
             });
+            above = Above::Kept;
         } else if let Some(span) = span(line) {
-            let Some(above) = report.last_mut() else {
-                return Err(refused(format!(
-                    "tlc.log's coverage report holds a span line before its first header: {}",
-                    Text::from(line).repr()
-                )));
+            let section = match above {
+                Above::Opening => {
+                    return Err(refused(format!(
+                        "tlc.log's coverage report holds a span line before its first header: {}",
+                        Text::from(line).repr()
+                    )));
+                }
+                Above::Ignored => None,
+                Above::Kept => sections.last_mut(),
             };
-            if let Some(section) = above {
+            if let Some(section) = section {
                 let place = span.place;
                 let location = Location {
                     module: place.module.to_owned(),
@@ -455,7 +491,6 @@ pub fn listed(log: &str) -> Result<Vec<Section>, Error> {
             )));
         }
     }
-    let sections: Vec<Section> = report.into_iter().flatten().collect();
     if sections.is_empty() {
         return Err(refused(
             "tlc.log's last complete coverage report has no section".to_owned(),
@@ -504,14 +539,9 @@ fn state_words(text: &str) -> impl Iterator<Item = usize> + '_ {
     let bytes = text.as_bytes();
     let folds =
         move |at: usize, letter: u8| bytes.get(at).is_some_and(|byte| byte | 0x20 == letter);
-    let mut lower = text.match_indices('a').map(|(at, _)| at).peekable();
-    let mut upper = text.match_indices('A').map(|(at, _)| at).peekable();
-    std::iter::from_fn(move || match (lower.peek(), upper.peek()) {
-        (Some(small), Some(capital)) if capital < small => upper.next(),
-        (Some(_), _) => lower.next(),
-        (None, _) => upper.next(),
-    })
-    .filter_map(move |at| {
+    let lower = text.match_indices('a').map(|(at, _)| at);
+    let upper = text.match_indices('A').map(|(at, _)| at);
+    merged(lower, upper).filter_map(move |at| {
         if at < 2 || !folds(at - 1, b't') || !folds(at + 1, b't') || !folds(at + 2, b'e') {
             None
         } else if folds(at - 2, b's') {
@@ -525,7 +555,9 @@ fn state_words(text: &str) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// `lines_at` yields the start offset and the text of each line of `text` that holds one of
-/// `offsets`, once. `offsets` must be in ascending order.
+/// `offsets`, once. A line holds the offsets from its start through its line feed, or through the
+/// end of `text` for a last line without one. `offsets` must be in ascending order, each on a code
+/// point boundary of `text`.
 fn lines_at<'a>(
     text: &'a str,
     offsets: impl Iterator<Item = usize> + 'a,
@@ -536,9 +568,12 @@ fn lines_at<'a>(
             return None;
         }
         let start = text[..at].rfind('\n').map_or(0, |feed| feed + 1);
-        let line = line_at(text, start);
-        read = start + line.len();
-        Some((start, line))
+        let end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |feed| start + feed);
+        read = end + 1;
+        let line = &text[start..end];
+        Some((start, line.strip_suffix('\r').unwrap_or(line)))
     })
 }
 
@@ -629,15 +664,20 @@ fn nested(arguments: &str) -> bool {
 
 /// Returns the action of state `number` when `line` is that step of a TLC trace, by the rules
 /// `takes_step` states.
-fn step(line: &str, text: &str, number: usize) -> Option<String> {
+fn step<'a>(line: &'a str, text: &str, number: usize) -> Option<&'a str> {
     if text.contains('"') || state_words(line).count() != 1 || closed_places(line) != 1 {
         return None;
     }
-    let mut rest = Cursor(text);
-    rest.literal("State ")?;
-    rest.literal(&number.to_string())?;
-    rest.literal(": <")?;
-    let action = rest.word()?;
+    let mut head = Cursor(line);
+    head.literal("State ")?;
+    let written = head.digits()?;
+    if written.starts_with('0') || written.parse() != Ok(number) {
+        return None;
+    }
+    head.literal(": <")?;
+    let action = head.word()?;
+    let read = line.len() - head.0.len();
+    let mut rest = Cursor(text.strip_prefix(&line[..read])?);
     let mut arguments = "";
     if rest.0.starts_with('(') {
         let close = rest.0.rfind(')')?;
@@ -647,7 +687,7 @@ fn step(line: &str, text: &str, number: usize) -> Option<String> {
     rest.literal(" ")?;
     rest.place()?;
     rest.literal(">")?;
-    (rest.0.is_empty() && nested(arguments)).then(|| action.to_owned())
+    (rest.0.is_empty() && nested(arguments)).then_some(action)
 }
 
 /// `summary` matches TLC's final state-count summary as a whole line.
@@ -662,9 +702,8 @@ fn summary(line: &str) -> Option<()> {
     rest.0.is_empty().then_some(())
 }
 
-/// Returns the trace block's step actions in log order and the log behind the block, by the rules
-/// `ends_with` states.
-fn trace(log: &str) -> Option<(Vec<String>, &str)> {
+/// `trace_block` returns the trace block of `log` and the log behind the block, in that order.
+fn trace_block(log: &str) -> Option<(&str, &str)> {
     let mut headings = TRACE_HEADINGS.iter().flat_map(|heading| {
         line_starts(log, heading).filter(move |&at| line_at(log, at) == *heading)
     });
@@ -689,32 +728,50 @@ fn trace(log: &str) -> Option<(Vec<String>, &str)> {
     {
         return None;
     }
-    let mut found = Vec::new();
-    let mut opened = false;
+    Some((block, rest))
+}
+
+/// `walk_steps` calls `each` with the trace block's step actions in log order.
+fn walk_steps<'a>(block: &'a str, mut each: impl FnMut(&'a str)) -> Option<()> {
+    let mut number = 1;
     for (_, line) in lines_at(block, state_words(block)) {
-        if !opened {
+        if number == 1 {
             if line != INITIAL {
                 return None;
             }
-            opened = true;
-            continue;
+        } else {
+            each(step(line, &masked(line), number)?);
         }
-        found.push(step(line, &masked(line), found.len() + 2)?);
+        number += 1;
     }
-    opened.then_some((found, rest))
+    (number > 1).then_some(())
 }
 
+/// `steps` returns the actions of the counterexample's steps in log order. The list is empty when
+/// the counterexample's trace block contains zero recognized steps.
 pub fn steps(log: &str) -> Vec<String> {
-    trace(log).map(|(found, _)| found).unwrap_or_default()
+    let mut found = Vec::new();
+    let walked = trace_block(log)
+        .and_then(|(block, _)| walk_steps(block, |action| found.push(action.to_owned())));
+    match walked {
+        Some(()) => found,
+        None => Vec::new(),
+    }
 }
 
 /// False where `actions` is empty or `log` holds no step. A counterexample's block gives no step where
 /// one of its header candidates is neither the initial state's line nor the next numbered step, or
 /// where one of its lines holds a double quote and runs past 65,536 code points.
 pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
-    steps(log)
-        .iter()
-        .any(|step| actions.iter().any(|action| action.as_ref() == step))
+    let mut taken = false;
+    trace_block(log)
+        .and_then(|(block, _)| {
+            walk_steps(block, |step| {
+                taken = taken || actions.iter().any(|action| action.as_ref() == step);
+            })
+        })
+        .is_some()
+        && taken
 }
 
 /// `ends_with` is false where a line of the counterexample's block that holds a double quote exceeds
@@ -723,15 +780,17 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// After the block, a line where `state_header` finds a match and which matches neither the coverage
 /// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
-    let Some((mut found, behind)) = trace(log) else {
+    let Some((block, behind)) = trace_block(log) else {
         return false;
     };
-    found
-        .pop()
-        .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
-        && !lines_at(behind, state_words(behind)).any(|(_, line)| {
-            state_header(line, 0).is_some() && header(line).is_none() && span(line).is_none()
-        })
+    if lines_at(behind, state_words(behind)).any(|(_, line)| {
+        state_header(line, 0).is_some() && header(line).is_none() && span(line).is_none()
+    }) {
+        return false;
+    }
+    let mut last = None;
+    walk_steps(block, |action| last = Some(action)).is_some()
+        && last.is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
 }
 
 #[cfg(test)]
