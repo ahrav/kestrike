@@ -2206,10 +2206,8 @@ impl<'ast> Visit<'ast> for Index {
             .attribute_owners
             .remove(&attr.span().byte_range().start)
         {
-            for (site, event) in &mut self.file.found[first..] {
-                if matches!(event, Event::Opaque { .. }) {
-                    site.owner = owner;
-                }
+            for (site, _) in &mut self.file.found[first..] {
+                site.owner = owner;
             }
         }
     }

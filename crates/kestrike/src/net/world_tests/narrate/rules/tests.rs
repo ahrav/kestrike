@@ -2989,6 +2989,22 @@ fn a_pruned_item_takes_its_attribute_words_with_it() {
     ] {
         assert_ast_rules(scan(&format!("{cold}\n{marked}")), &["not raised"]);
     }
+    for (marked, refusal) in [
+        (
+            "#[opaque(include!(\"x.rs\"))] fn unused() {}",
+            "opaque attribute opaque can hide an include",
+        ),
+        (
+            "#[opaque(extern crate self as core;)] fn unused() {}",
+            "opaque attribute opaque can rename a crate to core",
+        ),
+        (
+            "#[opaque(core::stringify!(x))] fn unused() {}",
+            "a stringify path the scan cannot place",
+        ),
+    ] {
+        assert_ast_refusal(&scan(&format!("{cold}\n{marked}")), refusal);
+    }
     let report = ast_fixture(
         &[
             (
