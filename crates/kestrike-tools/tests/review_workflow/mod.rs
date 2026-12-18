@@ -45,12 +45,37 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
 
-/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it.
+/// `checked` returns `root` with every link on its path followed, once no directory of its lineage
+/// belongs to another user than this one and root or takes the writes of a group or of others. Under
+/// such a directory another account can rename a case's directory and put its own program at the
+/// path of a stand-in, which a child of the case then starts.
+///
+/// # Panics
+///
+/// `root` does not resolve, its lineage cannot be read, or a directory of it is shared.
+fn checked(root: &Path) -> PathBuf {
+    let root = fs::canonicalize(root).expect("the scratch root resolves");
+    let shared = ownership::shared_directories(&root).expect("the lineage reads");
+    assert!(
+        shared.is_empty(),
+        "another user owns or can write {shared:?}; build under a target directory of your own"
+    );
+    root
+}
+
+/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it. [`Scratch::new`]
+/// makes it under the root as [`checked`] returns it, so no case installs a stand-in under a directory
+/// that another user owns or can write.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        Self(fresh(scratch_root(), "review-workflow-"))
+        Self::under(scratch_root())
+    }
+
+    /// `under` is [`Scratch::new`] with `root` in the scratch root's place.
+    fn under(root: &Path) -> Self {
+        Self(fresh(&checked(root), "review-workflow-"))
     }
 
     fn path(&self) -> &Path {
@@ -65,6 +90,40 @@ impl Drop for Scratch {
             removed.expect("the case's scratch directory is removed");
         }
     }
+}
+
+/// A scratch root under a directory that takes its group's writes and has no sticky bit is refused by
+/// that directory's name before anything is made under it, so no stand-in is installed there. The
+/// same root under a directory of mode 0700 is taken. The case makes both lineages in a scratch
+/// directory of its own, as its own user.
+#[cfg(unix)]
+#[test]
+fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_any_stand_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = Scratch::new();
+    let rooted = |mode: u32| {
+        let parent = own.path().join(format!("{mode:o}"));
+        let root = parent.join("root");
+        directory(&root);
+        for (path, mode) in [(&root, 0o700), (&parent, mode)] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        }
+        (parent, root)
+    };
+    let (shared, root) = rooted(0o770);
+    let refused = std::panic::catch_unwind(|| Scratch::under(&root)).err();
+    let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
+    let said = said.expect("a root under a group-writable directory is refused with a sentence");
+    assert!(
+        said.starts_with("another user owns or can write") && said.contains(&format!("{shared:?}")),
+        "the refusal names {shared:?}: {said}"
+    );
+    let made = fs::read_dir(&root).expect("the refused root reads").count();
+    assert_eq!(made, 0, "nothing is made under the refused root");
+    let (_, root) = rooted(0o700);
+    let taken = Scratch::under(&root);
+    assert_eq!(taken.path().parent(), Some(root.as_path()));
 }
 
 /// `write` panics if `path` already exists.

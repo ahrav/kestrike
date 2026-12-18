@@ -54,17 +54,23 @@ impl Repository {
     /// `new` makes an empty repository on the branch `main`, in a directory it creates under a name no
     /// other entry holds; a name another entry holds is left alone and the next is tried.
     pub fn new(name: &str) -> Self {
-        Self::made(name, &[])
+        Self::made(crate::scratch_support::scratch_root(), name, &[])
     }
 
     /// `of` is [`Repository::new`] with the object format `format`, `sha1` or `sha256`.
     pub fn of(name: &str, format: &str) -> Self {
-        Self::made(name, &[&format!("--object-format={format}")])
+        let format = format!("--object-format={format}");
+        Self::made(crate::scratch_support::scratch_root(), name, &[&format])
     }
 
-    /// `made` is [`Repository::new`] with `options` added to `git init`.
-    fn made(name: &str, options: &[&str]) -> Self {
-        let root = crate::scratch_support::scratch_root();
+    /// `under` is [`Repository::new`] with its directory under `root`, for a caller that has judged
+    /// the root's lineage and passes the root as it judged it.
+    pub fn under(root: &Path, name: &str) -> Self {
+        Self::made(root, name, &[])
+    }
+
+    /// `made` is [`Repository::new`] under `root` with `options` added to `git init`.
+    fn made(root: &Path, name: &str, options: &[&str]) -> Self {
         let temp = (0..1000)
             .map(|at| {
                 root.join(format!(

@@ -11,6 +11,7 @@ use std::process::Command;
 
 use crate::pre_push_checks::repository::Repository;
 use crate::restart::{bounded, executable};
+use crate::scratch_support::scratch_root;
 
 use super::children::{LIMIT, decoded, first, on_path};
 use super::workflow::{BASE_REF, REPO, Workflow, only};
@@ -52,7 +53,8 @@ struct History {
 }
 
 fn history() -> History {
-    let repository = Repository::new("review-own-change");
+    let root = super::checked(scratch_root());
+    let repository = Repository::under(&root, "review-own-change");
     let event_base = repository.commit(&[("base.txt", "base\n")]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);
