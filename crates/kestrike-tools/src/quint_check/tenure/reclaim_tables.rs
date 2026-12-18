@@ -163,12 +163,12 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and preempts == Set() and holder == \"h1\" and rc.attaches.get(2).state == \"ended\" ",
         "and rec.owner == \"h2\" and not(retired.contains(\"v1\"))",
     ), Vec::new()),
-    ("armPreemptAfterOwnKeyRemovedRefuses", UNREGISTERED_ARM.clone(), UNREGISTERED_ARM_END, vec![
+    ("armPreemptAfterOwnKeyRemovedRefuses", UNREGISTERED_ARM.clone(), UNREGISTERED_ARM_END, [vec![
         constant("EMAX", 3, 6), constant("REQUESTS", 4, 6),
-    ]),
-    ("armOwnKeyRemovedAfterReport1Refuses", LISTED_KEY_REMOVED_ARM.clone(), LISTED_KEY_REMOVED_END, vec![
+    ], unfenced()].concat()),
+    ("armOwnKeyRemovedAfterReport1Refuses", LISTED_KEY_REMOVED_ARM.clone(), LISTED_KEY_REMOVED_END, [vec![
         constant("EMAX", 3, 6), constant("REQUESTS", 4, 6),
-    ]),
+    ], unfenced()].concat()),
     ("armPreemptAfterHolderPairDropped", PAIR_DROPPED_ARM.clone(), concat!(
         "procs.get(3).phase == \"refused\" and not(fb.keys().contains(3)) ",
         "and preempts == Set((\"h3\", \"h1\", true), (\"h2\", \"h1\", true)) ",
@@ -184,11 +184,11 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ].concat(), concat!(
         "ev.act == \"reportHold\" and holder == \"h2\" and endedKey(\"h2\") and not(paired(\"h2\")) ",
         "and procs.get(5).phase == \"withdrawn\" and not(retired.contains(\"v1\"))",
-    ), processes(5)),
+    ), [processes(5), unfenced(), stale_register()].concat()),
     ("droppedKeyHolderRestartHolds", DROPPED_KEY_RESTART.clone(), concat!(
         "procs.get(6).phase == \"refusedRecorded\" and holder == \"h2\" and not(paired(\"h2\")) ",
         "and not(retired.contains(\"v1\"))",
-    ), processes(6)),
+    ), [processes(6), unfenced(), stale_register()].concat()),
     ("drainingOwnerEndedPollWithdraws", DRAINING_OWNER_ENDED.clone(), concat!(
         "ev.act == \"pollWithdrawn\" and procs.get(2).phase == \"withdrawn\" ",
         "and rc.endedPolls == Set((\"h3\", 1, 2)) and not(retired.contains(\"v1\"))",
@@ -315,12 +315,12 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and procs.get(3).phase == \"transferred\" and fb.keys().contains(4) ",
         "and rec.owner == \"h1\" and handoffs.size() == 1 ",
         "and rc.attaches.get(2).pair and not(retired.contains(\"v1\"))",
-    ), processes(5)),
+    ), [processes(5), unfenced()].concat()),
 ]);
 
 #[rustfmt::skip]
 pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
-    ("reclaim-end-drops-pair", "EndOrder", ENDED_PREDECESSOR.clone(), vec![
+    ("reclaim-end-drops-pair", "EndOrder", r_end(3), vec![
         (
             "    val written = { ...a, state: \"ended\" }\n".into(),
             "    val written = { ...a, state: \"ended\", pair: false }\n".into(),
@@ -356,6 +356,8 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         DROPPED_KEY_HOLDER.as_slice(), &["reportPoll"].map(String::from),
     ].concat(), [
         processes(5),
+        unfenced(),
+        stale_register(),
         vec![
             (
                 "val recordedHolder = holding and holder != ownKey and recordedKey(holder)\n".into(),
@@ -367,6 +369,8 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         DROPPED_KEY_RESTART.as_slice(), &["restartRetire(6)"].map(String::from),
     ].concat(), [
         processes(6),
+        unfenced(),
+        stale_register(),
         vec![
             (
                 "else if (recordedKey(holder)) \"refusedRecorded\"".into(),
@@ -521,7 +525,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         r_end(3).as_slice(), &["planDrain(1)", "reportPoll"].map(String::from),
     ].concat(), vec![(ACTIVE_ALONE.0.into(), ACTIVE_ALONE.1.into())]),
     ("reclaim-rejudge-report-records-absence", "EndOrder", REJUDGED_HOLDER.clone(), [
-        processes(5), vec![(RECORDED.into(), "val recorded = if (own)".into())],
+        processes(5), unfenced(), vec![(RECORDED.into(), "val recorded = if (own)".into())],
     ].concat()),
     ("reclaim-reattach-resumes-epoch", "NoEpochReuse",
         REATTACHED[..=position("reclaim-reattach-resumes-epoch", &REATTACHED, "reply(4)")].to_vec(), vec![
@@ -576,8 +580,12 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-enroll-admits-ended", "EndedGrantsNothing", FAILED_LATE.clone(), vec![
         ("    val admitted = a.state == \"live\"\n".into(), "    val admitted = true\n".into()), hosts(4),
     ]),
-    ("reclaim-takeover-ignores-enrollment", "EndedGrantsNothing", REATTACHED_UNENROLLED.clone(), vec![
+    ("reclaim-takeover-ignores-enrollment", "EndedGrantsNothing", [
+        &REATTACHED_UNENROLLED[..REATTACHED_UNENROLLED.len() - 1], &FENCE.map(String::from),
+        &REATTACHED_UNENROLLED[REATTACHED_UNENROLLED.len() - 1..],
+    ].concat(), vec![
         (NAMED.into(), "val named = rec.standby == h and live(h)".into()),
+        (FENCEABLE_STANDBY.into(), "live(rec.standby)\n    and not(".into()),
     ]),
     ("reclaim-tenure-key-ignores-bump-successor", "NoPreemptOfForeignKey",
         REKEYED_SUCCESSOR[..REKEYED_SUCCESSOR.len() - 1].to_vec(), vec![

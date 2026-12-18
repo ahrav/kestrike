@@ -63,7 +63,12 @@ pub static REFUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static RACE: LazyLock<Vec<String>> =
     LazyLock::new(|| [&ISSUED[..], &acts(&["fenceEnd", "fenceMark", r#"takeoverStart("h2")"#])].concat());
 #[rustfmt::skip]
-pub static STALE_TAKEOVER: LazyLock<Vec<String>> = LazyLock::new(|| [&acts(&[
+pub static STALE_TAKEOVER: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let served = position("STALE_TAKEOVER", &REUSED_KEY, "restartReport2(4)");
+    [&REUSED_KEY[..=served], &r_attach("h4", 4), &acts(&[r#"nameStandby("h4")"#])].concat()
+});
+#[rustfmt::skip]
+pub static STALE_TAKEOVER_BY_TARGET: LazyLock<Vec<String>> = LazyLock::new(|| [&acts(&[
     r#"takeoverStart("h2")"#, "decideAny", "reply(2)", "takeoverReport1(2)", r#"nameStandby("h1")"#,
     r#"takeoverStart("h1")"#, "decideAny", "reply(3)", "takeoverReport1(3)", r#"observe(1, "laterTenure")"#,
 ])[..], &own_restart(4)].concat());
@@ -150,34 +155,34 @@ pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 19]> = LazyLock::new(|| [
     ("handoffTransferAdmitsNoTargetPreempt", TRANSFERRED.clone(),
      r#"not(preemptAdmitted("h2", "h1")) and rec.owner == "h2" and rec.e == 2"#, Vec::new()),
     ("handoffOlderAttemptCommandsAfterTransfer", [
-        r_fenced_takeover("h2", 2).as_slice(), &acts(&[r#"nameStandby("h1")"#]), &r_fenced_takeover("h1", 3),
-        &acts(&[r#"nameStandby("h2")"#, "planDrain(3)", "transferStart(3)", "decideAny", "command(1)"]),
+        r_fenced_takeover("h2", 2).as_slice(),
+        &acts(&[r#"nameStandby("h3")"#, "planDrain(2)", "transferStart(2)", "decideAny", "command(1)"]),
     ].concat(), concat!(
-        r#"commands.exists(c => c._1 == 1) and procs.get(3).phase == "transferring" "#,
-        r#"and handoffs.exists(h => h.by == 3) and rec.owner == "h2" and rec.e == 4"#,
+        r#"commands.exists(c => c._1 == 1) and procs.get(2).phase == "transferring" "#,
+        r#"and handoffs.exists(h => h.by == 2) and rec.owner == "h3" and rec.e == 3"#,
     ), vec![constant("EMAX", 3, 5)]),
     ("handoffStalePreemptAfterTransfer", [&STALE_TAKEOVER[..], &acts(&[
-        "planDrain(4)", r#"nameStandby("h3")"#, "transferStart(4)", "decideAny", "takeoverPreempt(2)",
-    ])].concat(), r#"holder == "h2" and rec.owner == "h3" and rec.e == 5 and handoffs.size() == 1"#,
-     vec![constant("EMAX", 3, 6)]),
+        "planDrain(4)", "transferStart(4)", "decideAny", "takeoverPreempt(2)",
+    ])].concat(), r#"holder == "h3" and rec.owner == "h4" and rec.e == 6 and handoffs.size() == 2"#,
+     vec![constant("EMAX", 3, 7), hosts(4)]),
     ("handoffStalePreemptAfterTargetBump", [&STALE_TAKEOVER[..], &acts(&[
-        "planDrain(4)", r#"nameStandby("h3")"#, "transferStart(4)", "decideAny", r#"restartRecords("h3")"#,
+        "planDrain(4)", "transferStart(4)", "decideAny", r#"restartRecords("h4")"#,
         "restartReady(5)", "restartReport1(5)", "restartBump(5)", "decideAny", "reply(5)", "takeoverPreempt(2)",
     ])].concat(), concat!(
-        r#"holder == "h2" and rec.owner == "h3" and rec.e == 6 and handoffs.size() == 1 "#,
-        r#"and procs.get(5).phase == "bumped" and activations.contains((1, 5, 5))"#,
-    ), vec![constant("EMAX", 3, 6), constant("REQUESTS", 4, 5)]),
+        r#"holder == "h3" and rec.owner == "h4" and rec.e == 7 and handoffs.size() == 2 "#,
+        r#"and procs.get(5).phase == "bumped" and activations.contains((1, 6, 5))"#,
+    ), vec![constant("EMAX", 3, 8), constant("REQUESTS", 4, 5), hosts(4)]),
     ("handoffLastAttemptRestarts", [&LAST_ATTEMPT[..], &acts(&["any { transferStart(2), planRestart(2) }"])].concat(),
      concat!(
         r#"ev.act == "planRestart" and transfers == Set() and rec.owner == "h1" "#,
         r#"and rec.standby == "h2" and rec.e == 2 and procs.get(2).phase == "withdrawn""#,
     ), Vec::new()),
-    ("handoffStalePreemptByTarget", [&STALE_TAKEOVER[..], &acts(&[
+    ("handoffStalePreemptByTarget", [&STALE_TAKEOVER_BY_TARGET[..], &acts(&[
         "planDrain(4)", r#"nameStandby("h2")"#, "transferStart(4)", "decideAny", "takeoverPreempt(2)",
     ])].concat(), concat!(
         r#"holder == "h2" and rec.owner == "h2" and rec.e == 5 and handoffs.size() == 1 "#,
         r#"and not(activations.exists(a => a._2 == 4))"#,
-    ), vec![constant("EMAX", 3, 6)]),
+    ), [vec![constant("EMAX", 3, 6)], unfenced()].concat()),
     ("handoffTargetAttachEndsBeforeCommit", [
         &TARGET_ENDED[..], &acts(&[r#"any { restartRecords("h2"), nameStandby("h3") }"#]),
     ].concat(), concat!(

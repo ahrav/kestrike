@@ -351,7 +351,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         name,
         "rejudgeEnd",
         recipe,
-        &processes(5),
+        &[processes(5), unfenced()].concat(),
         &extra,
         REJUDGED_HOLDER_END,
     )?);
@@ -462,7 +462,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         ("witnessKeptBesideEnded", kept_beside, Vec::new()),
         ("witnessOwnerEntryEnded", OWNER_ENDED.clone(), Vec::new()),
         ("witnessReclaimPollRetires", FOREIGN_POLL.clone(), Vec::new()),
-        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), processes(5)),
+        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), [processes(5), unfenced()].concat()),
     ];
     for (witness, recipe, mutations) in witnesses {
         let unreached = format!("  val unreached = not({witness})\n");
