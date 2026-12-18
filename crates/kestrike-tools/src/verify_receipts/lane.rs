@@ -534,7 +534,9 @@ impl<'a> LaneRoot<'a> {
     /// # Errors
     ///
     /// A [`no_scope`] fault with `the module path '<path>' resolves to <n> module scopes` where
-    /// the walk gives no scope text or two that differ. The fault of [`attributes_hold`] for a
+    /// the walk reaches no scope or more than one: the scopes are counted as the walk reaches
+    /// them behind its gates, so two declarations of a module that one build compiles are
+    /// two scopes, with one text or with two. The fault of [`attributes_hold`] for a
     /// declaration on the way whose attributes it cannot weigh, with the path of the file
     /// that holds the declaration ahead of its reason: the root, a module file, or the
     /// sibling file whose text stands in the place of its include. The walk's fault for a module
@@ -575,10 +577,11 @@ impl<'a> LaneRoot<'a> {
             return Err(Fault::new(fault.class(), reason));
         }
         let texts = walked?;
-        let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();
         let path = names.join("::");
-        let read = match distinct.iter().next() {
-            Some(scope) if distinct.len() == 1 => {
+        // One build holds one module of a name: each scope the walk reaches behind its gates
+        // is one instance, and two instances of one text are still two.
+        let read = match texts.as_slice() {
+            [scope] => {
                 let views = rust_views(scope, &Text::from(path), false)?;
                 Ok(Rc::new(ScopeViews::new(views.code(), views.masked())))
             }
@@ -587,7 +590,7 @@ impl<'a> LaneRoot<'a> {
                 format!(
                     "the module path {} resolves to {} module scopes",
                     python::repr_3_9(&Value::String(Text::from(path))),
-                    distinct.len()
+                    texts.len()
                 ),
             )),
         };

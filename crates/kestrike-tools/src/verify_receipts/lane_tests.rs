@@ -913,3 +913,36 @@ fn a_sanitizer_flag_is_held_by_the_build_of_the_package_that_sets_it() {
     }
     assert_eq!(asan.compiles("another", "#[cfg(kestrike_asan)]\n"), None);
 }
+
+/// A module declared twice with one text, a module declared once, and a module that two
+/// exclusive gates declare once for each architecture.
+const INSTANCES: &str = concat!(
+    "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n",
+    "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n\n",
+    "mod single {\n    #[test]\n    fn t() {\n        only()\n    }\n}\n\n",
+    "#[cfg(target_arch = \"x86_64\")]\nmod either {\n    #[test]\n    fn t() {\n",
+    "        same()\n    }\n}\n",
+    "#[cfg(target_arch = \"aarch64\")]\nmod either {\n    #[test]\n    fn t() {\n",
+    "        same()\n    }\n}\n",
+);
+
+/// One build holds one module of a name. Two declarations of a module that one build
+/// compiles are two scopes, with one text as with two, and the path that reaches them names
+/// no scope. A module declared once is read, and so is a module that two exclusive gates
+/// declare once for each architecture, with one text.
+#[test]
+fn two_declarations_of_a_module_that_one_build_compiles_are_two_scopes_of_one_text() {
+    let scratch = Scratch::new("lane-instances");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(INSTANCES, &scratch.0, &source);
+    for arch in Arch::LANE {
+        let fault = root.lane_compiles("pair::t", arch, false).unwrap_err();
+        let twice = "the module path 'pair' resolves to 2 module scopes";
+        assert_eq!(told(&fault), ("LookupError", twice));
+        assert!(no_scope(&fault));
+    }
+    for test in ["single::t", "either::t"] {
+        let compiled = both(|arch| root.lane_compiles(test, arch, false));
+        assert_eq!(compiled, (true, true), "{test}");
+    }
+}
