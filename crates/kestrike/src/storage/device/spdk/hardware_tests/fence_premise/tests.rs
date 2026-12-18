@@ -392,6 +392,14 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     let met = writer.met.expect("the abort status deposes");
     assert_eq!((met.in_flight, met.ready), (2, true));
     assert!(writer.tokens().is_empty(), "every terminal is collected");
+    // The trial's ready time is the end of its first success, and of no later one.
+    let ends = writer.writes.iter().filter(|write| !write.in_flight);
+    let ends: Vec<u64> = ends.filter_map(|write| Some(write.end?.0)).collect();
+    assert!(
+        ends.first() < ends.last(),
+        "a success ended behind the first"
+    );
+    assert_eq!(writer.ready, ends.first().copied());
     let flying = writer.writes.iter().filter(|write| write.in_flight);
     let ends: Vec<u64> = flying
         .filter_map(|write| Some(write.end?.0 - met.at))
@@ -442,6 +450,7 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
         (&line["writes"]["fence_met"], &line["writes"]["depth"]),
         (&met, &json!(2))
     );
+    assert_eq!(line["writes"]["ready"], json!(writer.ready));
     let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
     assert_eq!(rows.len(), writer.writes.len());
     for (row, write) in rows.iter().zip(&writer.writes) {

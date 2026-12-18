@@ -21,7 +21,9 @@ use super::{MS, PLAN, Rig, drained, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, Pair, Registrant};
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
 use crate::storage::gate_fixture::Registry;
-use crate::storage::{QuiesceProgress, RefusalReason, ReportError, ReservationCommand, Terminal};
+use crate::storage::{
+    Admission, QuiesceProgress, RefusalReason, ReportError, ReservationCommand, Terminal,
+};
 
 /// The inputs a lookup holds: the three with no default, then `extra`, whose entries stand ahead of them.
 fn inputs(extra: &[(&str, OsString)]) -> Result<Inputs, String> {
@@ -71,6 +73,11 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
             "KESTRIKE_FENCE_INTERVAL_MS is a count of milliseconds whose nanoseconds fit 63 bits",
         ),
         (
+            "INTERVAL_MS",
+            "9223372036855".into(),
+            "KESTRIKE_FENCE_INTERVAL_MS is a count of milliseconds whose nanoseconds fit 63 bits",
+        ),
+        (
             "REGION",
             "4096".into(),
             "KESTRIKE_FENCE_REGION and KESTRIKE_FENCE_REGION_BYTES are whole counts of 16384 bytes, the second \
@@ -86,6 +93,12 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
         let read = inputs(&[(name, value)]);
         assert_eq!(read.err().as_deref(), Some(refusal));
     }
+    // The most milliseconds whose nanoseconds fit 63 bits are taken: one fewer than the count refused above.
+    let most = inputs(&[("INTERVAL_MS", "9223372036854".into())]);
+    assert_eq!(
+        most.map(|inputs| inputs.interval),
+        Ok(9_223_372_036_854 * MS)
+    );
     // Trial 1 would start at byte 2^64.
     let wrapping = [
         ("REGION_BYTES", "9223372036854759424".into()),
@@ -347,29 +360,35 @@ fn a_table_the_first_step_does_not_expect_ends_the_trial_ahead_of_any_write() {
 
 /// A reservation step that fails ends the trial with its cause and opens no medium: a Report that ends with an
 /// error status, a Register the device refuses, a submit the driver refuses, and a completion that never comes,
-/// which passes the step's deadline.
+/// which passes the step's deadline. The first three leave the table idle and open; the step past its deadline
+/// leaves the table closed with the command still its own, for the case's proven stop.
 #[test]
 fn a_reservation_step_that_fails_ends_the_trial_with_its_cause() {
     type Plant = fn(&mut Registry);
-    let failing: [(Plant, &str); 4] = [
+    let (idle, kept) = ((0, Admission::Open), (1, Admission::Closed));
+    let failing: [(Plant, &str, (u32, Admission)); 4] = [
         (
             |registry| registry.report_status = Some(status(0x80)),
             "the Report ended ",
+            idle,
         ),
         (
             |registry| registry.mutation_status = Some(status(0x83)),
             "Register { ",
+            idle,
         ),
         (
             |registry| registry.refuse = Some(RefusalReason::QueueFull),
             "Report { not_before: 0 } was refused: ",
+            idle,
         ),
         (
             |registry| registry.budget = Some(0),
             "Report { not_before: 0 } passed its deadline",
+            kept,
         ),
     ];
-    for (plant, cause) in failing {
+    for (plant, cause, left) in failing {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         let mut table = rig.table(holder, 1);
@@ -377,10 +396,34 @@ fn a_reservation_step_that_fails_ends_the_trial_with_its_cause() {
         let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
         let fault = trial.fault.as_deref().expect("the failed step");
         assert!(fault.starts_with(cause), "{fault}");
+        let held = table.report();
+        assert_eq!((held.pending, held.admission), left, "{cause}");
         let registry = rig.registry.borrow();
         let touched = (registry.admissions.len(), registry.medium);
         assert_eq!((touched, trial.word()), ((0, 0), Word::Failure));
     }
+}
+
+/// A reservation step runs on a table that holds no other command, so that every terminal its polls return is
+/// its own. With one of the holder's writes kept at the device, a Report on that table is refused ahead of its
+/// submit: the step names the table's other command, the two hosts have sent no further command, and the kept
+/// write is still the table's one command.
+#[test]
+fn a_reservation_step_on_a_table_that_holds_another_command_submits_nothing() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    let (_, writer, tokens) = super::kept(&rig, &mut side, &mut table, (0, 1));
+    assert_eq!((tokens.len(), writer.tokens().len()), (1, 1));
+    let sent = rig.registry.borrow().log.len();
+    let refused = side.steps.report(&mut table);
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("Report { not_before: 0 } met a table that holds another command")
+    );
+    assert_eq!(rig.registry.borrow().log.len(), sent);
+    let held = table.report();
+    assert_eq!((held.pending, held.admission), (1, Admission::Open));
 }
 
 /// A `READY` that the side's output refuses is a failed step and no panic, with another write kept at the
@@ -532,6 +575,48 @@ fn a_line_the_file_refuses_leaves_the_output_its_landing_and_no_trial_or_result(
     assert_eq!((landing, followed), (true, false), "{said}");
 }
 
+/// A line the record's file takes and cannot sync is a refused line, so each line is synced as it is written.
+/// The record's file is one end of a socket pair, which takes a write and refuses a sync. The trial's line
+/// arrives whole at the socket's other end, and the record holds the file's refusal with the sync's error: the
+/// side says no `TRIAL` and no `RESULT`, writes nothing behind the refused line, and ends at a status other
+/// than 0.
+#[test]
+fn a_line_the_records_file_takes_and_cannot_sync_is_a_refused_line() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let (rig, [_, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (taking, mut arriving) = UnixStream::pair().unwrap();
+    side.record.file = std::fs::File::from(std::os::fd::OwnedFd::from(taking));
+    let mut trial = Trial::new(0, side.inputs.region_of(0));
+    trial.fault = Some("a step failed".to_owned());
+    assert_eq!(side.record.trial(&trial), Word::Failure);
+    let refused = side.record.refused().expect("the file's refusal");
+    let (file, sync) = ("the record's file refused a line of ", "(os error 22)");
+    assert!(
+        refused.starts_with(file) && refused.ends_with(sync),
+        "{refused}"
+    );
+    assert!(!side.end(), "a refused line ends the side unclean");
+    assert_eq!(rig.said(), "");
+    // The side's end closes the socket's writing end, so the other end reads every byte the record's file took.
+    drop(side);
+    let mut taken = String::new();
+    arriving.read_to_string(&mut taken).unwrap();
+    let lines: Vec<serde_json::Value> = taken
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [line] = lines.as_slice() else {
+        panic!("the trial's line and nothing behind it: {taken}");
+    };
+    assert_eq!(
+        (&line["trial"], &line["fault"]),
+        (&json!(0), &json!("a step failed"))
+    );
+    assert!(taken.ends_with('\n'), "the line was written whole");
+}
+
 /// The digest of `RESULT` is taken over the bytes the side wrote, whatever stands at the record's name when the
 /// side ends: with the record moved away and another file put in its place, `RESULT` still names the SHA-256 of
 /// the moved record, end line and all, and the other file is neither read nor written.
@@ -623,6 +708,56 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     let stamped = Stamp::at(&rig.pace.devices[0].device(9 * UNIT as usize, BLOCK), 0);
     let stamped = stamped.map(|stamp| (stamp.nonce, stamp.trial, stamp.block));
     assert_eq!(stamped, Some((side.nonce, 1, 36)));
+}
+
+/// The holder starts no further trial behind a landing. Of a run of two trials the first trial's fence is
+/// scripted past the twentieth millisecond: one of its two writes at the device ends with the preempt's abort
+/// status and the other with success in the same poll, so the round that meets the fence replaces the success,
+/// the double serves the replacement, and the trial reads `landing`. The loop returns at once, with no wait for
+/// a next trial: the record holds that one trial and the end, the holder has sent the four commands of its one
+/// take, and the side ends at a status other than 0.
+#[test]
+fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.inputs.trials = 2;
+    let mut table = rig.table(holder, 2);
+    let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if now > 20 * MS && !fenced && ready.len() == 2 {
+            device.fault(ready[1], Fault::Status(status(PREEMPT_ABORTED)));
+            fenced = true;
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of the trial has its terminal"
+    );
+    assert!(
+        rig.pace.now() < 1_000 * MS,
+        "the loop waits for no next trial"
+    );
+    assert!(
+        !side.end(),
+        "a landing ends the side at a status other than 0"
+    );
+    let (_, lines) = rig.record("holder");
+    let [_, line, end] = lines.as_slice() else {
+        panic!("a header, one trial and an end: {lines:?}");
+    };
+    assert_eq!(
+        (&line["trial"], &line["word"]),
+        (&json!(0), &json!("landing"))
+    );
+    assert!(line["writes"]["fence_met"].is_object(), "{line}");
+    assert_eq!(
+        end["counts"],
+        json!(["counted=0", "apart=0", "landing=1", "failure=0"])
+    );
+    let sent = rig.registry.borrow().log.len();
+    assert_eq!(sent, 4, "no command of a second trial was sent");
 }
 
 /// A writer the fence never met reads `failure`: by the reading alone, for a writer with no fault, and by the
