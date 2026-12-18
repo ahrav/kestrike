@@ -277,10 +277,28 @@ fn own_file(path: &Path) -> bool {
         .is_ok_and(|entry| entry.file_type().is_file() && entry.nlink() == 1)
 }
 
+/// The most bytes [`read_own`] takes of a file: the lab store's watermark and the fixture's own files are a
+/// few hundred bytes.
+const OWN_BYTES: u64 = 1 << 16;
+
 /// The bytes of `path` where it names the fixture's own file ([`own_file`]) at this look, and `None` for any
-/// other entry, which is not opened: each read of a file by its name takes the look anew.
+/// other entry, which is not opened: each read of a file by its name takes the look anew. The file the open
+/// then returns is held to the look's file, by its device and inode, and to a regular file with one link,
+/// and the read takes at most [`OWN_BYTES`] of it: a longer file reads as `None`.
 fn read_own(path: &Path) -> Option<Vec<u8>> {
-    own_file(path).then(|| std::fs::read(path).ok()).flatten()
+    let looked = std::fs::symlink_metadata(path).ok()?;
+    if !(looked.file_type().is_file() && looked.nlink() == 1) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    let same = (opened.dev(), opened.ino()) == (looked.dev(), looked.ino());
+    if !(same && opened.file_type().is_file() && opened.nlink() == 1) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let read = file.take(OWN_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (read as u64 <= OWN_BYTES).then_some(bytes)
 }
 
 /// The fixture's own rules, which the cases rest on. The scratch base is the home where it is absolute and
@@ -288,7 +306,7 @@ fn read_own(path: &Path) -> Option<Vec<u8>> {
 /// second call and its directory's removal leave a file of the first as it was. [`own_file`] takes a regular
 /// file with one link and refuses a link to it, the file once it has a second name, a directory and an
 /// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
-/// has a second name.
+/// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound.
 fn fixture_rules() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for home in [None, Some(""), Some("relative/home")] {
@@ -308,6 +326,20 @@ fn fixture_rules() {
     std::os::unix::fs::symlink(&sentinel, &link).expect("a link");
     let own = [&sentinel, &link, &first, &twin].map(|path| own_file(path));
     let read = [&sentinel, &link].map(|path| read_own(path));
+    // A FIFO under a name: the look refuses it and no open waits on it. A file past the bound reads as none.
+    let (fifo, long) = (first.join("fifo"), first.join("long"));
+    let made = sent(
+        "mkfifo",
+        &[fifo.to_str().expect("a path of text")],
+        Instant::now() + Duration::from_secs(30),
+    );
+    std::fs::write(&long, vec![0; OWN_BYTES as usize + 1]).expect("a long file");
+    let apart = (
+        made.map(|status| status.success()),
+        own_file(&fifo),
+        read_own(&fifo),
+        read_own(&long).map(|bytes| bytes.len()),
+    );
     std::fs::hard_link(&sentinel, &twin).expect("a second name");
     let shared = [&sentinel, &twin].map(|path| own_file(path));
     let unread = [&sentinel, &twin].map(|path| read_own(path));
@@ -323,6 +355,11 @@ fn fixture_rules() {
     assert_eq!(shared, [false, false], "a file with two names");
     assert_eq!(read, [kept, None], "the file's bytes, and a link unopened");
     assert_eq!(unread, [None, None], "a file with two names is not opened");
+    assert_eq!(
+        apart,
+        (Ok(true), false, None, None),
+        "(a FIFO is made, it is no file of the fixture's, it is not opened, a file past the bound)"
+    );
 }
 
 /// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
