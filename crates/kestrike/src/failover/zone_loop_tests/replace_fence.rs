@@ -441,6 +441,45 @@ fn a_loss_that_stops_reading_confirmed_waits_with_its_fence_kept_and_alarms_at_t
 }
 
 #[test]
+fn a_spare_that_reads_lost_on_an_incomplete_view_alarms_fence_at_the_bound() {
+    use super::super::observe::error;
+    use crate::failover::loss::Health;
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    cell.fixture.world.volume(spare, error());
+    let other = lost.other.active;
+    cell.fixture.world.volumes.retain(|row| row.volume != other);
+    let bound = first.at + TICK_US + 3 * SETTLE_US;
+    let (mut waits, mut alarms) = (0, 0);
+    while cell.now_us <= bound + TICK_US {
+        let waited = turn(&mut cell);
+        assert!(waited.detaches.is_empty(), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
+        let health = cell.zone.volumes.health(spare, cell.zone.ticks);
+        if health != Some(Health::Lost) {
+            assert!(waited.at < bound, "{}", waited.at);
+            continue;
+        }
+        let expected = match waited.at >= bound {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Unconfirmed),
+        };
+        assert_eq!(verdict(&waited), Some(expected), "{}", waited.at);
+        waits += usize::from(expected == Verdict::Wait(Reason::Unconfirmed));
+        alarms += usize::from(expected == Verdict::Alarm(Reason::Fence));
+    }
+    assert!(waits > 0);
+    assert_eq!(alarms, 2);
+}
+
+#[test]
 fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings()
 {
     let Fenced {
