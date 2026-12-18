@@ -1177,32 +1177,44 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
 }
 
 /// The stand-in's record holds each argument and each `GIT_CONFIG_` value as its bytes, a carriage
-/// return, a line feed, an empty word and a byte outside UTF-8 among them. The third line runs the
-/// stand-in under a `bash` with `noclobber` and compares, inside the child, what it prints for
-/// `rev-parse` with `GIT_INFO` and one line feed; the child then prints a fixed mark. `GIT_INFO` is
-/// a path of the scratch tree and can hold a byte outside UTF-8, and the case reads the child's
-/// output as text.
+/// return, a line feed, an empty word and a byte outside UTF-8 among them. The third call runs the
+/// stand-in under a `bash` with `noclobber`, as a command of its own whose status ends the body,
+/// with its standard output in the file `printed` of the tree. The body then holds that `info`
+/// under its working directory is a directory, the one the harness made, compares `printed` byte
+/// for byte with that path and one line feed, and prints a fixed mark behind the comparison: the
+/// path can hold a byte outside UTF-8, and the case reads the child's output as text. The last call
+/// has no argument, and the body prints the status it ends with. Two further runs put a program
+/// that prints `GIT_INFO` and one line feed in the stand-in's place: with the status 0 the mark is
+/// printed, and with the status 1 the body ends with that status ahead of the mark.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_records_each_value_whole() {
     whole_values_under(scratch_root());
 }
 
-/// `whole_values_under` runs the case of the stand-in's record with its scratch tree under `root`.
+/// `whole_values_under` runs the case of the stand-in's record with its scratch trees under `root`.
 #[cfg(target_os = "linux")]
 fn whole_values_under(root: &Path) {
     use children::{Call, fetch_under};
     let mark = "rev-parse printed the info directory and one line feed";
+    let probe = |program: &str| {
+        format!(
+            "bash -C -o errexit -o pipefail -o posix {program} rev-parse --git-path info > printed\n\
+             [ -d \"$PWD/info\" ]\n\
+             printf '%s\\n' \"$PWD/info\" | cmp -s - printed\n\
+             echo '{mark}'\n"
+        )
+    };
+    let ended = "the call with no argument ended with";
     let body = format!(
         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' '' $'\\xff'\n\
          LC_ALL=C.UTF-8 env 'GIT_CONFIG_x-y=1' $'GIT_CONFIG_Z=\\xff' git two\n\
-         printed=$(bash -C -o errexit -o pipefail -o posix \"${{PATH%%:*}}/git\" rev-parse --git-path info; echo .)\n\
-         [ \"$printed\" = \"$GIT_INFO\"$'\\n'. ] && echo '{mark}'\n\
-         git || true\n"
+         {}git || echo \"{ended} $?\"\n",
+        probe("\"${PATH%%:*}/git\"")
     );
     let (run, transcript) = fetch_under(root, &body, "token");
     assert_eq!(run.code, Some(0), "{run:?}");
-    assert_eq!(run.stdout, format!("{mark}\n"), "{run:?}");
+    assert_eq!(run.stdout, format!("{mark}\n{ended} 1\n"), "{run:?}");
     let argv = |words: &[&[u8]]| words.iter().map(|word| word.to_vec()).collect();
     let config = |entries: &[(&[u8], &[u8])]| {
         entries
@@ -1235,6 +1247,18 @@ fn whole_values_under(root: &Path) {
             },
         ]
     );
+    for (status, code, stdout) in [(0, 0, format!("{mark}\n")), (1, 1, String::new())] {
+        let planted = format!(
+            "printf '%s\\n' 'printf \"%s\\n\" \"$GIT_INFO\"' 'exit {status}' > planted\n{}",
+            probe("planted")
+        );
+        let (run, _) = fetch_under(root, &planted, "token");
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (Some(code), stdout.as_str()),
+            "a program that prints the info directory and exits {status}: {run:?}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
