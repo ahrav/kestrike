@@ -4478,9 +4478,22 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     let control = rig.control().unwrap().clone();
-    for (seed, outcome) in [(SEED ^ 1, Outcome::Mismatched), (SEED, Outcome::Error)] {
+    let short = Request {
+        class: 0,
+        ..request(Op::Get, 1)
+    };
+    let chunk = BUFFER_BYTES as usize;
+    assert!(
+        classes[0].staged() < chunk,
+        "one chunk passes the short class"
+    );
+    for (seed, get, outcome) in [
+        (SEED ^ 1, request(Op::Get, 1), Outcome::Mismatched),
+        (SEED, request(Op::Get, 1), Outcome::Error),
+        (SEED, short, Outcome::Mismatched),
+    ] {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
-        assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+        assert_eq!(ops.start(0, get), None);
         let first = control.ready(Stage::Execute);
         assert_eq!(first.len(), 1, "the get's first command");
         let mut later = 0;
@@ -4493,7 +4506,7 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
             }
         });
         assert!(later > 0, "seed {seed}: a command behind the first failed");
-        assert_eq!(ended, [(0, outcome)], "seed {seed}");
+        assert_eq!(ended, [(0, outcome)], "seed {seed} class {}", get.class);
     }
     let hit = drive(
         &mut rig,

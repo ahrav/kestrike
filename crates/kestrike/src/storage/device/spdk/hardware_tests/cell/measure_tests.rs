@@ -803,22 +803,9 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
         shell_word(&seen)
     );
-    let gets: String = [
-        ("load", 0),
-        ("steady", 3),
-        ("saturation", 2),
-        ("restart", 1),
-        ("refill", 0),
-    ]
-    .iter()
-    .map(|(phase, gets)| {
-        format!("GETS {{\"phase\": \"{phase}\", \"gets\": {gets}, \"refused\": 0, \"error\": 0}}\n")
-    })
-    .collect();
-    let flagged =
-        "gets=; for word; do [ \"$word\" = --gets ] && gets=1; done; [ -n \"$gets\" ] || exit 3";
+    let unflagged = "for word; do [ \"$word\" = --gets ] && exit 2; done";
     let body = format!(
-        "{flagged}; {copied}; echo '{}'; echo '{}'; printf '%s' '{gets}'",
+        "{unflagged}; {copied}; echo '{}'; echo '{}'",
         lines[0], lines[1]
     );
     stand_in(&inputs, &body);
@@ -958,11 +945,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(command.matches("targets_sha256").count(), 1);
     let words = logged(&scratch.path().join("words"));
     let handed = format!(
-        "measure-judge samples --workload {} --samples {} --gets",
+        "measure-judge samples --workload {} --samples {}",
         inputs.workload.display(),
         samples.display()
     );
     assert_eq!(words, format!("{handed}\n"));
+    assert!(!words.contains("--gets"), "{words}");
     assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
@@ -977,7 +965,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
-    stand_in(&candidate, &format!("{flagged}; printf '%s' '{gets}'"));
+    stand_in(&candidate, &format!("{unflagged}; exit 0"));
     let judge = || {
         judged(
             (&candidate, &sh()),
@@ -993,6 +981,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let words = logged(&scratch.path().join("words"));
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
+    assert!(!words.contains("--gets"), "{words}");
 }
 
 /// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0, with `hit_bytes` and `compared_bytes` 0, or with `hit_bytes` above `i64::MAX`. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator of that form those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field. Each record that skips the judge holds the samples digest it is given.
@@ -1120,10 +1109,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
-        "The command passes the judge its flag --gets. Behind its MEASURE lines the judge then prints one GETS line for each phase, the phase's gets and those of them that ended refused and error. The command holds each to the judge's form, with 0 gets for load and refill, and prints none of them: a reader takes them from the judge's own run over the published samples file. A judge that takes no --gets exits 2, and the command ends with exit 1.",
-        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, or none, ends error.",
+        "The command runs the judge without its flag --gets, so the judge prints MEASURE lines alone and the command takes no other line. A phase's gets and those of them that ended refused and error are read from a run of `measure-judge samples --gets` over the published samples file.",
+        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends error.",
         "A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends with exit 1 and no MEASURE line.",
-        "a build with both `measure-tape tape` and `measure-judge samples --gets`;",
         "the command's clock read at or past the limit, or its reading failed,",
         "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
         "or at the reading behind the judging step, which a run takes where its samples file was published and none of the ends named ahead of it stands,",

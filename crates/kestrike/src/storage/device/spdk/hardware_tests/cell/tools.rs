@@ -14,7 +14,6 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::inputs::Inputs;
-use super::phases::PHASES;
 use super::tape::Tape;
 
 pub(crate) const TAPE: &str = "cell-tape";
@@ -835,55 +834,20 @@ fn decimal(text: &str) -> Option<(u128, usize)> {
     Some((scaled, fraction.len()))
 }
 
-/// `gets` returns the phase from a judge line matching `GETS {"phase": "<phase>", "gets": N, "refused": N, "error": N}` with the spacing and key order shown. `<phase>` must belong to [`PHASES`]. All counts must be whole numbers satisfying `refused + error <= gets`. For `load` and `refill`, `gets` must equal 0.
-fn gets(line: &str) -> Option<&'static str> {
-    let rest = line.strip_prefix("GETS {\"phase\": \"")?;
-    let (phase, rest) = rest.split_once("\", \"gets\": ")?;
-    let (gets, rest) = rest.split_once(", \"refused\": ")?;
-    let (refused, rest) = rest.split_once(", \"error\": ")?;
-    let error = rest.strip_suffix('}')?;
-    let phase = PHASES.into_iter().find(|word| *word == phase)?;
-    let count =
-        |text: &str| decimal(text).and_then(|(count, places)| (places == 0).then_some(count));
-    let (gets, refused, error) = (count(gets)?, count(refused)?, count(error)?);
-    if matches!(phase, "load" | "refill") && gets != 0 {
-        return None;
-    }
-    (refused.checked_add(error)? <= gets).then_some(phase)
-}
-
-/// `relayed` returns an empty vector for empty output. Otherwise, it returns the judge's `MEASURE` lines in order, preserving their text, if each line ends with a line feed and parses as a measure of `kind` with a unique name or, behind every `MEASURE` line, as a `GETS` line. The `GETS` lines number none or one for each of [`PHASES`] in that order; each is held to its form and left out of the returned lines. Any violation yields `Err`.
+/// `relayed` returns an empty vector for empty output. Otherwise, it returns the judge's lines in order, preserving their text, if each line ends with a line feed and parses as a measure of `kind` with a unique name. Any violation yields `Err`.
 pub(crate) fn relayed(text: &str, kind: &str) -> Result<Vec<String>, String> {
-    let (mut names, mut phases) = (HashSet::new(), 0);
+    let mut names = HashSet::new();
     let Some(body) = text.strip_suffix('\n').or(text.is_empty().then_some("")) else {
         return Err("measure-judge printed a last line with no line feed".to_owned());
     };
-    let mut measures = Vec::new();
-    for line in body.split('\n').filter(|_| !text.is_empty()) {
-        if let Some(phase) = gets(line) {
-            if PHASES.get(phases) != Some(&phase) {
-                return Err(format!(
-                    "measure-judge printed the gets of {phase} out of the phases' order"
-                ));
-            }
-            phases += 1;
-            continue;
-        }
-        let name = measure(line, kind)
-            .filter(|_| phases == 0)
-            .ok_or_else(|| format!("measure-judge printed {line:?}"))?;
+    let lines = || body.split('\n').filter(|_| !text.is_empty());
+    for line in lines() {
+        let name = measure(line, kind).ok_or_else(|| format!("measure-judge printed {line:?}"))?;
         if !names.insert(name) {
             return Err(format!("measure-judge printed {name} twice"));
         }
-        measures.push(line.to_owned());
     }
-    match phases == 0 || phases == PHASES.len() {
-        true => Ok(measures),
-        false => Err(format!(
-            "measure-judge printed the gets of {phases} of {} phases",
-            PHASES.len()
-        )),
-    }
+    Ok(lines().map(str::to_owned).collect())
 }
 
 pub(crate) fn judged(
@@ -899,7 +863,6 @@ pub(crate) fn judged(
         inputs.workload.as_os_str(),
         "--samples".as_ref(),
         samples.as_os_str(),
-        "--gets".as_ref(),
     ];
     if let Some(targets) = &inputs.targets {
         words.extend(["--targets".as_ref(), targets.as_os_str()]);

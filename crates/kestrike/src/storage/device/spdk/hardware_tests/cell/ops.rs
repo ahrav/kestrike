@@ -602,9 +602,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` for a read whose handed-off chunks differ from the pattern, whatever its status. Otherwise, a read that ended with no verified info or a status other than `Complete` is `Error`. A complete read is `Hit` under the requested key with the pattern's version, the class's split and every byte of the pattern, and `Mismatched` otherwise.
+/// `judge` returns `Mismatched` for a chunk mismatch or a byte count above `metadata + body`, even on a failed read. When `reading.pattern` is `Some`, a `Hit` also requires its version to match `identity.version`.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
-    if !reading.matched {
+    let Class { metadata, body } = reading.class;
+    if !reading.matched || reading.seen > metadata + body {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
@@ -613,7 +614,6 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {

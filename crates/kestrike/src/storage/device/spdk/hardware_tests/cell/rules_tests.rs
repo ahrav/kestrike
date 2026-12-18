@@ -2986,6 +2986,10 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         late((Op::Fill, Outcome::Mismatched)) && late((Op::Invalidate, Outcome::Mismatched)),
         "a mismatched read counts as late under whatever operation it is filed"
     );
+    assert!(
+        late((Op::Get, Outcome::Mismatched)),
+        "the boundary holds outcomes alone: a mismatched reply reads late whenever its read handed off its bytes"
+    );
     assert!(late((Op::Get, Outcome::Acked)));
 }
 

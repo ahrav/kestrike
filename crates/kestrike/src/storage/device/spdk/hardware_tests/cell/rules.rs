@@ -370,7 +370,7 @@ impl Boundary<'_> {
         })
     }
 
-    /// `late` reports whether, after exclusion, the former owner acknowledged an operation or ended an `Op::Get` as `Hit` or `Mismatched`.
+    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
         (self.replies.iter()).any(|(_, outcome)| {
             matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
