@@ -45,10 +45,7 @@ The gated start and its owner also read:
                              the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
                              The gated check reads the same two words and no crash: under event it exits 2 for a
                              word of a crash's instant, since it then judges a state's reading and takes no pass
-                             on such a word; a crash exercise's check runs with the word unset, or under control;
-                             a crash exercise's cycle is judged by its own case gated::crash::check, which reads
-                             no instant's word and takes each start's instant from its cell-armed.<ordinal>
-                             record, under either arm
+                             on such a word; a crash exercise's check runs with the word unset, or under control
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a
