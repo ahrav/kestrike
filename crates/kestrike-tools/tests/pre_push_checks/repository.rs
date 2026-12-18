@@ -55,12 +55,12 @@ impl Drop for Repository {
 impl Repository {
     /// `new` makes an empty repository on the branch `main`, in a directory it creates under a name no
     /// other entry holds; a name another entry holds is left alone and the next is tried.
-    pub fn new(name: &str) -> Self {
+    pub(in crate::pre_push_checks) fn new(name: &str) -> Self {
         Self::made(crate::scratch_support::scratch_root(), name, &[])
     }
 
     /// `of` is [`Repository::new`] with the object format `format`, `sha1` or `sha256`.
-    pub fn of(name: &str, format: &str) -> Self {
+    pub(in crate::pre_push_checks) fn of(name: &str, format: &str) -> Self {
         let format = format!("--object-format={format}");
         Self::made(crate::scratch_support::scratch_root(), name, &[&format])
     }
