@@ -93,8 +93,9 @@ hold.
 - **Effect:** READ-ONLY
 - **Precondition:** the hold is set.
 - **Target proof:** the zone's document.
-- **Action:** read every shard row of `status.json` that waits, and under an inherited hold (step 1) read
-  `holds.operator` in the same document at each review: the run that set the hold can clear it, and where it
+- **Action:** read every shard row of `status.json` that waits, and read `holds.operator` in the same document
+  at each review, whoever set the hold (step 1): the run that set an inherited hold can clear it, and a hold
+  that another run changed since is inherited, whatever this run recorded. Where it
   reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
   `false`, it sets the hold as this run's own, and where another run set the hold meanwhile, it writes nothing
   and the hold is inherited again. A row prints `need` only in state `Enrolling`, and
