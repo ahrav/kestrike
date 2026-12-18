@@ -7,37 +7,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
 const USAGE: &str = "usage: kind-receipt check KIND | kind-receipt lock KIND | kind-receipt listing KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("kind-receipt-", &root).expect("the scratch directory is made"))
-    }
-
-    fn kind(&self, lock: &str, listing: &str) -> [String; 2] {
-        let kind = self.0.join("kind");
-        fs::create_dir(&kind).unwrap();
-        fs::write(kind.join("start-form.lock"), lock).unwrap();
-        fs::write(kind.join("closure.txt"), listing).unwrap();
-        [hexdigest(lock.as_bytes()), hexdigest(listing.as_bytes())]
-    }
+/// `made` makes a scratch directory of this suite under the scratch root.
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "kind-receipt")
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn laid_kind(scratch: &Scratch, lock: &str, listing: &str) -> [String; 2] {
+    let kind = scratch.0.join("kind");
+    fs::create_dir(&kind).unwrap();
+    fs::write(kind.join("start-form.lock"), lock).unwrap();
+    fs::write(kind.join("closure.txt"), listing).unwrap();
+    [hexdigest(lock.as_bytes()), hexdigest(listing.as_bytes())]
 }
 
 fn ran(dir: &Path, umask: &str, args: &[&str]) -> (Option<i32>, String, String) {
@@ -79,8 +67,8 @@ fn refused(line: &str) -> (Option<i32>, String, String) {
 #[test]
 fn the_tool_seeds_a_receipt_at_mode_0644_under_each_umask_and_checks_it_by_each_spelling() {
     for umask in ["000", "022", "077"] {
-        let scratch = Scratch::new();
-        let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+        let scratch = made();
+        let [lock, listing] = laid_kind(&scratch, "adapted-lock\n", "a v1\nb v1\n");
         let seeded = ran(
             &scratch.0,
             umask,
@@ -114,8 +102,8 @@ fn the_tool_seeds_a_receipt_at_mode_0644_under_each_umask_and_checks_it_by_each_
 
 #[test]
 fn each_refusal_is_one_line_on_standard_error_behind_exit_1() {
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, "adapted-lock\n", "a v1\nb v1\n");
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
     assert_eq!(ran(&scratch.0, "022", &seed), passed());
     assert_eq!(
@@ -149,8 +137,8 @@ fn each_refusal_is_one_line_on_standard_error_behind_exit_1() {
 
 #[test]
 fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entry() {
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, "adapted-lock\n", "a v1\nb v1\n");
     let upper = lock.to_uppercase();
     let rows: [&[&str]; 15] = [
         &[],
@@ -181,7 +169,7 @@ fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entr
 
 #[test]
 fn a_refusal_that_names_a_kind_whose_name_ends_at_a_line_end_is_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     fs::create_dir(scratch.0.join("kind\n")).unwrap();
     assert_eq!(
         ran(&scratch.0, "022", &["check", "kind\n"]),
@@ -210,8 +198,8 @@ fn a_refusal_that_names_a_kind_whose_name_ends_at_a_line_end_is_one_line() {
 
 #[test]
 fn a_seeding_under_a_file_size_limit_of_no_byte_ends_with_exit_1_and_one_line() {
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, "adapted-lock\n", "a v1\nb v1\n");
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(BINARY);
     command
@@ -251,8 +239,8 @@ fn a_seeding_under_a_file_size_limit_of_no_byte_ends_with_exit_1_and_one_line() 
 
 #[test]
 fn a_refusal_or_a_usage_line_that_cannot_be_written_ends_with_exit_120() {
-    let scratch = Scratch::new();
-    scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let scratch = made();
+    laid_kind(&scratch, "adapted-lock\n", "a v1\nb v1\n");
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let rows: [(&[&str], i32); 2] = [(&["check", "kind"], 1), (&["verify", "kind"], 2)];
     for (args, written) in rows {
@@ -311,9 +299,9 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
         starts.len(),
         "each start takes one of the tool's four words: {starts:?}"
     );
-    let scratch = Scratch::new();
+    let scratch = made();
     let (kept_lock, kept_listing) = ("adapted-lock\n", "a v1\nb v1\n");
-    let [lock, listing] = scratch.kind(kept_lock, kept_listing);
+    let [lock, listing] = laid_kind(&scratch, kept_lock, kept_listing);
     fs::create_dir(scratch.0.join("scripts")).unwrap();
     let launcher = "#!/bin/bash\nexec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n";
     fs::write(scratch.0.join("scripts/tool.sh"), launcher).unwrap();
@@ -513,8 +501,8 @@ struct Ran {
 
 impl Stage {
     fn new(lock: &str, listing: &str) -> Self {
-        let scratch = Scratch::new();
-        let sums = scratch.kind(lock, listing);
+        let scratch = made();
+        let sums = laid_kind(&scratch, lock, listing);
         let (kind, tree) = (scratch.0.join("kind"), scratch.0.join("tree"));
         fs::create_dir(&tree).unwrap();
         fs::create_dir(scratch.0.join("scripts")).unwrap();
@@ -984,8 +972,8 @@ fn a_substitution_that_bash_cannot_make_ends_a_read_at_the_guard_of_its_name() {
 
 #[test]
 fn lock_and_listing_write_the_kept_file_s_bytes_behind_the_check_and_no_byte_behind_a_refusal() {
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind(KEPT_LOCK, KEPT_LISTING);
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, KEPT_LOCK, KEPT_LISTING);
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
     assert_eq!(ran(&scratch.0, "022", &seed), passed());
     let wrote = |bytes: &str| (Some(0), bytes.to_owned(), String::new());
@@ -1054,9 +1042,9 @@ fn a_kept_file_of_4194304_bytes_is_written_whole_and_one_byte_longer_is_refused_
             LOCK_NAME => [long.to_owned(), KEPT_LISTING.to_owned()],
             _ => [KEPT_LOCK.to_owned(), long.to_owned()],
         };
-        let scratch = Scratch::new();
+        let scratch = made();
         let [lock, listing] = texts(&most);
-        let [lock, listing] = scratch.kind(&lock, &listing);
+        let [lock, listing] = laid_kind(&scratch, &lock, &listing);
         let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
         assert_eq!(
             ran(&scratch.0, "022", &seed),
@@ -1074,9 +1062,9 @@ fn a_kept_file_of_4194304_bytes_is_written_whole_and_one_byte_longer_is_refused_
             out == most,
             "{word} writes each of the file's 4194304 bytes"
         );
-        let scratch = Scratch::new();
+        let scratch = made();
         let [lock, listing] = texts(&longer);
-        let [lock, listing] = scratch.kind(&lock, &listing);
+        let [lock, listing] = laid_kind(&scratch, &lock, &listing);
         let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
         assert_eq!(
             ran(&scratch.0, "022", &seed),
@@ -1114,7 +1102,7 @@ fn outruns_the_pipe(out: &std::process::ChildStdout, bytes: usize) {
 
 #[test]
 fn lock_and_listing_write_a_kept_file_that_is_no_text_byte_for_byte() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let kind = scratch.0.join("kind");
     fs::create_dir(&kind).unwrap();
     let lock: &[u8] = b"lock \0\xff\xfe\n";
@@ -1134,8 +1122,8 @@ fn lock_and_listing_write_a_kept_file_that_is_no_text_byte_for_byte() {
 #[test]
 fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_writes() {
     let long = "l".repeat(2 << 20);
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, &long, KEPT_LISTING);
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
     assert_eq!(ran(&scratch.0, "022", &seed), passed());
     let mut child = word_of(&scratch, "lock")
@@ -1165,8 +1153,8 @@ fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_
 #[test]
 fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_120() {
     let long = "l".repeat(2 << 20);
-    let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
+    let scratch = made();
+    let [lock, listing] = laid_kind(&scratch, &long, KEPT_LISTING);
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
     assert_eq!(ran(&scratch.0, "022", &seed), passed());
     let line = |kind: &str| format!("kind-receipt: standard output: {kind}\n");
