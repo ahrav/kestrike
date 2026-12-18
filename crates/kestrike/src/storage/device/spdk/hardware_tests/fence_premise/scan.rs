@@ -176,9 +176,25 @@ pub(super) struct View<'v> {
     pub(super) interval: u64,
 }
 
+/// What one call of [`Scans::scan`] did.
+enum Scanned {
+    /// The scan gave an image and is recorded, a window's scan on the slot it is credited to.
+    Taken(Option<u64>),
+    /// The scan's start lay behind the window's end: no read was submitted.
+    Expired,
+    /// The read gave no image: the scans are halted.
+    Failed,
+}
+
 impl Scans {
     /// One scan: reads the region whole, records the scan, and compares its image with the scan before it for the
-    /// trial's first landing. Returns whether the read gave an image; a read that gave none halts the scans.
+    /// trial's first landing. A read that gave no image halts the scans.
+    ///
+    /// `fence_end` is the fence's end for a scan of the window, and `None` for a closing scan, which has no slot.
+    /// A window's scan prepares its ranges, reads the clock once, immediately ahead of its read, and is admitted,
+    /// credited and recorded by that one reading: with F the fence's end, W the window and I the interval, it is
+    /// taken only where `0 <= start - F <= W`, on slot `floor((start - F) / I)`. A start behind the window's end
+    /// submits no read.
     ///
     /// # Safety
     ///
@@ -197,8 +213,8 @@ impl Scans {
         disk: &mut D,
         arena: &BufferArena<TestPlatform>,
         view: &View<'_>,
-        slot: Option<u64>,
-    ) -> bool {
+        fence_end: Option<u64>,
+    ) -> Scanned {
         assert!(UNIT.is_multiple_of(disk.geometry().block_size));
         let region = view.region;
         let unit = |at: u64| DeviceRange::new(region + at * u64::from(UNIT), UNIT);
@@ -206,6 +222,16 @@ impl Scans {
             .map(|at| unit(at).expect("a unit of the region"))
             .collect();
         let start = view.pace.now();
+        let slot = match fence_end {
+            None => None,
+            Some(end) => {
+                let behind = start.checked_sub(end);
+                let Some(behind) = behind.filter(|behind| *behind <= view.window) else {
+                    return Scanned::Expired;
+                };
+                Some(behind / view.interval)
+            }
+        };
         // SAFETY: the caller's contract is `read_units`' own, and each range is one unit, which the assertion above holds to whole blocks of this device.
         let read = unsafe { read_units(disk, arena, &ranges, &mut || view.pace.turn()) };
         let image = match read {
@@ -213,7 +239,7 @@ impl Scans {
             Err(failure) => {
                 self.failure = Some(format!("a scan failed: {failure:?}"));
                 self.halted = true;
-                return false;
+                return Scanned::Failed;
             }
         };
         // The scan ends where its read returned: the time the digest takes is no part of it.
@@ -252,23 +278,23 @@ impl Scans {
             image,
             file: None,
         });
-        true
+        Scanned::Taken(slot)
     }
 
     /// Watches the region through the view's window behind a fence that started at `fence.start` and ended at
-    /// `fence.end`. The first scan starts at once, on the newest slot that is due. Each later scan waits for the
-    /// first slot that has not passed and starts on the newest slot that is due at its wake, so a wake that came
-    /// late credits no slot that passed. The watch lasts to the window's end, which lies behind the last slot
-    /// where the interval does not divide the window, and the window's last image is then saved as a file of its
-    /// own.
+    /// `fence.end`. The first scan starts at once. Each later scan waits for the first slot that has not passed,
+    /// and is credited to the slot its own start falls on, so a slot that passed during a wait or during the
+    /// preparation of a scan's ranges is credited to no scan. Each planned slot that no scan is credited to is
+    /// recorded as missed, once. The watch lasts to the window's end, which lies behind the last slot where the
+    /// interval does not divide the window, and the window's last image is then saved as a file of its own.
     ///
-    /// A scan is admitted by its slot: one that wakes on a slot up to the last is taken, and a slot has passed
-    /// when the next slot's time has come. The last slot is planned at the window's end wherever the interval
-    /// divides the window, so its scan starts at or behind the window's end by construction, at most one
-    /// interval behind it, and a wake later than that scans nothing. Each scan's row carries its own start and
-    /// end. A scan submits its reads behind its own start, so it reads every block as it stands then: a block
-    /// that landed inside the window is still seen by a scan that starts behind the window's end, and a late
-    /// last scan can turn a pass into a landing and never a landing into a pass.
+    /// The window bounds a scan's start and not when its bytes were read. With F the fence's end and W the
+    /// window, a scan is taken only where `0 <= start - F <= W`: a start at the window's end is admitted, and a
+    /// start behind it submits no read, leaves the remaining slots missed, and, where the window has no image,
+    /// fails the trial. A scan that starts inside the window can end behind it, and its row holds both times. A
+    /// change that persists behind the last admitted scan belongs to the closing comparison, which reads the
+    /// region against the window's last image. Where the interval divides the window the last slot is planned at
+    /// the window's end, so on a clock that wakes behind its target that slot reads as missed.
     ///
     /// # Safety
     ///
@@ -281,19 +307,25 @@ impl Scans {
     ) -> Self {
         let mut scans = Self::default();
         let behind = || view.pace.now().saturating_sub(fence.end);
-        let (last, mut slot) = (view.window / view.interval, behind() / view.interval);
-        scans.missed.extend(0..slot.min(last + 1));
-        // SAFETY: the caller's contract is this function's, and the loop ends at the first failed scan.
-        while slot <= last && unsafe { scans.scan(disk, arena, view, Some(slot)) } {
-            let mut next = behind().div_ceil(view.interval).max(slot + 1);
-            if next <= last {
-                view.pace.until(fence.end + next * view.interval);
-                next = next.max(behind() / view.interval);
+        // `due` is the lowest planned slot that no scan is credited to and that is not recorded as missed.
+        let (last, mut due) = (view.window / view.interval, 0);
+        while due <= last {
+            // SAFETY: the caller's contract is this function's, and the loop ends at the first failed scan.
+            let scanned = unsafe { scans.scan(disk, arena, view, Some(fence.end)) };
+            let Scanned::Taken(Some(slot)) = scanned else {
+                break;
+            };
+            scans.missed.extend(due..slot);
+            due = slot + 1;
+            // The first slot that has not passed, where one is left.
+            let next = behind().div_ceil(view.interval).max(due);
+            if next > last {
+                break;
             }
-            scans.missed.extend(slot + 1..next.min(last + 1));
-            slot = next;
+            view.pace.until(fence.end + next * view.interval);
         }
         if !scans.halted {
+            scans.missed.extend(due..=last);
             view.pace.until(fence.end + view.window);
         }
         let first = scans.scans.first();

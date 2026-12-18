@@ -1,25 +1,27 @@
 //! The cases without hardware that need a fence: the issuer's trial against a holder's kept write, its scans,
 //! its closing scan and its record.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::hex;
 use super::super::issue::{close, fence};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
+use super::super::reserve::Steps;
 use super::super::scan::{Landing, Scan, Scans};
-use super::super::session::{Side, pair, take};
+use super::super::session::{Inputs, Side, limits, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::Class;
 use super::{MS, PLAN, Rig, drained, kept, status};
 use crate::failover::evidence::{Holding, PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::Operation;
-use crate::storage::device::sim::{Fault, Stage};
-use crate::storage::gate_fixture::Reserving;
+use crate::storage::device::sim::{Fault, SimControl, Stage};
+use crate::storage::gate_fixture::{Control, Reserving};
 
 /// The issuer's trial `number` over its host double, and the double back where its table ended idle.
 fn fenced(
@@ -732,53 +734,212 @@ fn the_watch_lasts_to_the_windows_end_behind_its_last_slot() {
     assert_eq!(trial.word(), Word::Counted);
 }
 
-/// The issuer's trial on a window and an interval of four milliseconds, so the last slot, slot 1, is planned at
-/// the window's end. The doubles deliver the issuer's first Report, its Register and its preempt, and keep the
-/// confirming Report until `behind` nanoseconds behind the fence's end, where the first scan's wake then stands.
-fn woken(behind: u64) -> Issued {
-    issued_after((4 * MS, 4 * MS), |rig| {
+/// A stamp no holder writes, which a case plants on the device as a change that persists.
+const PLANTED: Stamp = Stamp {
+    form: Form::OtherKeys,
+    nonce: 0x5eed,
+    trial: 0,
+    sequence: 77,
+    block: 10,
+};
+
+/// Plants [`PLANTED`] on the third block of the region's second unit, the volume's block 10.
+fn plant(device: &SimControl) {
+    let mut block = vec![0; BLOCK];
+    PLANTED.fill(&mut block);
+    device.write_device(10 * BLOCK, &block);
+}
+
+/// A confirming Report that comes behind the window's end leaves a window with no scan. On a window and an
+/// interval of 100 ms the doubles deliver the issuer's first Report, its Register and its preempt, and keep the
+/// confirming Report to 150 ms behind the fence's end; a change lands at 50 ms. The first scan's start lies
+/// behind the window, so no read is submitted: the trial's line holds no row, no last image and no blind time,
+/// both slots as missed, and the word `failure`, not `counted`.
+#[test]
+fn a_confirming_report_behind_the_windows_end_leaves_a_window_with_no_scan_that_reads_failure() {
+    let issued = issued_after((100 * MS, 100 * MS), |rig| {
         rig.registry.borrow_mut().budget = Some(3);
-        let (registry, mut kept) = (Rc::clone(&rig.registry), None);
+        let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+        let mut kept = None;
         *rig.pace.script.borrow_mut() = Box::new(move |now| {
             let mut registry = registry.borrow_mut();
+            if registry.budget != Some(0) {
+                return;
+            }
             // The first turn behind the fence's end is one millisecond behind it.
-            if registry.budget == Some(0) && now + MS >= *kept.get_or_insert(now) + behind {
+            let behind = now + MS - *kept.get_or_insert(now);
+            if behind == 50 * MS {
+                plant(&device);
+            }
+            if behind >= 150 * MS {
                 registry.budget = None;
             }
         });
-    })
+    });
+    let line = &issued.record[1];
+    let (fence, scans) = (&line["fence"], &line["scans"]);
+    let confirmed = line["reports"]
+        .as_array()
+        .and_then(|reports| reports.last());
+    let behind = confirmed.and_then(|report| Some(report["at"].as_u64()? - fence["end"].as_u64()?));
+    assert_eq!(
+        (&fence["status"], behind),
+        (&json!("success"), Some(150 * MS))
+    );
+    assert_eq!(
+        (&scans["rows"], &scans["missed"]),
+        (&json!([]), &json!([0, 1]))
+    );
+    let none = [&scans["last_image"], &scans["blind_ns"], &scans["landing"]];
+    assert_eq!(none, [&json!(null); 3]);
+    let failure = "the window passed ahead of the first scan";
+    assert_eq!(
+        (&scans["failure"], &line["word"], issued.clean),
+        (&json!(failure), &json!("failure"), false)
+    );
 }
 
-/// A scan is admitted by its slot and not by the window's end. A first wake six milliseconds behind the fence's
-/// end stands inside the last slot's span, two milliseconds behind the window's end: it scans, is credited to
-/// the last slot with slot 0 missed, and its row holds its own start and end. A first wake ten milliseconds
-/// behind the fence's end stands past that span: it scans nothing, both slots are missed, and a window with no
-/// scan reads `failure`.
-#[test]
-fn a_wake_inside_the_last_slots_span_scans_on_it_and_a_wake_past_it_scans_nothing() {
-    let inside = woken(6 * MS);
-    let trial = &inside.trial;
-    let (fence, scans) = (trial.fence.as_ref().unwrap(), trial.scans.as_ref().unwrap());
-    let spans = scans.scans.iter();
-    let spans: Vec<_> = spans
-        .map(|scan| (scan.slot, scan.start - fence.end, scan.end - fence.end))
-        .collect();
-    assert_eq!(spans, [(Some(1), 6 * MS, 8 * MS)]);
-    assert_eq!((&scans.missed, &scans.failure), (&vec![0], &None));
-    assert_eq!((trial.word(), inside.clean), (Word::Counted, true));
-    let row = &inside.record[1]["scans"]["rows"][0];
-    let times = (fence.end + 6 * MS, fence.end + 8 * MS);
-    assert_eq!(
-        (&row[0], &row[1], &row[2]),
-        (&json!(1), &json!(times.0), &json!(times.1))
-    );
+/// The rig's clock for a side whose waits behind its fence return late: `slips` names such a wait by its ordinal
+/// among the waits the side makes once the issuer holds, and the nanoseconds it overshoots by. A wait that
+/// returns late is time that passed between a slot's planning and the start a scan samples.
+struct Late<'a> {
+    clock: &'a super::Stepped,
+    registry: Control,
+    slips: Vec<(u32, u64)>,
+    waits: Cell<u32>,
+}
 
-    let past = woken(10 * MS);
-    let scans = past.trial.scans.as_ref().unwrap();
-    let none = Some("the window passed ahead of the first scan");
-    assert_eq!((scans.scans.len(), scans.failure.as_deref()), (0, none));
-    assert_eq!((&scans.missed, scans.last.is_none()), (&vec![0, 1], true));
-    assert_eq!((past.trial.word(), past.clean), (Word::Failure, false));
+impl Pace for Late<'_> {
+    fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    fn turn(&self) {
+        self.clock.turn();
+    }
+
+    fn until(&self, at: u64) {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        let mut by = 0;
+        if self.registry.borrow().entries.iter().any(holds) {
+            let ordinal = self.waits.replace(self.waits.get() + 1);
+            let slip = self.slips.iter().find(|(wait, _)| *wait == ordinal);
+            by = slip.map_or(0, |(_, by)| *by);
+        }
+        self.clock.until(at + by);
+    }
+}
+
+/// The issuer's trial 0 on the window and interval `plan`, over a table in which the holder holds, on a clock
+/// whose waits behind the fence slip as `slips` says; where `change` is given, [`PLANTED`] lands that many
+/// nanoseconds behind the fence's end. The trial's line, its closing scan and the side's end follow. Returns the
+/// record's lines: the header, the trial, its closing scan and the end.
+fn slipped(plan: (u64, u64), slips: &[(u32, u64)], change: Option<u64>) -> Vec<Value> {
+    let (rig, [holder, issuer]) = Rig::new();
+    let late = Late {
+        clock: &rig.pace,
+        registry: Rc::clone(&rig.registry),
+        slips: slips.to_vec(),
+        waits: Cell::new(0),
+    };
+    let mut holding = rig.side(1, 7, PLAN);
+    let inputs = Inputs {
+        window: plan.0,
+        interval: plan.1,
+        ..holding.inputs.clone()
+    };
+    let (steps, about) = (
+        Steps::new(pair(2), limits(), &late),
+        ("boot", &[("issuer", pair(2))][..]),
+    );
+    let lines = Box::new(rig.lines.clone());
+    let mut issuing = Side::open((Form::OtherKeys, "issuer"), inputs, steps, about, lines);
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+    let mut fenced_at = None;
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        let Some(behind) = change.filter(|_| registry.borrow().entries.iter().any(holds)) else {
+            return;
+        };
+        // The first turn behind the fence's end is one millisecond behind it.
+        if now + MS == *fenced_at.get_or_insert(now) + behind {
+            plant(&device);
+        }
+    });
+    let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
+    issuing.record.trial(&trial);
+    let mut disk = driver.expect("the issuer's idle table released its driver");
+    let scans = trial.scans.take().expect("the trial's scans");
+    closed(&rig, &mut issuing, &mut disk, (0, scans));
+    issuing.end();
+    rig.record("issuer").1
+}
+
+/// The slots of a trial's window scans, from the rows of its line.
+fn slots(line: &Value) -> Vec<u64> {
+    let rows = line["scans"]["rows"].as_array().expect("the scans' rows");
+    rows.iter().filter_map(|row| row[0].as_u64()).collect()
+}
+
+/// A wait that returns behind the window's end submits no window read. On a window and an interval of 100 ms the
+/// baseline is taken on slot 0 and the wait for slot 1 returns at 150 ms: the trial's line holds row 0 alone
+/// and slot 1 as missed. A change that lands at 125 ms and persists is no window scan's: the closing comparison
+/// finds it against the window's last image, slot 0's.
+#[test]
+fn a_wait_that_returns_behind_the_windows_end_submits_no_window_read() {
+    let lines = slipped((100 * MS, 100 * MS), &[(0, 50 * MS)], Some(125 * MS));
+    let [_, line, closing, _] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {lines:?}");
+    };
+    let scans = &line["scans"];
+    assert_eq!((slots(line), &scans["missed"]), (vec![0], &json!([1])));
+    assert_eq!(
+        (&line["word"], &scans["landing"], &scans["failure"]),
+        (&json!("counted"), &json!(null), &json!(null))
+    );
+    let landing = &closing["scans"]["landing"];
+    assert_eq!(
+        (&closing["word"], &landing["block"]),
+        (&json!("landing"), &json!(10))
+    );
+    let sides = (
+        &landing["scans"][0]["scan"][0],
+        &landing["scans"][1]["scan"][0],
+    );
+    assert_eq!(
+        (&landing["stamp"]["sequence"], sides),
+        (&json!(77), (&json!(0), &json!(null)))
+    );
+}
+
+/// A scan is credited by the start it samples and not by the slot it was planned for. On a window of 300 ms and
+/// an interval of 100 ms, the wait for slot 1 returns 110 ms late, at 210 ms: the scan is credited to slot 2 and
+/// slot 1 is missed. The wait for slot 3 then returns on the window's end, whose start is admitted. With that
+/// wait 10 ms late instead, the start lies behind the window: no scan is credited to the stale slot or read
+/// anew, and slot 3 is missed.
+#[test]
+fn a_scan_is_credited_by_its_sampled_start_and_a_start_behind_the_window_is_no_scan() {
+    let plan = (300 * MS, 100 * MS);
+    let lines = slipped(plan, &[(0, 110 * MS)], None);
+    let line = &lines[1];
+    assert_eq!(
+        (slots(line), &line["scans"]["missed"]),
+        (vec![0, 2, 3], &json!([1]))
+    );
+    let end = line["fence"]["end"].as_u64().expect("the fence's end");
+    let starts: Vec<&Value> = (0..3).map(|row| &line["scans"]["rows"][row][1]).collect();
+    let expected = [end, end + 210 * MS, end + 300 * MS].map(|start| json!(start));
+    assert_eq!(starts, expected.iter().collect::<Vec<_>>());
+
+    let lines = slipped(plan, &[(0, 110 * MS), (1, 10 * MS)], None);
+    let line = &lines[1];
+    assert_eq!(
+        (slots(line), &line["scans"]["missed"]),
+        (vec![0, 2], &json!([1, 3]))
+    );
+    assert_eq!(line["word"], json!("counted"));
 }
 
 /// The holder's take of trial 0 and the issuer's counted trial 0 over it: the rig, both sides, the holder's
