@@ -1745,7 +1745,8 @@ fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
 /// on the host's temporary directory and on its id map, so the case names the member by its place
 /// in the lineage and by its owner, and not by a path. A leaf, a directory of this user's made
 /// inside the scratch, shows that the walk reads the members above the last one: on the leaf it
-/// names a member that is not the leaf and that the leaf's path starts with. Where this user is 0
+/// names the same member as on the scratch, which is not the leaf and which the leaf's path
+/// starts with. Where this user is 0
 /// the lineage can be the root's own throughout, and the case asserts nothing of the walk for
 /// another user.
 #[test]
@@ -1765,11 +1766,11 @@ fn the_walk_names_a_member_that_another_account_owns() {
     assert!(![other, 0].contains(&owner), "{}", member.display());
     let leaf = scratch.0.join("leaf");
     private(&leaf);
-    let above = exposed(&leaf, other, other).expect("the walk names a member above the leaf");
-    assert!(
-        above != leaf && leaf.starts_with(&above),
-        "{}",
-        above.display()
+    let above = exposed(&leaf, other, other);
+    assert_eq!(
+        above.as_deref(),
+        Some(member.as_path()),
+        "the walk on the leaf"
     );
 }
 
