@@ -417,6 +417,40 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert_eq!(String::from_utf8(seen), String::from_utf8(read));
 }
 
+/// The judge of the arm "none" prints no line of a row that the capture arm owes. The stand-in here prints one line for each row of the targets copy it is handed, as a judge that prints a line a row does, and the run's targets file holds the five rows of the arm "none" and the three of the capture arm. The arm "none"'s judge is handed that arm's copy alone, so the run relays its five ids and none that the capture arm owes; the capture arm's three lines follow under the suffix, printed past that arm's own gates; and the record states for each arm the ids it relayed as the ids it owes.
+#[test]
+fn the_arm_none_s_judge_prints_no_line_of_a_row_that_the_capture_arm_owes() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    let script = concat!(
+        "#!/bin/sh\ntargets=\n",
+        "while [ $# -gt 1 ]; do\n  case \"$1\" in --targets) targets=\"$2\";; esac\n  shift\ndone\n",
+        "grep -o '\"id\": *\"[^\"]*\"' \"$targets\" | sed 's/^\"id\": *\"//; s/\"$//' | while read -r id; do\n",
+        "  printf 'MEASURE {\"target\": \"%s\", \"value\": 1, \"low\": 1, \"high\": 1}\\n' \"$id\"\n",
+        "done\n",
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!(ended.exit, 0, "{}", ended.record);
+    let target = |line: &String| {
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        rest.split_once('"').map(|(id, _)| id.to_owned())
+    };
+    let printed: Vec<String> = ended.measures.iter().filter_map(target).collect();
+    let owed: Vec<&str> = OWED_NONE.into_iter().chain(OWED_CAPTURE).collect();
+    assert_eq!(
+        printed, owed,
+        "the arm none's five lines, then the capture's"
+    );
+    let capture_s = |id: &String| OWED_CAPTURE.contains(&id.as_str());
+    assert!(!printed[..5].iter().any(capture_s), "{printed:?}");
+    let none = arm_stated(None, &OWED_NONE, Some(&OWED_NONE));
+    let capture = arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    let arms = json!({"none": none, "capture": capture});
+    assert_eq!(ended.record["arms"], arms);
+}
+
 /// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line. A suffix with a byte that no target's name holds is refused ahead of the judge's run.
 #[test]
 fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffix() {
