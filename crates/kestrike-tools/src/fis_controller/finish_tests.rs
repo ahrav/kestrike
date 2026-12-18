@@ -29,13 +29,24 @@ const ROWS: &str = include_str!("finish_receipts.jsonl");
 
 /// `removed` hands `scratch` to the helper's entry of that name, the one removal of its tree,
 /// which consumes the value, and panics with the path where the entry returns the removal's
-/// error. It looks nothing up behind the call: the name is released by then, and another process
+/// error. Ahead of the call it opens the directory, as a directory with no link followed, and
+/// behind the returned `Ok` it asserts through that descriptor that the directory has no link
+/// left. It looks no name up behind the call: the name is released by then, and another process
 /// can take it.
 fn removed(scratch: Scratch) {
+    use std::os::unix::fs::MetadataExt as _;
     let root = scratch.0.clone();
+    let mut directory = OpenOptions::new();
+    directory
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    let held = directory.open(&root);
+    let held = held.unwrap_or_else(|error| panic!("{}: {error}", root.display()));
     if let Err(error) = scratch.removed() {
         panic!("{} is not removed: {error}", root.display());
     }
+    let links = held.metadata().map(|status| status.nlink());
+    assert_eq!(links.ok(), Some(0), "{} keeps a link", root.display());
 }
 
 fn kind(receipt: &[u8]) -> (&'static str, bool, Option<String>) {
