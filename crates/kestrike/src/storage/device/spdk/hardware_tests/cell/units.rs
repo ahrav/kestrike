@@ -900,8 +900,7 @@ pub(crate) fn awaited_by(
 
 /// `ended` sends one stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units. `ended` checks each unit at most once and records the unit name and reason when
-/// [`Units::launched_over`] returns `Err`.
+/// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
 /// # Errors
 ///
@@ -929,6 +928,7 @@ pub(crate) fn ended(
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
+        left.retain(|(unit, _)| listed.iter().any(|live| live.may_be(unit)));
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         if !clock().is_some_and(|now| now < limit_us) {
@@ -944,7 +944,7 @@ pub(crate) fn ended(
                 false => Err(named(&left).join("; ")),
             };
         }
-        let (mut refused, mut awaited) = (Vec::new(), false);
+        let mut refused = Vec::new();
         for live in live {
             if !live.named {
                 refused.push(format!(
@@ -954,7 +954,6 @@ pub(crate) fn ended(
                 continue;
             }
             if asked.contains(&live.unit) {
-                awaited = true;
                 continue;
             }
             if let Err(why) = units.launched_over(&live.unit, state, limit_us) {
@@ -966,13 +965,9 @@ pub(crate) fn ended(
                 Err(error) => refused.push(error),
             }
             asked.push(live.unit);
-            awaited = true;
         }
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
-        }
-        if !awaited {
-            return Err(named(&left).join("; "));
         }
         std::thread::sleep(POLL);
     }
