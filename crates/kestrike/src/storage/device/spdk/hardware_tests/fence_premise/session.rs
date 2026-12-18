@@ -543,9 +543,11 @@ const LOOK_GAP: u64 = 10_000_000;
 /// and is looked at again at each look.
 ///
 /// With a word the record takes an `admitted` line, with the word whole, ahead of the next trial's first
-/// Report. Without one it takes an `unadmitted` line with the trial the holder does not start and why: the
-/// side starts no further trial and ends at a status other than 0. A word that comes late or is lost so costs
-/// the rest of the run, and never starts a trial.
+/// Report, and the word admits only where the record's file took that line: a word whose line the file refused
+/// starts no trial, and the side then ends at a status other than 0 by the record's refusal. Without a word the
+/// record takes an `unadmitted` line with the trial the holder does not start and why: the side starts no
+/// further trial and ends at a status other than 0. A word that comes late or is lost so costs the rest of the
+/// run, and never starts a trial.
 pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
     let pace = side.steps.pace;
     let margin = side.inputs.window.saturating_add(side.inputs.word);
@@ -555,7 +557,7 @@ pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
         let at = clocks(pace, realtime());
         if let Some((file, word)) = looked.word {
             side.record.admitted(number + 1, (&file, &word.line()), &at);
-            return true;
+            return side.record.refused().is_none();
         }
         if pace.now() > deadline {
             let margin = side.inputs.word / 1_000_000;

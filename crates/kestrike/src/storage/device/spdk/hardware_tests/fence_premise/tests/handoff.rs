@@ -9,6 +9,7 @@
 //! where the holder looks for it.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -21,7 +22,7 @@ use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take}
 use super::super::stamp::{BLOCK, Form, Stamp};
 use super::fencing::{change_between_two_scans, fenced};
 use super::{MS, PLAN, Rig, Stepped, status};
-use crate::failover::evidence::PREEMPT_ABORTED;
+use crate::failover::evidence::{PREEMPT_ABORTED, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::device::sim::{Fault, Stage};
 
@@ -437,6 +438,112 @@ fn a_file_with_no_whole_word_is_read_again_at_each_look_until_the_word_stands() 
         (&admitted["clocks"]["monotonic_ns"], &admitted["word"]),
         (&json!(300 * MS), &json!(word.line()))
     );
+}
+
+/// A word whose `admitted` line the record's file refuses admits no trial. The word of this run and trial
+/// stands in the record directory, and the record's file refuses the line: its write, over a file open for
+/// reading alone, or its sync, over a pipe that takes the write. Either way the admission is false, the record
+/// names its file's refusal, the holder has sent no command, the record's own file holds its header alone, and
+/// the side ends at a status other than 0.
+#[test]
+fn a_word_whose_admitted_line_the_records_file_refuses_admits_no_trial() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let unsynced = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let unwritten = std::fs::File::open("/dev/null").unwrap();
+    for (what, refusing) in [("write", unwritten), ("sync", unsynced)] {
+        let (rig, _) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        (side.inputs.trials, side.inputs.word) = (2, 1_000 * MS);
+        let (name, bytes) = filed(&word_for(side.nonce));
+        std::fs::write(rig.dir.join(name), bytes).unwrap();
+        side.record.file = refusing;
+        assert!(
+            !admitted(&mut side, 0, 0),
+            "a word admitted behind a refused {what} of its line"
+        );
+        let refused = side.record.refused().expect("the file's refusal");
+        let file = refused.starts_with("the record's file refused a line of ");
+        assert!(file, "{what}: {refused}");
+        let sent = rig.registry.borrow().log.len();
+        assert_eq!(sent, 0, "{what}: the holder sent a command");
+        assert!(!side.end(), "{what}: a refused line ends the side unclean");
+        let (text, _) = rig.record("holder");
+        assert_eq!(text.lines().count(), 1, "{what}: {text}");
+    }
+    drop(reader);
+}
+
+/// The holder's loop starts no trial behind an `admitted` line its record refused. Of a run of two trials the
+/// first fence is scripted, with the issuer's word on trial 0 in the record directory, and the record's file
+/// refuses every line from behind trial 0's own: its descriptor is pointed at a file open for reading alone
+/// once that line stands. The holder finds the word and cannot record it, so it starts no trial 1: it has sent
+/// the four commands of its one take and none behind them, it says no `READY` for trial 1, its record holds
+/// its header and trial 0's line, and its side ends at a status other than 0 with the file's refusal.
+#[test]
+fn the_holder_starts_no_trial_behind_an_admitted_line_its_record_refused() {
+    use std::os::fd::AsRawFd;
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.inputs.trials = 2;
+    let mut table = rig.table(holder, 2);
+    let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
+    let (name, bytes) = filed(&word_for(side.nonce));
+    let mut word = Some((rig.dir.join(name), bytes));
+    let record = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
+    let (record, descriptor) = (rig.dir.join(record), side.record.file.as_raw_fd());
+    let (refusing, mut repointed) = (std::fs::File::open("/dev/null").unwrap(), false);
+    let mut fences = [20 * MS, 5_100 * MS].into_iter().peekable();
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if fences.peek().is_some_and(|at| now > *at) && !ready.is_empty() {
+            fences.next();
+            for write in ready {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            let issuer = Registrant {
+                cntlid: 2,
+                pair: pair(2),
+                holder: true,
+            };
+            let mut fenced = registry.borrow_mut();
+            (fenced.entries, fenced.rtype) = (vec![issuer], 2);
+            if let Some((file, line)) = word.take() {
+                std::fs::write(file, line).unwrap();
+            }
+        }
+        let written = std::fs::read(&record).unwrap();
+        if !repointed && written.iter().filter(|byte| **byte == b'\n').count() == 2 {
+            // SAFETY: both descriptors are open, and `dup2` only repoints the record's descriptor, which the
+            // side's record goes on to own.
+            let placed = unsafe { libc::dup2(refusing.as_raw_fd(), descriptor) };
+            assert_eq!(placed, descriptor);
+            repointed = true;
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of the trial has its terminal"
+    );
+    let sent = rig.registry.borrow().log.len();
+    assert_eq!(
+        sent, 4,
+        "the holder sent a command behind the line its record refused"
+    );
+    let refused = side.record.refused().expect("the file's refusal");
+    let file = refused.starts_with("the record's file refused a line of ");
+    assert!(file, "{refused}");
+    assert!(!side.end(), "a refused line ends the side unclean");
+    let (_, lines) = rig.record("holder");
+    let [_, trial] = lines.as_slice() else {
+        panic!("a header and trial 0's line: {lines:?}");
+    };
+    assert_eq!(
+        (&trial["trial"], &trial["word"]),
+        (&json!(0), &json!("counted"))
+    );
+    let said = rig.said();
+    assert!(!said.contains("READY other-keys 1"), "{said}");
 }
 
 /// One block stamped for `trial` in the other keys' form by the run of `nonce`, as the volume's block `block`.
