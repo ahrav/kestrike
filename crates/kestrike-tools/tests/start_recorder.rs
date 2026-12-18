@@ -825,14 +825,20 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
         sources(scratch),
         Err("src: the source directory is a link or no directory".to_owned())
     );
-    // The helper's drop ignores a failed removal, so the case looks for the name behind the drop:
-    // the tree it leaves, with a link in the source directory's place, removes whole.
+    // The helper's drop ignores a failed removal, so the case hands its scratch to the entry that
+    // returns the removal's error and then looks for the name: the tree it leaves, with a link in
+    // the source directory's place, removes whole.
     let root = scratch.clone();
-    drop(made);
+    if let Err(error) = made.removed() {
+        panic!("{} is not removed: {error}", root.display());
+    }
     match fs::symlink_metadata(&root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => panic!("{} does not read behind the drop: {error}", root.display()),
-        Ok(_) => panic!("{} stands behind the scratch's drop", root.display()),
+        Err(error) => panic!(
+            "{} does not read behind its removal: {error}",
+            root.display()
+        ),
+        Ok(_) => panic!("{} stands behind the scratch's removal", root.display()),
     }
 }
 

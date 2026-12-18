@@ -1,7 +1,10 @@
 //! `Scratch` is the checked scratch directory of the tools crate's test code, for the suites that
 //! make theirs through it: a directory the test process made itself, with mode 0700, which it
 //! tries to remove by name on drop. The drop ignores a failed removal, so a case that must show
-//! its tree removed looks for the name behind the drop.
+//! its tree removed hands its value to [`Scratch::removed`], which returns the removal's error. A
+//! case that takes its directory from its name, by a removal or a rename of its own, hands the
+//! value to one of the two consuming entries, [`Scratch::removed`] and [`Scratch::released`]:
+//! behind either the drop removes nothing.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
@@ -47,10 +50,21 @@ use super::SHARED;
 ///
 /// Every value holds a directory that this process made by [`private_dir`]: the second field is
 /// private, so this text alone builds a value, and it keeps the path at which the directory was
-/// made. On drop a value removes by that path, whatever a holder writes into `.0`. The drop holds
-/// no descriptor of the directory: a case that renames its own directory away leaves to the drop
+/// made until one of the two consuming entries takes it. On drop a value removes by that path,
+/// whatever a holder writes into `.0`, and a value that an entry consumed removes nothing.
+///
+/// The rule for a holder: one that takes the directory from its name hands the value in. A
+/// removal goes through [`Scratch::removed`], which removes the tree and returns the removal's
+/// error. A holder that has renamed its directory away hands the value to [`Scratch::released`],
+/// which gives the path up with no removal. A directory that stands at a name given up through
+/// either entry is not removed by this value.
+///
+/// What the rule does not show: a value holds no descriptor of its directory, since cases count
+/// the descriptors their process holds at or under a scratch, so a removal by the made path does
+/// not tell the directory that was made from another one at that path. A case that removes or
+/// renames its directory by hand under a live value leaves to the drop, and to `removed`,
 /// whatever then stands at that path.
-pub(crate) struct Scratch(pub(crate) PathBuf, PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf, Option<PathBuf>);
 
 fn real_uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -210,9 +224,9 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// `unchecked` panics, before any `mkdir`, if `parent` is relative, since the drop removes by
-    /// the spelling of the path the scratch was made at, and if `label` holds `/`: the directory
-    /// would then lie below another one than `parent`.
+    /// `unchecked` panics, before any `mkdir`, if `parent` is relative, since the drop and the
+    /// entry `removed` remove by the spelling of the path the scratch was made at, and if `label`
+    /// holds `/`: the directory would then lie below another one than `parent`.
     pub(super) fn unchecked(parent: &Path, label: &str) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         assert!(
@@ -234,7 +248,7 @@ impl Scratch {
                 std::process::id()
             ));
             match private_dir(&path) {
-                Ok(()) => return Ok(Self(path.clone(), path)),
+                Ok(()) => return Ok(Self(path.clone(), Some(path))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     let said = format!("{}: {error}", path.display());
@@ -243,11 +257,36 @@ impl Scratch {
             }
         }
     }
+
+    /// `removed` removes the directory's tree now, by the path it was made at, and returns the
+    /// removal's error, which the drop ignores. It consumes the value, so no drop removes by that
+    /// path behind it: a directory made at the name later stands. A case that removes its scratch
+    /// ahead of its end, or that must show the tree removed whole, takes this entry in place of a
+    /// removal by hand under a live value.
+    ///
+    /// # Errors
+    ///
+    /// `removed` returns the error of the tree's removal, of the kind `NotFound` where no entry
+    /// stands at the path.
+    pub(crate) fn removed(self) -> io::Result<()> {
+        fs::remove_dir_all(self.released())
+    }
+
+    /// `released` gives the directory up with no removal and returns the path it was made at. It
+    /// consumes the value, so no drop removes by that path: whatever stands there stays. A case
+    /// that has renamed its directory away hands its value in here, ahead of anything else it
+    /// does, and removes the renamed tree itself or with the scratch it moved the tree into.
+    pub(crate) fn released(mut self) -> PathBuf {
+        let made = self.1.take();
+        made.expect("a value keeps the path its directory was made at until an entry takes it")
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.1);
+        if let Some(made) = self.1.take() {
+            let _ = fs::remove_dir_all(made);
+        }
     }
 }
 
