@@ -1,9 +1,11 @@
+use std::any::Any;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::paths::single;
 use kestrike_tools::tools::starting_fixtures::{RECIPE_SEED, RECIPES, SEEDS, STEPS};
 
 use crate::pre_push_checks::push::fresh;
@@ -20,12 +22,32 @@ fn committed() -> Vec<(String, Object)> {
     read(&top().join(COMMITTED))
 }
 
-fn declared() -> Vec<String> {
+/// The names the writer's tables declare, the recipes' ahead of the seeds'.
+fn names() -> Vec<&'static str> {
     let names = RECIPES.iter().map(|row| row.0);
-    let names = names.chain(SEEDS.iter().map(|row| row.0));
-    let mut declared: Vec<String> = names.map(|name| format!("{name}.itf.json")).collect();
-    declared.sort();
-    declared
+    names.chain(SEEDS.iter().map(|row| row.0)).collect()
+}
+
+/// The trace file of each of `names`, sorted.
+///
+/// # Panics
+///
+/// `files` panics, naming the name, unless each name is one plain file-name component, which the writer
+/// requires of a trace's name: its file, joined to a directory, then names an entry of that directory.
+fn files(names: &[&str]) -> Vec<String> {
+    for name in names {
+        assert!(single(name.as_ref()), "{name:?} is no single file name");
+    }
+    let mut files: Vec<String> = names
+        .iter()
+        .map(|name| format!("{name}.itf.json"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn declared() -> Vec<String> {
+    files(&names())
 }
 
 fn read(directory: &Path) -> Vec<(String, Object)> {
@@ -146,13 +168,17 @@ fn each_seeded_trace_starts_an_incarnation_ahead_of_its_first_stop_request() {
     }
 }
 
-fn refusal(directory: &Path) -> String {
-    let caught = std::panic::catch_unwind(|| read(directory));
-    let caught = caught.expect_err("the reader refuses the directory");
+/// The message of a caught panic.
+fn message(caught: Box<dyn Any + Send>) -> String {
     match caught.downcast::<String>() {
         Ok(message) => *message,
         Err(other) => (*other.downcast::<&str>().expect("a panic message")).to_owned(),
     }
+}
+
+fn refusal(directory: &Path) -> String {
+    let caught = std::panic::catch_unwind(|| read(directory));
+    message(caught.expect_err("the reader refuses the directory"))
 }
 
 /// Creates the empty file `path` anew.
@@ -166,9 +192,11 @@ fn leaf(path: &Path) -> io::Result<()> {
     created.map(drop)
 }
 
-/// A new directory of the crate's scratch root with an empty file, each a [`leaf`], for each of `files` but
-/// `linked`.
-fn scratch(files: &[String], linked: Option<&str>) -> PathBuf {
+/// A new directory of the crate's scratch root with an empty file, each a [`leaf`], for the trace of each
+/// of `names` but the file `linked`. [`files`] checks every name ahead of the directory's creation, so no
+/// leaf's path leaves the directory.
+fn scratch(names: &[&str], linked: Option<&str>) -> PathBuf {
+    let files = files(names);
     let scratch = fresh(scratch_root(), "starting-fixtures-");
     for file in files.iter().filter(|file| Some(file.as_str()) != linked) {
         leaf(&scratch.join(file)).expect("a scratch entry is created");
@@ -183,7 +211,7 @@ fn scratch(files: &[String], linked: Option<&str>) -> PathBuf {
 #[test]
 fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
     let declared = declared();
-    let scratch = |linked: Option<&str>| scratch(&declared, linked);
+    let scratch = |linked: Option<&str>| scratch(&names(), linked);
     let extra = scratch(None);
     symlink("absent", extra.join("stray.itf.json")).expect("the stray link is made");
     let names = refusal(&extra);
@@ -225,4 +253,30 @@ fn a_scratch_leaf_is_created_anew_in_a_directory_of_the_crate_s_scratch_root() {
         fs::remove_file(made).expect("an entry the case made is removed");
     }
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
+}
+
+/// A name of the tables that is no single file-name component is refused ahead of every write. The
+/// sentinel stands in a directory beside the scratch ones, where the trace file of such a name resolves
+/// to: it keeps its bytes, and its directory gains no entry.
+#[test]
+fn a_name_that_leaves_the_scratch_directory_is_refused_ahead_of_every_write() {
+    let beside = fresh(scratch_root(), "starting-fixtures-beside-");
+    let sentinel = beside.join("sentinel.itf.json");
+    fs::write(&sentinel, "sentinel").expect("the sentinel is written");
+    let directory = beside.file_name().and_then(|name| name.to_str());
+    let directory = directory.expect("the directory is named in UTF-8");
+    let absolute = beside.join("sentinel");
+    let absolute = absolute.to_str().expect("the directory is named in UTF-8");
+    let above = format!("../{directory}/sentinel");
+    for name in [above.as_str(), absolute, "nested/trace", "", ".", ".."] {
+        let caught = std::panic::catch_unwind(|| scratch(&["kill_restart", name], None));
+        let refused = message(caught.expect_err("the name is refused"));
+        assert_eq!(refused, format!("{name:?} is no single file name"));
+        let kept = fs::read_to_string(&sentinel).expect("the sentinel reads");
+        assert_eq!(kept, "sentinel", "{name:?}");
+        let entries = fs::read_dir(&beside).expect("the directory lists").count();
+        assert_eq!(entries, 1, "{name:?}");
+    }
+    fs::remove_file(&sentinel).expect("the sentinel is removed");
+    fs::remove_dir(&beside).expect("the directory is removed");
 }
