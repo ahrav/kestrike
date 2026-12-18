@@ -434,10 +434,16 @@ fn a_dropped_cut_counts_each_entry_captured_ahead_of_the_activation_and_no_other
 /// publication of `(K, B)`, that label too holds two entries of one key and reads 2 dropped: a count of the
 /// cut's keys reads 1 there. A cut whose two capture rows both name `(K, A)` holds one entry and reads 1
 /// dropped: a count of its capture rows reads 2 there. A cut that captured `(K, A)`, then `(J, C)`, then
-/// `(K, A)` again on another row unit and another payload unit holds two entries and reads 2: a count that
-/// drops only a repeat of the row before it, or that tells entries apart by either unit, reads 3 there. A cut
-/// that captured `(K, A)`, then `(K, B)`, then `(K, A)` again holds the two entries of the first history and
-/// reads 2: a count of the times a key's captured label changes reads 3 there.
+/// `(K, A)` again on another row unit and another payload unit, three units apart where the first capture's
+/// are one apart, holds two entries and reads 2: a count that drops only a repeat of the row before it, or that
+/// tells entries apart by either unit or by the distance between the two, reads 3 there. A cut that captured
+/// `(K, A)`, then `(K, B)`, then `(K, A)` again holds the two entries of the first history and reads 2: a
+/// count of the times a key's captured label changes reads 3 there. A cut that captured `(K, A)`, `(K, B)` and
+/// `(J, C)` holds three entries and reads 3: a count capped at two entries, or one over the first two capture
+/// rows alone, reads 2 there. A cut that captured `(K, A)` twice and then `(J, C)` holds two entries and reads
+/// 2: a count that ends at the first repeated entry reads 1 there. A cut that captured `(K, A)` and then
+/// `(K, B)` twice holds two entries and reads 2: a count that tells a repeat by the first label its key was
+/// captured under alone reads 3 there.
 #[test]
 fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
     // Each history captures `(K, A)` on row unit 0 and payload unit 1 behind the cut record, then the captures
@@ -447,12 +453,27 @@ fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
         ("one entry captured twice", &[((K, A), (0, 1))][..], 1),
         (
             "one entry captured twice around another",
-            &[((J, C), (0, 2)), ((K, A), (3, 4))][..],
+            &[((J, C), (0, 2)), ((K, A), (3, 6))][..],
             2,
         ),
         (
             "one entry captured again behind another label of its key",
             &[((K, B), (0, 2)), ((K, A), (0, 1))][..],
+            2,
+        ),
+        (
+            "three entries",
+            &[((K, B), (0, 2)), ((J, C), (0, 3))][..],
+            3,
+        ),
+        (
+            "a new entry behind a repeat",
+            &[((K, A), (0, 1)), ((J, C), (0, 2))][..],
+            2,
+        ),
+        (
+            "a repeat of the second label of a key",
+            &[((K, B), (0, 2)), ((K, B), (0, 2))][..],
             2,
         ),
     ];
@@ -461,11 +482,14 @@ fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
         s.publish(K, A, BODY);
         s.cut_recorded(RECOVERED, CUT);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
-        for &((key, label), units) in later {
-            if (key, label) != (K, A) {
-                s.publish(key, label, BODY);
+        // Each entry is published once, ahead of its first capture.
+        let mut published = vec![(K, A)];
+        for &(entry, units) in later {
+            if !published.contains(&entry) {
+                s.publish(entry.0, entry.1, BODY);
+                published.push(entry);
             }
-            s.captured(RECOVERED, (key, label), CUT, units);
+            s.captured(RECOVERED, entry, CUT, units);
         }
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
@@ -536,6 +560,31 @@ fn an_empty_cut_counts_no_dropped_entry() {
 #[should_panic(expected = "names a cause the rule counts no drop for")]
 fn captured_by_the_cut_refuses_a_drop_for_a_cause_the_rule_does_not_count() {
     captured_by_the_cut(0, Then::Dropped(LoadCause::Clock));
+}
+
+/// A drop row for a cause the rule does not count is no drop to the count. `CUT` captures `(K, A)`, the earlier
+/// tenure evicts the entry ahead of the activation, and `T1` activates the cut and uses nothing; `T1`'s drop row
+/// of the cut is the history's last row. The retained set is empty with a counted drop and without one, so the
+/// account reads 0 members under either cause and the dropped count alone tells the two apart: 0 for
+/// `LoadCause::Clock`, a cut the tenure keeps, and 1 for `LoadCause::Saved`. A count taken wherever a drop row
+/// of the tenure names the cut, whatever its cause, reads 1 under both.
+#[test]
+fn a_drop_row_for_a_cause_the_rule_does_not_count_counts_no_dropped_entry() {
+    for (cause, dropped) in [(LoadCause::Clock, 0), (LoadCause::Saved, 1)] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.cut_recorded(RECOVERED, CUT);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.evict(K, A);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.dropped(RECOVERED, (T1, CUT), cause);
+        let account = the_account(&s.finish());
+        assert_eq!(
+            (account.tenure, account.members, account.dropped),
+            (T1, 0, dropped),
+            "{cause:?}"
+        );
+    }
 }
 
 /// The control of the dropped count: a cut without a counted drop reads 0 dropped. In the histories that restore
