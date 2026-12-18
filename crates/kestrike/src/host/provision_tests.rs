@@ -1176,6 +1176,19 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         Provision::admitted(&path, &config, &mounted_at(&mounted)).err(),
         Some(Unplaced::Above(Place::Configuration, mounted.clone()))
     );
+    // The same file named through a link to its directory: the mount table names the file's own path, and
+    // the admission holds the path as the walk resolved it.
+    let alias = rig.files.path("alias");
+    symlink(&files, &alias).unwrap();
+    let through = Config {
+        keys: alias.join("principals.1"),
+        ..config.clone()
+    };
+    assert_eq!(
+        Provision::admitted(&path, &through, &mounted_at(&leaf)).err(),
+        Some(Unplaced::Above(Place::Keys, leaf.clone()))
+    );
+    fs::remove_file(&alias).unwrap();
     let view = rig.files.path("view");
     symlink("/proc/self/cwd", &view).unwrap();
     for through in [
