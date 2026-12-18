@@ -1298,6 +1298,8 @@
           "Status 3 is a failed print: its standard output can hold a part of a report, or a whole one where the write outlasted its bound.",
           "Status 2 is an error: the run printed no report, or a stop or teardown error followed a report printed whole.",
           "The run writes that error's line to standard error and waits at most 30 seconds for the write, so status 2 stands with no line where standard error refused the line or took no byte of it inside that bound.",
+          "Those 30 seconds bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as any run that has not exited.",
+          "A SIGTERM sent while the mode's native startup waits on standard error's reader does not end the mode until that wait returns.",
           "An output whose last line is not a device line that ends with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and a verdict that disagrees with the status route nothing in this step.",
           "Take an output only as the bytes of a file that the run's standard output was redirected to: a copy from a terminal, a pager or a log view can clip a line and keep its line feed, a clipped device line reads as a whole one there, and such a copy routes nothing.",
           "An output is evidence of one run on one host in one boot.",

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -138,7 +138,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   where the write outlasted its bound. Status 2 is an
   error: the run printed no report, or a stop or teardown error followed a report printed whole. The run
   writes that error's line to standard error and waits at most 30 seconds for the write, so status 2 stands
-  with no line where standard error refused the line or took no byte of it inside that bound. An output whose
+  with no line where standard error refused the line or took no byte of it inside that bound. Those 30 seconds
+  bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close
+  that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as
+  any run that has not exited. A SIGTERM sent while the mode's native startup waits on standard error's reader
+  does not end the mode until that wait returns. An output whose
   last line is not a device line that ends
   with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and
   a verdict that disagrees with the status route nothing in this step. Take an output only as the bytes of a
