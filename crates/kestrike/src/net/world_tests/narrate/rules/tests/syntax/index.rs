@@ -169,6 +169,16 @@ impl<'ast> Visit<'ast> for Spellings {
     fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
         self.values.insert("*".to_owned());
     }
+
+    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        self.shadowed.insert(name(&param.ident));
+        visit::visit_type_param(self, param);
+    }
+
+    fn visit_const_param(&mut self, param: &'ast syn::ConstParam) {
+        self.values.insert(name(&param.ident));
+        visit::visit_const_param(self, param);
+    }
 }
 
 fn conditional(attrs: &[Attribute]) -> bool {

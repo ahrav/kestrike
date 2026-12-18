@@ -4098,6 +4098,39 @@ fn a_cfg_on_the_last_statement_of_a_forwarded_block_fails_the_scan() {
     }
 }
 
+#[test]
+fn a_generic_parameter_named_for_the_option_fails_a_forwarded_return() {
+    let cluster = |generics: &str, owner: &str, tail: &str| {
+        format!(
+            "impl{owner} {{
+                fn binding_rule{generics}(&self, a: bool) -> ::core::option::Option<&'static str> {{
+                    if a {{ return Some(\"x\"); }}
+                    {tail}
+                }}
+                fn check(&self) {{
+                    if let Some(rule) = self.binding_rule() {{ Failure::Violation(0, rule); }}
+                }}
+            }}"
+        )
+    };
+    let scan = |source: &str| ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan();
+    for source in [
+        cluster("<Option: Empty>", " Cluster", "Option::None"),
+        cluster("", "<Option: Empty> Cluster<Option>", "Option::None"),
+        cluster("<const None: u8>", " Cluster", "None"),
+    ] {
+        let report = scan(&source);
+        assert!(
+            matches!(&report.failures[..], [failure] if failure.ends_with("unsupported forwarded return")),
+            "{source}: {report:?}"
+        );
+    }
+    assert_ast_rules(
+        scan(&cluster("<T: Empty>", " Cluster", "Option::None")),
+        &["x"],
+    );
+}
+
 /// A forwarded return credits its operand through the prelude's `Some` and
 /// through `then_some` when the scan recognizes the receiver's form as
 /// boolean. A `Some` that the file declares, imports or reaches through a
@@ -7961,10 +7994,16 @@ fn a_conditional_module_ties_with_a_named_import_of_its_name() {
     let actual = "mod alternatives { pub mod chosen { pub const RULE_TEXT: &str = \"actual\"; } }";
     let decoy = "#[cfg(not(unix))] pub mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }";
     let import = "#[cfg(unix)] pub use super::alternatives::chosen;";
+    let written = "pick!(use super::alternatives::chosen;);";
     for read in [
         "use m::chosen::RULE_TEXT;\npub fn run() -> Failure { Failure::Violation(0, RULE_TEXT) }",
         "pub fn run() -> Failure { Failure::Violation(0, m::chosen::RULE_TEXT) }",
     ] {
+        let macro_import = format!("{actual}\nmod m {{ {written} {decoy} }}\n{read}");
+        assert_ast_refusal(
+            &ast_fixture(&[("lib.rs", macro_import.as_str())], false).scan(),
+            "conditional rule binding",
+        );
         let source = format!("{actual}\nmod m {{ {import} {decoy} }}\n{read}");
         for prune in [false, true] {
             assert_ast_refusal(
