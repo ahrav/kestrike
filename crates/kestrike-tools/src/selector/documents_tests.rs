@@ -334,9 +334,13 @@ fn cited(out: &str, test: &str) -> bool {
         .any(|name| matches!(name, Value::String(name) if name.to_str() == Some(test)))
 }
 
-/// The alternate catalog cites the probe in the place of one test that the default's inventory
-/// requires and one record alone cites, so an inventory made from both catalogs together would
-/// still require that test.
+/// The alternate catalog differs from the default in three places. It cites a probe in the place
+/// of one test that the default's inventory requires and one record alone cites. It names a
+/// second probe as the `test` of one control of which the same holds. And it lacks one record
+/// whose every cited test the default's inventory requires and no other record cites. An
+/// inventory made from both catalogs together, the operand's records laid over the default's,
+/// would still require the replaced test and the tests of the dropped record; one that took its
+/// controls from the default would require the replaced control's test and not the second probe.
 #[test]
 fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let scratch = Scratch::new("selector-documents");
@@ -385,10 +389,57 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
             _ => None,
         })
         .expect("a workspace record cites a required test that no other record cites");
+    let workspace = |record: &Value| {
+        matches!(record, Value::Object(record)
+            if matches!(record.get("job"), Some(Value::String(job)) if *job == "workspace"))
+    };
+    let control = "catalog_fixture::control_only_here";
+    let controlled = records
+        .iter_mut()
+        .filter(|record| workspace(record))
+        .filter_map(|record| match record {
+            Value::Object(record) => match record.get_mut("controls") {
+                Some(Value::Array(controls)) => Some(controls),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .find_map(|held| match held {
+            Value::Object(held) => match held.get_mut("test") {
+                Some(Value::String(name))
+                    if alone(name) && cited(&default.1, &name.to_string()) =>
+                {
+                    Some(std::mem::replace(name, control.into()).to_string())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a workspace record holds a control whose required test no other record cites");
+    // The two edited records cite a probe, which the default's inventory does not require, so the
+    // record that goes is a third one.
+    let gone = records
+        .iter()
+        .position(|record| {
+            let names = cited_tests(record);
+            workspace(record)
+                && !names.is_empty()
+                && names
+                    .iter()
+                    .all(|name| alone(name) && cited(&default.1, &name.to_string()))
+        })
+        .expect("a workspace record cites only required tests that no other record cites");
+    let dropped: Vec<String> = cited_tests(&records.remove(gone))
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let alternate = json::line(&alternate);
     let reached = scratch.0.join("reached");
     symlink("top", &reached).expect("the link is made");
     assert!(!cited(&default.1, probe) && cited(&default.1, &replaced));
+    assert!(!cited(&default.1, control) && cited(&default.1, &controlled));
+    assert!(!dropped.is_empty() && dropped.iter().all(|name| cited(&default.1, name)));
     for (top, catalog) in [
         (&made, scratch.0.join("alternate.json")),
         (&made, made.join("verification/alternate.json")),
@@ -399,6 +450,15 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
         let (code, out, err) = served_at(top, &["inventory", "--catalog", operand]);
         assert_eq!((code, err.as_str()), (0, ""), "{operand}");
         assert!(cited(&out, probe) && !cited(&out, &replaced), "{operand}");
+        assert!(
+            cited(&out, control) && !cited(&out, &controlled),
+            "{operand}: the output holds the operand's control and not the default's"
+        );
+        let kept: Vec<&String> = dropped.iter().filter(|name| cited(&out, name)).collect();
+        assert!(
+            kept.is_empty(),
+            "{operand}: the output holds {kept:?} of the dropped record"
+        );
     }
 }
 
