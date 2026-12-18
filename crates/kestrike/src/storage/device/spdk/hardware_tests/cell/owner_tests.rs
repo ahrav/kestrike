@@ -2070,7 +2070,7 @@ fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
     let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, granted.path()));
     let storages = Storages::default();
     let mut every = Turns {
-        taken: usize::MAX,
+        taken: WARM_STEPS,
         then: Turn::Over,
     };
     let (record, tenure) = open(&mut rig, granted.path(), &shape(), &storages, &mut every);

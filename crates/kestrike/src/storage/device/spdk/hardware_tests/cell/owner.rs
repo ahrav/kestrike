@@ -430,7 +430,7 @@ pub(crate) trait Attach {
 }
 
 /// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Turn {
     /// `R::PATIENCE` bounds the wait.
     Patience,

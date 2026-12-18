@@ -234,7 +234,7 @@ fn a_caller_s_taken_turns_carry_a_replay_s_wait_past_the_rig_s_patience() {
     use crate::storage::Readiness;
     for waiting in [Readiness::Loaded, Readiness::Replaying] {
         let mut every = Turns {
-            taken: usize::MAX,
+            taken: REOPENS,
             then: Turn::Over,
         };
         let taken = reopening::<SHORT>(waiting, &mut every);
