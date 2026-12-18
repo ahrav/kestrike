@@ -2114,6 +2114,10 @@ leaves out:
   `freshWrite` stands for no production `admit` call;
 - the table the device keeps: each Report shows the model's, and the table
   the code's commands leave is compared with the model's at no step;
+- the keys of an arm's reads behind the one it waits at: `restartReread`
+  answers them by the key each names and requires none, so an arm that issues
+  no shard reread replays as conforming; and the hosts of the replay share one
+  volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields.
 
