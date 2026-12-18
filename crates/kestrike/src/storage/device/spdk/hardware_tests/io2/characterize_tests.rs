@@ -1249,6 +1249,130 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     }
 }
 
+/// The runner immediately unlinks its staging file, so the test uses directory modification times to locate the stage for each tool. The test resets both times at the swap and keeps stand-in writes outside both directories. By the final clock reading, only the locked directory's modification time has changed.
+fn staged_behind_a_swap(tool: &str, starts: usize) {
+    use std::cell::{Cell, RefCell};
+    let elsewhere = "the state directory's path names another directory than the locked one";
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let modified = |dir: &std::fs::File| dir.metadata().unwrap().modified().unwrap();
+    let (state, outside, other, park) = (Dir::new(), Dir::new(), Dir::new(), Dir::new());
+    let inputs = Inputs {
+        top: outside.path().join("top"),
+        ..characterizing(state.path())
+    };
+    let apart = Inputs {
+        state: outside.path().to_owned(),
+        ..inputs.clone()
+    };
+    let fio = StandIn::whole().written(&apart);
+    if starts == 1 {
+        let script = std::fs::read_to_string(&inputs.top).unwrap();
+        let idle = script.replacen("  fio-run)\n", "  fio-run)\n    exit 0\n", 1);
+        assert_ne!(idle, script, "{tool}");
+        std::fs::write(&inputs.top, idle).unwrap();
+    }
+    let (tools, digest) = (tools(), fio_sha256());
+    let lock = OwnerLock::acquire(state.path()).expect("the owner lock");
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), other.path(), &moved);
+    let locked = std::fs::File::open(state.path()).unwrap();
+    let named = std::fs::File::open(other.path()).unwrap();
+    let before = RefCell::new(None);
+    let swap = || {
+        before.replace(Some(entries(state.path())));
+        pair.swap();
+        locked.set_modified(old).unwrap();
+        named.set_modified(old).unwrap();
+    };
+    let (readings, first, last) = (Cell::new(0u32), RefCell::new(None), RefCell::new(None));
+    let mut clock = || {
+        readings.set(readings.get() + 1);
+        if starts == 1 && readings.get() == 1 {
+            swap();
+        } else if before.borrow().is_some() {
+            let at_name = std::fs::read_dir(state.path()).unwrap().count();
+            let read = (
+                (modified(&locked), modified(&named)),
+                entries(&moved),
+                at_name,
+            );
+            first.borrow_mut().get_or_insert_with(|| read.0);
+            last.replace(Some(read));
+        }
+        clock_us()
+    };
+    let node = || {
+        if starts == 2 {
+            swap();
+        }
+        same_node()
+    };
+    let run = Raw {
+        sealing: Some(&lock),
+        node: &node,
+        ..raw(
+            &inputs,
+            &tools,
+            (&fio, &digest),
+            clock_us().unwrap() + 600_000_000,
+        )
+    };
+    let ended = run
+        .marked(&stated(), &mut clock, &loaded)
+        .expect("the mark");
+    let swapped = moved.is_dir();
+    let made = std::fs::read_dir(state.path()).unwrap().count();
+    drop(pair);
+    assert!(swapped, "{tool}: premise: the directories were swapped");
+    assert_eq!(
+        first.take(),
+        Some((old, old)),
+        "{tool}: premise: both times stood as set ahead of the stage"
+    );
+    let ((staged, kept), after, at_name) = last.take().expect("a reading behind the swap");
+    assert_eq!(kept, old, "{tool}: no entry made or removed at the name");
+    assert_eq!(
+        (at_name, made),
+        (0, 0),
+        "{tool}: no entry in the directory at the name"
+    );
+    assert!(
+        staged > old,
+        "{tool}: the stage file was made in the locked directory"
+    );
+    assert_eq!(Some(after), before.take(), "{tool}: and removed there");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{tool}");
+    assert_eq!(ended.record["cut"], elsewhere, "{tool}");
+    let started = words(outside.path()).len();
+    assert_eq!(started, starts, "{tool}: the tool ran behind the swap");
+}
+
+/// The test swaps directories during the run's first clock reading, after the driver compares the named state directory with the locked directory and before `fio-run` starts.
+#[test]
+fn fio_run_stages_its_output_in_the_locked_directory_under_a_state_name_that_leads_elsewhere() {
+    staged_behind_a_swap("fio-run", 1);
+}
+
+#[test]
+fn the_judge_stages_its_output_in_the_locked_directory_under_a_state_name_that_leads_elsewhere() {
+    staged_behind_a_swap("the judge", 2);
+}
+
+/// The driver makes exactly two runner calls, both with the inputs returned by `sealing_inputs`.
+#[test]
+fn the_driver_hands_both_runner_calls_the_inputs_of_the_held_state() {
+    let source = include_str!("characterize.rs");
+    let once = [
+        "let staged = sealing_inputs(inputs, self.sealing);",
+        "let ran = tool((&staged, tools), &words, (RUN, MEASURES_BYTES), run);",
+        "let (code, text) = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;",
+    ];
+    for text in once {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(source.matches(" tool((").count(), 2, "the runner's calls");
+}
+
 /// fio's file is read under its reader's clock, and its digest is of the bytes its reads return up to the file's end, at most the length the file had at its opening, with one byte more read as a probe of growth that enters no digest: a reader that refuses the first block gives the read as late, where the same file gives its digest to a reader that does not; a file that grows under the read, here by one byte inside the reader's first call, gives it as longer; and a file above the bound of fio's program gives nothing, from its length alone.
 #[test]
 fn fio_s_file_is_read_under_its_reader_s_clock() {

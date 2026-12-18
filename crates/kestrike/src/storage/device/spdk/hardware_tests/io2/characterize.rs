@@ -13,7 +13,7 @@ use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, MARK_PAUSE, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun,
     custody_ended, device, fits, inside, mark_written, marked as mark_refused, node_serial, queued,
-    regular, settled, shown_attribute, state_rule, tagged,
+    regular, sealing_inputs, settled, shown_attribute, state_rule, tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, IDENTITY, LOAD_SOURCE, membered};
@@ -634,10 +634,12 @@ impl Raw<'_> {
         }
     }
 
-    /// The two tool runs: `fio-run` on the device's kernel node, which writes the job text, fio's output and the receipt under the run's three names, and then `fio` over that output with the receipt, whose lines are held to the judge's form of a line of the run's kind. Both tools are handed the sealed copy of the workload's bytes, so neither reads the workload file's name again behind the input check. The state directory's name is compared with the directory the lock holds ahead of the reading that admits `fio-run`, behind an exit 0 of `fio-run`, and behind an exit 0 of the judge whose lines parsed, and at the last two the tools are held to their sealed image; an earlier end makes no trailing comparison. Behind `fio-run` the file at fio's path is held to the digest it had at the input check; the two reads stand around the run of `fio-run` and do not pin the image that ran. Then the output and the receipt are read once, through the directory the lock holds, and sealed: the receipt is held to the digests and to the names this run handed `fio-run`, the judge is handed the two sealed copies, and `RECORD` states their digests, so the lines the judge prints are of the bytes those digests name. The names of the job text and of the output go to `fio-run` by the state directory's name, since it refuses a path through a descriptor's link for them, and the receipt's name goes the same way, so that the run's four entries stand in one directory; the runner's stages of each tool's output are created by that name as well. So a state path moved behind a comparison receives those creates, while the reads behind `fio-run` go through the directory the lock holds: the operator keeps the state path and its ancestors unchanged until `fio-run` and every fio process it started have exited and no process holds the node, which can be later than the command's return.
+    /// The two tool runs: `fio-run` on the device's kernel node, which writes the job text, fio's output and the receipt under the run's three names, and then `fio` over that output with the receipt, whose lines are held to the judge's form of a line of the run's kind. Both tools are handed the sealed copy of the workload's bytes, so neither reads the workload file's name again behind the input check. The state directory's name is compared with the directory the lock holds ahead of the reading that admits `fio-run`, behind an exit 0 of `fio-run`, and behind an exit 0 of the judge whose lines parsed, and at the last two the tools are held to their sealed image; an earlier end makes no trailing comparison. Behind `fio-run` the file at fio's path is held to the digest it had at the input check; the two reads stand around the run of `fio-run` and do not pin the image that ran. Then the output and the receipt are read once, through the directory the lock holds, and sealed: the receipt is held to the digests and to the names this run handed `fio-run`, the judge is handed the two sealed copies, and `RECORD` states their digests, so the lines the judge prints are of the bytes those digests name. The names of the job text and of the output go to `fio-run` by the state directory's name, since it refuses a path through a descriptor's link for them, and the receipt's name goes the same way, so that the run's four entries stand in one directory. The runner is handed the directory the lock holds as its state, so it makes and removes the stage of each tool's output there, on the calling thread, whatever stands at the state path's name; a run with no lock stages under the state path. So a state path moved behind a comparison receives the creates of `fio-run`, which opens its three names itself, while the stages and the reads behind `fio-run` go through the directory the lock holds: the operator keeps the state path and its ancestors unchanged until `fio-run` and every fio process it started have exited and no process holds the node, which can be later than the command's return.
     fn collected(&self, clock: &mut dyn FnMut() -> Option<u64>) -> Result<Collected, Stopped> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let tools = self.tools.as_ref().map_err(Clone::clone)?;
+        // With a lock, the runner creates and removes each tool's stage in the locked directory even if the state path names a different directory.
+        let staged = sealing_inputs(inputs, self.sealing);
         let names = self.names();
         let [job, output, receipt] = names.each_ref().map(|name| inputs.state.join(name));
         let workload = self.workload.path();
@@ -677,7 +679,7 @@ impl Raw<'_> {
             receipt.as_os_str(),
         ];
         let run: Clock<'_> = (&mut *clock, limit_us);
-        let ran = tool((inputs, tools), &words, (RUN, MEASURES_BYTES), run);
+        let ran = tool((&staged, tools), &words, (RUN, MEASURES_BYTES), run);
         let (code, _) = ran.map_err(|why| {
             // A late-start refusal yields `Ended`. `Left` covers all other `fio-run` runner errors, including pre-spawn failures.
             let unstarted = why == format!("{RUN}: the limit passed ahead of its start");
@@ -732,7 +734,7 @@ impl Raw<'_> {
             stated_at.as_os_str(),
         ];
         let judge: Clock<'_> = (&mut *clock, limit_us);
-        let (code, text) = tool((inputs, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;
+        let (code, text) = tool((&staged, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;
         if code != 0 {
             return Err(format!("measure-judge fio exited {code}").into());
         }
