@@ -231,6 +231,7 @@ struct Laid {
     /// `watching` calls `device` before `hosting.turn()` on each turn-clock reading.
     device: Option<DeviceStep>,
     pace: Option<(u64, u64)>,
+    given: Option<Label>,
 }
 
 type Lay<'l> = dyn FnMut(&World, &Rc<RefCell<Hosting>>, usize) -> Laid + 'l;
@@ -343,7 +344,7 @@ fn looping_under<R>(
         let laid = lay(&world, &hosting, starts.len());
         let plain = Drive {
             run: (PID, incarnation),
-            ended,
+            ended: laid.given.or(ended),
             reading: watching(&hosting, &core, unwinds, laid.reading, laid.device),
             requesting: laid.requesting,
             pace: laid.pace,

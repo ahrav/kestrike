@@ -44,6 +44,7 @@ struct Slow {
     each: u32,
     takes: bool,
     named: bool,
+    held: bool,
 }
 
 impl Slow {
@@ -52,6 +53,7 @@ impl Slow {
             each,
             takes: false,
             named: true,
+            held: false,
         }
     }
 }
@@ -109,6 +111,7 @@ fn slowed(slow: Slow) -> Slowed {
             reading: Some(reading),
             device: (start == 0).then(|| holding(slow.each, &holds)),
             pace: Some((H, POLLS)),
+            given: (start == 0 && slow.held).then_some(Label::Held),
             ..Laid::default()
         }
     };
@@ -264,11 +267,12 @@ fn the_standby_takes_the_volume_inside_a_recovery_with_no_ended_command_for_a_re
 }
 
 #[test]
-fn a_recovery_past_the_restart_grace_reads_healthy_where_the_record_names_no_standby() {
+fn a_recovery_with_no_ended_command_for_a_restart_grace_reads_healthy_where_the_record_names_no_standby()
+ {
     let slow = Slow {
         named: false,
         takes: true,
-        ..Slow::alone(13_200)
+        ..Slow::alone(61_000)
     };
     let slowed = slowed(slow);
     served_behind_five_holds("no standby", slow, &slowed);
@@ -277,4 +281,25 @@ fn a_recovery_past_the_restart_grace_reads_healthy_where_the_record_names_no_sta
     assert_eq!(slowed.took, None);
     assert_eq!(slowed.run.starts[0].exit, Exit::Stopped);
     assert_eq!(names(&slowed.end), (own_host(), None));
+}
+
+#[test]
+fn a_recovery_behind_a_held_end_reads_unhealthy_until_its_first_serving_status() {
+    let slow = Slow {
+        held: true,
+        ..Slow::alone(2_000)
+    };
+    let slowed = slowed(slow);
+    let serving = served_behind_five_holds("behind a held end", slow, &slowed);
+    let told = slowed.rising();
+    assert_eq!(told.len(), 6, "{told:?}");
+    let read = &slowed.run.read;
+    assert_eq!(read.first_unhealthy_us, Some(STARTING_US));
+    assert_eq!(
+        nominated_behind("behind a held end", &slowed.run),
+        STARTING_US
+    );
+    assert_eq!(read.unhealthy_turns, (serving - STARTING_US) / H);
+    assert_eq!(slowed.run.starts[0].exit, Exit::Stopped);
+    assert_eq!(names(&slowed.end), (own_host(), Some(c_host())));
 }
