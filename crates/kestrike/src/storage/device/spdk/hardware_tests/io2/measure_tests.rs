@@ -2509,6 +2509,7 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
 
     std::fs::remove_file(&above).unwrap();
     symlink(&second, &above).unwrap();
+    assert_eq!(owner(&given.state), user, "the directory the path leads to");
     let (refused, read) = (Cell::new(None), Cell::new(0u32));
     let device = |_: &OwnerLock| {
         read.set(read.get() + 1);
@@ -2541,10 +2542,15 @@ fn probed(inputs: &Inputs) -> Device {
     }
 }
 
-/// The user that owns `dir`, which the cell's admission holds a state directory to.
+/// `owner` checks the fixture's `dir` against `state_rule` with the calling process's UID so a refusal reports the rule's diagnostic before the test exercises admission.
 fn owner(dir: &Path) -> u32 {
+    use super::super::cell::measure::state_rule;
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(dir).unwrap().uid()
+    let own = std::fs::metadata("/proc/self").unwrap().uid();
+    let admitted = state_rule(dir, own);
+    let dir = dir.display();
+    assert_eq!(admitted, Ok(()), "premise: the cell's rule admits {dir}");
+    own
 }
 
 /// Makes `dir` state another run than the one of `inputs` and hold an earlier run's record, samples and capture samples, and returns that run's identity line.
