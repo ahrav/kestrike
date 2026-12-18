@@ -574,12 +574,12 @@ impl Store for LocalStore {
         // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
         // and sync the slot before returning `Ok(Some(item))`.
         let kept = self.settled.remove(key);
+        if self.unsynced.contains(key) {
+            return Outcome::NotCommitted(Refusal::Unsent);
+        }
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
         if value.len() > ITEM_LIMIT {
             return Outcome::NotCommitted(Refusal::Rejected);
-        }
-        if self.unsynced.contains(key) {
-            return Outcome::NotCommitted(Refusal::Unsent);
         }
         let path = self.path(key);
         let file = match self.open(&path, true) {
