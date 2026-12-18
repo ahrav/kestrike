@@ -321,6 +321,41 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
     assert!(untouched(&binder));
 }
 
+/// A bind takes the state directory's lock ahead of its lookup of the
+/// record's name: while another holder has that lock, a bind over a
+/// standing entry at that name refuses with the lock's `WouldBlock`, and
+/// not with `AlreadyBound`. Once the holder lets go, the same bind reaches
+/// the lookup and refuses by the entry, which stands as it stood.
+#[test]
+fn a_bind_beside_a_held_owner_lock_refuses_by_the_lock_ahead_of_a_standing_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&fixture.state_dir());
+    fs::write(&record, "no record\n").unwrap();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(UNLISTED)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let held = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let refusal = binder.bind(&request).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::Lock(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "{refusal:?}"
+    );
+    drop(held);
+    let refusal = binder.bind(&request).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::AlreadyBound { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
+}
+
 #[test]
 fn an_iommu_host_binds_without_the_allowlist() {
     let fixture = Fixture::new(4096);
