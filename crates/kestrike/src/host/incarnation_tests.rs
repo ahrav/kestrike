@@ -37,7 +37,7 @@ use crate::host::fencer_tests::{Driving, commands, shared_table};
 use crate::host::inputs::Inputs;
 use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
 use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
 use crate::host::serve::tests::{
@@ -284,6 +284,10 @@ struct Drive<'d> {
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    /// The run the incarnation publishes as ([`Announce::run`]).
+    run: Run,
+    /// The volume's recovery status as the caller gives it to the incarnation ([`Composition::recovery`]).
+    recovery: RecoveryStatus,
 }
 
 impl Drive<'_> {
@@ -324,6 +328,8 @@ impl Drive<'_> {
             vet: Box::new(admitted),
             clock: Box::new(ZeroClock),
             ended: None,
+            run: run(2),
+            recovery: RecoveryStatus::NO_ATTEMPT,
         }
     }
 }
@@ -426,6 +432,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         vet,
         clock,
         ended,
+        run: publishes,
+        recovery,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -437,7 +445,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
-    let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+    let (mut refusals, mut status) = (Refusals::default(), recovery);
     let volume = storage(1);
     if closed {
         volume.close();
@@ -485,7 +493,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let incarnation = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run: publishes,
             ended,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
@@ -4925,3 +4933,6 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
     let periods = ran.events.iter().filter(|event| **event == "park").count();
     assert_eq!(periods, 1, "{:?}", ran.events);
 }
+
+#[path = "incarnation_drop_record_tests.rs"]
+mod drop_record;

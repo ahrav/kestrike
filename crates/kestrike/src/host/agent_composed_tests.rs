@@ -1246,3 +1246,6 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
         );
     }
 }
+
+#[path = "agent_drop_record_tests.rs"]
+mod drop_record_tests;
