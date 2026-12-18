@@ -8803,3 +8803,56 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
         "{alone}"
     );
 }
+
+/// The line of an arming that ended with no hold at the write of the piece at `start`.
+fn unheld_at(start: u64) -> Value {
+    json!({ "unheld": {
+        "instant": HELD.name(), "start": start, "len": PIECE,
+        "why": "the driver refused the read: QueueFull",
+    } })
+}
+
+/// A tenure has one arming, and an `unheld` line states that it ended with no hold. The tenure runs on
+/// behind that line, so its writes, completions, refusals and reads still replay. A second `unheld` line
+/// and a hold's line behind it are none of the wrapper's, which has no hold left to state: the record does
+/// not replay. Over a medium that holds the unit as the hold's line and a trip record of that hold
+/// require, such a record reads `check:reading`.
+#[test]
+fn a_hold_s_line_behind_an_arming_that_ended_with_no_hold_refuses_the_replay() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let medium = [piece(3), piece(4), piece(5)].concat();
+    let ended = [write(0, 0, &piece(3)), completed(0, true), unheld_at(UNIT)];
+    let ran_on = [
+        &ended[..],
+        &[
+            write(1, 2 * UNIT, &piece(5)),
+            completed(1, true),
+            json!({ "read": { "start": 0, "len": PIECE } }),
+            write(2, 2 * UNIT, &piece(6)),
+            refused(2),
+        ],
+    ]
+    .concat();
+    let (_, judged, _) = replayed(&record(&ran_on)).unwrap();
+    let settled = [
+        settled_as(0, 0, &piece(3)),
+        settled_as(1, 2 * UNIT, &piece(5)),
+    ];
+    assert_eq!(judged, settled, "the tenure runs on behind the line");
+    let sixth = format!("line 6 of {WRITES} is no line of the record");
+    // The hold's line behind the arming's end, with the trip record of that hold beside it.
+    std::fs::write(dir.join(WRITES), record(&ended)).unwrap();
+    kept_beside(dir, &medium, UNIT);
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD), "{report:?}");
+    let why = report.observed.unread.clone().unwrap_or_default();
+    assert!(report.held.is_none() && why.contains(&sixth), "{report:?}");
+    let twice = [&ended[..], &[unheld_at(UNIT)]].concat();
+    let refused_twice = replayed(&record(&twice)).unwrap_err();
+    assert!(refused_twice.contains(&sixth), "{refused_twice}");
+}

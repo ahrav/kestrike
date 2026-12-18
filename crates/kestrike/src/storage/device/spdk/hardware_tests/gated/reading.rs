@@ -852,6 +852,9 @@ pub(crate) struct Retained {
     /// The hold the last line taken states. The wrapper states nothing behind a hold's line, so no line of
     /// the record follows one.
     parked: Option<Parked>,
+    /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
+    /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
+    ended: bool,
 }
 
 /// Why a replay takes a line no further: it is no line of the record; it states a write that names no
@@ -897,6 +900,11 @@ impl Retained {
     /// names an earlier write is none of its lines: taken, it would take out of the plan the pieces of a
     /// write the device may hold.
     ///
+    /// A tenure arms one hold, and an `unheld` line states that the arming ended with none. The tenure
+    /// runs on behind it, so every other line is taken there as it is elsewhere. A hold's line and a
+    /// second `unheld` line behind it are none of the wrapper's: taken, a hold's line there would have a
+    /// trip record of that hold read as the cycle's held unit.
+    ///
     /// # Errors
     ///
     /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it,
@@ -904,7 +912,7 @@ impl Retained {
     /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line with no attach's line ahead
     /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated, and
     /// [`Untaken::Formless`] for a line inside the budget that
-    /// [`lined`] refuses.
+    /// [`lined`] refuses, and for a hold's line or an `unheld` line behind an `unheld` line.
     pub(crate) fn take(
         &mut self,
         line: &Value,
@@ -924,6 +932,11 @@ impl Retained {
             // A line behind a hold's line is none of the wrapper's, which passes nothing on behind a hold.
             return Err(Untaken::Formless);
         }
+        let armed = line.get("held").is_some() || line.get("unheld").is_some();
+        if self.ended && armed {
+            // The tenure's one arming ended with no hold: the wrapper states no hold and no second end.
+            return Err(Untaken::Formless);
+        }
         if line.get("write").is_some() {
             attributed(line, &self.attaches)?;
         }
@@ -939,6 +952,7 @@ impl Retained {
         lined(line, &mut self.writes, &mut self.attaches).ok_or(Untaken::Formless)?;
         self.fresh = self.writes.len() > ahead;
         self.parked = parked(line);
+        self.ended |= line.get("unheld").is_some();
         // A line adds at most one write, with the digests the test above counted, or one attach's profile.
         let added = self.writes[ahead..].iter();
         self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
