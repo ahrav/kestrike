@@ -473,12 +473,23 @@ enum Holder {
     MappedLinked,
     MappedVeiled,
     Ring,
+    RingVeiled,
     Unreadable,
     Ended,
 }
 
 const NEAR: &str = "ffff6000-ffff7000 rw-s 00000000 103:09 12                    /dev/nvme7n10\n\
                     ffff7000-ffff8000 rw-s 00000000 103:0a 13                    /dev/xnvme7n1";
+
+/// `line` as a scan by name prints it: `?` stands for each byte outside printable ASCII.
+fn printable(line: &str) -> String {
+    line.bytes()
+        .map(|byte| match byte {
+            b' '..=b'~' => char::from(byte),
+            _ => '?',
+        })
+        .collect()
+}
 
 impl Holder {
     /// Gives `task`, process 200's, what the holder holds, and returns the lines the read prints for it.
@@ -487,8 +498,22 @@ impl Holder {
         let shown = task.display();
         let maps = |line: &str| {
             fs::write(task.join("maps"), format!("{NEAR}\n{line}\n")).expect("the maps is written");
-            vec![format!("{NAME_ONLY}{shown}/maps:{line}")]
+            vec![printable(&format!("{NAME_ONLY}{shown}/maps:{line}"))]
         };
+        let ring = |slot: &str| {
+            symlink("anon_inode:[io_uring]", task.join("fd/3")).expect("the ring is linked");
+            fs::create_dir(task.join("fdinfo")).expect("the listing's directory is made");
+            fs::write(
+                task.join("fdinfo/3"),
+                format!("UserFiles:\t1\n{slot}\nUserBufs:\t0\n"),
+            )
+            .expect("the ring's listing is written");
+            vec![printable(&format!("{NAME_ONLY}{shown}/fdinfo/3:{slot}"))]
+        };
+        // A name with a carriage return, an escape sequence, a delete character and a character outside
+        // ASCII, which would redraw the line's start on a terminal: a scan by name prints `?` for each
+        // such byte.
+        let veiled = format!("/srv/\r{CONFIRMED}\x1b[K\x7f\u{9b}/nvme7n1");
         match self {
             Self::Nothing => Vec::new(),
             Self::Descriptor => {
@@ -526,28 +551,11 @@ impl Holder {
                     named.display()
                 ))
             }
-            // A name can hold a carriage return and an escape sequence, which would redraw the line's
-            // start on a terminal: each byte outside printable ASCII prints as `?`.
-            Self::MappedVeiled => {
-                let veiled = format!(
-                    "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/\r{CONFIRMED}\x1b[K/nvme7n1"
-                );
-                maps(&veiled)
-                    .iter()
-                    .map(|line| line.replace(['\r', '\x1b'], "?"))
-                    .collect()
-            }
-            Self::Ring => {
-                let slot = "    0: /dev/nvme7n1";
-                symlink("anon_inode:[io_uring]", task.join("fd/3")).expect("the ring is linked");
-                fs::create_dir(task.join("fdinfo")).expect("the listing's directory is made");
-                fs::write(
-                    task.join("fdinfo/3"),
-                    format!("UserFiles:\t1\n{slot}\nUserBufs:\t0\n"),
-                )
-                .expect("the ring's listing is written");
-                vec![format!("{NAME_ONLY}{shown}/fdinfo/3:{slot}")]
-            }
+            Self::MappedVeiled => maps(&format!(
+                "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    {veiled}"
+            )),
+            Self::Ring => ring("    0: /dev/nvme7n1"),
+            Self::RingVeiled => ring(&format!("    0: {veiled}")),
             Self::Unreadable => {
                 fs::remove_file(task.join("maps")).expect("the maps is removed");
                 fs::create_dir(task.join("maps")).expect("the unreadable maps is made");
@@ -579,6 +587,7 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         Holder::MappedLinked,
         Holder::MappedVeiled,
         Holder::Ring,
+        Holder::RingVeiled,
         Holder::Unreadable,
         Holder::Ended,
     ] {
@@ -646,14 +655,22 @@ fn the_bind_read_marks_a_holder_s_line_by_its_scan_and_exits_1_for_either_mark()
 }
 
 /// Step 2 of the bind runbook routes a holder's line by the mark it starts with, in the words the read
-/// prints: its Deviation opens one path with each of the two marks the cases here compare.
+/// prints: its Deviation opens one path with each of the two marks the cases here compare, and its Action
+/// and the script's head comment state each mark once.
 #[test]
 fn the_bind_runbook_s_step_2_routes_a_holder_s_line_by_each_mark_the_read_prints() {
     let runbook = read("docs/runbooks/failover/RB-bind-volume.md");
     let words = runbook.split_whitespace().collect::<Vec<_>>().join(" ");
+    let script = read(SCRIPT);
     for mark in [CONFIRMED, NAME_ONLY] {
-        let route = format!("A line that starts `{mark}` shows");
-        assert_eq!(words.matches(&route).count(), 1, "{route}");
+        // The Deviation's route, the Action's statement, and the statement of the script's head comment.
+        for (text, stated) in [
+            (&words, format!("A line that starts `{mark}` shows")),
+            (&words, format!("starts `{mark}`:")),
+            (&script, format!("`{mark}` starts a line of the scan")),
+        ] {
+            assert_eq!(text.matches(&stated).count(), 1, "{stated}");
+        }
     }
 }
 

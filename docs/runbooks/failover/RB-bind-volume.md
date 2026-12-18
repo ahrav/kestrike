@@ -250,11 +250,12 @@ statements, and what does not:
   printed `character special file 1:5` and `character special file 1:7`, on a regular file named as a
   namespace, by a relative path and by a path from `/`, `regular file 0:0`, and on a path that leads to no
   file an error, with exit 1. It ran 0 times as root, 0
-  times on a path taken from a line of the read, and 0 times for a file that a process under another root or
-  in another mount namespace holds. The reads of a task's mount namespace and root ran on that host, as that
-  user, for two tasks of that user's session: each `readlink` of a task's `ns/mnt` printed the value that
-  `readlink /proc/self/ns/mnt` printed, and each `readlink` of a task's `root` printed `/`. They ran 0 times
-  as root and 0 times for a task in another mount namespace or under another root.
+  times on a path taken from a line of the read, and 0 times for a file that a process in another mount
+  namespace holds. The read of a task's mount namespace ran on that host, as that user: for two tasks of
+  that user's session each `readlink` of the task's `ns/mnt` printed the value that
+  `readlink /proc/self/ns/mnt` printed, for one task in a mount namespace that `unshare` made for that user
+  it printed another value, and for a task that had ended it printed nothing and exited 1. It ran 0 times
+  as root.
 - The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
   the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
   as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
@@ -357,7 +358,10 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
 - **Deviation:** a line: a holder stands, a file of a looked-for name is held, or a scan could not read. Do not
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
-  `/proc/PID/map_files/...` for a mapping by device number). A stop is asked of a confirmed holder alone. A
+  `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
+  script's output alone: a file's name can hold the words of a mark, and a terminal wraps a line that is
+  longer than its row, so read a line that wraps from the kept output with wrapping off, as `less -S` shows
+  it. A stop is asked of a confirmed holder alone. A
   line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its device
   number. Stop that process by the procedure of the service it belongs
   to, or wait for it to end, then run this step again from its start. A holder that looks idle is no exception:
@@ -366,25 +370,28 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   A line that starts `name match only: ` shows a file whose last name is a looked-for name, and no device
   number: a file of that name on another device prints the same line, and a process that holds such a file
   holds no device of the namespace. Stop nothing on that line alone. The line names a task, the
-  `/proc/PID/task/TID` behind its mark, and a path: in a line of `maps` the text behind the fifth field that
-  follows `maps:` (the range, the permissions, the offset, the device and the inode), in a line of a ring's
-  `fdinfo` the text behind the slot's number and its colon, each up to the line's end. The path is text that
-  the process chose. Make no read of the file where one of these holds: the path does not start with `/`;
-  the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an unlinked
-  file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does;
-  `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`; or
-  `readlink /proc/PID/task/TID/root` prints anything but `/`. A path with such a character is typed into no
-  shell, and a task in another mount namespace or under another root names another tree than the shell's by
-  the same path. Otherwise read the device type and number of the file the line names, as root in the same
-  shell, with the path between single quotes: `stat -L -c '%F %t:%T' '<path>'`. Where the read prints one
+  `/proc/PID/task/TID` behind its mark, and a path, which runs up to the line's end. In a line of `maps` the
+  path stands behind the blanks that follow the fifth field behind `maps:` (the range, the permissions, the
+  offset, the device and the inode). In a line of a ring's `fdinfo`, behind `fdinfo/<descriptor>:` stand
+  blanks, the slot's number, a colon and one blank, and the path is the text behind that blank. The path is
+  text that the process chose. Make no read of the file where one of these holds: the path does not start
+  with `/`; the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an
+  unlinked file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does; or
+  `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`. A path with
+  such a character is typed into no shell, and the path of a task in another mount namespace is a path of
+  that namespace's tree, where the shell's tree can hold another file or none. Where the `readlink` of the
+  task prints nothing, the task has ended: run this step again from its start. Otherwise read the device
+  type and number of the file the line names, as root in the same shell, with the path between single
+  quotes: `stat -L -c '%F %t:%T' '<path>'`. Where the read prints one
   of the entries of the script's second heading, as `block special file 103:7`, the file is a device of the
   namespace: treat the line as confirmed, and stop its process as a confirmed holder's. Where the read
-  prints anything else, the file is no device of the namespace. Where no read is to be made, the read prints
-  an error, or it does not return within `{bind_wait}`, the read cannot be made. In both cases stop nothing,
-  keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads' output.
-  The read shows the file the shell finds at the path: where the file was opened in another mount namespace
-  and then handed to the task, that can be another file than the one the task holds, and no read of this
-  step shows it.
+  prints another type or number, the file is no device of the namespace. Where no read is to be made, the
+  read prints an error, or it does not return within `{bind_wait}`, the read cannot be made. In both cases
+  stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the
+  reads' output. The read shows the file the shell finds at the path at that instant: a file that was opened
+  in another mount namespace and then handed to the task, or an entry that was replaced or mounted over since
+  the task opened its file, can be another file than the one the task holds, and no read of this step shows
+  it.
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
@@ -478,7 +485,9 @@ What the read does not see:
   the data of each confirmed
   holder checked by the procedure of the service that holder belongs to before the service uses the
   volume again; for a holder whose service has no such procedure, escalate to `{escalation_owner}` with the
-  output. Where it prints no
+  output. A name match that step 2's Deviation sends to escalation goes there with this refusal as well: the
+  kernel counted an open file, that match can be its holder, and its data is checked the same way before its
+  service uses the volume again. Where step 2 prints no
   line behind its headings, the open file is one the read does not see, a program that opened the device
   for that moment, as a probe of the device manager does, or a file the kernel has yet to release behind a
   process that ended a moment ago, as it releases a ring's registered files: run step 2 and this step again,

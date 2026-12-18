@@ -194,25 +194,35 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
     ));
 }
 
+/// A volume ID that the fixture's host lists no controller for.
+const UNLISTED: &str = "vol-0fedcba9876543210";
+
 /// A bind of a state directory that holds a mappings record refuses with
 /// `AlreadyBound`, and the refusal says what it shows: the state directory
 /// as the binder was given it, the volume the refused request named, and
 /// that the bind was not performed. The second binder names the state
 /// directory through a link, and its requests name the recorded volume,
-/// then another volume, then the ENI alone: the text holds the link's path
-/// and what each request named, and nothing of the record. Each refusal
-/// leaves the record's file and its bytes as the first bind wrote them, and
-/// writes no driver file.
+/// then a volume the host does not list, then the ENI alone: the text holds
+/// the link's path and what each request named, and nothing of the record.
+/// Each refusal leaves the record's file, its modification time and its
+/// bytes as they stood, and writes no driver file.
 #[test]
-fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves_the_record() {
+fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_the_record() {
     use std::os::unix::fs::MetadataExt;
-    const OTHER: &str = "vol-0fedcba9876543210";
+    use std::time::{Duration, SystemTime};
     let fixture = Fixture::new(4096);
     bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
     let record = mappings_path(&fixture.state_dir());
+    // A write of the record in place would move its modification time off this past instant.
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let opened = fs::File::options().write(true).open(&record).unwrap();
+    opened.set_modified(past).unwrap();
+    drop(opened);
     let standing = || {
+        let entry = fs::metadata(&record).unwrap();
         (
-            fs::metadata(&record).unwrap().ino(),
+            entry.ino(),
+            entry.modified().unwrap(),
             fs::read(&record).unwrap(),
         )
     };
@@ -223,7 +233,7 @@ fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves
         state_dir: alias.clone(),
         ..new_binder(&fixture)
     };
-    for requested in [Some(VOLUME), Some(OTHER), None] {
+    for requested in [Some(VOLUME), Some(UNLISTED), None] {
         let refusal = match requested {
             Some(volume) => bind_volume(&second, volume, ALLOWLISTED),
             None => bind_eni(&second, None, &FakeMetadata::new()),
@@ -248,7 +258,7 @@ fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves
         assert_eq!(
             standing(),
             written,
-            "{requested:?}: the record's file and bytes"
+            "{requested:?}: the record's file, its modification time and its bytes"
         );
         assert!(
             untouched(&second),
@@ -257,24 +267,41 @@ fn a_second_bind_of_a_volume_names_the_state_directory_and_the_volume_and_leaves
     }
 }
 
-/// The refusal looks the record's name up and reads no record: an entry at
-/// that name that no reader takes as a record refuses the same way, ahead of
-/// the resolution of the requested volume, and stands as it stood.
+/// The refusal looks the record's name up and reads neither a record nor
+/// the request: over an entry at that name that no reader takes as a
+/// record, it refuses a request of a volume the host does not list, ahead
+/// of that volume's resolution, and a request that names no device, ahead
+/// of the request's own check. The entry stands as it stood.
 #[test]
 fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let record = mappings_path(&fixture.state_dir());
     fs::write(&record, "no record\n").unwrap();
-    let refusal = bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap_err();
-    assert_eq!(
-        refusal.to_string(),
-        format!(
-            "AlreadyBound: a mappings record exists in {:?}; the requested bind of volume \
-             {VOLUME:?} was not performed",
-            fixture.state_dir()
-        )
-    );
+    let manifest = Fixture::manifest_of(&binder.host);
+    for (device, of_volume) in [
+        (
+            Some(DeviceRequest::ebs(UNLISTED)),
+            format!(" of volume {UNLISTED:?}"),
+        ),
+        (None, String::new()),
+    ] {
+        let request = BindRequest {
+            device,
+            eni: None,
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        assert_eq!(
+            binder.bind(&request).unwrap_err().to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {:?}; the requested bind{of_volume} \
+                 was not performed",
+                fixture.state_dir()
+            )
+        );
+    }
     assert_eq!(fs::read(&record).unwrap(), b"no record\n");
     assert!(untouched(&binder));
 }
@@ -1844,8 +1871,8 @@ fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
 }
 
 /// The bind runbook's Deviation quotes the `kestrike-bind` diagnostic for `AlreadyBound` whole once,
-/// using `<directory>` for `state_dir` and `<volume>` for `volume`, and quotes its start, up to the
-/// directory, once more where it speaks of a client that holds the lock.
+/// using `<directory>` for `state_dir` and `<volume>` for `requested_volume`, and quotes its start, up to
+/// the directory, once more where it speaks of a client that holds the lock.
 #[test]
 fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
     let words = runbook_words();
