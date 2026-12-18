@@ -167,6 +167,10 @@ the reserved entries of the directory the lock holds and with every entry of the
 /var/lib/kestrike-cell. An input that is such an entry, lies below one or is reached through a link that is
 one is refused by its variable, fio's program by KESTRIKE_CELL_FIO, with exit 2, whatever spelling leads
 there: a hard link, another mount of the state directory and a link at a staging name read the same numbers.
+Two of the reserved entries end the run ahead of this comparison: where cell-owner or cell-identity stands
+in the directory the lock holds, the run is refused by KESTRIKE_CELL_STATE, so an input or a fio program
+that reaches one of the two under another spelling than the state path's is refused by that variable and
+not by its own.
 The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
 cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, soak-store,
 soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with .tmp behind
