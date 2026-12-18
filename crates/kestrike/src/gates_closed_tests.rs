@@ -1847,7 +1847,11 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 
 /// Each plant replaces one text of one file of the tree and fails the rule with one finding, its own clause's.
 /// The rows differ in their file, the text they replace, its replacement and the finding alone. A row with no
-/// text to replace puts its replacement at the file's start.
+/// text to replace puts its replacement at the file's start. Of the rows that put a second constructor into
+/// the fixture's file, one each changes the set of functions, the count of public items, the count of the
+/// provider's spellings, `Self` and the count of `lab_clock` and nothing else that condition reads, so each
+/// of its operands has a row that it alone finds; the include of that file and a door without one of its
+/// re-exports have a row each as well.
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
@@ -1865,7 +1869,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 118] = [
+    let plants: [(&str, &str, &str, &str); 122] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2070,6 +2074,30 @@ fn each_planted_opening_fails_its_own_clause() {
             PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\npub(crate) const SECOND: &dyn Fn() -> Box<dyn PhysicalClock> = &(|| lab_clock());\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nfn second() {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub struct Second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nstatic SECOND: LabClock = LabClock;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            DOOR,
+            "pub use crate::net::serving::LabStop;\n",
+            "",
+            "clause 6: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
         ),
         (
             CONFIG,
