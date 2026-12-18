@@ -1,6 +1,7 @@
 //! A ring reading's read of one ring's `fdinfo`: what a reader holds for a
 //! record of any length, and which records read as no table. Each case
-//! reads files of a fixture through the reader a bind runs. The byte
+//! reads files of a fixture through the reader a bind runs, and one also
+//! feeds a scan a record in two pieces, cut at each of its bytes. The byte
 //! counts are those of the test allocator on the reading thread, taken
 //! from before the read, so the fixture's own text stands outside them.
 
@@ -14,7 +15,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{CARRY, Kernel, Reader, SCRATCH, record, registered_files};
+use super::{CARRY, Kernel, Reader, SCRATCH, Scan, Table, record, registered_files};
 use crate::bind::fixture::{Fixture, hold_ring, make_fifo, ring_info};
 use crate::bind::host::CHUNK;
 use crate::bind::identity::ring_label;
@@ -112,9 +113,11 @@ fn a_record_is_read_under_one_ceiling_whatever_its_length() {
 
 /// The ceiling counts a name as text, three bytes for each byte of a name
 /// outside UTF-8, and a name of [`CARRY`] such bytes takes all of it. A
-/// name one byte longer is none the reader can hand over whole, so the
-/// record reads as unread, while a line of any length ahead of the name's
-/// last `/` is read through.
+/// slot's last component one byte longer, as a FUSE mount can hold one, is
+/// none the reader can hand over whole, so the record reads as unread,
+/// while a line of any length ahead of the name's last `/` is read
+/// through, a component above the carry among it, as the two cases below
+/// hold.
 #[test]
 fn a_name_that_fills_the_carry_is_read_and_a_longer_one_reads_as_unread() {
     let slot = |name: &[u8]| {
@@ -135,6 +138,121 @@ fn a_name_that_fills_the_carry_is_read_and_a_longer_one_reads_as_unread() {
     assert_eq!((read, names), (Ok(Some(())), Vec::new()));
     let (read, _, _) = self::read(&slot(&[b'n'; CARRY + 1]), "nvme1n1");
     assert_eq!(read, Err(Unanswered::Unread));
+}
+
+/// A path component ahead of a slot's last `/` can pass the carry: a FUSE
+/// mount can hold a name that the kernel prints as more than [`CARRY`]
+/// bytes, each byte as itself or as an escape of four. The scan reads past
+/// such a component with no byte of it kept and hands over the slot's
+/// last component, so the record reads whole under the ceiling. The
+/// directory here is 1,025 spaces, 4,100 bytes as printed, above the
+/// namespace's node. The same record fed one byte a piece hands over the
+/// same name.
+#[test]
+fn a_path_component_above_the_carry_ahead_of_a_slot_s_last_is_read_past() {
+    let parent = "\\040".repeat(1025);
+    assert!(
+        parent.len() > CARRY,
+        "premise: the directory's printed text passes the carry"
+    );
+    let record = format!("UserFiles:\t1\n    0: /{parent}/nvme1n1\n");
+    let (read, names, peak) = self::read(record.as_bytes(), "nvme1n1");
+    assert_eq!((read, names), (Ok(Some(())), vec!["nvme1n1".to_owned()]));
+    assert!(
+        peak <= SCRATCH,
+        "a slot under a directory of {} bytes held {peak} bytes live at once, above the ceiling \
+         of {SCRATCH}",
+        parent.len()
+    );
+    assert_eq!(registered_files(&record, false), Some(vec!["nvme1n1"]));
+}
+
+/// What a scan makes of a record fed as `pieces`: what the record reads
+/// as, and the names the scan hands over. The scan's carry is one of
+/// [`CARRY`] bytes, and the call asserts that the scan left it no larger.
+fn scanned<'p>(pieces: impl IntoIterator<Item = &'p [u8]>) -> (Table, Vec<String>) {
+    let (mut carry, mut names) = (Vec::with_capacity(CARRY), Vec::new());
+    let room = carry.capacity();
+    let mut scan = Scan::new(false, &mut carry);
+    let mut read = None;
+    for piece in pieces {
+        let keep = |name: &[u8]| names.push(String::from_utf8_lossy(name).into_owned());
+        if scan.feed(piece, keep).is_break() {
+            read = Some(Table::Unread);
+            break;
+        }
+    }
+    let read = read.unwrap_or_else(|| scan.end());
+    assert_eq!(carry.capacity(), room, "the scan's carry grew");
+    (read, names)
+}
+
+/// A parent directory whose printed text passes the carry and spans pieces
+/// of the read costs the reading none of the table. The slot's last
+/// component is judged whole, kept where it matches and passed where it
+/// does not; a slot behind such a slot is judged as any other; and the
+/// read stays under the ceiling. No answer comes from a part of a line or
+/// of a name: a record cut inside the long parent reads as unread, and so
+/// does a slot whose last component passes the carry and ends in the
+/// device's name, which the scan does not match by its tail. Nor does the
+/// place of a piece's end change what the scan hands over: a record cut
+/// into two pieces at each of its bytes, one of them inside the long
+/// parent at every place, hands over both slots' names each time.
+#[test]
+fn a_parent_above_the_carry_that_spans_pieces_costs_no_slot_its_name() {
+    let parent = "p".repeat(2 * CHUNK);
+    let kept = vec!["nvme1n1".to_owned()];
+    let under_parent = |name: &str| format!("UserFiles:\t1\n    0: /{parent}/{name}\n");
+    for (record, names) in [
+        (under_parent("other"), Vec::new()),
+        (under_parent("nvme1n1"), kept.clone()),
+        (
+            format!("UserFiles:\t2\n    0: /{parent}/other\n    1: /dev/nvme1n1\n"),
+            kept,
+        ),
+    ] {
+        let (read, read_names, peak) = self::read(record.as_bytes(), "nvme1n1");
+        assert_eq!(
+            (read, read_names),
+            (Ok(Some(())), names),
+            "{}",
+            &record[record.len() - 40..]
+        );
+        assert!(
+            peak <= SCRATCH,
+            "a slot under a parent of {} bytes held {peak} bytes live at once, above the ceiling \
+             of {SCRATCH}",
+            parent.len()
+        );
+    }
+
+    let whole = under_parent("nvme1n1");
+    let cut = &whole.as_bytes()[..whole.len() - parent.len() / 2];
+    let (read, names, _) = self::read(cut, "nvme1n1");
+    assert_eq!(
+        (read, names),
+        (Err(Unanswered::Unread), Vec::new()),
+        "control: a record cut inside the long parent"
+    );
+    let tail = format!("UserFiles:\t1\n    0: /dev/{}nvme1n1\n", "x".repeat(CARRY));
+    let (read, names, _) = self::read(tail.as_bytes(), "nvme1n1");
+    assert_eq!(
+        (read, names),
+        (Err(Unanswered::Unread), Vec::new()),
+        "control: a last component above the carry that ends in the device's name"
+    );
+
+    let long = "q".repeat(CARRY + 4);
+    let record = format!("UserFiles:\t2\n    0: /{long}/nvme1n1\n    1: /dev/other\n");
+    let record = record.as_bytes();
+    for cut in 0..=record.len() {
+        let (read, names) = scanned([&record[..cut], &record[cut..]]);
+        assert_eq!(
+            (read, names),
+            (Table::Whole, vec!["nvme1n1".to_owned(), "other".to_owned()]),
+            "the record cut into two pieces at byte {cut}"
+        );
+    }
 }
 
 /// The ceiling bounds a reader's scratch for a record and stands beside

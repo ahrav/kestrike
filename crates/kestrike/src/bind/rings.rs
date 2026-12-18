@@ -807,9 +807,14 @@ const COUNTED: usize = 32;
 /// Bytes of a slot's text a [`Scan`] keeps between two pieces of a record:
 /// one path component at a time, the text behind the last `/` the scan has
 /// read of the slot's line, which at the line's end is the slot's name.
-/// The kernel prints a component as at most 255 bytes of a file's name,
-/// each as itself or as a four-byte escape, and behind the last one the 13
-/// bytes of [`DELETED`]: 1,033 bytes at most.
+/// Where a file system holds a name to 255 bytes, the kernel prints a
+/// component as at most 255 bytes, each as itself or as a four-byte
+/// escape, and behind the last one the 13 bytes of [`DELETED`]: 1,033
+/// bytes at most. A FUSE mount can hold a longer name, so a component can
+/// pass the carry there. The scan reads past a component that passes it
+/// ahead of the slot's last `/` and keeps no byte of it, and a last
+/// component above the carry reads as [`Table::Unread`]: a name is handed
+/// over whole or not at all.
 pub(super) const CARRY: usize = 4096;
 /// The most bytes one reader holds on the heap for a ring's record, beside
 /// the names it keeps: the piece of [`CHUNK`] bytes it reads the record
@@ -870,9 +875,9 @@ pub(super) enum Table {
     /// list the table whole.
     Short,
     /// The record cannot be read as a table: its count does not parse or
-    /// passes [`COUNTED`] bytes, a path component of a slot's text passes
-    /// [`CARRY`] bytes, or the record ends inside a line behind the count,
-    /// where a slot's name may be cut. No later read is owed.
+    /// passes [`COUNTED`] bytes, the last path component of a slot's text
+    /// passes [`CARRY`] bytes, or the record ends inside a line behind the
+    /// count, where a slot's name may be cut. No later read is owed.
     Unread,
 }
 
@@ -897,6 +902,9 @@ enum At {
     Colon,
     /// In a slot's text: the carry holds what follows its last `/` so far.
     Name,
+    /// In a slot's text, in a path component that passed [`CARRY`] bytes:
+    /// the carry is empty and takes no byte of the component.
+    Long,
     /// In a line that is no slot's.
     Skip,
 }
@@ -907,7 +915,11 @@ enum At {
 /// ring still holds open. A slot-shaped line is blank text, digits, a colon
 /// and a space, then the slot's text. The scan keeps no line: between two
 /// pieces it holds its place in the line and, in the carry, the count's
-/// text or the bytes behind the last `/` of a slot's text.
+/// text or the bytes behind the last `/` of a slot's text. A path
+/// component that passes [`CARRY`] bytes is read past with none of its
+/// bytes kept: behind its `/` the scan takes up the next component, and a
+/// line that ends in it reads the record as [`Table::Unread`], since the
+/// scan hands over a slot's last component whole or not at all.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -993,7 +1005,22 @@ impl<'c> Scan<'c> {
                     self.carry.clear();
                     At::Name
                 }
-                At::Name => self.carried(byte, CARRY)?,
+                At::Name => match self.carried(byte, CARRY) {
+                    ControlFlow::Continue(at) => at,
+                    // The component passes the carry. Behind a `/` it is
+                    // no slot's name, so the scan drops what it holds of
+                    // it and stores none of its later bytes.
+                    ControlFlow::Break(()) => {
+                        self.carry.clear();
+                        At::Long
+                    }
+                },
+                // A line that ends in such a component ends in a name the
+                // scan holds no byte of, and a part of a name answers no
+                // match.
+                At::Long if ends => return ControlFlow::Break(()),
+                At::Long if byte == b'/' => At::Name,
+                At::Long => At::Long,
                 At::Slot | At::Colon | At::Skip if ends => At::Start,
                 At::Slot | At::Colon | At::Skip => At::Skip,
             };
