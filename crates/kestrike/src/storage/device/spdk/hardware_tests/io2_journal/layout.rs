@@ -229,7 +229,7 @@ impl Planned {
         Ok((validated, index))
     }
 
-    /// The storage of one tenure, on a clock that stands still at one reading. The tenure's open builds it into the holder it is handed, and no call of the module takes a storage that its caller built.
+    /// The storage of one tenure, on a clock that stands still at one reading. The tenure's open builds it into the holder it is handed: neither the open nor the frame takes a storage that its caller built.
     ///
     /// # Errors
     ///
