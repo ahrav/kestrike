@@ -372,13 +372,15 @@ case "${1-}:${ROW_STANDIN-}" in
 esac
 "#;
 
-/// The stand-in Git: Git itself, behind a SIGTERM to the command that starts it where
+/// The stand-in Git: Git itself, behind a file that it leaves in the receipts' directory where
+/// its environment holds the name of a shell's start-up file, and behind a SIGTERM to the command that starts it where
 /// `ROW_STANDIN=interrupt-copy` and the call adds a worktree, or `ROW_STANDIN=interrupt-removal`
 /// and the call removes one; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
 /// added, and with `ROW_STANDIN=standing-home` a directory `home` beside it, open to its owner
 /// alone, where the lane's recipe makes its home.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
+[ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
 case "${ROW_STANDIN-}: $* " in
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;

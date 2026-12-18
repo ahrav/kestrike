@@ -44,7 +44,7 @@ use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
-use super::row_workspace::Workspace;
+use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -745,8 +745,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // its children run without those variables: the check that the checkout holds no tracked
     // change reads the files and the index of the checkout that the command judges, and the
     // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for the
-    // tree's status and revision, read the repository of the scratch copy they run in.
-    for name in REPOSITORY_VARIABLES {
+    // tree's status and revision, read the repository of the scratch copy they run in. The
+    // names of a shell's start-up files go with them, ahead of the command's first Git call:
+    // a shell that Git starts, for a filter or a hook of the repository's configuration,
+    // would run the caller's file, as a child of the arm would.
+    for name in REPOSITORY_VARIABLES.iter().chain(&STARTUP_FILES) {
         environ::remove(&mut environ, name);
     }
     let environ = &environ;

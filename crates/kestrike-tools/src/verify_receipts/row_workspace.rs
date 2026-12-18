@@ -87,7 +87,8 @@ const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"]
 /// interactive runs the file `BASH_ENV` names ahead of its script's first line, as the lane's
 /// script is run, and an interactive `sh` the file `ENV` names. No child of the arm inherits
 /// them: such a file can export each variable the arm took out or set, a step file among them.
-const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
+/// The command takes them out of its own Git calls' environment as well, by this list.
+pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
