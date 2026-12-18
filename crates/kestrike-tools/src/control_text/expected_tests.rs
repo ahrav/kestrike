@@ -3,8 +3,8 @@
 //! row of two definitions of one name selects none, and its answer is no text for that. The
 //! rows of a module stand behind them, each with the files of its crate and the id it reads. The
 //! cases of the scope, the crate and the module that hold the item plant crates and roots of
-//! their own, and the last two cases hold the premise of the read on a carriage return in this
-//! checkout's own sources.
+//! their own, one case holds the rows of [`Reader::own_text`], and the last two cases hold the
+//! premise of the read on a carriage return in this checkout's own sources.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -799,6 +799,71 @@ fn a_several_line_attribute_below_the_test_attribute_leaves_the_item_no_test_fn(
         "fn t() {\n    work()\n}"
     );
     assert_eq!(reader.expected_panic("t", any).unwrap(), text("a text"));
+}
+
+/// The reader's item of a declaration with no body runs on through the first block behind it,
+/// which is a later item's. [`Reader::own_text`] ends where the declaration ends, at a comma,
+/// at the next function's header, at a `;` and at a closing delimiter, so the word `neighbor`
+/// or `other` of the later item, which the item holds, stands outside it. It is the whole item
+/// where the body opens, where the item ends in a block of the signature and behind macro
+/// syntax, and it is empty where the item's own mask does not show the header at its start.
+/// Each row is the root of a crate `k` and the own text of its `t`.
+#[test]
+fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
+    let rows = [
+        (
+            "a declaration under the bare attribute that a comma ends, ahead of a test under another text",
+            "cases! {\n    #[test]\n    #[should_panic]\n    fn t(),\n    #[test]\n    fn other() {\n        #![should_panic(expected = \"neighbor\")]\n        panic!(\"neighbor\")\n    }\n}\n",
+            "    #[test]\n    #[should_panic]\n    fn t()",
+        ),
+        (
+            "a declaration of a `stringify!` input that a comma ends, above a test of its name that the reader does not select",
+            "const _: &str = stringify! {\n    #[test]\n    fn t(), fn other() { #![should_panic(expected = \"other\")] }\n};\n#[should_panic(expected = \"real\")]\n#[test] fn t() { panic!(\"real\"); }\n",
+            "    #[test]\n    fn t()",
+        ),
+        (
+            "a declaration that nothing parts from the next function's header",
+            "decl! {\n    #[test]\n    fn t()\n    fn other() {\n        panic!(\"neighbor\")\n    }\n}\n",
+            "    #[test]\n    fn t()\n    ",
+        ),
+        (
+            "a declaration that a `;` ends",
+            "decl! {\n    #[test]\n    fn t();\n    fn other() {\n        panic!(\"neighbor\")\n    }\n}\n",
+            "    #[test]\n    fn t()",
+        ),
+        (
+            "a declaration that a macro's brace ends",
+            "decl! {\n    #[test]\n    fn t()\n}\nfn other() {\n    panic!(\"neighbor\")\n}\n",
+            "    #[test]\n    fn t()\n",
+        ),
+        (
+            "a function with a body, which is the whole item",
+            "#[test]\nfn t() {\n    work()\n}\nfn other() {}\n",
+            "#[test]\nfn t() {\n    work()\n}",
+        ),
+        (
+            "a function whose item ends in a block of its signature",
+            "#[test]\nfn t() where [(); { 1 }]: Sized {\n    work()\n}\n",
+            "#[test]\nfn t() where [(); { 1 }",
+        ),
+        (
+            "a function of a macro's rule behind a repetition, whose end the search does not resolve",
+            "macro_rules! make {\n    ($($ty:ty),*) => {\n        #[test]\n        fn t() $(where $ty: Copy),* {\n            work()\n        }\n    };\n}\nmake!(u8);\n",
+            "        #[test]\n        fn t() $(where $ty: Copy),* {\n            work()\n        }",
+        ),
+        (
+            "a function whose header's line opens with the end of a block comment",
+            "#[test]\n/* a note\n*/ fn t() {\n    work()\n}\n",
+            "",
+        ),
+    ];
+    let any = OsStr::new("*");
+    for (what, source, own) in rows {
+        let top = checkout(&[("k/src/lib.rs", source)]);
+        let mut reader = Reader::new(&top.0);
+        assert_eq!(reader.own_text("t", any).unwrap(), own, "{what}");
+        assert!(!reader.control_text("t", any).unwrap().is_empty(), "{what}");
+    }
 }
 
 /// The offset of the first carriage return of `bytes` that no line feed follows.

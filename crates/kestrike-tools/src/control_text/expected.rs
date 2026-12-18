@@ -34,16 +34,23 @@
 //! an included sibling of another extension names, and one below an inline module whose own
 //! `#[path]` names a directory. An offset of a scope's masked code is the same offset of its
 //! text.
+//!
+//! [`Reader::own_text`] gives the part of the reader's item that is the function's own. The
+//! item of a declaration with no body runs on through the first block behind it, which is a
+//! later item's, and that method ends it where the declaration ends.
 
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
+use super::Reader;
 use super::cfg::cfg_value;
-use super::items::attribute_run;
+use super::items::{attribute_run, headers};
 use crate::classes::compiled;
+use crate::ownership::PathError;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
 use crate::rust_tokens::{interpreted, is_white, shebang_end};
@@ -137,7 +144,7 @@ pub(super) fn expected_panic(
     }
     let unread = match body_open(source, read, header) {
         Body::Opens(open) => inner_names(read, open + 1),
-        Body::Ends => false,
+        Body::Ends(_) => false,
         Body::Unresolved => true,
     };
     if unread {
@@ -188,12 +195,46 @@ fn same_items(read: &str, code: &str) -> bool {
     shown(read, code) && shown(code, read)
 }
 
+impl Reader<'_> {
+    /// `own_text` gives the part of the item that [`Reader::control_text`] gives for `test` in
+    /// `crate_name` which is the function's own: the whole item where the function's body
+    /// opens in it, and the item up to the end of the declaration where the search for the body
+    /// ends in it with none. The item of such a declaration runs on through
+    /// the first block behind it, which is a later item's, and this text holds no part of that
+    /// item. Behind macro syntax the end is not known and the item
+    /// stays whole; [`Reader::expected_panic`] gives the unreadable answer for it.
+    ///
+    /// The item is masked on its own, where the reader selected it in the mask of its scope.
+    /// The two differ where the item's first line opens with the end of a block comment or of
+    /// a literal that opens above it, which the scope's mask blanks: the search could start in
+    /// that text and pass the declaration's end. So the text is empty where the item's own
+    /// mask does not show the function's header at the item's start, and a `violation` stands
+    /// in no part of it; [`Reader::declares_test`] reads such an item as no test.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the path and error of a failed [module lookup](super::module_scopes).
+    pub fn own_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
+        let mut item = self.control_text(test, crate_name)?;
+        let name = test.rsplit("::").next().unwrap_or(test);
+        let code = rust_text::code(&item);
+        let shown = headers(&item, &code, name);
+        if shown.first().is_none_or(|header| header.start > 0) {
+            item.clear();
+        } else if let Body::Ends(end) = body_open(&item, &code, attribute_run(&code)) {
+            item.truncate(end);
+        }
+        Ok(item)
+    }
+}
+
 /// Where the search for the body of a `fn` ends.
 enum Body {
     /// At the `{` that opens the body.
     Opens(usize),
-    /// With no body, behind a header of plain tokens: the declaration has none.
-    Ends,
+    /// At this offset with no body, behind a header of plain tokens: the declaration has none,
+    /// and its own text ends ahead of the offset.
+    Ends(usize),
     /// With no body, behind macro syntax: a macro makes the function from what the search
     /// read, so neither a body nor its absence is known.
     Unresolved,
@@ -211,7 +252,8 @@ enum Body {
 /// declaration, as the input of a macro call, where the header of another named function stands
 /// outside every `(..)` and `[..]` ahead of a body, where a `,` outside every `(..)`, `[..]`
 /// and `<..>` stands ahead of a `where` clause, as behind a declaration of a macro's input that
-/// a comma ends, and where the text ends first.
+/// a comma ends, and where the text ends first. The end is the offset of that delimiter or
+/// keyword, or the length of the text.
 ///
 /// Such an end shows a declaration with no body ([`Body::Ends`]) behind a header of plain
 /// tokens alone. Where a `$` stands ahead of it, as of a metavariable or of a repetition, whose
@@ -260,7 +302,7 @@ fn body_open(source: &str, code: &str, from: usize) -> Body {
     if unresolved {
         Body::Unresolved
     } else {
-        Body::Ends
+        Body::Ends(at)
     }
 }
 

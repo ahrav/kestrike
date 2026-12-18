@@ -519,6 +519,37 @@ fn the_expected_panic_text_is_the_literal_as_the_compiler_decodes_it() {
     );
 }
 
+/// A declaration with no body names no expected text under the bare attribute, and the reader's
+/// item of it runs on through the body of the next function of the macro's input. A control of
+/// the declaration is judged by the declaration's own text: it is admitted on a text of its
+/// header and refused on a text that stands in the next function's body alone.
+#[test]
+fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
+    let library = r#"mod m {
+    cases! {
+        #[test]
+        #[should_panic]
+        fn t(),
+        #[test]
+        fn u() {
+            panic!("neighbor")
+        }
+    }
+}
+"#;
+    let judged = |violation: &str| {
+        let control = format!(r#"[{{"test": "m::t", "violation": "{violation}"}}]"#);
+        let record = record("a", "workspace", r#"["m::t"]"#, &control, "r");
+        let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
+        of_record_a(judged_under(INVENTORY, library, &catalog))
+    };
+    assert_eq!(judged("fn t()"), ADMITTED);
+    assert_eq!(
+        judged("neighbor"),
+        ["missing-violation: 'neighbor' is absent from the attributes and body of m::t"]
+    );
+}
+
 /// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
 /// function's item, and the catalog does not derive the test. Its expected text is read there:
 /// the text and a part of it are admitted, where the item's text lacks both, and the message of

@@ -374,16 +374,20 @@ impl<'a> Catalog<'a> {
     }
 
     /// `control_text` returns the text of a control's test: a TLC or Quint runner case's
-    /// declared outcome, or the reader's item of the one `fn` the test's module path reaches in
-    /// `krate`, `*` for any crate: its run of one-line attributes, its header and the text
+    /// declared outcome, or the function's own text in the reader's item of the one `fn` the
+    /// test's module path reaches in `krate`, `*` for any crate, which [`Reader::own_text`]
+    /// gives. The item is the function's run of one-line attributes, its header and the text
     /// through the close of the first `{` behind the header. That block is the body where the
     /// function has one and its signature holds no block; a block of the signature, as the
-    /// length of an array, is the function's own, and for a declaration with no body and no
-    /// block in its signature it is a later item's. A
+    /// length of an array, is the function's own. Behind a declaration with no body and no
+    /// block in its signature the block is a later item's, and the text ends where the
+    /// declaration ends, so it holds no part of that item. A
     /// control's violation is judged against that
     /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
     /// test that names one. An unmatched name yields an
-    /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
+    /// empty string, and so does an item whose first line opens with the end of a comment or
+    /// of a literal that opens above it. So does a `test` that holds a lone surrogate: behind
+    /// the listing of the
     /// runner's cases for a `tlc` or `quint` job, whatever `krate` holds, and with no read of an
     /// item for another job, where a `krate` that holds one yields the empty string as well.
     /// A tag comparison control is judged against its site's [`Self::flags`].
@@ -410,7 +414,7 @@ impl<'a> Catalog<'a> {
         let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
             return Ok(Text::default());
         };
-        let text = self.reader.control_text(name, OsStr::new(krate))?;
+        let text = self.reader.own_text(name, OsStr::new(krate))?;
         Ok(Text::from(text))
     }
 
