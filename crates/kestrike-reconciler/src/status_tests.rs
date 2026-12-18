@@ -4,7 +4,7 @@ use std::path::Path;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need};
 use kestrike::failover::zone_loop::config::CapBelowShards;
@@ -282,6 +282,33 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
             );
         }
     }
+}
+
+/// The document prints every row of its status, past the number of exception rows a sealed zone part holds as
+/// well. Of two rows more than that number, the first row behind the bound alone holds `Blocked` in the context:
+/// the document prints as many rows as the status holds, and its rows of class `Blocked` are that one shard. A
+/// writer that cut its rows at the sealed part's bound would drop the blocked row and print a whole document.
+#[test]
+fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
+    let rows = MAX_ROWS + 2;
+    let mut status = status();
+    status.shards = (1..=rows as u32)
+        .map(|shard| row(shard, ShardState::Protected, None))
+        .collect();
+    let mut classes = vec![Class::Served; rows];
+    classes[MAX_ROWS] = Class::Blocked;
+    let context = Context {
+        classes: &classes,
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &context);
+    let printed = rendered["shards"].as_array().unwrap();
+    assert_eq!(printed.len(), rows);
+    let blocked: Vec<&Value> = (printed.iter())
+        .filter(|row| row["class"] == json!("Blocked"))
+        .map(|row| &row["shard"])
+        .collect();
+    assert_eq!(blocked, [&json!(MAX_ROWS + 1)]);
 }
 
 /// The document pairs rows with classes by place, and panics on a context whose class count differs from the
