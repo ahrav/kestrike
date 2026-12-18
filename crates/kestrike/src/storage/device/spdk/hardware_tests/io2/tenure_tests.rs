@@ -434,7 +434,9 @@ fn phases(text: &str) -> Vec<Phase> {
 #[test]
 fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fill() {
     let (plan, dir) = (plan(), Dir::new());
+    let ahead_us = thread_clock_us();
     let (ran, stops) = played(&plan, &dir);
+    let around_us = (ahead_us.zip(thread_clock_us())).map(|(ahead, behind)| behind - ahead);
     assert_eq!(
         (&ran.cut, stops),
         (&None, 2),
@@ -555,11 +557,17 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     let [first, second_span] = ran.spans.as_slice() else {
         panic!("{:?}", ran.spans);
     };
-    let readable = thread_cpu_us().is_some();
+    let readable = around_us.is_some();
     assert_eq!(
         (first.cpu_us.is_some(), second_span.cpu_us.is_some()),
         (readable, readable),
         "a span states a processor time where this thread's processor clock can be read, and none where it cannot"
+    );
+    // Both spans run on the calling thread between the two `thread_clock_us` readings, so `around_us` bounds their combined `cpu_us`.
+    let spent_us = (first.cpu_us.zip(second_span.cpu_us)).map(|(first, second)| first + second);
+    assert!(
+        spent_us <= around_us,
+        "the two spans state {spent_us:?} of the {around_us:?} the thread's clock gained around the tenure"
     );
     // The steady span counts from the clock's first reading behind the pass's start, one step of the made clock behind its opening reading, and credits that step to no word; the saturation opens behind the start and is in flight for its whole length.
     let both = vec![
@@ -583,6 +591,50 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     assert!(
         restart.begin_us - steady.begin_us < u64::from(ran.units - 1) * ran.pace_us,
         "behind the saturation the pass ends ahead of its last unit's paced time"
+    );
+}
+
+fn thread_clock_us() -> Option<u64> {
+    let mut spent = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names a live local of that type, and keeps no pointer.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spent) };
+    let seconds = u64::try_from(spent.tv_sec).ok()?;
+    let nanos = u64::try_from(spent.tv_nsec).ok()?;
+    (read == 0).then_some(seconds * 1_000_000 + nanos / 1_000)
+}
+
+/// The inner and outer `thread_clock_us` intervals bound the CPU time measured by [`thread_cpu_us`] because both functions sample the same thread clock. Scheduling delays can extend the sleep, but the clock advances only while the thread runs.
+#[test]
+fn the_thread_s_processor_time_gains_what_its_clock_gains_and_a_sleep_adds_none() {
+    const BURNED_US: u64 = 20_000;
+    const SLEPT_US: u64 = 50_000;
+    let direct = || thread_clock_us().expect("premise: this host reads a thread's processor clock");
+    let reader = || thread_cpu_us().expect("the reader states a time where the clock can be read");
+
+    let (outer_from, from, inner_from) = (direct(), reader(), direct());
+    let mut inner_to = inner_from;
+    while inner_to - inner_from < BURNED_US {
+        inner_to = direct();
+    }
+    let (to, outer_to) = (reader(), direct());
+    let (inner, outer) = (inner_to - inner_from, outer_to - outer_from);
+    let gained = to.checked_sub(from);
+    assert!(
+        gained.is_some_and(|gained| inner <= gained && gained <= outer),
+        "over the spent stretch the reader gained {gained:?}, the clock {inner} inside and {outer} outside"
+    );
+
+    let (outer_from, from) = (direct(), reader());
+    std::thread::sleep(std::time::Duration::from_micros(SLEPT_US));
+    let (to, outer_to) = (reader(), direct());
+    let outer = outer_to - outer_from;
+    let gained = to.checked_sub(from);
+    assert!(
+        gained.is_some_and(|gained| gained <= outer && gained * 10 < SLEPT_US),
+        "over a sleep of {SLEPT_US} the reader gained {gained:?}, the clock {outer} outside"
     );
 }
 
