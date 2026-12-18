@@ -4,8 +4,10 @@
 //! so is the error of a scan that could not read a process. A caller refuses a bind on the read's exit
 //! status, so the status follows the lines. A holder's line starts with the mark of the scan that printed
 //! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a caller that stops what a line
-//! names stops a holder that a device number confirmed. Each case takes the read's commands from the
-//! committed script and runs them with `/bin/sh`, through the crate's bounded start of a child. The script
+//! names stops a holder that a device number confirmed. The cases that run the read take its commands
+//! from the committed script and run them with `/bin/sh`, through the crate's bounded start of a child:
+//! a case over fixtures runs a shell for each tree it reads, the two live cases share one read of the
+//! host, and the case of the runbook's routes compares text and runs no shell. The script
 //! takes no root as an input, so that no option or variable turns a read for a bind away from the host; a
 //! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
@@ -29,8 +31,8 @@ const SCRIPT: &str = "scripts/bind-holders.sh";
 const CONFIRMED: &str = "device confirmed: ";
 
 /// The mark that starts a holder's line of the two scans by name, of a task's `maps` and of a ring's
-/// registered files: the line ends in a looked-for name behind a `/` or a blank, and the scan compared no
-/// device number.
+/// registered files: a line of `maps` ends in a looked-for name behind a `/` or a blank, a ring's slot
+/// holds that name alone or behind a `/`, and neither scan compared a device number.
 const NAME_ONLY: &str = "name match only: ";
 
 /// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
