@@ -429,7 +429,8 @@ fn a_start_is_cut_by_a_recorded_signal_and_one_inside_its_bound_hands_its_child_
     interrupt.record(libc::SIGTERM);
     let (release, gate) = mpsc::channel::<()>();
     let slow = move || {
-        let _ = gate.recv();
+        // The limit is below the launch's bound: a launch that waits on this start fails the case.
+        let _ = gate.recv_timeout(Duration::from_secs(45));
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
     let begun = Instant::now();
@@ -543,7 +544,8 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     let seen = Arc::clone(&made);
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        let _ = gate.recv();
+        // The limit is below the launch's bound: a launch that waits on this start fails the case.
+        let _ = gate.recv_timeout(Duration::from_secs(45));
         let child = Command::new("sleep")
             .arg("600")
             .stdin(Stdio::null())
@@ -646,12 +648,15 @@ fn the_last_wait_gives_a_left_start_s_thread_a_stop_s_patience_ahead_of_a_signal
         let child = shell(&script, &[&mark], Stdio::null());
         ready(&mark);
         seen.store(child.id(), Ordering::Release);
-        let _ = gate.recv();
+        // The limit is below the launch's bound: a launch that waits on this start fails the case.
+        let _ = gate.recv_timeout(Duration::from_secs(45));
         Ok(child)
     };
+    let asked = Instant::now();
     let Err(reason) = launched(start, "own", later(), &interrupt, &patience, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
+    assert!(asked.elapsed() < Duration::from_secs(30), "{reason}");
     let mut wait = || Ok(Wait::Childless);
     let (grace, stop) = (Duration::from_millis(50), Duration::from_secs(30));
     let begun = Instant::now();
