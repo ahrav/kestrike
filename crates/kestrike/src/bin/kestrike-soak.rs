@@ -65,14 +65,9 @@ fn allow_no_iommu() -> bool {
 }
 
 fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
-    if limits_as_errors().is_err() {
-        return ExitCode::from(2);
-    }
-    let Some(mappings) = (selector == "1")
-        .then(|| std::env::var_os("KESTRIKE_MAPPINGS"))
-        .flatten()
-        .filter(|mappings| names_mappings(Path::new(mappings)))
-    else {
+    let mappings = std::env::var_os("KESTRIKE_MAPPINGS")
+        .filter(|mappings| selector == "1" && names_mappings(Path::new(mappings)));
+    let Some(mappings) = mappings else {
         complain(ACCEPTANCE_USAGE);
         return ExitCode::from(2);
     };
@@ -84,6 +79,10 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Err(error) = limits_as_errors() {
+        complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
+        return ExitCode::from(2);
+    }
     match std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE") {
         None => soak(),
         Some(selector) => acceptance(&selector),
