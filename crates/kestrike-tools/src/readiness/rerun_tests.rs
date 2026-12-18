@@ -2909,9 +2909,9 @@ fn drawing<'a>(
 /// `held` counts the descriptors of this process whose link text is `path`, with or without
 /// ` (deleted)` behind it. A case passes a path in its own scratch directory, so the descriptors of
 /// other test threads stay out of the count. The kernel writes a link's text into `PATH_MAX` bytes
-/// and fails the read with `ENAMETOOLONG` where the text and its terminator do not fit. `held`
-/// first asserts that both texts of `path` fit, so a descriptor whose link fails so is none of
-/// `path`.
+/// and fails the read of a text that exceeds them with its terminator, with `ENAMETOOLONG`. `held`
+/// first asserts that both texts of `path` fit, so a descriptor whose link fails so names another
+/// file.
 fn held(path: &Path) -> usize {
     let named = path.as_os_str().as_bytes();
     let gone = [named, b" (deleted)"].concat();
