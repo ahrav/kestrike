@@ -1350,12 +1350,20 @@ pub(crate) struct HostActor {
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
     /// Each process status the fleet built, or a supervisor handed over, that the latest turn passed to the
-    /// agent: its shard, volume, run and phase.
-    published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
+    /// agent: its shard, volume, run and phase, and the exit label its run's start carried, which the
+    /// `Withdrawn` status the fleet makes once the run's publication stops carries too.
+    published: Vec<(
+        crate::net::ownership::Shard,
+        VolumeId,
+        Run,
+        OwnerPhase,
+        Option<report::Ended>,
+    )>,
     /// The volume a case watches at the host's agents, and none outside such a case.
     pub(super) watch: Option<VolumeId>,
     /// Each status of the watched volume that a turn of the host's agents received, with the round since the
-    /// hosts started, in the order the agents received them. A boot of the host keeps it.
+    /// hosts started, in the order the agents received them: the fleet reads them from the slice it hands the
+    /// agent's turn ([`Fleet::agent_turn`]). A boot of the host keeps it.
     pub(super) watched: Vec<(u64, LinkStatus)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -3947,6 +3955,7 @@ impl<'c> Fleet<'c> {
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
         let round = self.round;
+        let since = round - self.host_start;
         let probe_keys = &self.probe_keys;
         let host = &mut self.hosts[member];
         let own = host.host;
@@ -4000,6 +4009,17 @@ impl<'c> Fleet<'c> {
             wall_us: t,
             host: sample,
         };
+        // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
+        // watched volume, in the slice's order, with the round. A status a case builds through
+        // `Fleet::statuses` and hands to no agent is no receipt.
+        if let Some(volume) = host.watch {
+            let of = inputs
+                .statuses
+                .iter()
+                .filter(|status| status.volume == volume);
+            let seen: Vec<_> = of.map(|status| (since, *status)).collect();
+            host.watched.extend(seen);
+        }
         let agent = host.agent.as_mut().expect("a running host's agent");
         let published = agent.watch().census().nominations;
         let out = agent.turn(t, inputs);
@@ -4565,18 +4585,34 @@ impl<'c> Fleet<'c> {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped.
+        // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped,
+        // under the exit label the stopped run's start carried, as every status of that run carried it.
         let stopped = statuses.len();
         let last = std::mem::take(&mut self.hosts[member].published);
-        for (shard, volume, pid, phase) in last {
+        for (shard, volume, pid, phase, behind) in last {
             let ended = matches!(phase, OwnerPhase::Withdrawn | OwnerPhase::Closing);
             if !ended && !statuses.iter().any(|status| status.volume == volume) {
-                statuses.push(LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn));
+                statuses.push(LinkStatus {
+                    ended: behind,
+                    ..LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn)
+                });
             }
         }
-        self.hosts[member].published = (statuses.iter())
-            .map(|status| (status.shard, status.volume, status.run(), status.phase))
+        // The label a run's start carried: the one its status carries, and for a held or a parked status,
+        // which carries the label of its own exit, the one its supervisor's child holds.
+        let published: Vec<_> = (statuses.iter())
+            .map(|status| {
+                let own = matches!(status.phase, OwnerPhase::Held | OwnerPhase::Parked);
+                let behind = match (own, self.cell_of(status.shard)) {
+                    (true, Some(at)) => self.behind(member, at, status.incarnation),
+                    (true, None) => None,
+                    (false, _) => status.ended,
+                };
+                let run = status.run();
+                (status.shard, status.volume, run, status.phase, behind)
+            })
             .collect();
+        self.hosts[member].published = published;
         let since = self.round - self.host_start;
         let restarts =
             |parked: &&super::handoff::Parked| parked.member == member && parked.last.is_none();
@@ -4593,12 +4629,21 @@ impl<'c> Fleet<'c> {
         // What the incarnations published to their volumes' cells reaches the agent in each volume's order of
         // publication: ahead of the status the fleet made for the volume this turn, the later publication, or
         // behind every status of the turn where the fleet made none for the volume. The `Withdrawn` status of
-        // an older run is no such later publication: that run stopped ahead of the newer run's start.
+        // an older run is no such later publication: that run stopped ahead of the newer run's start. Neither
+        // is the `Withdrawn` status the fleet made for the run whose held final status arrives this turn: that
+        // status is the run's last word, published behind the statuses whose stop the `Withdrawn` one stands
+        // for. It is the run's last status of the turn, so the agent ends the turn on it, with the latch it
+        // sets, where a `Withdrawn` status behind it would clear that latch before the turn's report seals.
         let (mut built, mut made) = (stopped, statuses.len());
         let announced = self.announced(member);
         for status in &announced {
+            let last_word = status.phase == OwnerPhase::Held
+                && status.tenure.is_none()
+                && status.ended == Some(report::Ended::Held);
             let later = statuses[..made].iter().enumerate().rposition(|(at, of)| {
-                let stopped_earlier = at >= built && of.incarnation < status.incarnation;
+                let older = of.incarnation < status.incarnation;
+                let own = last_word && of.run() == status.run();
+                let stopped_earlier = at >= built && (older || own);
                 of.volume == status.volume && !stopped_earlier
             });
             match later {
@@ -4609,11 +4654,6 @@ impl<'c> Fleet<'c> {
                 }
                 None => statuses.push(*status),
             }
-        }
-        if let Some(volume) = self.hosts[member].watch {
-            let of = statuses.iter().filter(|status| status.volume == volume);
-            let seen: Vec<_> = of.map(|status| (since, *status)).collect();
-            self.hosts[member].watched.extend(seen);
         }
         statuses
     }

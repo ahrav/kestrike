@@ -1128,6 +1128,42 @@ fn a_retirement_keeps_the_statuses_the_link_side_took_for_the_agent_and_a_boot_d
     }
 }
 
+/// The `Withdrawn` status the fleet makes for a publication that stopped carries the exit label its run's start
+/// carried, on a seeded fleet. H0's process for s1 exits `Rerun`, and its next incarnation starts behind that
+/// end, under the label `Rerun`, and holds: the agent's turn receives the hold's `Held` status, which carries
+/// the label of its own exit. The hold ends with nothing published in the turn behind it, so the fleet makes the
+/// `Withdrawn` status of that run: it carries `Rerun`, as every status of the run that carries no label of its
+/// own does, and the turn behind it holds no status of the volume.
+#[test]
+fn the_withdrawn_status_of_a_stopped_publication_carries_the_label_its_run_s_start_carried() {
+    let config = Config::supervised_kill(1);
+    let mut fleet = hosted(&config);
+    let volume = fleet.cells[KILLED].placement.volume;
+    let first = fleet.start_run(0, KILLED);
+    fleet.note_exit(0, KILLED, &Exit::Rerun(crate::host::Rerun::Records));
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    fleet.held(KILLED, 0, volumes::Held::of_restart(None));
+    let labelled = |fleet: &mut Fleet<'_>| -> Vec<(Run, Phase, Option<Ended>)> {
+        let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(&live, 0, now);
+        let of = statuses.iter().filter(|status| status.volume == volume);
+        of.map(|status| (status.run(), status.phase, status.ended))
+            .collect()
+    };
+    assert_eq!(
+        labelled(&mut fleet),
+        [(next, Phase::Held, Some(Ended::Held))]
+    );
+    fleet.cells[KILLED].held.clear();
+    assert_eq!(
+        labelled(&mut fleet),
+        [(next, Phase::Withdrawn, Some(Ended::Rerun))]
+    );
+    assert_eq!(labelled(&mut fleet), []);
+}
+
 /// A newer run's `Starting` status reaches the agent behind the `Withdrawn` status of the run ahead of it, on a
 /// seeded fleet. H0's process for s1 holds, and the agent's turn receives its `Held` status. The hold ends and
 /// the process's next incarnation starts: it publishes `Starting` to the volume's cell, and the link side takes
