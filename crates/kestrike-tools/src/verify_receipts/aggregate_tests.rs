@@ -1051,10 +1051,25 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 /// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
 /// the saved receipt only where the runs list the cases the join saved, and answers each time
 /// that the saved report is the derived one. Where it cannot read the list of one of the two
-/// runs it derives no receipt and returns a crash. `credit` refuses nothing, and `derived`
-/// counts the calls of `derive`.
+/// runs it derives no receipt and returns a crash. `credit` refuses nothing. `derived` counts
+/// the calls of `derive`, and `completed` those of them that returned a receipt.
 struct ShardJudges {
     derived: Cell<usize>,
+    completed: Cell<usize>,
+}
+
+impl ShardJudges {
+    fn new() -> Self {
+        Self {
+            derived: Cell::new(0),
+            completed: Cell::new(0),
+        }
+    }
+
+    /// The calls of `derive` so far, and those of them that returned a receipt.
+    fn counted(&self) -> (usize, usize) {
+        (self.derived.get(), self.completed.get())
+    }
 }
 
 impl LaneJudges for ShardJudges {
@@ -1086,6 +1101,7 @@ impl LaneJudges for ShardJudges {
         }
         let names: Vec<&str> = listed.iter().flat_map(|cases| cases.lines()).collect();
         let derived = receipt("quint", None, &names, names.len().try_into().unwrap());
+        self.completed.set(self.completed.get() + 1);
         Ok((json::parse(&derived).unwrap(), true))
     }
 
@@ -1157,9 +1173,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
     let artifact = "evidence-quint-77-2";
     plant_join(&lanes, artifact);
     let domains = domains(&[("quint", None, Some(NAMES), None)]);
-    let judges = ShardJudges {
-        derived: Cell::new(0),
-    };
+    let judges = ShardJudges::new();
     let mut children = InProcess {
         top: &scratch.0,
         judges: &judges,
@@ -1169,7 +1183,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         reason(&verdict, "quint"),
         "credit refused: ['saved-join-only']"
     );
-    assert_eq!(judges.derived.get(), 0);
+    assert_eq!(judges.counted(), (0, 0));
     let shards = format!("{artifact}/shards");
     let first = format!("{shards}/{}", SHARD_RUNS[0]);
     plant(&lanes, &first, &[("cases.txt", "a::one\n")]);
@@ -1178,7 +1192,8 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         reason(&verdict, "quint"),
         "credit refused: ['unbound-input']"
     );
-    assert_eq!(judges.derived.get(), 1);
+    // The judge was called and returned no receipt.
+    assert_eq!(judges.counted(), (1, 0));
     // The second run lists another case than the join saved.
     plant_shard_runs(&lanes, &shards, ["a::one", "a::other"]);
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
@@ -1186,7 +1201,8 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         reason(&verdict, "quint"),
         "credit refused: ['unbound-input']"
     );
-    assert_eq!(judges.derived.get(), 2);
+    // The judge read both runs and returned a receipt, so the refusal is the comparison's.
+    assert_eq!(judges.counted(), (2, 1));
     let second = format!("{shards}/{}", SHARD_RUNS[1]);
     plant(&lanes, &second, &[("cases.txt", "a::two\n")]);
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
@@ -1195,7 +1211,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         json::line(&quint.expect("the quint lane has an entry").document()),
         r#"{"lane": "quint", "complete": true, "reason": null, "blocked": {}, "executions": 2, "executed": 2, "artifact": "evidence-quint-77-2"}"#
     );
-    assert_eq!(judges.derived.get(), 3);
+    assert_eq!(judges.counted(), (3, 2));
 }
 
 /// Where one evidence artifact alone matches the attempt, the gate's download leaves its files
@@ -1211,9 +1227,7 @@ fn the_quint_lane_is_not_credited_from_a_lone_artifact_that_the_download_leaves_
     let lanes = scratch.0.join("lanes");
     plant_shard_runs(&lanes, "shards", ["a::one", "a::two"]);
     let domains = domains(&[("quint", None, Some(NAMES), None)]);
-    let judges = ShardJudges {
-        derived: Cell::new(0),
-    };
+    let judges = ShardJudges::new();
     let mut children = InProcess {
         top: &scratch.0,
         judges: &judges,
@@ -1224,5 +1238,5 @@ fn the_quint_lane_is_not_credited_from_a_lone_artifact_that_the_download_leaves_
         reason(&verdict, "quint"),
         "no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)"
     );
-    assert_eq!(judges.derived.get(), 0);
+    assert_eq!(judges.counted(), (0, 0));
 }
