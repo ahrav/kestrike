@@ -59,6 +59,7 @@ pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
 /// debt fit inside the debt's bound.
 pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
 
+/// The fence deadline uses `detach_settle_us.saturating_mul(FENCE_PERIODS)`.
 pub const FENCE_PERIODS: u64 = 3;
 
 pub fn debt_max_default(detach_settle_us: u64) -> u64 {

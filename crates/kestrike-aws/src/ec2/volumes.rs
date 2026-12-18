@@ -6,7 +6,8 @@
 //!   listing preserves reply order and includes records in every attachment
 //!   state. An entry is the record's `instanceId` text as the reply holds
 //!   it, and the empty string when the record holds no `instanceId`,
-//!   several, or one with child elements; `attachments::check` reads the
+//!   several, one with child elements, or one leaf `instanceId` beside
+//!   non-whitespace text in the record; `attachments::check` reads the
 //!   empty string as foreign. A call fault, any reply but an HTTP 200 that
 //!   parses as one `DescribeVolumesResponse`, a reply with a continuation
 //!   token, and a `volumeSet` other than exactly the requested volume with

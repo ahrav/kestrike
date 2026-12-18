@@ -453,6 +453,8 @@ impl Displacement {
         &self.entries
     }
 
+    /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
+    /// `entries` or `looked_up`, and `None` otherwise.
     pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
         let instance = InstanceId::new(listed)?;
         let binds = |entry: &BoundEntry| entry.2 == Some(instance);
@@ -512,6 +514,8 @@ impl DisplacedInstance<'_> {
     }
 }
 
+/// A [`Fence`] requires each `DisplacedListing` to match its witness on `volume`, `request`, and `attempt`, and its
+/// `listing` to be empty.
 #[derive(Debug, Clone, Copy)]
 pub struct DisplacedListing<'a> {
     pub volume: VolumeId,
@@ -520,6 +524,7 @@ pub struct DisplacedListing<'a> {
     pub listing: Listing<'a>,
 }
 
+/// A `Fence` requires each `DisplacedListing` to match the `witness` on `volume`, `request`, and `attempt`.
 #[derive(Debug, Clone, Copy)]
 pub struct Fence<'a> {
     pub witness: &'a Displacement,
