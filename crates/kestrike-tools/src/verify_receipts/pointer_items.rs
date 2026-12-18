@@ -29,13 +29,13 @@ pub(super) struct Registered<'a> {
     /// A commit's catalog and the side's Quint expected-outcome file, each read once.
     catalog: OnceCell<Option<Value>>,
     expected: OnceCell<Option<Value>>,
-    /// The `blocked` mapping of a commit's expected-outcome file as the lane validates it, read
-    /// once, and for a commit whose mapping the lane refuses, why.
-    gates: OnceCell<Result<Object, String>>,
+    /// The `blocked` mapping of the side's expected-outcome file as the lane validates it, read
+    /// once, and for a side whose mapping the lane refuses, the lane's fault.
+    gates: OnceCell<Result<Object, Fault>>,
 }
 
 /// The opening of the item that stands for the block of a case at a commit whose `blocked`
-/// mapping the lane refuses. A block of the working tree is the JSON text of a value, which
+/// mapping the lane refuses. A block that the lane validates is the JSON text of a value, which
 /// never opens with the letter `a`, and a case with none is no bytes, so this item equals
 /// neither.
 const REFUSED: &str = "a blocked mapping that the lane refuses: ";
@@ -152,48 +152,45 @@ impl<'a> Registered<'a> {
         Ok(held)
     }
 
-    /// `gates` is the `blocked` mapping of a commit's expected-outcome file as the lane
+    /// `gates` is the `blocked` mapping of the side's expected-outcome file as the lane
     /// validates it, by [`quint_gates`], read once: the mapping, an empty one for a commit that
-    /// holds no such file, or for a commit whose mapping the lane refuses, the lane's reason.
+    /// holds no such file, or for a side whose mapping the lane refuses, the lane's fault.
     /// A mapping that is no object, that names an undeclared case or that holds an empty gate
     /// is none the lane credits a case under, so it is never read as a mapping with no block.
     ///
     /// # Errors
     ///
     /// `gates` returns the crash of [`Registered::expected`].
-    fn gates(&self) -> Result<&Result<Object, String>, Fault> {
+    fn gates(&self) -> Result<&Result<Object, Fault>, Fault> {
         if let Some(gates) = self.gates.get() {
             return Ok(gates);
         }
-        let read = match self.expected()? {
+        let gates = match self.expected()? {
             Some(expected) => quint_gates(expected),
             None => Ok(Object::new()),
         };
-        let gates = read.map_err(|fault| fault.reason().to_string());
         Ok(self.gates.get_or_init(|| gates))
     }
 
     /// `block` is the gate of `case` under `blocked` of the side's expected-outcome file, which
-    /// decides whether the lane credits the case at all, as a compared item. A commit's
+    /// decides whether the lane credits the case at all, as a compared item. Each side's
     /// mapping is read through the lane's validation: the gate that the mapping of
     /// [`Registered::gates`] holds for the case, no bytes where it holds none, and at a commit
     /// whose mapping the lane refuses an item under [`REFUSED`], which no item of the working
     /// tree equals. A credit therefore stands over no commit whose mapping the lane refuses,
-    /// whatever the head's mapping reads. The working tree's mapping is read as it is written:
-    /// its validation is [`Registered::blocked`], which the head's own rule asks wherever a
-    /// credit stands at the head.
+    /// whatever the head's mapping reads, and over no working tree whose mapping the lane
+    /// refuses, whether the case is one of the record a judge names or of a record a row
+    /// assumes: the head's own rule asks [`Registered::blocked`] of the first alone.
     ///
     /// # Errors
     ///
-    /// `block` returns the crash of [`Registered::declared`] and of [`Registered::gates`].
+    /// `block` returns the crash of [`Registered::gates`], and the lane's fault for a working
+    /// tree whose mapping the lane refuses.
     fn block(&self, case: &Text) -> Result<Item, Fault> {
-        if self.side.commit.is_none() {
-            let blocked = self.declared("blocked")?;
-            return Ok(shown(blocked.and_then(|blocked| blocked.get_text(case))));
-        }
         Ok(match self.gates()? {
             Ok(gates) => shown(gates.get_text(case)),
-            Err(refused) => Item::Bytes(Some(format!("{REFUSED}{refused}").into_bytes())),
+            Err(fault) if self.side.commit.is_none() => return Err(fault.clone()),
+            Err(fault) => Item::Bytes(Some(format!("{REFUSED}{}", fault.reason()).into_bytes())),
         })
     }
 

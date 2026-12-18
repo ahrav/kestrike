@@ -2536,6 +2536,63 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
     }
 }
 
+/// The block of a case of a Quint record that a credited row assumes is read from the `blocked`
+/// mapping as the lane validates it, at the head as at the base. A head whose mapping is no
+/// object is none the lane credits a case under, so it ends the run with the lane's own crash,
+/// under a credit that stands and under one that a row comes to, where a mapping read as it is
+/// written would hold no block of the case, as the base's empty one. A gate that the lane
+/// validates on such a case, the same at the base and at the head, refuses nothing of the row
+/// that assumes the record, and a gate that the head alone holds is a changed item.
+#[test]
+fn a_head_s_blocked_mapping_that_is_no_object_is_a_crash_under_a_credit_that_assumes_a_quint_record()
+ {
+    const ASSUMES_QUINT: &[Edit] = &[
+        Set(E, "rows/1/strength", r#""sampled""#),
+        Set(
+            E,
+            "rows/1/assumptions",
+            r#"["verification/obligations.json, record binder-unlink-only-after-restores-model"]"#,
+        ),
+    ];
+    const EMPTY: &[Edit] = &[Set(EXPECTED, "blocked", "{}")];
+    const LISTED: &[Edit] = &[Set(EXPECTED, "blocked", "[]")];
+    const GATED: &[Edit] = &[Set(EXPECTED, BLOCKED, r#""an external gate""#)];
+    let reason = "Crash: the blocked mapping names an undeclared case or empty gate";
+    let unvalidated = [
+        Case {
+            base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+            head: &[LISTED],
+            ..BASE_E
+        },
+        Case {
+            base: &[ASSUMES_QUINT, EMPTY],
+            head: &[ROW_CREDITED, LISTED],
+            ..BASE_E
+        },
+    ];
+    for case in &unvalidated {
+        let ended = ran(case);
+        let named = ended.1.contains(reason) || ended.2.contains(reason);
+        assert!(ended.0 == 2 && named, "{ended:?}");
+    }
+    let gated = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, GATED],
+        ..BASE_E
+    };
+    assert_eq!(difference(&gated, &ran(&gated)), None);
+    let changed = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+        head: &[GATED],
+        refused: &[(
+            "ledger-change",
+            ROW,
+            "the block of the case binder-reach-guarded-unlink differs from the base's, where the row reads credited, and the head's row does not read open$",
+        )],
+        ..BASE_E
+    };
+    assert_eq!(difference(&changed, &ran(&changed)), None);
+}
+
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
 /// directory is refused before it writes or removes anything, and a write at a link replaces the
 /// link, so the file the link names stands as it was. An edit that changes a file in place reads

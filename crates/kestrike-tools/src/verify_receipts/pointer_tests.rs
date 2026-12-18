@@ -274,6 +274,52 @@ fn a_row_s_assumed_records_are_read_in_one_form_and_compared_under_their_own_nam
     assert_eq!(items, vec![(LINKED.to_owned(), Item::Bytes(None))]);
 }
 
+/// The judge of a row that names the workspace record `r`, and the assumption that names the
+/// record `id`.
+const JUDGE_R: &str =
+    "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r";
+fn assumption(id: &str) -> String {
+    format!(r#""verification/obligations.json, record {id}""#)
+}
+
+/// The block of a case of a record that a row assumes is read from the `blocked` mapping as the
+/// lane validates it on the working tree's side: a mapping that is no object, or that names a
+/// case the declaration lacks, is the lane's own fault there and never a mapping that holds no
+/// block of the case, and a mapping the lane validates gives the case's gate.
+#[test]
+fn a_working_tree_s_blocked_mapping_that_the_lane_refuses_is_the_lane_s_fault_of_a_block() {
+    let scratch = Scratch::new("pointer-assumed-block");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let read = |blocked: &str| {
+        let declared = format!(
+            r#"{{"tests": ["good"], "cases": {{"good": {{"outcome": "ok"}}}}, "blocked": {blocked}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row)
+    };
+    let block = |items: Items| items.into_iter().next_back().map(|(_, block)| block);
+    let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
+    assert_eq!(read(r#"{"good": "a gate"}"#).map(block), Ok(Some(gate)));
+    assert_eq!(read("{}").map(block), Ok(Some(Item::Bytes(None))));
+    let refused = "the blocked mapping names an undeclared case or empty gate";
+    for blocked in ["[]", "null", r#""good""#, r#"{"other": "a gate"}"#] {
+        let fault = read(blocked).unwrap_err();
+        let said = (fault.class(), fault.reason().to_string());
+        assert_eq!(said, ("Crash", refused.to_owned()), "{blocked}");
+    }
+}
+
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
 /// without a run of `./` that opens it, and not where that path is a part of another file's
 /// path or name: a file of another directory, of a parent directory or of an address, an
@@ -565,7 +611,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let top = &scratch.0;
     let expected = top.join("verification/quint/expected.json");
     fs::create_dir_all(expected.parent().unwrap()).unwrap();
-    let cases = r#"{"cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
+    let cases = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
  "blocked": {"good": "a gate"}}"#;
     fs::write(&expected, cases).unwrap();
     let catalog = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "\ud800"],
