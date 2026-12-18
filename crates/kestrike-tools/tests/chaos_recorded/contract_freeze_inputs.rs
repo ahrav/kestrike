@@ -1,6 +1,6 @@
 //! A changed Cargo input must appear in the freeze findings with its path and commit.
 
-use super::{Scratch, Tree, fs, scratch_root};
+use super::{Tree, fs};
 
 /// `FROZEN_INPUTS` lists build-input entries from `frozen_paths` in the order of the fixture's
 /// project file.
@@ -48,7 +48,7 @@ scripts/tool.sh: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1c
 fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
     use std::ffi::OsString;
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-inputs"));
+    let scratch = Tree::made("chaos-contract-inputs");
     let root = scratch.path();
     let write = |path: &str, bytes: &[u8]| {
         let at = root.join(path);

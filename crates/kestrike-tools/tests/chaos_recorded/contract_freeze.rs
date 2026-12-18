@@ -107,12 +107,18 @@ fn name(value: &Value) -> OsString {
     OsString::from_vec(unhex(text(value)))
 }
 
-/// The scratch directory of one row. The drop removes it.
-struct Tree(Scratch);
+/// The scratch directory of one row. The checked helper makes it and gives its path up, so the
+/// drop is its one removal.
+struct Tree(PathBuf);
 
 impl Tree {
+    /// `made` takes the path of a directory the checked helper makes under the scratch root.
+    fn made(label: &str) -> Self {
+        Self(Scratch::within(scratch_root(), label).released())
+    }
+
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     /// `cwd` returns the row's working directory. It panics if any path component is a symbolic
@@ -217,7 +223,7 @@ fn library(scratch: &Tree, entry: &Object) {
 /// `built` makes the row's tree in a new scratch directory and gives it with the id of the commit
 /// its `git` entry made.
 fn built(row: &Object) -> (Tree, Option<String>) {
-    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-freeze"));
+    let scratch = Tree::made("chaos-contract-freeze");
     let mut commit = None;
     for entry in list(member(row, "tree")) {
         let Value::Object(entry) = entry else {
@@ -587,10 +593,7 @@ fn a_changed_stream_and_a_changed_exit_make_each_arm_of_the_replay_differ() {
 
 #[test]
 fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
-    let outside = Tree(Scratch::within(
-        scratch_root(),
-        "chaos-contract-freeze-outside",
-    ));
+    let outside = Tree::made("chaos-contract-freeze-outside");
     let sentinel = outside.path().join("sentinel");
     fs::write(&sentinel, "kept").expect("the sentinel is written");
     let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };

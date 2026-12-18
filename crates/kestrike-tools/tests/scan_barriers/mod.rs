@@ -6,7 +6,6 @@
 //! variable.
 
 use std::fs::{self, DirBuilder};
-use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
@@ -63,10 +62,9 @@ const WRITTEN: [&str; 14] = [
 
 impl Stage {
     fn new() -> Self {
-        // The helper checks the parent and makes the directory. `Stage` takes the path out of it
-        // and the helper's drop never runs, so `Stage`'s drop alone decides what is removed.
-        let mut made = ManuallyDrop::new(Scratch::within(scratch_root(), "scan-barriers"));
-        Self(std::mem::take(&mut made.0))
+        // The helper checks the parent and makes the directory and gives its path up to `Stage`,
+        // so `Stage`'s drop alone decides what is removed.
+        Self(Scratch::within(scratch_root(), "scan-barriers").released())
     }
 
     fn arg(&self, name: &str) -> String {

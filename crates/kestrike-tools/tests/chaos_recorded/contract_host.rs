@@ -111,12 +111,18 @@ pub(super) fn unhex(digits: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The scratch directory of the replay. The drop removes it.
-pub(super) struct Tree(pub(super) Scratch);
+/// The scratch directory of the replay. The checked helper makes it and gives its path up, so the
+/// drop is its one removal.
+pub(super) struct Tree(PathBuf);
 
 impl Tree {
+    /// `made` takes the path of a directory the checked helper makes under the scratch root.
+    pub(super) fn made(label: &str) -> Self {
+        Self(Scratch::within(scratch_root(), label).released())
+    }
+
     pub(super) fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     fn at(&self, name: &[u8]) -> PathBuf {
@@ -162,7 +168,7 @@ impl Drop for Tree {
 /// name contains a byte invalid in UTF-8, and `two/\xd0\xb1.txt`, whose name contains U+0431
 /// encoded in UTF-8.
 pub(super) fn planted() -> (Tree, String) {
-    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-host"));
+    let scratch = Tree::made("chaos-contract-host");
     let systems = [
         ("ledger.json", "kestrike-simulated"),
         ("accent.json", "kestrik\u{e9}-simulated"),
@@ -427,7 +433,7 @@ fn wide(lengths: &Value) -> String {
 /// `fixtures` makes the tree of the link, pipe and terminal rows: the ledger and the project file
 /// at the top and under `real/`, with `real/policy.md` and `real/receipts/`, and `empty.json`.
 fn fixtures() -> Tree {
-    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-host"));
+    let scratch = Tree::made("chaos-contract-host");
     scratch.directory(b"real");
     scratch.directory(b"real/receipts");
     for folder in [&b""[..], b"real/"] {

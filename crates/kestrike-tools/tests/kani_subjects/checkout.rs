@@ -317,8 +317,9 @@ fn the_subject_list_keys_each_harness_file_and_names_only_tracked_files() {
     assert_eq!(read.faults(), Vec::<Text>::new());
 }
 
-/// `Tree` owns a directory under `scratch_root()`. `Drop` removes the directory and its contents.
-struct Tree(Scratch);
+/// `Tree` owns a directory under `scratch_root()`, which the checked helper makes and whose path
+/// it gives up. `Drop` removes the directory and its contents, the one removal.
+struct Tree(PathBuf);
 
 fn write_under(root: &Path, name: &[u8], bytes: &[u8]) {
     let path = root.join(OsStr::from_bytes(name));
@@ -327,11 +328,11 @@ fn write_under(root: &Path, name: &[u8], bytes: &[u8]) {
 
 impl Tree {
     fn new() -> Self {
-        Self(Scratch::within(scratch_root(), "kani-subjects"))
+        Self(Scratch::within(scratch_root(), "kani-subjects").released())
     }
 
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     fn write(&self, name: &[u8], bytes: &[u8]) {

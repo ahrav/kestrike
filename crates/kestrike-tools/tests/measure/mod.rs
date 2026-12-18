@@ -115,15 +115,17 @@ fn planted(path: &Path, bytes: impl AsRef<[u8]>) {
     std::io::Write::write_all(&mut file, bytes.as_ref()).expect("the file is written");
 }
 
-struct Bench(Scratch);
+/// The scratch directory of one case of the judge, which the checked helper makes and whose path
+/// it gives up: the drop is its one removal.
+struct Bench(PathBuf);
 
 impl Bench {
     fn new() -> Bench {
-        Bench(scratch())
+        Bench(scratch().released())
     }
 
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     fn admitted(name: &str, length: u64) {
@@ -347,7 +349,7 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
         fs::remove_file(&path).expect("the padded file is removed");
         runs.push((name, status, run));
     }
-    fs::remove_dir(&scratch.0).expect("the scratch directory is removed");
+    fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     for (name, status, run) in runs {
         assert_eq!(run.status.code(), Some(status), "{name}");
         let text = String::from_utf8_lossy(&run.stderr);
@@ -418,7 +420,7 @@ fn a_link_to_a_regular_workload_file_reads_as_its_target() {
     std::os::unix::fs::symlink(golden("workload.json"), &link).expect("the link is made");
     let run = tape_of(&link, SEED);
     fs::remove_file(&link).expect("the link is removed");
-    fs::remove_dir(&scratch.0).expect("the scratch directory is removed");
+    fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -703,7 +705,7 @@ fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, limit));
     let ended = std::panic::catch_unwind(started);
     fs::remove_file(&fifo).expect("the fifo is removed");
-    fs::remove_dir(&scratch.0).expect("the scratch directory is removed");
+    fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}: {shown}", output.status);
@@ -2441,9 +2443,10 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     ] {
         fs::remove_file(dir.join(path)).expect("the file is removed");
     }
-    for path in ["src/tools/probe", "src/tools", "src", "tests", ""] {
+    for path in ["src/tools/probe", "src/tools", "src", "tests"] {
         fs::remove_dir(dir.join(path)).expect("the directory is removed");
     }
+    fs::remove_dir(scratch.released()).expect("the directory is removed");
     assert_eq!(
         outside,
         Ok(2),
@@ -2555,9 +2558,10 @@ fn a_path_target_behind_a_link_or_at_no_regular_file_is_refused_by_name() {
     ] {
         fs::remove_file(dir.join(path)).expect("the entry is removed");
     }
-    for path in ["src", "tests", ""] {
+    for path in ["src", "tests"] {
         fs::remove_dir(dir.join(path)).expect("the directory is removed");
     }
+    fs::remove_dir(scratch.released()).expect("the directory is removed");
     let [clean, linked, beside, directory, special, absent] = resolved;
     let name = "crates/kestrike-tools/tests/clean.rs".to_owned();
     assert_eq!(clean, Ok((dir.join("tests/clean.rs"), name)));
@@ -2676,9 +2680,8 @@ fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
     for name in ["elsewhere.inc", "plain.rs"] {
         fs::remove_file(src.join(name)).expect("the file is removed");
     }
-    for path in [&src, &dir] {
-        fs::remove_dir(path).expect("the directory is removed");
-    }
+    fs::remove_dir(&src).expect("the directory is removed");
+    fs::remove_dir(scratch.released()).expect("the directory is removed");
     assert_eq!(unread, Ok(0));
     let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
     assert_eq!(read, Err(refusal.to_owned()));
@@ -2729,10 +2732,10 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
         "target",
         "src/tools",
         "src",
-        "",
     ] {
         fs::remove_dir(dir.join(path)).expect("the directory is removed");
     }
+    fs::remove_dir(scratch.released()).expect("the directory is removed");
     assert_eq!(tests, Ok(0), "an impl under tests/");
     assert_eq!(target, Ok(0), "an impl under the build's output directory");
     assert_eq!(build, Ok(0), "an impl in the package's build script");
@@ -2837,7 +2840,7 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
     for name in ["tape.rs", ".tape.rs.swp", "tape.rs~", "notes.txt"] {
         fs::remove_file(dir.join(name)).expect("the file is removed");
     }
-    fs::remove_dir(&dir).expect("the scratch directory is removed");
+    fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     let refused =
         ["helper", "helper.rs", "alias.rs"].map(|name| Err(format!("{name} is no regular file")));
     assert_eq!(listings, refused);
@@ -2898,9 +2901,10 @@ fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     }
     fs::remove_file(measure.join("tape.rs")).expect("the file is removed");
     fs::remove_file(elsewhere.join("other.rs")).expect("the file is removed");
-    for path in [&measure, &elsewhere, &dir] {
+    for path in [&measure, &elsewhere] {
         fs::remove_dir(path).expect("the directory is removed");
     }
+    fs::remove_dir(scratch.released()).expect("the directory is removed");
 }
 
 #[test]

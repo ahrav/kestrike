@@ -43,22 +43,23 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
 
-/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it.
-struct Tree(Scratch);
+/// A directory of mode 0700 under a fresh name in [`scratch_root`], which the checked helper makes
+/// and whose path it gives up; drop removes it, the one removal.
+struct Tree(PathBuf);
 
 impl Tree {
     fn new() -> Self {
-        Self(Scratch::within(scratch_root(), "review-workflow"))
+        Self(Scratch::within(scratch_root(), "review-workflow").released())
     }
 
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 }
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0.0);
+        let removed = fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
             removed.expect("the case's scratch directory is removed");
         }

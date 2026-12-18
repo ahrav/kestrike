@@ -31,7 +31,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -150,16 +150,22 @@ const ABSENT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The cases treat a tool still running after 60 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// The scratch directory of one case. The drop removes it.
-struct Tree(Scratch);
+/// The scratch directory of one case. The checked helper makes it and gives its path up, so the
+/// drop is its one removal.
+struct Tree(PathBuf);
 
 impl Tree {
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
+    }
+
+    /// `made` takes the path of a directory the checked helper makes under the scratch root.
+    fn made() -> Self {
+        Self(Scratch::within(scratch_root(), "chaos-contract-child").released())
     }
 
     fn new() -> Self {
-        let scratch = Self(Scratch::within(scratch_root(), "chaos-contract-child"));
+        let scratch = Self::made();
         fs::write(scratch.path().join("ledger.json"), LEDGER).expect("the ledger is written");
         fs::write(scratch.path().join("project.yaml"), PROJECT)
             .expect("the project file is written");
@@ -218,7 +224,7 @@ fn words(value: &Value) -> String {
 /// `chaos_contract_streams`, whose SHA-256 must be the one the entry names; every other entry
 /// gets its `hex` at the mode 755 it names.
 fn built(row: &Object) -> Tree {
-    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-child"));
+    let scratch = Tree::made();
     for entry in list(member(row, "tree")) {
         let Value::Object(entry) = entry else {
             panic!("{entry:?} is no entry of a tree");

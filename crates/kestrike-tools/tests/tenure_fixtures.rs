@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
-use std::mem::ManuallyDrop;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -16,8 +15,8 @@ const RECORDED: &str = include_str!("../src/quint_check/tenure/writer_recorded.j
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 
 /// A directory the checked helper made under the scratch root, with the device and inode it had
-/// when made. `Kept` takes the path out of the helper, whose drop never runs: its own drop removes
-/// the directory only while the name still holds the one it made.
+/// when made. The helper gives its path up to `Kept`, whose own drop removes the directory only
+/// while the name still holds the one it made.
 struct Kept(PathBuf, (u64, u64));
 
 impl Kept {
@@ -28,8 +27,7 @@ impl Kept {
                 .unwrap()
                 .is_empty()
         );
-        let mut made = ManuallyDrop::new(Scratch::within(&parent, "tenure-writer-replay"));
-        let path = std::mem::take(&mut made.0);
+        let path = Scratch::within(&parent, "tenure-writer-replay").released();
         let status = path.symlink_metadata().unwrap();
         Self(path, (status.dev(), status.ino()))
     }

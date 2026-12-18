@@ -127,16 +127,18 @@ fn rows(recorded: &Object, mode: &str) -> Vec<Object> {
     of_mode
 }
 
-/// The scratch directory of one mode's rows. The drop removes it.
-struct Inputs(Scratch);
+/// The scratch directory of one mode's rows. The checked helper makes it and gives its path up, so
+/// the drop is its one removal.
+struct Inputs(PathBuf);
 
 impl Inputs {
     fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     fn new() -> Self {
-        let scratch = Self(Scratch::within(scratch_root(), "chaos-contract-streams"));
+        let made = Scratch::within(scratch_root(), "chaos-contract-streams");
+        let scratch = Self(made.released());
         scratch.write("ledger.json", LEDGER);
         scratch.write("project.yaml", PROJECT);
         scratch.write("empty.json", "{}\n");

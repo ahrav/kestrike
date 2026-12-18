@@ -163,18 +163,19 @@ pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
     files
 }
 
-/// `Stage::new` creates a directory under the canonical scratch root. `Stage` stores the canonical
-/// path, and the directory has mode 0700. `Drop` removes the directory recursively and panics on a
-/// failed removal unless the thread is already panicking.
-pub(crate) struct Stage(Scratch);
+/// `Stage::new` takes the path of a directory the checked helper makes under the canonical scratch
+/// root, with mode 0700, and whose path the helper gives up. `Stage` stores the canonical path.
+/// `Drop` removes the directory recursively, the one removal, and panics on a failed removal
+/// unless the thread is already panicking.
+pub(crate) struct Stage(PathBuf);
 
 impl Stage {
     pub(crate) fn new(label: &str) -> Self {
-        Self(Scratch::within(scratch_root(), &format!("genmc-{label}")))
+        Self(Scratch::within(scratch_root(), &format!("genmc-{label}")).released())
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.0.0
+        &self.0
     }
 
     /// `write` creates missing parent directories with mode 0700 and writes `bytes` to the file at
@@ -188,7 +189,7 @@ impl Stage {
             inside,
             "{relative} names a file outside the scratch directory"
         );
-        let path: PathBuf = self.0.0.join(relative).components().collect();
+        let path: PathBuf = self.0.join(relative).components().collect();
         let parent = path.parent().expect("a file has a directory");
         DirBuilder::new()
             .recursive(true)
@@ -201,9 +202,9 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0.0);
+        let removed = fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
-            removed.unwrap_or_else(|error| panic!("{}: {error}", self.0.0.display()));
+            removed.unwrap_or_else(|error| panic!("{}: {error}", self.0.display()));
         }
     }
 }
