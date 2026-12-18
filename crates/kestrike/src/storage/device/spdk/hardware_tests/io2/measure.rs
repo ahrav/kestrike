@@ -208,7 +208,10 @@ the span's name; length_us, completed, hits, refused and failed as saturation st
 the span's opening line and its closing one in the arm's samples; and fills_refused and fills_failed, the fills
 among those rows that the cache refused and that ended in an error. The samples hold no get of the load and of
 the refill, so those two spans count fills alone. A run whose samples closed no span states an empty list.
-capture's spans state no count of fills: a capture span sends none.";
+capture's spans state no count of fills: a capture span sends none.
+In either arm a get that ended mismatched, whose read handed off other bytes than the pattern's, is counted
+with the failed gets of its span; the judge refuses that arm's samples file, and the run prints no line of
+that arm.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
@@ -1421,9 +1424,9 @@ impl<C: FnMut() -> Option<u64>, P: FnMut() -> Option<u64>> Metered<C, P> {
     }
 }
 
-/// The operation and the outcome of one row of a samples text, by the cell's own words for each; `None` for a line whose fourth and seventh fields are no such words.
+/// The operation and the outcome of one row of a samples text, by the cell's own words for each; `None` for a line whose fourth and seventh fields are no such words. The outcomes it knows are a hit, a miss, an acknowledgment, a refusal and each outcome the cell's form lists as a failed get (`cell_form::failed_gets`), so a get that ended mismatched is read as the cell spells it where the cell holds that outcome.
 fn row_of(line: &str) -> Option<(Op, Outcome)> {
-    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    use Outcome::{Acked, Hit, Miss, Refused};
     fn quoted(field: &str) -> Option<&str> {
         field.strip_prefix('"')?.strip_suffix('"')
     }
@@ -1432,8 +1435,10 @@ fn row_of(line: &str) -> Option<(Op, Outcome)> {
     let op = [Op::Get, Op::Fill, Op::Invalidate]
         .into_iter()
         .find(|known| known.word() == op)?;
-    let outcome = [Hit, Miss, Acked, Refused, Error]
-        .into_iter()
+    let outcome = [Hit, Miss, Acked, Refused]
+        .iter()
+        .chain(super::cell_form::failed_gets())
+        .copied()
         .find(|known| known.word() == outcome)?;
     Some((op, outcome))
 }

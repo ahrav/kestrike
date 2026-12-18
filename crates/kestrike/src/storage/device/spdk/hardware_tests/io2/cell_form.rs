@@ -1,10 +1,11 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds five such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, and `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, and beside them the forward of `located`, which is that macro, with the case of that forward. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds six such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, and `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, and `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
 
 use std::path::Path;
 use std::sync::MutexGuard;
 
 use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{self, Steps, Tenures};
+use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::record::Unjudged;
 use super::super::cell::state;
@@ -79,6 +80,11 @@ pub(super) fn membership(
     storage.pool().capture_membership_guard()
 }
 
+/// The outcomes of a get that the module counts with a span's failed gets: an error, and a get that ended `Mismatched`, whose read handed off other bytes than the pattern's or completed under another key, version, split or length. The start commit's cell ends that read as an error and holds no outcome of its own for it, so its form lists the error alone.
+pub(super) fn failed_gets() -> &'static [Outcome] {
+    &[Outcome::Error, Outcome::Mismatched]
+}
+
 /// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item; it is a macro since a method joins an impl only as an item of that impl. This tree's `Reads` holds `located`, which the read behind a release asks for the serial's controller. The binder answers it from its host's typed failure, which states a model or a PCI pair that could not be read as unread, and the read then checks the listing and asks again. The trait's default takes the failure from `resolved`'s text, which states neither as unread, and the read would end at that answer. The start commit's `Reads` ends at `resolved`, and its form of this macro expands to no item.
 macro_rules! forward_located {
     () => {
@@ -91,6 +97,36 @@ macro_rules! forward_located {
     };
 }
 pub(super) use forward_located;
+
+mod failed_tests {
+    use super::super::super::cell::ops::{Op, Outcome};
+    use super::super::tenure::Counted;
+
+    /// A get that ended `Mismatched` raises a span's `failed` by one and its `completed` by one, as a get that ended in an error does. A hit, a miss and a refused get leave `failed` as it was, and a fill's count is as it was: a failed fill counts under `fills_failed` alone.
+    #[test]
+    fn a_get_that_ended_mismatched_counts_with_the_failed_gets_of_its_span() {
+        let mut rows = Counted::default();
+        for outcome in [Outcome::Hit, Outcome::Miss, Outcome::Refused] {
+            rows.row(Op::Get, outcome);
+        }
+        assert_eq!((rows.completed, rows.failed), (3, 0));
+        rows.row(Op::Get, Outcome::Mismatched);
+        assert_eq!((rows.completed, rows.failed), (4, 1));
+        rows.row(Op::Get, Outcome::Error);
+        assert_eq!((rows.completed, rows.failed), (5, 2));
+        rows.row(Op::Fill, Outcome::Error);
+        rows.row(Op::Fill, Outcome::Mismatched);
+        let counted = Counted {
+            completed: 7,
+            hits: 1,
+            refused: 1,
+            failed: 2,
+            fills_refused: 0,
+            fills_failed: 1,
+        };
+        assert_eq!(rows, counted);
+    }
+}
 
 mod located_tests {
     use super::super::super::cell::binding::{BOOT, Binder, Host, INSTANCE};

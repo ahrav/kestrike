@@ -5497,6 +5497,33 @@ fn the_record_s_spans_state_each_closed_span_s_refused_and_failed_gets_and_fills
     assert_eq!((stated, saturation), (json!([]), Value::Null));
 }
 
+/// A get whose outcome the cell's form lists as a failed get is counted under its span's `failed`, read from the samples text by the cell's own word for that outcome: a get that ended in an error over both cells, and over this tree's cell a get that ended mismatched as well. The case names no outcome that the start commit's cell lacks, so it holds each form's list over that form's cell.
+#[test]
+fn each_get_the_cell_s_form_lists_as_failed_is_counted_failed_from_the_samples_text() {
+    let listed = super::cell_form::failed_gets();
+    assert!(listed.contains(&Outcome::Error), "{listed:?}");
+    for failed in listed {
+        let rows = [
+            (Op::Get, Outcome::Hit),
+            (Op::Get, *failed),
+            (Op::Get, Outcome::Refused),
+            (Op::Get, Outcome::Miss),
+        ];
+        let samples = Samples::bounded(FILE_LIMIT);
+        let samples = span_behind(samples, "steady", (1_000, 4_000), &rows);
+        let counted = Counted {
+            completed: 4,
+            hits: 1,
+            refused: 1,
+            failed: 1,
+            ..Counted::default()
+        };
+        let spans = phased(&samples);
+        assert_eq!(spans.len(), 1, "{}", failed.word());
+        assert_eq!(spans[0].rows, counted, "{}", failed.word());
+    }
+}
+
 /// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
 #[test]
 fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
