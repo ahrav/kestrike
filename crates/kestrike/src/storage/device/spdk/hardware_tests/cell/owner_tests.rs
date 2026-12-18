@@ -1274,6 +1274,15 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
             assert!(pattern.matches(behind), "object {at} {ends:?}");
         }
     }
+    let mut long = content(6, 3, 1, BUFFER_BYTES as usize + 5);
+    for at in 0..long.len() {
+        long[at] ^= 0x01;
+        let mut pattern = Pattern::new(6, 3, 1);
+        let (head, rest) = long.split_at(3);
+        let matched = (pattern.matches(head), pattern.matches(rest));
+        assert_eq!(matched, (at >= 3, at < 3), "byte {at}");
+        long[at] ^= 0x01;
+    }
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
 }
 
