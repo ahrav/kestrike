@@ -2553,7 +2553,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
@@ -2561,7 +2561,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         .unwrap();
     let stretch = &device[from..];
     let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
-    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        let Spdk {\n            registration,\n            authorities,\n            unstopped,\n            io,\n            started,\n            ..\n        } = rig;\n        self.unstopped = unstopped || registration.is_some();\n        self.io = io.or(self.io.take());\n";
+    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        self.unstopped = !rig.idle();\n        let Spdk {\n            authorities,\n            io,\n            started,\n            ..\n        } = rig;\n        self.io = io.or(self.io.take());\n";
     at(stretch, merge);
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
@@ -2576,14 +2576,16 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         &body[..body.find("\n}\n").unwrap()]
     };
     let driven = body_of("\nfn driven<T>(");
-    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n";
+    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n    drop(unwound);\n    drop(guard);\n    if !idle {\n";
     at(driven, handed);
+    let kept = "\n        std::mem::forget((env, arena));\n        *custody = Some(lock);\n        let unproven = \"a driver's stop is unproven\".to_owned();\n        return (None, Ok((ran, Stopped::Unproven(unproven))));\n    }\n    let last = last(&ran);\n";
+    at(driven, kept);
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
     let recorded = "\n    let ended = ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
     at(body_of("\nfn measured("), recorded);
     let carried = [
-        "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
+        "\n        driven(of, io, bound, custody, run, last)\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "provenance.io",
     ];

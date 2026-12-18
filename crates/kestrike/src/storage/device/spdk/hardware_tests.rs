@@ -2427,3 +2427,27 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     ));
     assert_eq!(attempts, 2);
 }
+
+#[test]
+fn the_capped_driver_forwards_its_simulated_device_s_loss_and_word() {
+    use crate::storage::device::loss_pairing::{Subject, reports};
+    use crate::storage::device::sim::SimDisk;
+    use cell::cap::Capped;
+    reports::<Capped<SimDisk>>(|| {
+        let (disk, control) =
+            crate::storage::volume_fixture::attached(crate::storage::volume_fixture::config_for(7));
+        let cap = disk.geometry().capacity;
+        let disk = Capped::new(disk, cap)
+            .map_err(|(refusal, _)| refusal)
+            .unwrap();
+        Subject::simulated(disk, control)
+    });
+}
+
+#[test]
+fn the_dry_driver_keeps_the_default_loss_answers() {
+    use cell::shape::Dry;
+    let (disk, _control) =
+        crate::storage::volume_fixture::attached(crate::storage::volume_fixture::config_for(7));
+    crate::storage::device::loss_pairing::unlatched::<Dry>(&Dry::of(&disk));
+}
