@@ -899,11 +899,10 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
-/// The directory of the tool `baseline-executor`, which sets the measure tick's variable on the one
-/// build of a baseline's executor and refuses it in its caller's environment.
+/// The directory of the tool `baseline-executor`. Each file of it may name the measure tick's variable,
+/// and its `environment.rs`, which sets the variable on the one build of a baseline's executor, must:
+/// a setter that no longer names it would build that executor at the test build's tick.
 const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
-/// The file of that tool that sets the variable for the build.
-const BASELINE_SETTER: &str = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
@@ -1055,10 +1054,7 @@ fn measure_setters(
 }
 
 /// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
-/// of the registry rows `holding` it. A path may name the variable where it is the seam, a file of the
-/// rig's directory or of the baseline tool's directory, the registry, a clearer on its clearing lines or
-/// one of the clearing's texts. The seam, the rig's recipe and the baseline tool's setter must name it:
-/// a setter that no longer does would build a baseline's executor at the test build's tick.
+/// of the registry rows `holding` it.
 fn measure_problems(
     found: &BTreeSet<String>,
     setting: &BTreeSet<String>,
@@ -1088,7 +1084,7 @@ fn measure_problems(
     for holder in [
         WARM.to_owned(),
         format!("{CELL_DIRECTORY}start-commit-recipe.md"),
-        BASELINE_SETTER.to_owned(),
+        format!("{BASELINE_TOOL}environment.rs"),
     ] {
         if !found.contains(&holder) {
             problems.push(text!(
