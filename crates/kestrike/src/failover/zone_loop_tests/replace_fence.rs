@@ -1083,3 +1083,56 @@ fn a_survey_that_shows_an_unbound_instance_alarms_foreign_over_a_failed_listing(
         assert!(!flipped(&cell, &lost));
     }
 }
+
+fn peer_fenced_flip(store: Shared, gate: StandbyGate) -> Box<dyn FnOnce()> {
+    use super::super::actuate::reconciler_client;
+    use crate::failover::reconcile::Reconciler;
+    Box::new(move || {
+        let mut peer = Reconciler::new(reconciler_client(&store));
+        let record: crate::failover::records::ShardRecord =
+            super::super::actuate::stored(&store, Key::Shard(shard(1)));
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = peer.displacement(&gate, shard(1), target, named, &[]);
+        let witness = witness.unwrap();
+        let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+        let timing = Settle {
+            requested: 0,
+            settle: SETTLE_US,
+        };
+        let fence = Fence {
+            witness: &witness,
+            listings: &listings,
+            timing,
+        };
+        assert!(matches!(peer.flip_to(&gate, fence), Ok(Flip::Flipped(_))));
+    })
+}
+
+#[test]
+fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the_fence() {
+    let (mut cell, lost) = flip_tick();
+    let key = Key::Shard(shard(1));
+    let count = Rc::new(std::cell::Cell::new(0));
+    reads_of(&cell.faults, cell.store().clone(), key, count.clone());
+    let flip = turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    let reads = count.get();
+    assert!(
+        reads >= 2,
+        "the witness and flip_to read the shard: {reads}"
+    );
+    let (mut cell, lost_again) = flip_tick();
+    assert_eq!(lost_again.generation, lost.generation);
+    let peer = peer_fenced_flip(cell.store().clone(), StandbyGate::qualified());
+    before_read(&cell.faults, key, reads - 1, peer);
+    let past = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert_eq!(verdict(&past), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(past.step.and_then(|step| step.replaced), None);
+    assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
+    assert!(!cell.zone.fences.contains_key(&shard(1)));
+}
