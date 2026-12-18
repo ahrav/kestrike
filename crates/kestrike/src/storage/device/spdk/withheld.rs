@@ -42,6 +42,8 @@
 //!   controller may still write them. A sequence that refuses ahead of its first device call drops its connect
 //!   closure uncalled, so a connect closure takes the handle out of a place its stage owns and does not own the
 //!   handle itself: the handle of an unused connect is then still the stage's, for its stop.
+//!   A fencer takes the driver of a refused install and drops the refusal's reason, so the caller's connect
+//!   closure records the refusal before returning it.
 //!
 //! Limit: the controller keeps the identifier an install set until its reset, and SPDK sends none again behind a
 //! reset where the connect's options held none. The driver resets a controller at its stop alone (`Disk::quiesce`
@@ -251,8 +253,8 @@ impl std::fmt::Display for StopCause {
 }
 
 /// A stop that stayed unproven: what it held, which the caller keeps for the process's life, and why. The
-/// controller stays attached with its lease counted, so the registration refuses its undo and the arena stays
-/// mapped; an outstanding table keeps its commands' buffers.
+/// controller stays attached with its lease counted, so the registration refuses its undo. The arena stays
+/// mapped, and an outstanding table retains its commands' buffers even after the caller drops [`Unproven`].
 #[must_use = "custody behind an unproven stop stays held for the process's life"]
 pub struct Unproven<'a, 'l, N: Native = Spdk> {
     pub held: Handed<'a, 'l, N>,
@@ -260,6 +262,8 @@ pub struct Unproven<'a, 'l, N: Native = Spdk> {
 }
 
 /// A controller whose stop is proven: the stopped driver and, until [`Stopped::proof`] takes it, its stop proof.
+/// A value dropped with its proof untaken leaves the lease counted, so the registration refuses its undo and the
+/// arena stays mapped.
 #[must_use = "a stopped controller detaches against the proof of its registration's undo"]
 pub struct Stopped<'l, N: Native = Spdk> {
     disk: SpdkDisk<'l, N>,
@@ -272,7 +276,8 @@ impl<'a, 'l, N: Native> Handed<'a, 'l, N> {
     ///
     /// # Errors
     ///
-    /// [`Unproven`], with what was handed in, or the driver a quiesced table released.
+    /// [`Unproven`] with what the stop held: a table that stayed unquiesced as [`Handed::Table`], and every other
+    /// custody as [`Handed::Driver`], so a [`Handed::Pending`] comes back as its driver.
     #[expect(
         clippy::result_large_err,
         reason = "an unproven stop hands its custody back by value, once, on the teardown path"
@@ -325,6 +330,7 @@ impl<'a, 'l, N: Native> Handed<'a, 'l, N> {
 
 impl<N: Native> Stopped<'_, N> {
     /// The stop proof for the registration that leased the controller, once.
+    #[must_use = "the registration's undo needs the stop proof"]
     pub fn proof(&mut self) -> Option<DeviceStopped> {
         self.proof.take()
     }

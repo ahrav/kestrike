@@ -217,8 +217,8 @@ enum State {
     Stopping,
     /// CC.EN and CSTS.RDY read zero and the qpair is freed.
     Stopped,
-    /// Only in `Detached` can `Drop` free the slots and the log-page request: detachment releases SPDK's references
-    /// to both.
+    /// Only in `Detached` can `Drop` free the slots, the log-page request and a kept Host Identifier request:
+    /// detachment releases SPDK's references to each.
     Detached,
 }
 
@@ -242,7 +242,8 @@ pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
 
 #[cfg(test)]
 thread_local! {
-    /// `FREED` counts the cleanup branches that driver drops ran on this thread: one for the staging slots and one for the log-page request.
+    /// `FREED` counts the cleanup branches that driver drops ran on this thread: one for the staging slots, one for
+    /// the log-page request and one for a kept Host Identifier request.
     pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1021,18 +1022,19 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         self.revalidate(entry, config.queue_depth)
             .map_err(install)?;
         let own = authority.pair();
-        if let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) {
-            let timeout = Duration::from_micros(config.timeout_admin_us);
-            let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
-            self.host_id_command(Some(exhid.bytes()), timeout)
-                .map_err(unconfirmed)?;
-            let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
-            if held != exhid.bytes() {
-                return Err(install(SpdkAttachError::HostIdMismatch));
-            }
-            self.revalidate(entry, config.queue_depth)
-                .map_err(install)?;
+        let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) else {
+            return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
+        };
+        let timeout = Duration::from_micros(config.timeout_admin_us);
+        let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
+        self.host_id_command(Some(exhid.bytes()), timeout)
+            .map_err(unconfirmed)?;
+        let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
+        if held != exhid.bytes() {
+            return Err(install(SpdkAttachError::HostIdMismatch));
         }
+        self.revalidate(entry, config.queue_depth)
+            .map_err(install)?;
         if self.state != State::Running {
             return Err(InstallRefusal::Controller);
         }
@@ -2062,7 +2064,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 }
                 Err(failure)
             }
-            outcome => {
+            outcome @ (Ok(()) | Err(HostIdFailure::Submit(_) | HostIdFailure::Status(_))) => {
                 // SAFETY: SPDK refused the submit or ran the callback, so it holds no pointer to the request, which
                 // this function allocated with `Box`.
                 let request = unsafe { Box::from_raw(request.as_ptr()) };
@@ -2612,9 +2614,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     }
 }
 
-/// Get Features feature identifier of the Host Identifier.
+/// Feature identifier of the Host Identifier, for Get Features and Set Features.
 const HOST_IDENTIFIER: u8 = 0x81;
-/// Get Features cdw11 bit 0 (EXHID): read the 128-bit extended host identifier.
+/// For Host Identifier Get Features and Set Features, bit 0 of cdw11 (EXHID) selects the 128-bit extended host
+/// identifier.
 const EXTENDED_HOST_ID: u32 = 1;
 
 /// Submits one Host Identifier command for the 128-bit identifier with `request`, Set Features of the request's

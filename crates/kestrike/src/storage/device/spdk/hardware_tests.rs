@@ -2484,6 +2484,11 @@ fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() 
     eprintln!("observe: host-id after-set {:?}", after.map(hex));
     stop(&mut disk);
     teardown(registration, disk);
+    assert_ne!(
+        before,
+        Ok(TEST_HOST_ID),
+        "premise: the controller already held the test identifier, so the case needs a controller that no run of it set in this boot"
+    );
     assert_eq!(set, Ok(TEST_HOST_ID), "the controller takes the set");
     assert_eq!(
         after,
