@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::process::Command;
+
 use super::{REWRITE, form_problem};
 use crate::json;
 use crate::selector::registry::MAX_REGISTRY_DEPTH;
@@ -75,6 +78,35 @@ fn refusal(text: &str) -> String {
 fn a_catalog_in_the_layout_with_its_records_in_the_order_of_their_ids_passes() {
     assert_eq!(judged(&formed()), None);
     assert_eq!(judged(&catalog(&[])), None);
+}
+
+/// The rule judges the bytes of the catalog's file, so a checkout must hold the bytes of the
+/// committed blob. A Git set to convert line endings writes a text file's lines with `\r\n`, which
+/// the rule refuses at line 1 with a line of `jq` that cures nothing, since the blob stands in the
+/// form. The tree's attributes take the catalog out of that conversion: Git, asked in the
+/// repository's top with no variable of its own set, reports the path's `text` attribute as unset.
+#[test]
+fn git_converts_no_line_ending_of_the_catalog_s_file() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut git = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let asked = git
+        .current_dir(&top)
+        .args(["check-attr", "text", "--", CATALOG])
+        .output()
+        .expect("git starts");
+    assert_eq!(
+        (
+            asked.status.code(),
+            String::from_utf8_lossy(&asked.stdout).as_ref(),
+            String::from_utf8_lossy(&asked.stderr).as_ref()
+        ),
+        (Some(0), format!("{CATALOG}: text: unset\n").as_str(), "")
+    );
 }
 
 #[test]

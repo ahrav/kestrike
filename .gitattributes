@@ -1,0 +1,2 @@
+# The rule of the catalog's form judges the file's bytes, so Git converts no line ending of it.
+verification/obligations.json -text
