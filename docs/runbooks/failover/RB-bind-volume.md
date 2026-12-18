@@ -308,10 +308,11 @@ statements, and what does not:
   fault-injection profile whose attachment is `single` stops here: its Multi-Attach setting is disabled, and
   on a host this runbook binds no `single` profile is to be selected (Entry conditions). The block: a line
   that begins `stop:`: stop there, since it kept no name and no address. For an ID that is empty, in braces
-  or of another form, take `{volume_id}` from the planned bind and run the block again. Where no controller
-  carries the serial, the volume is not attached to `{bind_host}`, or its controller has left `nvme`, as it
-  does in a bind, and where `{bind_state_dir}/mappings` records `{volume_id}` in its `vol-` form, escalate to
-  `{escalation_owner}` with that file. Where two or more carry it, the tool refuses with
+  or of another form, take `{volume_id}` from the planned bind and run this step again from its first read,
+  since the provider's read named the same ID. Where no controller carries the serial, the volume is not
+  attached to `{bind_host}`, or its controller has left `nvme`, as it does in a bind, and where
+  `{bind_state_dir}/mappings` records `{volume_id}` in its `vol-` form, escalate to `{escalation_owner}` with
+  that file. Where two or more carry it, the tool refuses with
   `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In those cases
   the tool refuses the volume as well.
   The second block: any other output than its Expected invariant: stop ahead of step 2, make no bind, and
@@ -491,6 +492,9 @@ done
   `{escalation_owner}` with the line. Where `sh` is another shell, its line for a missing file differs, and
   its exit status can be 2: a line that names the script's path as missing is this case, whatever the exit
   status.
+  Headings whose names or numbers differ from step 1's device lines, with exit 0: the read looked for other
+  devices than step 1 named. Do not bind; run step 1 and this step again, and where the headings still
+  differ, escalate to `{escalation_owner}` with both outputs.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
   namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`,
   `must run in the host's user namespace`, `must hold CAP_SYS_PTRACE` or
@@ -547,7 +551,7 @@ What the read does not see:
   it, and where a process that holds the namespace open stores to it through a mapping while the tool's count
   sets the block size; otherwise REVERSIBLE by a release
 - **Precondition:** step 2, made by the operator who binds, right before this step, printed no line behind its
-  two headings and exited 0; no service that opens the namespace has started since.
+  two headings and exited 0, and its Target proof held; no service that opens the namespace has started since.
 - **Target proof:** `{volume_id}`, as in step 1.
 - **Action:** as root, in the host's PID namespace:
   `kestrike-bind --wc-manifest {wc_manifest} --volume {volume_id} --state-dir {bind_state_dir}`, with
@@ -573,11 +577,11 @@ What the read does not see:
   open file, the next open sets the size again, so no read shows what the tool left. From a second root shell
   on `{bind_host}`, over a connection of its own or in another window of that session, with no key sent to
   the tool's window, read the record the tool writes ahead of its count and of its first driver write,
-  `LC_ALL=C cat {bind_state_dir}/mappings`: where it reads `No such file or directory`, no driver attribute
-  the tool wrote stands, and a block size it set stands only where its count was refused at its second open
-  and the tool ended behind the record's removal (What the code does). Then read the driver link and the
-  override at each address the record names, `nvme.bdf=` for the controller and, where the bind takes the
-  ENI, `eni.bdf=` for the ENI:
+  `LC_ALL=C cat {bind_state_dir}/mappings`: where it reads `No such file or directory`, the path held no
+  record at that read, and the read shows no device's state: a bind refused behind its count removes its
+  record, and a block size it set can stand behind such a refusal (What the code does). Then read the
+  driver link and the override at each address the record names, `nvme.bdf=` for the controller and, where
+  the bind takes the ENI, `eni.bdf=` for the ENI:
   `for key in nvme eni; do dev=$(LC_ALL=C sed -n "s/^$key\.bdf=//p" {bind_state_dir}/mappings); [ -n "$dev" ] || continue; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
   Each override is read in a job of its own, since the kernel takes the device's lock to print it and a
   driver write in progress holds that lock: an override line that has not printed a few seconds behind the
@@ -726,8 +730,9 @@ What the read does not see:
     argument is unknown, outside its grammar, given twice, without its value or missing, as
     `--wc-manifest is required` says, and nothing was read. Give the command as the Action writes it.
   - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, or
-    `--peer` with no `--eni`. Give `--eni` with a `--peer` for each peer it reaches, as the operator file
-    gives them, or drop the ENI's options.
+    `--peer` with no `--eni`. Give the command as the planned bind writes it: `--eni` with a `--peer` for each
+    peer it reaches, as the operator file gives them, where the bind takes the ENI, and no ENI option where
+    it does not.
   - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the
     Required access.
   - `kestrike-bind: <path> must be root's or the owner's, writable by them alone, on a local file system type`,
@@ -771,7 +776,8 @@ What the read does not see:
     prints the state, and its Deviation holds; where it prints its Expected invariant, escalate to
     `{escalation_owner}` with both outputs.
   - `kestrike-bind: Request`, with the cause that the command gives more than 65535 `--peer` addresses: give
-    at most 65535.
+    the peers as the operator file gives them; where those number more than 65535, drop no peer, and
+    escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: AlreadyBound`: an entry other than a symbolic link stands at the record's path of the
     `--state-dir` given, and the bind reads neither its contents nor its boot. Where `--state-dir` named
     another directory than `{bind_state_dir}`, give `{bind_state_dir}`. Where it named `{bind_state_dir}`,
@@ -798,7 +804,8 @@ What the read does not see:
     of the host carries its MAC. `kestrike-bind: Eni(Primary)`: `--eni` names the instance's primary
     interface. `kestrike-bind: Eni(NextHop(<address>))`: the next hop toward the `--peer` addresses stayed
     unresolved through the bind's rounds of solicitation. Give `--eni` and `--peer` as the operator file
-    gives them for the dataplane interface of `{bind_host}`, a secondary one.
+    gives them for the dataplane interface of `{bind_host}`, a secondary one; where the command gave them so,
+    escalate to `{escalation_owner}` with the output.
 
   Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
