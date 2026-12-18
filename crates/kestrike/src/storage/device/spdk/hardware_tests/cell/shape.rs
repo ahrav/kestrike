@@ -54,7 +54,7 @@ pub(crate) struct Values {
     pub(crate) buffer_bytes: u32,
     /// The command table's depth at each attach.
     pub(crate) table_depth: u16,
-    /// The plan's metadata commands, and the maintenance pool's count.
+    /// The maintenance pool holds at least `metadata_commands` buffers.
     pub(crate) metadata_commands: u32,
 }
 
@@ -77,12 +77,33 @@ impl Values {
         held.max(4).checked_add(4)
     }
 
-    /// `pools` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
+    /// The plan uses `table_depth` to bound warm-read demand on the maintenance pool, at most [`READ_DEPTH`] reads.
+    ///
+    /// [`READ_DEPTH`]: crate::storage::checkpoint::READ_DEPTH
+    pub(crate) fn warm_reads(&self) -> u32 {
+        (crate::storage::checkpoint::READ_DEPTH as u32).min(u32::from(self.table_depth))
+    }
+
+    /// The measurement cell reserves enough maintenance buffers for either metadata commands or warm reads.
+    pub(crate) fn maintenance(&self) -> u32 {
+        self.metadata_commands.max(self.warm_reads())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.metadata_commands)
+    }
+
+    pub(crate) fn cell_pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.maintenance())
+    }
+
+    /// `pools_holding` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
     ///
     /// # Errors
     ///
-    /// `pools` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
-    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+    /// `pools_holding` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
+    fn pools_holding(&self, maintenance: u32) -> Option<Result<ValidatedBufferConfig, String>> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
         let slots = self.read_buffers()?;
         let receive = slots.checked_mul(2)?;
@@ -94,11 +115,7 @@ impl Values {
         let pools = [
             pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
-            pool(
-                PoolKind::Maintenance,
-                self.metadata_commands,
-                self.buffer_bytes,
-            ),
+            pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
         ];
         let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
@@ -431,10 +448,10 @@ pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
 pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let values = shape.values();
     let layout = shape.admitted()?;
-    budgeted(&shape.pools()?)?;
+    budgeted(&shape.cell_pools()?)?;
     let warm = shape.guard()?.is_some();
     let storage = shape.storage(warm)?;
-    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let arena = shape.try_cell_arena(TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits)?;
     let mut authority = ServingAuthority::fixture_limits_under(limits, session_at(1, 0));

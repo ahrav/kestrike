@@ -91,6 +91,7 @@ impl Units for Fake {
 
 fn record(open: Opened) -> OpenRecord {
     OpenRecord {
+        warm_reads_peak: None,
         open,
         reason_code: if open == Opened::Refused {
             "Layout"
@@ -709,7 +710,7 @@ fn the_pinned_record_lines_read_back() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
-    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
+    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890,\"warm_reads_peak\":null}\n";
     let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
     assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);

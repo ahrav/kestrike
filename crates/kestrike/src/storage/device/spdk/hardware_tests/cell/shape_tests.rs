@@ -406,7 +406,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         ("read_commands", "ReadCommandsOutOfRange"),
         ("buffer_bytes", "arena config: ZeroBufferLen(ReadResponse)"),
         ("table_depth", "Table"),
-        ("metadata_commands", "arena config: ZeroCount(Maintenance)"),
+        ("metadata_commands", "ZeroMetadataField"),
     ] {
         assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
@@ -444,13 +444,13 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert_eq!(unfiled(8), None);
     assert_eq!(unfiled(600_000), named("Envelope"));
     let large = member(&record(6000), "buffer_bytes", "2097152");
-    let [backing, records] = with(&built, &large).pools().unwrap().charges();
+    let [backing, records] = with(&built, &large).cell_pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);
     let bound =
         format!("the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}");
     assert_eq!(refused(&large), named(&bound));
     let many = member(&record(4_500_000), "buffer_bytes", "4096");
-    let [backing, records] = with(&built, &many).pools().unwrap().charges();
+    let [backing, records] = with(&built, &many).cell_pools().unwrap().charges();
     assert!(records > edge as usize && backing > DRY_BACKING);
     let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
     assert_eq!(refused(&many), named(&bound));
@@ -458,9 +458,9 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let order = [
         "    if bookkeeping > ENGINE_BUDGET {\n        return Err(",
         "    if backing > DRY_BACKING {\n        return Err(",
-        "    budgeted(&shape.pools()?)?;\n",
+        "    budgeted(&shape.cell_pools()?)?;\n",
         "    let storage = shape.storage(warm)?;\n",
-        "    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;\n",
+        "    let arena = shape.try_cell_arena(TestPlatform::heap(PAGE))?;\n",
     ];
     let at = order.map(|line| (source.matches(line).count(), source.find(line)));
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
@@ -944,7 +944,7 @@ fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
     use crate::storage::warm_cycle::warmed;
     use crate::storage::{ServingAuthority, Volume, WarmSource};
     let (values, limits) = (shape.values(), super::device::limits().unwrap());
-    let arena = shape.arena(TestPlatform::heap(4096));
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
     let storage = shape.storage(true).unwrap();
     let disk = Dry::new(shape.bytes, &values, limits).unwrap();
     let charge = |units: &Option<u32>| {

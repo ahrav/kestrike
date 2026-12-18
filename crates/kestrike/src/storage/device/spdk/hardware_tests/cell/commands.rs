@@ -7,7 +7,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
+    Spdk, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -799,6 +799,7 @@ pub(crate) fn refusal(code: &str) -> OpenRecord {
         unproven: false,
         stop: None,
         cut: None,
+        warm_reads_peak: None,
     }
 }
 
@@ -1627,7 +1628,7 @@ fn tenure(
         return false;
     }
     let authorities = authorities(&mut lock, 2);
-    let arena = match arena(shape, TestPlatform::linux()) {
+    let arena = match cell_arena(shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => {
             noted(&refusal(&refused.code));

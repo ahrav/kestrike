@@ -4280,6 +4280,7 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
         std::fs::create_dir(made).unwrap();
     }
     let former = OpenRecord {
+        warm_reads_peak: None,
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
         reason: None,
@@ -4856,6 +4857,7 @@ fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_ope
     );
     cycle.started(2, &given);
     let refused = OpenRecord {
+        warm_reads_peak: None,
         open: Opened::Refused,
         reason_code: "Unloadable".to_owned(),
         reason: None,

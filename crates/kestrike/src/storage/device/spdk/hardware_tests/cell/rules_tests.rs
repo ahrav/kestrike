@@ -1379,6 +1379,43 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     );
 }
 
+/// An open record may carry `warm_reads_peak`: null beside any open, and a whole number from 1 to `u32::MAX` beside
+/// a warm open only. `Opening::parse` returns `None` if `warm_reads_peak` occurs more than once or has an invalid value
+/// for that open.
+#[test]
+fn an_open_record_reads_the_warm_read_peak_beside_a_warm_open_alone() {
+    let cold = format!(
+        "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":{},\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}}\n",
+        crate::storage::recovery::BLOCK_VERSION
+    );
+    let warm = (cold.replace("\"owner_file\":false", "\"owner_file\":true"))
+        .replace("\"cold\"", "\"warm\"");
+    let refused = (cold.replace("\"generation\":3", "\"generation\":null"))
+        .replace("12884901890", "null")
+        .replace("\"cold\"", "\"refused\"")
+        .replace("\"Open\"", "\"Superseded\"");
+    let peaked = |line: &str, peak: &str| {
+        let (body, _) = line.rsplit_once('}').unwrap();
+        format!("{body},\"warm_reads_peak\":{peak}}}\n")
+    };
+    for line in [&cold, &warm, &refused] {
+        let read = Opening::parse(line);
+        assert!(read.is_some(), "{line}");
+        assert_eq!(Opening::parse(&peaked(line, "null")), read, "{line}");
+    }
+    for peak in ["1", "8", "4294967295"] {
+        let read = Opening::parse(&peaked(&warm, peak));
+        assert_eq!(read, Opening::parse(&warm), "{peak}");
+        assert_eq!(Opening::parse(&peaked(&cold, peak)), None, "{peak}");
+        assert_eq!(Opening::parse(&peaked(&refused, peak)), None, "{peak}");
+    }
+    for peak in ["0", "4294967296", "1.5", "-1", "\"8\"", "true", "[8]"] {
+        assert_eq!(Opening::parse(&peaked(&warm, peak)), None, "{peak}");
+    }
+    let twice = peaked(&peaked(&warm, "8"), "8");
+    assert_eq!(Opening::parse(&twice), None, "{twice}");
+}
+
 #[test]
 fn a_run_outside_the_names_form_is_refused_in_the_open_record_and_the_ledgers_header() {
     let record = |run: &str| {

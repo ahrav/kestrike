@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, state_of,
-    unbound,
+    Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
+    state_of, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
@@ -1585,7 +1585,7 @@ fn driven<T>(
     if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
-    let arena = match arena(of.shape, TestPlatform::linux()) {
+    let arena = match cell_arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
@@ -2708,7 +2708,9 @@ pub(crate) fn hugepaged(
     let Some(share) = share else {
         return Ok(None);
     };
-    let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
+    let pools = shape
+        .cell_pools()
+        .map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(

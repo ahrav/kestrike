@@ -3183,7 +3183,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let backing = |bytes: u64| {
         format!("the buffer pools take {bytes} bytes, above the input check's 34359738368")
     };
-    let backed = [125_858_480_128, 49_153_048_576, 34_361_835_520].map(backing);
+    let backed = [125_873_160_192, 49_153_048_576, 34_376_515_584].map(backing);
     let bounds = (super::owner::ENGINE_BUDGET, super::shape::DRY_BACKING);
     assert_eq!(bounds, (268_435_456, 34_359_738_368));
     let usage = super::merge::USAGE.replace('\n', " ");
@@ -3233,7 +3233,11 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         let refusal = form_refused("shape", shape);
         assert!(refusal.ends_with(&stated), "{changes:?}: {refusal}");
     }
-    let commands: [(&str, u64); 2] = [("read_commands", 1), ("metadata_commands", 3)];
+    let commands: [(&str, u64); 3] = [
+        ("read_commands", 1),
+        ("metadata_commands", 18),
+        ("table_depth", 22),
+    ];
     let inside: [&[(&str, u64)]; 8] = [
         &[("table_depth", burst), ("read_commands", 4)],
         &[("table_depth", 16), ("read_commands", 12)],
@@ -3242,7 +3246,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         &[("buffer_bytes", 2 * unit)],
         &[("buffer_bytes", 1 << 21)],
         &[("read_ahead", ahead)],
-        &[("read_ops", 5456), commands[0], commands[1]],
+        &[("read_ops", 5451), commands[0], commands[1], commands[2]],
     ];
     for changes in inside {
         let shape = changed(changes);
@@ -3251,20 +3255,18 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         reshaped(&mut pair, &shape);
         shape_admitted(&pair, &shape);
     }
-    // The pools of this shape take the backing bound's bytes exactly: 5460 read, 10920 receive and 3 maintenance
-    // buffers of one page each beside the reservation pool's page. The whole input check builds an arena of those
-    // 32 GiB, so this row runs the check's two byte bounds and the merge; the last row above runs the whole check
-    // on the same members at the default buffer length.
+    // One 2 MiB page per buffer plus the reservation pool's page exactly fills the 32 GiB backing bound.
     let most = changed(&[
-        ("read_ops", 5456),
+        ("read_ops", 5451),
         ("buffer_bytes", page),
         commands[0],
         commands[1],
+        commands[2],
     ]);
     let mut members = most.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let pools = stated.unwrap().values().pools().unwrap().unwrap();
+    let pools = stated.unwrap().values().cell_pools().unwrap().unwrap();
     assert_eq!(pools.charges()[0], bounds.1);
     assert_eq!(super::shape::budgeted(&pools), Ok(()));
     let mut pair = Pair::golden();
@@ -3275,7 +3277,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let mut members = recorded.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let [_, records] = (stated.unwrap().values().pools().unwrap().unwrap()).charges();
+    let [_, records] = (stated.unwrap().values().cell_pools().unwrap().unwrap()).charges();
     assert!(records > bounds.0, "{records}");
     let bound = format!(
         "the buffer pools' records take {records} bytes, above {}",
@@ -3304,7 +3306,7 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
         Ok(1),
         "the shape's arena takes one page of 2 MiB"
     );
-    let unbuilt = charged(&[("metadata_commands", 0)]).unwrap_err();
+    let unbuilt = charged(&[("metadata_commands", 0), ("table_depth", 0)]).unwrap_err();
     let named = unbuilt.starts_with("the buffer pools: arena config: ");
     assert!(named, "{unbuilt}");
     let uncounted = charged(&[("read_ops", (1 << 31) - 4)]);
@@ -5179,7 +5181,7 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
     let small = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
     let (large, taken) = arena_merged(large, 64);
     let (small, least) = arena_merged(small, 2);
-    assert_eq!((taken, least), (26, 1), "{large} {small}");
+    assert_eq!((taken, least), (33, 1), "{large} {small}");
     let pages = |share: u64, arena: u64| json!({"share": share, "arena": arena, "free": 2 * share});
     let arenas = |record: &Value, share: u64, first: u64, second: u64| {
         let mut record = record.clone();
@@ -5217,7 +5219,7 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
     drop(pair);
     let admitted = [
         (
-            "both units' arenas of 26 under shares of 16384",
+            "both units' arenas of 33 under shares of 16384",
             arenas(&large, 16384, taken, taken),
         ),
         ("both units' arenas of 1", arenas(&small, 2, 1, 1)),
@@ -6532,8 +6534,8 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
     assert_eq!(
-        arena, 26,
-        "25 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
+        arena, 33,
+        "32 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
     );
     let with = |arena: u64| json!({"share": 64, "arena": arena, "free": 128});
     assert_eq!(with(arena), pages);

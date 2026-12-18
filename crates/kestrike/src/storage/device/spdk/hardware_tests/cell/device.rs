@@ -315,11 +315,19 @@ pub(crate) fn initialized<E, F>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn arena(
     shape: &Shape,
     platform: TestPlatform,
 ) -> Result<BufferArena<TestPlatform>, Refused> {
     (shape.try_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
+}
+
+pub(crate) fn cell_arena(
+    shape: &Shape,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, Refused> {
+    (shape.try_cell_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
 }
 
 pub(crate) fn allows_no_iommu(value: Option<&str>) -> bool {

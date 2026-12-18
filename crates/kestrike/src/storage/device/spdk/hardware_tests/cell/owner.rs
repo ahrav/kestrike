@@ -279,8 +279,20 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.values().pools().unwrap_or_else(|| {
+        self.pooled(self.values().pools())
+    }
+
+    pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
+        self.pooled(self.values().cell_pools())
+    }
+
+    fn pooled(
+        &self,
+        pools: Option<Result<ValidatedBufferConfig, String>>,
+    ) -> Result<ValidatedBufferConfig, String> {
+        pools.unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
@@ -289,18 +301,30 @@ impl Shape {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn try_arena(
         &self,
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
-        let validated = self.pools()?;
-        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-            .map_err(|error| format!("arena: {error:?}"))
+        built(&self.pools()?, platform)
+    }
+
+    pub(crate) fn try_cell_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        built(&self.cell_pools()?, platform)
     }
 
     #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
+        self.try_cell_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -356,8 +380,14 @@ impl Shape {
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
+            // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            recovery.input_bytes = recovery.input_bytes.max(guard);
+            let reads = values.warm_reads() as usize;
+            let guards =
+                (jobs as usize - crate::storage::checkpoint::WINDOWS).saturating_mul(guard);
+            let input = window.saturating_mul(reads).saturating_add(guards);
+            recovery.input_bytes = recovery.input_bytes.max(input);
+            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
         let config = StorageConfig {
             page_size: 4096,
@@ -416,6 +446,14 @@ impl Shape {
         storage.platform.ticks(&[Some(1)]);
         Ok(storage)
     }
+}
+
+fn built(
+    pools: &ValidatedBufferConfig,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, String> {
+    BufferArena::initialize(pools, platform, &mut EngineBudget::new(usize::MAX))
+        .map_err(|error| format!("arena: {error:?}"))
 }
 
 /// `admit` can refuse an attach with a `Cut`. `observe` runs immediately before the driver's attach. A closure supplies only the `admit` hook.
@@ -504,6 +542,7 @@ pub(crate) struct OpenRecord {
     pub(crate) fallback: bool,
     pub(crate) unproven: bool,
     pub(crate) cut: Option<Cut>,
+    pub(crate) warm_reads_peak: Option<u32>,
 }
 
 impl OpenRecord {
@@ -516,6 +555,7 @@ impl OpenRecord {
             "session": self.session,
             "owner_file": self.owner_file,
             "fallback": if self.fallback { Some("harness") } else { None },
+            "warm_reads_peak": self.warm_reads_peak,
             "authority": "fixture",
             "coverage": "harness",
         })
@@ -1251,6 +1291,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         fallback: false,
         unproven: false,
         cut: None,
+        warm_reads_peak: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
         if !dir.is_absolute() {
@@ -1308,6 +1349,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
+                            record.warm_reads_peak = Some(volume.recovery_report().warm_reads_peak);
                             let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {
