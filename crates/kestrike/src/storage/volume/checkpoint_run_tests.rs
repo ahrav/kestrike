@@ -728,3 +728,5 @@ fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
         "a staged run of the short stage exposes its slot"
     );
 }
+
+
