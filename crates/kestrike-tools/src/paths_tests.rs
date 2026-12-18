@@ -1942,24 +1942,30 @@ fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
 
 /// A link gives no id, at the root's place and at a name beneath the root, and neither does a
 /// directory of a procfs below its root. Each path here leads to the `status` file of this
-/// process, which this user owns: through a link to `/proc` as the root, through `/proc/self` as
-/// the root, through the name `self` beneath `/proc`, and through this process's directory as the
-/// root. A reading that followed a link, or took a directory below the root for the root, would
-/// give this user's id as the root's. Where the test runs as the id 0, or where `/proc` is no
-/// procfs, each reading is 0 for another cause and the case shows nothing. Where `/proc` is the
-/// root of a procfs that numbers this process by its own id, which the case takes from readings
-/// that call nothing of the helper, the case first reads that `status` file beneath `/proc` by
-/// its plain names, this process's id and `status`, and holds the reading to this user's id: the
+/// process: through a link to `/proc` as the root, through `/proc/self` as the root, through the
+/// name `self` beneath `/proc`, and through this process's directory as the root. A reading that
+/// followed a link, or took a directory below the root for the root, would give that file's
+/// owner as the root's, which is this user's id for an ordinary process. Where that owner is 0,
+/// or where `/proc` is no procfs, each reading is 0 for another cause and the case shows
+/// nothing. Where `/proc` is the root of a procfs that numbers this process by its own id, which
+/// the case takes from readings that call nothing of the helper, the case first opens that
+/// `status` file itself, name by name beneath the root it holds, and holds the helper's reading
+/// by the plain names, this process's id and `status`, to the owner that descriptor reports: the
 /// one arm of `kernel_owner` that returns an id, without which the four readings of 0 show no
-/// refusal. In that state the helper's predicate must read the root as a procfs, so a predicate
+/// refusal. The kernel gives that file to the id 0 for a process it does not let others inspect,
+/// and an owner of 0 there shows nothing of the arm: a reader that returned a constant 0 would
+/// pass. In that state the helper's predicate must read the root as a procfs, so a predicate
 /// that read none fails the case and does not skip the reading.
 #[test]
 fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
     let id = std::process::id().to_string();
     let own = PathBuf::from(format!("/proc/{id}"));
-    if procfs_root(Path::new("/proc")).is_some_and(|root| numbered(&root)) {
+    let root = procfs_root(Path::new("/proc")).filter(numbered);
+    let status = root.and_then(|root| beneath(root, &[id.as_str(), "status"]));
+    let status = status.filter(served).and_then(|file| file.metadata().ok());
+    if let Some(status) = status.filter(fs::Metadata::is_file) {
         let plain = kernel_owner(Path::new("/proc"), &[id.as_str(), "status"]);
-        assert_eq!(plain, real_uid(), "this process's file beneath the root");
+        assert_eq!(plain, status.uid(), "this process's file beneath the root");
     }
     let scratch = Scratch::new("paths-link");
     let link = scratch.0.join("proc");
