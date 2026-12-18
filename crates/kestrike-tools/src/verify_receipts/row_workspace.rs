@@ -930,7 +930,9 @@ impl Arm for Workspace {
     /// `SPDK_PKG_CONFIG_PATH`. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
-    /// behind the lane's steps.
+    /// behind the lane's steps, behind a step that a signal stopped as behind the last: an
+    /// interrupted run over a copy that departs from the commit is refused, and gives no
+    /// incomplete verdict.
     ///
     /// # Errors
     ///
@@ -959,14 +961,19 @@ impl Arm for Workspace {
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::set(&mut environ, THREADS.0, THREADS.1.into());
         pinned(&mut environ, &workflow(run)?)?;
+        let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
-                return Ok(Some(format!("signal {signal} stopped the lane's run")));
+                stopped = Some(format!("signal {signal} stopped the lane's run"));
+                break;
             }
         }
         copy.held()?;
         copy.entire()?;
+        if stopped.is_some() {
+            return Ok(stopped);
+        }
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));

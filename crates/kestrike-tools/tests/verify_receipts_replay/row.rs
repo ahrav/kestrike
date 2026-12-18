@@ -234,7 +234,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// Cargo's in its environment leaves
 /// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
-/// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
+/// this script, and waits to be stopped, and with `ROW_STANDIN=edit-interrupt` it first adds a
+/// line to the lane's script of the copy it runs in; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
@@ -249,6 +250,11 @@ const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:interrupt)
+    read -r _ _ _ judge _ < "/proc/$PPID/stat"
+    kill -TERM "$judge"
+    sleep 600 ;;
+  workspace:edit-interrupt)
+    printf '# a line behind the judged commit\n' >> scripts/rust-lane.sh || exit 1
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
@@ -1388,6 +1394,10 @@ const SCRATCH: &[Case] = &[
         shows: "an interrupted run: exit 3 behind the lane's stop and the copy's removal",
         stored: false, standin: "interrupt", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the lane's run", leaves: "incomplete", ..GOOD },
+    Case { name: "a clean-tree run that a signal interrupts behind a change of the copy",
+        shows: "one full commit: an interrupted lane's copy passes through the closing reads as a finished one's does, so a copy that was changed gives no incomplete receipt; exit 2",
+        stored: false, standin: "edit-interrupt",
+        said: "the scratch copy holds \"scripts/rust-lane.sh\" otherwise than the judged commit lists it", ..REFUSED },
     Case { name: "a signal while the scratch copy is added",
         shows: "RW4: a scratch copy left behind by a signal ahead of the lane's first step; exit 3 behind the copy's removal",
         stored: false, standin: "interrupt-copy", exit: 3,
