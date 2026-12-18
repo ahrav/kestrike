@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, Output, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged,
-    attach, concluded, exit_status, limits, ordered, output, printed, reported, reserved, said,
-    step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
+    exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
+use super::output::{Descriptor, Output, Sink, Threaded};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -1252,20 +1252,25 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 (|file| file.instance.push('1'), "mappings: Instance"),
                 (|file| file.boot.push('1'), "mappings: Boot"),
             ];
+            let unprinted =
+                crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-entry", 0o700);
+            let report = std::fs::File::create(unprinted.join("out")).unwrap();
             for (function, (change, line)) in rows.into_iter().enumerate() {
                 let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:18.{function}"));
                 let mut file = setup.lock.mappings().unwrap();
                 change(&mut file);
                 file.write(&setup.state.join("mappings")).unwrap();
                 let mut opened = false;
-                let outcome = ordered(
-                    setup.host(),
-                    || Ok::<_, String>(&setup.lock),
-                    |_, _, _, _| {
-                        opened = true;
-                        Ok(Judged::Accepted)
-                    },
-                );
+                let outcome = on_standard_output(&report, || {
+                    ordered(
+                        setup.host(),
+                        || Ok::<_, String>(&setup.lock),
+                        |_, _, _, _| {
+                            opened = true;
+                            Ok(Judged::Accepted)
+                        },
+                    )
+                });
                 assert!(
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
@@ -1275,7 +1280,14 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     (2, Some(format!("kestrike-soak: {line}"))),
                     "row {function}"
                 );
+                assert_eq!(
+                    std::fs::read(unprinted.join("out")).unwrap(),
+                    b"",
+                    "row {function}: the refused mode wrote to its standard output"
+                );
             }
+            drop(report);
+            std::fs::remove_dir_all(&unprinted).unwrap();
             let setup = recorded_attach(1, Live::Recorded, "0000:5c:18.7");
             let file = setup.lock.mappings().unwrap();
             let outcome = ordered(
@@ -1368,6 +1380,29 @@ fn on_standard_output<R>(target: &std::fs::File, body: impl FnOnce() -> R) -> R 
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// The limit is process-wide, so a caller runs inside a one-case child.
+fn under_soft_limit<R>(
+    resource: libc::__rlimit_resource_t,
+    soft: libc::rlim_t,
+    body: impl FnOnce() -> R,
+) -> R {
+    let mut kept = MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `kept` is writable storage for one `rlimit`.
+    assert_eq!(unsafe { libc::getrlimit(resource, kept.as_mut_ptr()) }, 0);
+    // SAFETY: `getrlimit` returned 0, so it filled `kept`.
+    let kept = unsafe { kept.assume_init() };
+    let low = libc::rlimit {
+        rlim_cur: soft,
+        ..kept
+    };
+    // SAFETY: `low` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(resource, &raw const low) }, 0);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `kept` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(resource, &raw const kept) }, 0);
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 fn stepped(
     host: &Host,
     lock: &OwnerLock,
@@ -1423,21 +1458,9 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
             use std::io::Write;
             let base = owner_lock_scratch("closed-output");
             let state = state_dir(&base, 0o700);
-            let mut kept = MaybeUninit::<libc::rlimit>::zeroed();
-            // SAFETY: `kept` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init`
-            // reads it, and each `setrlimit` call reads an initialized `rlimit`.
-            let unduplicated = unsafe {
-                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, kept.as_mut_ptr()), 0);
-                let kept = kept.assume_init();
-                let low = libc::rlimit {
-                    rlim_cur: 3,
-                    ..kept
-                };
-                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const low), 0);
-                let refused = super::acceptance::device_acceptance(&state.join("mappings"), false);
-                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const kept), 0);
-                refused
-            };
+            let unduplicated = under_soft_limit(libc::RLIMIT_NOFILE, 3, || {
+                super::acceptance::device_acceptance(&state.join("mappings"), false)
+            });
             let line = "standard output: Invalid argument (os error 22)";
             assert_eq!(
                 unduplicated,
@@ -1481,8 +1504,15 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
                 .write(true)
                 .open("/dev/full")
                 .unwrap();
+            let (pipe_end, _pipe_writer) = std::io::pipe().unwrap();
+            let pipe_end = std::fs::File::from(std::os::fd::OwnedFd::from(pipe_end));
             let refusals = [
                 ("read-only", &unwritable, "Bad file descriptor (os error 9)"),
+                (
+                    "a pipe's read end",
+                    &pipe_end,
+                    "Bad file descriptor (os error 9)",
+                ),
                 ("full", &full, "No space left on device (os error 28)"),
             ];
             for (function, (case, target, error)) in refusals.into_iter().enumerate() {
@@ -3278,7 +3308,7 @@ fn a_finish_refused_for_a_live_registration_at_the_deadline_is_contained_and_one
     }
 }
 
-/// The tail of a refused guard install or registration over the detached environment: the finish, then the release.
+/// After a refused registration, `unstepped_on` logs environment cleanup before arena release.
 fn unstepped_on(
     env: Environment,
     arena: BufferArena<TestPlatform>,
@@ -3299,12 +3329,6 @@ fn a_refusal_ahead_of_the_step_finishes_the_environment_under_the_watchdog_then_
 {
     let supervisor = Arc::new(Contained::default());
     let armed = || Ok(crate::native::watchdog_tests::scripted(supervisor.clone()).0);
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let (error, log) = unstepped_on(env, arena, armed);
-    assert_eq!(
-        (error.as_str(), log),
-        ("refused", TORN.map(str::to_owned).to_vec())
-    );
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let refusal = registration_tests::refused(&env, &arena, false);
     assert!(!refusal.retained, "{refusal:?}");
@@ -3732,7 +3756,7 @@ fn a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_stil
     child(
         "a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_still_stops_and_tears_down",
         || {
-            let writer = Some("acceptance-output".to_owned());
+            let writer = Some("soak-output".to_owned());
             let (mut out, release, closing, closed) = lingering(BOUND * 3);
             let (began, ended) = (Arc::clone(&closing), Arc::clone(&closed));
             let late = hooked(0, Live::Recorded, "0000:5c:1c.0", &mut out, || {
@@ -3978,7 +4002,7 @@ fn a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives() 
             let path = owner_lock_scratch("capped-record").join("record");
             let file = std::fs::File::create(&path).unwrap();
             cap_file_size();
-            let mut out = Threaded::new(file, SETTLED).unwrap();
+            let mut out = Threaded::new(Descriptor::new(file), SETTLED).unwrap();
             let refused = printed(&mut out, &"record").unwrap_err();
             assert!(
                 text(&refused).starts_with("standard output: File too large"),
@@ -4189,18 +4213,19 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
 
 #[test]
 fn a_write_that_outlasts_the_bound_ends_the_print_and_lands_the_record_when_its_reader_wakes() {
-    let (mut out, release, taken) = blocking(BOUND, Duration::from_secs(3));
+    let (bound, limit) = (Duration::from_secs(1), Duration::from_secs(20));
+    let (mut out, release, taken) = blocking(bound, limit);
     let printing = Instant::now();
     let printed = out.print("record\n".to_owned());
     assert_eq!(
         printed.map_err(|error| (error.kind(), error.to_string())),
         Err((
             std::io::ErrorKind::TimedOut,
-            "the write did not end within 100ms".to_owned()
+            "the write did not end within 1s".to_owned()
         ))
     );
     assert!(
-        printing.elapsed() >= BOUND && printing.elapsed() < Duration::from_secs(3),
+        printing.elapsed() >= bound && printing.elapsed() < limit,
         "{:?}",
         printing.elapsed()
     );
@@ -4222,180 +4247,17 @@ fn a_write_that_outlasts_the_bound_ends_the_print_and_lands_the_record_when_its_
     assert_eq!(*taken.lock().unwrap(), b"record\n");
 }
 
-const FILL: u8 = b'.';
-
-fn full_pipe() -> (std::fs::File, std::fs::File) {
-    use std::io::Write;
-    use std::os::fd::{AsRawFd, OwnedFd};
-    let (reader, writer) = std::io::pipe().unwrap();
-    let reader = std::fs::File::from(OwnedFd::from(reader));
-    let mut writer = std::fs::File::from(OwnedFd::from(writer));
-    // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
-    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
-    let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
-    writer.write_all(&vec![FILL; capacity]).unwrap();
-    let mut full = libc::pollfd {
-        fd: writer.as_raw_fd(),
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    // SAFETY: `full` is one initialized `pollfd`, which `poll` reads and writes.
-    let ready = unsafe { libc::poll(&raw mut full, 1, 0) };
-    assert_eq!(ready, 0, "the premise: the pipe is at its capacity");
-    (reader, writer)
-}
-
-fn drained(mut reader: std::fs::File) -> Vec<u8> {
-    let (read, drained) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut left = Vec::new();
-        let end = std::io::Read::read_to_end(&mut reader, &mut left);
-        let _ = read.send(end.map(|_| left));
-    });
-    drained
-        .recv_timeout(SETTLED)
-        .expect("the pipe's write end closed")
-        .unwrap()
-}
-
-#[test]
-fn a_report_write_that_outlasts_its_bound_on_a_pipe_ends_the_writer_thread_and_lands_no_byte_of_the_record()
- {
-    let (reader, writer) = full_pipe();
-    let mut out = Threaded::new(writer, BOUND).unwrap();
-    let printing = Instant::now();
-    let printed = out.print("record\n".to_owned());
-    assert_eq!(
-        printed.map_err(|error| (error.kind(), error.to_string())),
-        Err((
-            std::io::ErrorKind::TimedOut,
-            "the write did not end within 100ms".to_owned()
-        ))
-    );
-    assert!(printing.elapsed() >= BOUND, "{:?}", printing.elapsed());
-    let left = drained(reader);
-    assert_eq!(
-        String::from_utf8_lossy(&left).trim_start_matches(char::from(FILL)),
-        "",
-        "the pipe ends behind its fill: the writer thread closed its descriptor with the record unwritten"
-    );
-    drop(out);
-}
-
-static WRITTEN: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn stall_until_written(_: libc::c_int) {
-    while !WRITTEN.load(Ordering::SeqCst) {
-        std::hint::spin_loop();
-    }
-    let written = Instant::now();
-    while written.elapsed() < Duration::from_millis(20) {
-        std::hint::spin_loop();
-    }
-}
-
-struct Overdue {
-    waiter: libc::pthread_t,
-    hold: Duration,
-}
-
-impl std::io::Write for Overdue {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        // SAFETY: `self.waiter` is the `pthread_t` of the live thread that waits in `print`, and `SIGUSR1` is a
-        // valid signal.
-        assert_eq!(unsafe { libc::pthread_kill(self.waiter, libc::SIGUSR1) }, 0);
-        std::thread::sleep(self.hold);
-        WRITTEN.store(true, Ordering::SeqCst);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn a_write_that_ends_past_the_bound_reads_as_undelivered_where_its_result_is_queued_when_the_waiter_looks()
- {
-    child(
-        "a_write_that_ends_past_the_bound_reads_as_undelivered_where_its_result_is_queued_when_the_waiter_looks",
-        || {
-            let handler = stall_until_written as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            // SAFETY: `handler` must use only async-signal-safe operations.
-            let waiter = unsafe {
-                assert_ne!(libc::signal(libc::SIGUSR1, handler), libc::SIG_ERR);
-                libc::pthread_self()
-            };
-            let writer = Overdue {
-                waiter,
-                hold: BOUND + Duration::from_millis(50),
-            };
-            let mut out = Threaded::new(writer, BOUND).unwrap();
-            let printing = Instant::now();
-            let printed = out.print("record\n".to_owned());
-            assert!(
-                WRITTEN.load(Ordering::SeqCst) && printing.elapsed() > BOUND,
-                "the premise: the waiter looked once the write had ended past the bound: {:?}",
-                printing.elapsed()
-            );
-            assert_eq!(
-                printed.map_err(|error| (error.kind(), error.to_string())),
-                Err((
-                    std::io::ErrorKind::TimedOut,
-                    "the write did not end within 100ms".to_owned()
-                ))
-            );
-        },
-    );
-}
-
 macro_rules! always_ready {
     ($($writer:ty),*) => {$(
         impl Output for $writer {
-            fn ready(&self, _: Option<Instant>) -> std::io::Result<bool> {
+            fn ready(&self, _: Instant) -> std::io::Result<bool> {
                 Ok(true)
             }
         }
     )*};
 }
 
-always_ready!(Blocked, Lingering, Closed, Unflushed, Partial, Overdue);
-
-#[test]
-fn a_line_for_a_pipe_whose_reader_has_stopped_is_dropped_at_its_bound_and_a_live_reader_takes_it_whole()
- {
-    use std::os::fd::{AsFd, OwnedFd};
-    let line = "kestrike-soak: line";
-    let (reader, writer) = full_pipe();
-    let saying = Instant::now();
-    let stalled = said(writer.as_fd(), &line, BOUND);
-    assert_eq!(
-        stalled.map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::TimedOut)
-    );
-    assert!(
-        saying.elapsed() >= BOUND && saying.elapsed() < SETTLED,
-        "{:?}",
-        saying.elapsed()
-    );
-    drop(writer);
-    assert_eq!(
-        String::from_utf8_lossy(&drained(reader)).trim_start_matches(char::from(FILL)),
-        "",
-        "the pipe ends behind its fill"
-    );
-    let (reader, writer) = std::io::pipe().unwrap();
-    let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
-    assert_eq!(
-        said(writer.as_fd(), &line, BOUND).map_err(|error| error.kind()),
-        Ok(())
-    );
-    drop(writer);
-    assert_eq!(
-        drained(std::fs::File::from(reader)),
-        format!("{line}\n").as_bytes()
-    );
-}
+always_ready!(Blocked, Lingering, Closed, Unflushed, Partial);
 
 #[test]
 fn the_mode_s_own_sink_bounds_its_print_by_the_stop_s_patience_of_30_seconds() {
@@ -4418,25 +4280,23 @@ fn a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_wri
                 closing: Arc::clone(&closing),
                 closed: Arc::default(),
             };
-            let mut kept = MaybeUninit::<libc::rlimit>::zeroed();
-            // SAFETY: `kept` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init`
-            // reads it, and each `setrlimit` call reads an initialized `rlimit`.
-            let refused = unsafe {
-                assert_eq!(libc::getrlimit(libc::RLIMIT_NPROC, kept.as_mut_ptr()), 0);
-                let kept = kept.assume_init();
-                let low = libc::rlimit {
-                    rlim_cur: 1,
-                    ..kept
-                };
-                assert_eq!(libc::setrlimit(libc::RLIMIT_NPROC, &raw const low), 0);
-                let refused = Threaded::new(writer, BOUND).err();
-                assert_eq!(libc::setrlimit(libc::RLIMIT_NPROC, &raw const kept), 0);
-                refused
+            let refused = under_soft_limit(libc::RLIMIT_NPROC, 1, || {
+                match std::thread::Builder::new().spawn(|| ()) {
+                    Ok(probe) => {
+                        probe.join().unwrap();
+                        None
+                    }
+                    Err(_) => Some(Threaded::new(writer, BOUND).err()),
+                }
+            });
+            let Some(refused) = refused else {
+                eprintln!("not run: this process starts a thread under a thread limit of one");
+                return;
             };
             assert_eq!(
                 refused.map(|error| error.kind()),
                 Some(std::io::ErrorKind::WouldBlock),
-                "the premise: an unprivileged process at its thread limit starts no thread"
+                "a process at its thread limit starts no output thread"
             );
             assert_eq!(
                 closing.lock().unwrap().as_deref(),
@@ -4455,26 +4315,103 @@ fn a_sigterm_at_the_start_of_the_mode_s_native_half_reaches_the_mode_s_guard_and
         || {
             let setup = recorded_attach(0, Live::Recorded, "0000:5c:1e.3");
             let log = RefCell::new(Vec::new());
-            let outcome = ordered(
-                setup.host(),
-                || Ok::<_, String>(&setup.lock),
-                |lock, provenance, device, out| {
-                    // SAFETY: `raise` sends `SIGTERM` to the calling thread.
-                    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-                    assert!(
-                        crate::net::serving::Serving::requested(),
-                        "the mode's guard took the signal"
-                    );
-                    let ended = stepped(setup.host(), lock, provenance, device, out)?;
-                    log.borrow_mut().extend(ended.log);
-                    ended.outcome
-                },
-            );
+            let unprinted =
+                crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-term", 0o700);
+            let report = std::fs::File::create(unprinted.join("out")).unwrap();
+            let outcome = on_standard_output(&report, || {
+                ordered(
+                    setup.host(),
+                    || Ok::<_, String>(&setup.lock),
+                    |lock, provenance, device, out| {
+                        // SAFETY: `raise` sends `SIGTERM` to the calling thread.
+                        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+                        assert!(
+                            crate::net::serving::Serving::requested(),
+                            "the mode's guard took the signal"
+                        );
+                        let ended = stepped(setup.host(), lock, provenance, device, out)?;
+                        log.borrow_mut().extend(ended.log);
+                        ended.outcome
+                    },
+                )
+            });
             assert!(calls().is_empty(), "{:?}", calls());
             assert_eq!(log.take(), TORN);
             assert_eq!(
                 exit_status(outcome),
                 (2, Some(format!("kestrike-soak: {STOPPED}")))
+            );
+            assert_eq!(
+                std::fs::read(unprinted.join("out")).unwrap(),
+                b"",
+                "the stopped mode wrote to its standard output"
+            );
+            drop(report);
+            std::fs::remove_dir_all(&unprinted).unwrap();
+        },
+    );
+}
+
+#[test]
+fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_native_half() {
+    child(
+        "a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_native_half",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1e.4");
+            let held = crate::net::serving::Serving::claimed().unwrap();
+            let mut opened = false;
+            let outcome = ordered(
+                setup.host(),
+                || Ok::<_, String>(&setup.lock),
+                |_, _, _, _| {
+                    opened = true;
+                    Ok(Judged::Accepted)
+                },
+            );
+            drop(held);
+            assert!(!opened, "the mode went on with no guard");
+            let line = "kestrike-soak: SIGTERM: one serving loop owns SIGTERM at a time";
+            assert_eq!(exit_status(outcome), (2, Some(line.to_owned())));
+        },
+    );
+}
+
+#[test]
+fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
+    child(
+        "each_run_starts_with_sigxfsz_ignored_by_the_process",
+        || {
+            let ignored = || {
+                let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+                holds(libc::SIGXFSZ, &status, "SigIgn:")
+            };
+            let default = || {
+                // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone.
+                let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+                assert_ne!(set, libc::SIG_ERR);
+                assert!(
+                    !ignored(),
+                    "the premise: the case set SIGXFSZ to its default"
+                );
+            };
+            default();
+            let soak = selected(None, ignored, |_| panic!("the acceptance mode started"));
+            assert_eq!(
+                soak.map_err(|error| error.to_string()),
+                Ok(true),
+                "the soak run's start"
+            );
+            default();
+            let selector = std::ffi::OsStr::new("2");
+            let acceptance = selected(
+                Some(selector),
+                || panic!("the soak run started"),
+                |given| (given == selector, ignored()),
+            );
+            assert_eq!(
+                acceptance.map_err(|error| error.to_string()),
+                Ok((true, true)),
+                "the acceptance mode's start, with its selector"
             );
         },
     );

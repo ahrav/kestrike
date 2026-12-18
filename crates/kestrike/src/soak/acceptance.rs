@@ -6,14 +6,13 @@
 //! supervisor's containment, which parks the process with the custody it still holds.
 
 use std::fmt::Display;
-use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
+use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
@@ -25,8 +24,8 @@ use crate::storage::device::connect::{
     teardown_reserved, teardown_watchdog, unregistered,
 };
 use crate::storage::{
-    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport,
-    Provenance, ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
+    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -137,26 +136,21 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
-fn sink(stream: BorrowedFd<'_>, patience: Duration) -> std::io::Result<Threaded> {
-    Threaded::new(std::fs::File::from(stream.try_clone_to_owned()?), patience)
+pub fn selected<T>(
+    selector: Option<&std::ffi::OsStr>,
+    soak: impl FnOnce() -> T,
+    acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
+) -> std::io::Result<T> {
+    limits_as_errors()?;
+    Ok(match selector {
+        None => soak(),
+        Some(selector) => acceptance(selector),
+    })
 }
 
 pub(super) fn output() -> Result<Threaded, Unjudged> {
     sink(std::io::stdout().as_fd(), SMOKE.patience)
         .map_err(|error| Unjudged::Undelivered(format!("standard output: {error}")))
-}
-
-/// `said` writes `line` and a line feed to a duplicate of `stream` and waits at most `patience` for that write.
-///
-/// # Errors
-///
-/// `said` propagates errors from duplicating `stream`, starting the writer thread, or calling [`Threaded::print`].
-pub(super) fn said(
-    stream: BorrowedFd<'_>,
-    line: &dyn Display,
-    patience: Duration,
-) -> std::io::Result<()> {
-    sink(stream, patience)?.print(format!("{line}\n"))
 }
 
 pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
@@ -221,7 +215,13 @@ fn opened(
     {
         Ok(registration) => registration,
         Err(error) => {
-            return Err(torn_behind(format!("registration: {error:?}"), env, arena).into());
+            let failure = unstepped(
+                format!("registration: {error:?}"),
+                teardown_watchdog,
+                |watchdog| env.finish(watchdog),
+                || release(arena),
+            );
+            return Err(failure.into());
         }
     };
     let stepped = step::<Spdk>(
@@ -297,15 +297,6 @@ pub(super) fn unstepped<E: std::fmt::Debug>(
     behind(
         error,
         arm().and_then(|watchdog| torn_down(watchdog, finish, release)),
-    )
-}
-
-fn torn_behind(error: String, env: Environment, arena: BufferArena<LinuxPlatform>) -> String {
-    unstepped(
-        error,
-        teardown_watchdog,
-        |watchdog| env.finish(watchdog),
-        || release(arena),
     )
 }
 
@@ -491,165 +482,6 @@ fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> String {
         ),
         nvme.volume,
     )
-}
-
-/// `Output` lets the output thread wait for write readiness until a deadline.
-pub(super) trait Output: Write + Send + 'static {
-    /// `ready` returns `true` once a write of at most [`libc::PIPE_BUF`] bytes can proceed, and `false` once `until`
-    /// has passed. With `until` as `None`, `ready` waits for the writer alone.
-    fn ready(&self, until: Option<Instant>) -> std::io::Result<bool>;
-}
-
-/// For `File`, `ready` retries an interrupted `poll` and propagates other `poll` errors.
-impl Output for std::fs::File {
-    fn ready(&self, until: Option<Instant>) -> std::io::Result<bool> {
-        let mut descriptor = libc::pollfd {
-            fd: self.as_raw_fd(),
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        loop {
-            let wait = match until.map(|until| until.saturating_duration_since(Instant::now())) {
-                None => -1,
-                Some(Duration::ZERO) => return Ok(false),
-                Some(left) => i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX),
-            };
-            // SAFETY: `descriptor` is one initialized `pollfd` that names this file's open descriptor, and `poll`
-            // reads and writes that one entry.
-            match unsafe { libc::poll(&raw mut descriptor, 1, wait) } {
-                0 => {}
-                -1 => {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() != std::io::ErrorKind::Interrupted {
-                        return Err(error);
-                    }
-                }
-                _ => return Ok(true),
-            }
-        }
-    }
-}
-
-/// `wrote` writes `record` in parts of at most [`libc::PIPE_BUF`] bytes and then flushes `writer`. It starts each
-/// part once `writer` reports ready, ahead of `until`. `Ok(false)` means `until` passed with a part of `record`
-/// unwritten.
-fn wrote<W: Output>(
-    writer: &mut W,
-    record: &[u8],
-    until: Option<Instant>,
-) -> std::io::Result<bool> {
-    let mut rest = record;
-    while !rest.is_empty() {
-        if !writer.ready(until)? || until.is_some_and(|until| Instant::now() >= until) {
-            return Ok(false);
-        }
-        match writer.write(&rest[..rest.len().min(libc::PIPE_BUF)]) {
-            Ok(0) => {
-                let short = "failed to write whole buffer";
-                return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, short));
-            }
-            Ok(taken) => rest = &rest[taken..],
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    writer.flush().map(|()| true)
-}
-
-/// `print` returns once the write of `record` has ended or the sink's bound has passed.
-pub(super) trait Sink {
-    fn print(&mut self, record: String) -> std::io::Result<()>;
-}
-
-/// One output thread owns `writer` and drops it on exit.
-///
-/// When `Instant::now() + patience` is representable, `print` uses that instant as the write deadline. In either
-/// case, `print` waits up to `patience` for the thread's result, and it returns `TimedOut` for a result whose
-/// write ended after the deadline.
-///
-/// A timeout disconnects `records`, so later `print` calls fail before queuing a record. Dropping `Threaded` also
-/// disconnects `records`. The thread exits after it reads the disconnected channel, and dropping `Threaded` joins
-/// a thread that has exited. A write that waits inside `writer` past the deadline keeps the thread until the
-/// write returns, and the record can reach the writer after `print` has returned its error.
-///
-/// The thread blocks `SIGXFSZ` on itself before it writes, so a record written past the file size limit is the
-/// output error `EFBIG`, and the process keeps its custody. A thread whose mask call fails skips the write and
-/// returns an output error.
-pub(super) struct Threaded {
-    records: Option<std::sync::mpsc::Sender<(String, Option<Instant>)>>,
-    written: std::sync::mpsc::Receiver<(std::io::Result<bool>, Instant)>,
-    patience: Duration,
-    writer: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Threaded {
-    pub(super) fn new<W: Output>(mut writer: W, patience: Duration) -> std::io::Result<Self> {
-        let (records, queued) = std::sync::mpsc::channel::<(String, Option<Instant>)>();
-        let (ended, written) = std::sync::mpsc::channel();
-        let writer = std::thread::Builder::new()
-            .name("acceptance-output".to_owned())
-            .spawn(move || {
-                let blocked = file_size_signal_blocked();
-                for (record, until) in queued {
-                    let result = if blocked {
-                        wrote(&mut writer, record.as_bytes(), until)
-                    } else {
-                        Err(std::io::Error::other(
-                            "the output thread could not block SIGXFSZ",
-                        ))
-                    };
-                    if ended.send((result, Instant::now())).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self {
-            records: Some(records),
-            written,
-            patience,
-            writer: Some(writer),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn patience(&self) -> Duration {
-        self.patience
-    }
-}
-
-impl Drop for Threaded {
-    fn drop(&mut self) {
-        self.records = None;
-        if let Some(writer) = self.writer.take_if(|writer| writer.is_finished()) {
-            let _ = writer.join();
-        }
-    }
-}
-
-impl Sink for Threaded {
-    fn print(&mut self, record: String) -> std::io::Result<()> {
-        let unheard = || std::io::Error::other("the writer ended with no result");
-        let records = (self.records.as_ref())
-            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
-        let until = Instant::now().checked_add(self.patience);
-        records.send((record, until)).map_err(|_| unheard())?;
-        let inside = |ended: Instant| until.is_none_or(|until| ended <= until);
-        match self.written.recv_timeout(self.patience) {
-            Ok((Ok(true), ended)) if inside(ended) => Ok(()),
-            Ok((Err(error), ended)) if inside(ended) => Err(error),
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {
-                self.records = None;
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!("the write did not end within {:?}", self.patience),
-                ))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.records = None;
-                Err(unheard())
-            }
-        }
-    }
 }
 
 pub(super) fn printed(out: &mut dyn Sink, text: &dyn Display) -> Result<(), Unjudged> {

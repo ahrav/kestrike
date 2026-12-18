@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::acceptance::said;
+use super::output::said;
 use super::store::Opened;
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{

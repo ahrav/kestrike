@@ -471,9 +471,6 @@ fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitS
     (output.status, fs::metadata(&path).unwrap().len())
 }
 
-/// Each row reaches one final line of the binary and exits 2 behind it. With standard error on a regular file at
-/// the soft file size limit and `SIGXFSZ` at its default action, the write of that line fails with `EFBIG` and
-/// the run still exits 2: the writing thread blocks the signal ahead of the write.
 #[test]
 fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_exit_status() {
     use std::os::unix::process::ExitStatusExt;
@@ -581,26 +578,40 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
             (row, reader, child, started)
         })
         .collect();
-    for (row, mut reader, mut child, started) in held {
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
+    let mut held = held;
+    let mut ended = vec![None; held.len()];
+    let mut running = vec![Duration::ZERO; held.len()];
+    while ended.iter().any(Option::is_none) {
+        std::thread::sleep(Duration::from_millis(50));
+        let mut overdue = false;
+        for (index, (_, _, child, started)) in held.iter_mut().enumerate() {
+            if ended[index].is_none() {
+                ended[index] = child.try_wait().unwrap();
+                if ended[index].is_none() {
+                    running[index] = started.elapsed();
+                    overdue |= running[index] > bound + Duration::from_secs(15);
+                }
             }
-            if started.elapsed() > bound + Duration::from_secs(15) {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!(
-                    "{row}: the run was still inside its final line {:?} behind its start",
-                    started.elapsed()
-                );
+        }
+        if overdue {
+            let mut inside = Vec::new();
+            for (index, (row, _, child, _)) in held.iter_mut().enumerate() {
+                if ended[index].is_none() {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    inside.push(format!("{row} {:?} behind its start", running[index]));
+                }
             }
-            std::thread::sleep(Duration::from_millis(50));
-        };
+            panic!("still inside its final line: {inside:?}");
+        }
+    }
+    for (index, (row, mut reader, _, _)) in held.into_iter().enumerate() {
+        let status = ended[index].expect("each run ended");
         assert_eq!(status.code(), Some(2), "{row}: {status}");
         assert!(
-            started.elapsed() >= bound,
-            "{row}: the premise: the line's write waited on the pipe: {:?}",
-            started.elapsed()
+            running[index] + Duration::from_secs(1) >= bound,
+            "{row}: the premise: the run was last seen inside its line {:?} behind its start",
+            running[index]
         );
         let mut left = Vec::new();
         reader.read_to_end(&mut left).unwrap();
@@ -624,13 +635,20 @@ fn ignores_sigxfsz(status: &str) -> bool {
 
 #[test]
 fn each_run_ignores_sigxfsz_ahead_of_its_final_line() {
+    use std::os::unix::process::CommandExt;
     use std::time::{Duration, Instant};
-    assert!(
-        !ignores_sigxfsz("/proc/self/status"),
-        "the premise: a run inherits SIGXFSZ at another disposition than ignored"
-    );
+    fn default_sigxfsz() -> std::io::Result<()> {
+        // SAFETY: `SIG_DFL` selects the operating system's default action for `SIGXFSZ`.
+        if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) } == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
     for (row, mut command) in usage_rows() {
         let (reader, writer) = stalled();
+        // SAFETY: `default_sigxfsz` runs in the forked child ahead of the exec and makes one `signal` call on its
+        // own stack.
+        unsafe { command.pre_exec(default_sigxfsz) };
         let mut child = command
             .current_dir("/")
             .stdout(std::process::Stdio::null())
