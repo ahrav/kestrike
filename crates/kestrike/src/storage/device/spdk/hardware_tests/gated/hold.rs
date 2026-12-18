@@ -486,7 +486,7 @@ impl Writes {
             of,
             delta: (FIRST_SLOT_UNIT + slots) * IO_UNIT as u64,
             payload: { layout.units } * IO_UNIT as u64,
-            roots: 0,
+            first_root: None,
             filled: None,
             landing: None,
             turn: Box::new(std::hint::spin_loop),
@@ -646,8 +646,9 @@ pub(crate) struct Hold {
     /// The first byte of the delta region and the first byte of the payload.
     delta: u64,
     payload: u64,
-    /// The count of the tenure's writes into the root area, and the start of its last payload write.
-    roots: u32,
+    /// The start of the first write into the root area that a driver of the tenure took, and the start of
+    /// the last payload write one took.
+    first_root: Option<u64>,
     filled: Option<u64>,
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
@@ -660,28 +661,26 @@ pub(crate) struct Hold {
 
 impl Hold {
     /// `takes` is whether the write that starts at `start`, the tenure's next, is the one the hold's instant
-    /// names. The activation record is the write at its unit. The root slot's two states take the first and
-    /// the second write into the root area. The segment's take the tenure's first payload write, which is a
-    /// later segment of a fill's record, since a fill submits its first buffer last. The header's take the
-    /// first payload write that starts below the payload write before it. The suffix's take the first
-    /// write into the delta region behind a payload write. The writes count as the cache submits them,
-    /// whether or not the driver then takes them.
-    fn takes(&mut self, start: u64) -> bool {
+    /// names, by the writes a driver took ahead of it ([`Hold::passed`]). The activation record is the
+    /// write at its unit. `root-slot-write` takes the first write into the root area. `root-slot-landed`
+    /// takes the first write into the root area that starts elsewhere than the first one a driver took,
+    /// which is the other slot's: a first slot's write that the cache submits again at its start, behind
+    /// a refusal or a failed completion, is not the second slot's. The segment's take the tenure's first
+    /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
+    /// last. The header's take the first payload write that starts below the payload write before it. The
+    /// suffix's take the first write into the delta region behind a payload write.
+    fn takes(&self, start: u64) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
             return false;
         }
         let unit = IO_UNIT as u64;
         let (root, payload) = (start < ROOT_UNITS * unit, start >= self.payload);
-        let (roots, filled) = (self.roots, self.filled);
-        self.roots = roots.saturating_add(u32::from(root));
-        if payload {
-            self.filled = Some(start);
-        }
+        let (first, filled) = (self.first_root, self.filled);
         match self.of.instant {
             Instant::ActivationWrite => start == ACTIVATION_UNIT * unit,
-            Instant::RootSlotWrite => root && roots == 0,
-            Instant::RootSlotLanded => root && roots == 1,
+            Instant::RootSlotWrite => root && first.is_none(),
+            Instant::RootSlotLanded => root && first.is_some_and(|first| first != start),
             Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
             Instant::HeaderWrite | Instant::HeaderLanded => {
                 payload && filled.is_some_and(|last| start < last)
@@ -689,6 +688,19 @@ impl Hold {
             Instant::SuffixWrite | Instant::SuffixLanded => {
                 filled.is_some() && (self.delta..self.payload).contains(&start)
             }
+        }
+    }
+
+    /// `passed` counts the write at `start` among the writes ahead of the hold's. The wrapper calls it once
+    /// a driver took the write's submit: a write the driver refused reached no device, and counts for
+    /// nothing.
+    fn passed(&mut self, start: u64) {
+        let unit = IO_UNIT as u64;
+        if start < ROOT_UNITS * unit {
+            self.first_root.get_or_insert(start);
+        }
+        if start >= self.payload {
+            self.filled = Some(start);
         }
     }
 }
@@ -1214,14 +1226,22 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         self.passed.push(Passed { token, number, len });
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
-        if let Err(refusal) = submitted {
-            self.passed.retain(|passed| passed.number != number);
-            // The device's refusal passes on unchanged whether or not its line synced.
-            let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
-            let _ = self.writes.borrow_mut().line(&line);
-            // A landed write the driver refused has no completion to withhold: the arming ends.
-            let why = format!("the driver refused the held write: {:?}", refusal.reason);
-            self.ended(Some(token), &why);
+        match submitted {
+            // The driver took the write: it counts among the writes ahead of a hold that is still armed.
+            Ok(()) => {
+                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
+                    hold.passed(device.start());
+                }
+            }
+            Err(refusal) => {
+                self.passed.retain(|passed| passed.number != number);
+                // The device's refusal passes on unchanged whether or not its line synced.
+                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
+                let _ = self.writes.borrow_mut().line(&line);
+                // A landed write the driver refused has no completion to withhold: the arming ends.
+                let why = format!("the driver refused the held write: {:?}", refusal.reason);
+                self.ended(Some(token), &why);
+            }
         }
         submitted
     }

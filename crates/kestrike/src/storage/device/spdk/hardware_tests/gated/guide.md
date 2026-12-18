@@ -289,7 +289,7 @@ it:
 | --- | --- | --- | --- |
 | `activation-write` | the write at the activation record's unit, unit 8 | the write | old |
 | `root-slot-write` | the tenure's first write into the root area, units 0 to 7 | the write | old |
-| `root-slot-landed` | the tenure's second write into the root area | its completion | new |
+| `root-slot-landed` | the tenure's first write into the root area that starts elsewhere than the first one the driver took: the other slot's | its completion | new |
 | `segment-write`, `segment-landed` | the tenure's first payload write, which is a later segment of a fill's record: a fill submits its first buffer, which holds the header, last | the write; its completion | old; new |
 | `header-write`, `header-landed` | the first payload write that starts below the payload write before it: a fill's header segment, its last data write and its lowest start | the write; its completion | old; new |
 | `suffix-write`, `suffix-landed` | the first write into the delta region behind a payload write: the first suffix block behind a fill | the write; its completion | old; new |
@@ -311,8 +311,10 @@ line on, so no later command reaches the device and no write's completion reache
 at the hold is refused or fails, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, and the
-tenure runs on as one that holds nothing; at the first three the write or its completion passes on. The writes count as the cache
-submits them, whether or not the driver takes them. The read at the hold waits on the driver under no bound
+tenure runs on as one that holds nothing; at the first three the write or its completion passes on. A write
+counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
+counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
+a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
 of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
 its unit. A trip record that does not
 publish leaves the latched record and no park: the owner ends 1.

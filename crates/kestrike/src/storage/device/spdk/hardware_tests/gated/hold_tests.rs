@@ -2050,3 +2050,87 @@ fn a_record_arms_once_and_a_second_arming_leaves_the_hold_as_it_stands() {
     assert!(!again, "a second arming behind an ended one arms nothing");
     case.stopped();
 }
+
+/// A write counts among the writes ahead of the hold's only once the driver took it, and the second root
+/// slot is told by its start. Under `root-slot-landed` a first slot's write that the driver refused, or
+/// that the device failed, and that is submitted again at its start is not held: the hold stands at the
+/// other slot's write, which the trip record names. Under `suffix-write` a payload write that the driver
+/// refused is no fill: a write into the delta region behind it passes on, and the one behind the payload
+/// write the driver took is held.
+#[test]
+fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_told_by_its_start() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum First {
+        Refused,
+        Failed,
+    }
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let arena = arena();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for first in [First::Refused, First::Failed] {
+        let mut case = holding(Instant::RootSlotLanded);
+        if first == First::Refused {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let submitted = unsafe { case.held.submit_write(token(1), units(0, 1), memory(0)) };
+        assert_eq!(submitted.is_err(), first == First::Refused, "{first:?}");
+        if first == First::Failed {
+            let failed = Fault::Status(DeviceStatus::Kernel(-5));
+            case.control.fault(token(1), failed);
+            assert_eq!(case.picked(), [1], "{first:?}: the failed completion");
+        }
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(0, 1), memory(1)) }.unwrap();
+        assert_eq!(
+            case.picked(),
+            [2],
+            "{first:?}: the first slot's write again"
+        );
+        assert_eq!(case.trip(), None, "{first:?}: no hold at the first slot");
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(3), units(4, 1), memory(2)) }.unwrap();
+        assert_eq!(case.picked(), [0_u64; 0], "{first:?}: the second slot's");
+        let held = case.trip().map(|trip| (trip.start, trip.kept));
+        assert_eq!(held, Some((4 * UNIT, false)), "{first:?}");
+        let lines = case.lines();
+        let last = &lines.last().expect("the hold's line")["held"];
+        assert_eq!(
+            last["start"].as_u64(),
+            Some(4 * UNIT),
+            "{first:?}: {lines:?}"
+        );
+        assert_eq!(case.parks.get(), 1, "{first:?}");
+        case.stopped();
+    }
+    let mut case = holding(Instant::SuffixWrite);
+    case.control.refuse_next(full);
+    // SAFETY: as above.
+    let refused = unsafe { case.held.submit_write(token(1), units(40, 1), memory(0)) };
+    assert_eq!(refused.map_err(|refusal| refusal.reason), Err(full.reason));
+    // SAFETY: as above.
+    let early = unsafe { case.held.submit_write(token(2), units(22, 1), memory(1)) };
+    assert_eq!(early, Ok(()), "a delta write behind no fill passes on");
+    assert_eq!(case.picked(), [2]);
+    assert_eq!(
+        case.trip(),
+        None,
+        "no hold behind a payload write the driver refused"
+    );
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(3), units(40, 1), memory(2)) }.unwrap();
+    assert_eq!(case.picked(), [3]);
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(4), units(22, 1), memory(3)) };
+    assert!(kept.is_err(), "the suffix write behind the fill is kept");
+    let held = case.trip().map(|trip| (trip.start, trip.kept));
+    assert_eq!(held, Some((22 * UNIT, true)));
+    assert_eq!(case.parks.get(), 1);
+    case.stopped();
+}
