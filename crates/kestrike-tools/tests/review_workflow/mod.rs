@@ -1843,6 +1843,29 @@ fn the_python3_stand_in_runs_the_validator_alone() {
     assert!(started.is_err(), "{started:?}");
 }
 
+/// A render's child starts with `PATH` and `FAIL` and no variable of the test process: the script
+/// prints the environment its shell started with, one entry a line, from `/proc/$$/environ`. An
+/// exported function of the test process named for a program of the render would stand in that
+/// listing; `bash` runs such a function ahead of the stand-in of that name on `PATH`. The first
+/// assertion compares names alone, so where it fails it prints the names of the test process's
+/// variables and none of their values.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_render_starts_its_child_with_path_and_fail_alone() {
+    use children::{Claim, on_path, render, tree};
+    let scratch = tree(Claim::Plain);
+    let path = on_path(&scratch.path().join("bin"));
+    let path = path.to_str().expect("the child's PATH is UTF-8");
+    let done = render(&scratch, "tr '\\0' '\\n' < \"/proc/$$/environ\"", true);
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    let entry = |line| str::split_once(line, '=').unwrap_or((line, ""));
+    let mut started: Vec<(&str, &str)> = done.stdout.lines().map(entry).collect();
+    started.sort_unstable();
+    let names: Vec<&str> = started.iter().map(|&(name, _)| name).collect();
+    assert_eq!(names, ["FAIL", "PATH"], "the child's variables");
+    assert_eq!(started, [("FAIL", "1"), ("PATH", path)]);
+}
+
 #[test]
 fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
     let scratch = Scratch::new();

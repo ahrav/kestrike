@@ -370,9 +370,11 @@ pub fn tree(claim: Claim) -> Scratch {
     scratch
 }
 
-/// `render` runs `script` as `bash -c <script>` in `tree` with `FAIL` set to `1` or `0` and the tree's
-/// `bin/` first on `PATH`; the rest of the environment is the test process's less `BASH_ENV`, whose
-/// file noninteractive `bash` would run ahead of the script.
+/// `render` runs `script` as `bash -c <script>` in `tree` with the tree's `bin/` first on `PATH`. The
+/// child gets `PATH`, `FAIL` as `1` or `0`, and no other variable of the test process: noninteractive
+/// `bash` would run the file a caller's `BASH_ENV` names ahead of the script, take the shell options
+/// of a caller's `SHELLOPTS` and `BASHOPTS`, and define each function a caller exports, which then
+/// runs in place of the program of its name on `PATH`.
 pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
@@ -382,8 +384,8 @@ pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
     command
         .args(["-c", script])
         .current_dir(root)
+        .env_clear()
         .env("FAIL", if fail { "1" } else { "0" })
-        .env_remove("BASH_ENV")
         .env("PATH", path);
     decoded(bounded(command, LIMIT))
 }
