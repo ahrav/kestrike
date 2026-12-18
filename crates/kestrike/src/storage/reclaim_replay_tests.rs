@@ -483,6 +483,99 @@ fn a_perturbed_reclaim_trace_fails_the_replay_at_the_changed_state() {
     assert!(error.starts_with("state at 6: "), "{error}");
 }
 
+/// A trace altered in one member of one step's recorded event fails the replay at that step, through the comparison of the call's return with the event: the outcome and the value of a certification, and the released and the returned flag of a service. No member of an event enters the comparison of the storage with the model's state, so each of these traces replays where the return is not compared with the event.
+#[test]
+fn negative_control_a_trace_altered_in_a_recorded_event_fails_at_its_step() {
+    let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+    // In pinnedReaderHolds the certification at state 5 completes a pass at era 1, and the service at state 10 releases the anchor and returns the slot.
+    for (at, member, committed, altered, refused) in [
+        (
+            5,
+            "res",
+            Value::from("Certified"),
+            Value::from("Advanced"),
+            r#"certify at 5: Certified 1 false false, recorded ("Advanced", 1, false, false)"#,
+        ),
+        (
+            5,
+            "value",
+            number(1),
+            number(2),
+            r#"certify at 5: Certified 1 false false, recorded ("Certified", 2, false, false)"#,
+        ),
+        (
+            10,
+            "released",
+            Value::from(true),
+            Value::from(false),
+            r#"service at 10: Returned 0 true true, recorded ("Returned", 0, false, true)"#,
+        ),
+        (
+            10,
+            "returned",
+            Value::from(true),
+            Value::from(false),
+            r#"service at 10: Returned 0 true true, recorded ("Returned", 0, true, false)"#,
+        ),
+    ] {
+        let replayed = edited("pinnedReaderHolds", |trace| {
+            let recorded = &mut trace["states"][at][STATE]["ev"][member];
+            assert_eq!(*recorded, committed, "premise: state {at}'s {member}");
+            *recorded = altered;
+        });
+        assert_eq!(replayed, Err(refused.into()), "state {at}'s {member}");
+    }
+}
+
+/// A state altered in one of the members the replay compares fails the replay at that state, through the comparison of the storage with the model's state: the era, a pin, the slot's incarnation, its count, its stamp, each field of the pass, and what is outstanding. Each row changes what one member of that comparison reads and no other: the anchor's flag cleared beside one right lowers the count and leaves it above zero, and one more right with the anchor's flag cleared keeps the count and raises the leases outstanding.
+#[test]
+fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state() {
+    let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+    let (anchored, cleared) = (Value::from(true), Value::from(false));
+    // State 2 of rightLast is the first certification of a pass over a retired slot: era 2, no pin, incarnation 1, one right beside the anchor, stamp 1, and a pass that started at era 2, has seen no pin and visits record 1 next.
+    let rows = [
+        ("the era", vec![("/era", number(2), number(3))]),
+        ("a pin", vec![("/pins/#map/0/1", number(0), number(1))]),
+        ("the incarnation", vec![("/inc", number(1), number(2))]),
+        (
+            "the count",
+            vec![("/anchored", anchored.clone(), cleared.clone())],
+        ),
+        ("the stamp", vec![("/stamp", number(1), number(2))]),
+        (
+            "the pass's start",
+            vec![("/pass/start", number(2), number(1))],
+        ),
+        (
+            "the pass's smallest pin",
+            vec![("/pass/low", number(NOPIN), number(1))],
+        ),
+        (
+            "the pass's next record",
+            vec![("/pass/next", number(1), number(0))],
+        ),
+        (
+            "what is outstanding",
+            vec![
+                ("/rights", number(1), number(2)),
+                ("/anchored", anchored, cleared),
+            ],
+        ),
+    ];
+    for (member, edits) in rows {
+        let replayed = edited("rightLast", |trace| {
+            let state = &mut trace["states"][2][STATE];
+            for (at, committed, altered) in edits {
+                let recorded = state.pointer_mut(at).unwrap();
+                assert_eq!(*recorded, committed, "premise: state 2's {at}");
+                *recorded = altered;
+            }
+        });
+        let error = replayed.expect_err(member);
+        assert!(error.starts_with("state at 2: "), "{member}: {error}");
+    }
+}
+
 /// The reclaim replay requires `mbt::actionTaken` to match the model's action label exactly, including case and wrapper. A mismatch fails the replay at that state's index.
 #[test]
 fn negative_control_a_relabelled_reclaim_state_fails_the_replay_at_its_state() {
@@ -539,18 +632,24 @@ fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
     );
 }
 
-/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps, and steps of -1, of 0, of null and of no member, both with every state kept and with none. Steps of 0 with no state is the one row whose count is a count, so the empty trace alone is what it refuses. A trace of its `init` state alone, with steps of 0, replays.
+/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps, and steps of -1, of 0, of null and of no member, each with every state kept, with the `init` state alone and with none. Steps of 0 with no state is the one row of an empty trace whose count is a count, so the empty trace alone is what it refuses. The `init` state alone fits steps of 0 and replays; beside it, steps of -1, of null and of no member are refused for the count alone, which is no count.
 #[test]
 fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_state() {
     let short = edited("pinnedReaderHolds", |trace| {
         trace["states"].as_array_mut().unwrap().pop();
     });
     assert_eq!(short, Err("fixture length".into()));
-    for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
-        for emptied in [false, true] {
-            let refused = edited("pinnedReaderHolds", |trace| {
-                if emptied {
-                    trace["states"] = serde_json::json!([]);
+    let zero = Value::from(0);
+    for steps in [
+        Some((-1).into()),
+        Some(zero.clone()),
+        Some(Value::Null),
+        None,
+    ] {
+        for kept in [None, Some(1), Some(0)] {
+            let replayed = edited("pinnedReaderHolds", |trace| {
+                if let Some(kept) = kept {
+                    trace["states"].as_array_mut().unwrap().truncate(kept);
                 }
                 let meta = trace["#meta"]["reclaim"].as_object_mut().unwrap();
                 match steps.clone() {
@@ -558,21 +657,17 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
                     None => meta.remove("steps"),
                 };
             });
-            assert_eq!(
-                refused,
-                Err("fixture length".into()),
-                "{steps:?}, emptied: {emptied}"
-            );
+            let expected = if steps.as_ref() == Some(&zero) && kept == Some(1) {
+                Ok(vec![("init".to_owned(), String::new())])
+            } else {
+                Err("fixture length".into())
+            };
+            assert_eq!(replayed, expected, "{steps:?}, states kept: {kept:?}");
         }
     }
-    let first = edited("pinnedReaderHolds", |trace| {
-        trace["states"].as_array_mut().unwrap().truncate(1);
-        trace["#meta"]["reclaim"]["steps"] = 0.into();
-    });
-    assert_eq!(first, Ok(vec![("init".to_owned(), String::new())]));
 }
 
-/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order.
+/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the pins the storage reports: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order. The fifth holds the committed rows and a further row of reader 1 behind them, which decodes by reader to the same pins and which a check of the first two rows passes.
 #[test]
 fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_its_state() {
     let row = |reader: i64, era: i64| {
@@ -589,6 +684,10 @@ fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_
         ),
         (vec![row(0, 2), row(0, 1)], "[Some(0), Some(0)]"),
         (vec![row(1, 1), row(0, 0)], "[Some(1), Some(0)]"),
+        (
+            vec![row(0, 1), row(1, 0), row(1, 0)],
+            "[Some(0), Some(1), Some(1)]",
+        ),
     ] {
         let altered = edited("pinnedReaderHolds", |trace| {
             let table = &mut trace["states"][1][STATE]["pins"]["#map"];

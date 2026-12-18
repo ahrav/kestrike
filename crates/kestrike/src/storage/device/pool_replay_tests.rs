@@ -678,6 +678,20 @@ fn a_trace_that_names_retired_in_its_metadata_alone_reads_as_not_retiring() {
     assert!(retires(fixture("retire")));
 }
 
+/// A trace that retires no buffer and holds the word `Retired` in a further member of one buffer's record, beside that buffer's class, reads as not retiring: the class alone is read, where a search of a state's record, down to the buffer's own, would find the word.
+#[test]
+fn a_trace_that_names_retired_beside_a_buffers_class_reads_as_not_retiring() {
+    let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
+    let buffer = &mut trace["states"][0][STATE]["bufs"]["#map"][0][1];
+    assert_eq!(buffer["set"], "Free", "premise: the buffer's class");
+    buffer["note"] = "Retired".into();
+    assert!(
+        buffer.to_string().contains("Retired"),
+        "premise: the buffer's record holds the word"
+    );
+    assert!(!retires(&trace.to_string()));
+}
+
 #[test]
 fn negative_control_an_incarnation_past_the_last_fails_at_its_state() {
     let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
