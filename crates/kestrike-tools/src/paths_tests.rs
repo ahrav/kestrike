@@ -1417,6 +1417,8 @@ fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_pas
 
 const TAKEN: &str = "KESTRIKE_PATHS_TAKEN_ROLE";
 const TAKEN_FILTER: &str = "paths::tests::role_that_meets_a_taken_name";
+/// The words a start of the role carries, which the role holds its own start to.
+const TAKEN_WORDS: [&str; 3] = ["--exact", TAKEN_FILTER, "--test-threads=1"];
 
 /// The constructor passes over a taken name and leaves it. The helper's counter is the process's,
 /// one for every label, and a taken name leaves no trace, so beside other cases no reading of
@@ -1440,11 +1442,11 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
 }
 
 /// `taken_role` starts this executable again as [`role_that_meets_a_taken_name`], with `parent`
-/// in the role's variable and standard input closed, and returns whether the child succeeded and
-/// what it printed.
+/// in the role's variable and the null device as its standard input, and returns whether the
+/// child succeeded and what it printed.
 fn taken_role(parent: &Path) -> (bool, String) {
     let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
-        .args(["--exact", TAKEN_FILTER, "--test-threads=1"])
+        .args(TAKEN_WORDS)
         .env(TAKEN, parent)
         .stdin(std::process::Stdio::null())
         .output()
@@ -1459,19 +1461,26 @@ fn taken_role(parent: &Path) -> (bool, String) {
 
 /// The role takes its parent from its variable, so it makes its scratches by the checking entry:
 /// a start with a parent that group and others can write, with no sticky bit, fails with the
-/// entry's refusal and leaves that parent empty.
+/// entry's refusal, which names that parent, and leaves it empty and unentered: its modification
+/// time is the one the case set ahead of the start, so nothing was made in it and removed.
 #[test]
 fn the_role_that_meets_a_taken_name_makes_nothing_in_a_parent_that_others_can_write() {
     let scratch = Scratch::new("paths-taken-open");
     let open = scratch.0.join("open");
     private(&open);
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    aged(&open);
     let (passed, printed) = taken_role(&open);
     fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
     assert!(!passed, "{printed}");
-    let refusal = "which another account owns or which group or others can write";
-    assert!(printed.contains(refusal), "{printed}");
+    let refusal = format!(
+        "the scratch parent {0} lies in {0}, which another account owns or which group or others \
+         can write without the sticky bit",
+        open.display()
+    );
+    assert!(printed.contains(&refusal), "{printed}");
     assert!(names_in(&open).is_empty(), "{printed}");
+    assert!(unentered(&open), "an entry was made and removed");
 }
 
 /// The role of [`the_constructor_passes_over_a_taken_name_and_leaves_it`]: it returns at once
@@ -1484,7 +1493,7 @@ fn the_role_that_meets_a_taken_name_makes_nothing_in_a_parent_that_others_can_wr
 #[test]
 fn role_that_meets_a_taken_name() {
     let started: Vec<String> = std::env::args().skip(1).collect();
-    if started != ["--exact", TAKEN_FILTER, "--test-threads=1"] {
+    if started != TAKEN_WORDS {
         return;
     }
     let Some(parent) = std::env::var_os(TAKEN) else {
