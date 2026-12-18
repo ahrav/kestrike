@@ -369,7 +369,8 @@ fn each_namespace_file_is_judged_at_its_own_spelled_and_resolved_path() {
 /// a mount below `proc` from the place it prints for the `proc` mount, so where that place is spelled otherwise
 /// than the base's canonical name, the record of a mount over the file names neither the file's resolved path nor
 /// the file as spelled. `shown_link` holds each record against the file's two paths from the mount's place as
-/// well. The control row is the same table with no mount below `proc`.
+/// well: the file as spelled, and its resolved path, which neither spelled path names where both task links lead
+/// to a numbered directory. Each control row is the same table with no mount below `proc`.
 #[test]
 fn a_mount_at_a_namespace_file_refuses_from_the_place_the_table_names_the_proc_mount_at() {
     let fixture = respelled();
@@ -395,6 +396,18 @@ fn a_mount_at_a_namespace_file_refuses_from_the_place_the_table_names_the_proc_m
             "a mount at {task}/ns/net, named from the place of the proc mount"
         );
     }
+    fs::rename(host.proc.join("self"), host.proc.join("77")).unwrap();
+    symlink("77", host.proc.join("self")).unwrap();
+    assert_eq!(
+        compared(""),
+        Ok(()),
+        "control: both task links lead to the directory 77, no mount below proc"
+    );
+    assert_eq!(
+        compared("24 22 0:40 / /host/proc/77/ns/net rw - tmpfs tmpfs rw\n"),
+        Err(EniError::Unverifiable("route")),
+        "a mount at the resolved path of both files, named from the place of the proc mount"
+    );
 }
 
 fn guarded(second: Result<&str, &str>) -> Result<(), EniError> {
