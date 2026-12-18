@@ -973,6 +973,7 @@
            ": `stat -",
            "holders.out",
            "which root alone writes",
+           "`ls -d /proc/PID/task/TID`",
            "`out=$(mktemp) &&",
            "\"$ctrl\" > \"$out\""]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
