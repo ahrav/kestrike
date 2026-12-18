@@ -1552,16 +1552,20 @@ impl World {
     }
 
     /// The history rows' verdict: the client acceptances over the whole history, then for each key group
-    /// ([`World::key_groups`]) the checker's verdict and the positive-preservation judgment of each activation,
-    /// summed over the groups. A failing client judgment gives the verdict, then the first group's violation, then
-    /// the first group's other failure.
+    /// ([`World::key_groups`]) the verdict of [`preserved`] on the group's history. The checker judges every
+    /// activation of that history, one that names no cut included. The positive-preservation judgment returns
+    /// one account for each activation that names a cut, in activation order, and none for an activation that
+    /// names no cut. A pass returns those accounts, each summed over the groups. A failing client judgment gives
+    /// the verdict, then the first group's violation, then the first group's other failure.
     ///
     /// # Panics
     ///
-    /// When an event other than a read names an object the world does not list, or a read of such an object
-    /// found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a read of an unlisted
-    /// object that missed or was refused passes, and no key group's history holds its row. When a damage row
-    /// breaks the premise of the grouped judgment ([`World::damage_outside_reads`]).
+    /// In the order the checks run. When an event other than a read names an object the world does not list, or a
+    /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
+    /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
+    /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When
+    /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
@@ -1925,6 +1929,43 @@ fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_grou
         violated(world.judged_history()),
         (Obligation::History, fell)
     );
+}
+
+/// The whole-history judgment judges the keys of a key group together, in one history, and not one key at a time.
+/// The world lists objects 1 and 2, one key group. The seeded cut captures each object 64 times, and the
+/// activating tenure drops the cut behind a refused read of object 1. The history of either object alone fits the
+/// oracle's bound on the rows of a history and reads 1 dropped, the object's one entry however many capture rows
+/// name it. The history of the two together passes that bound, so [`preserved`] refuses it for its rows, and the
+/// whole-history judgment returns that refusal. A judgment of one key at a time would return the two accounts
+/// summed, 2 dropped.
+#[test]
+fn the_whole_history_judgment_judges_the_keys_of_a_group_in_one_history() {
+    let mut world = World::new(2, false);
+    for n in [1, 2] {
+        let units = world.units(n);
+        for _ in 1..64 {
+            world.events.push(Event::Captured {
+                n,
+                label: first(n),
+                units,
+                cut: CUT,
+            });
+        }
+    }
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+    assert_eq!(world.key_groups(), [[1, 2]]);
+    let together = world.judged_group(&[1, 2]);
+    let Err(Verdict::Inconclusive(Inconclusive::HistoryBound { limit, rows })) = together else {
+        panic!("the two keys together: {together:?}");
+    };
+    assert_eq!(rows, world.history(Some(&[1, 2])).rows().len());
+    for n in [1, 2] {
+        let alone = world.history(Some(&[n])).rows().len();
+        assert!(alone <= limit && limit < rows, "object {n}: {alone} rows");
+        let single = account(world.judged_group(&[n]));
+        assert_eq!((single.members, single.dropped), (0, 1), "object {n}");
+    }
+    assert_eq!(world.judged_history(), together);
 }
 
 /// A world that lists no object is judged in one key group of no key, whose history holds the rows that name no
@@ -4054,7 +4095,8 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     };
     // The seeded cut holds one entry of each object. Three objects make key groups of two and one, four make two
     // groups of two; the account of the one activation sums the dropped count over the groups. The sizes are
-    // those of the groups the whole-history judgment judges.
+    // those `World::key_groups` returns. That the whole-history judgment judges the keys of a returned group
+    // together is held by the case of a group whose keys together pass the oracle's row bound.
     for (objects, groups, entries) in [(3, [2, 1], 3), (4, [2, 2], 4)] {
         let mut unused = refused(objects);
         let sizes: Vec<usize> = unused.key_groups().iter().map(Vec::len).collect();
