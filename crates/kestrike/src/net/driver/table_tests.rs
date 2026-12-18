@@ -2,6 +2,7 @@
 
 use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal};
 use super::table::{Counters, Done, Started, Table, Taken, Ticket, Work};
+use crate::net::frame::Status;
 
 /// The caps of every case's table: a buffer of 16 bytes.
 const LIMITS: Limits = Limits {
@@ -814,7 +815,9 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
     ];
     for (outcome, late) in endings {
         let ticket = get(&mut table, 2, 20, 100).unwrap();
-        let (started, terminal) = start(&mut table, 21, outcome);
+        let (started, mut terminal) = start(&mut table, 21, outcome);
+        // A get the engine failed carries the engine's status, here its caller's cancel.
+        terminal.status = (outcome == Outcome::Failed).then_some(Status::Cancelled);
         assert!(table.cancel(ticket));
         assert_eq!(
             table.publish(started, terminal, 22),
@@ -832,7 +835,7 @@ fn a_dropped_failed_get_with_a_deciding_endpoint_and_a_failed_invalidate_are_lat
     let mut table = Table::new(1, LIMITS);
     let ticket = get(&mut table, 1, 10, 100).unwrap();
     let (started, mut failed) = start(&mut table, 11, Outcome::Failed);
-    failed.endpoint = Some(0);
+    (failed.endpoint, failed.status) = (Some(0), Some(Status::DeviceError));
     assert!(table.cancel(ticket));
     assert_eq!(table.publish(started, failed, 12), Ok(false));
     assert!(table.retired(started));
@@ -868,13 +871,15 @@ fn a_dropped_ending_that_no_reply_decided_is_no_late_result() {
     assert!(table.retired(started));
 
     let cancelled = get(&mut table, 2, 20, 100).unwrap();
-    let (started, failed) = start(&mut table, 21, Outcome::Failed);
+    let (started, mut failed) = start(&mut table, 21, Outcome::Failed);
+    failed.status = Some(Status::Cancelled);
     assert!(table.cancel(cancelled));
     assert_eq!(table.publish(started, failed, 22), Ok(false));
     assert!(table.retired(started));
 
     let overdue = get(&mut table, 3, 30, 10).unwrap();
-    let (started, failed) = start(&mut table, 31, Outcome::Failed);
+    let (started, mut failed) = start(&mut table, 31, Outcome::Failed);
+    failed.status = Some(Status::TimedOut);
     let expired = done(table.take(overdue, 40));
     assert_eq!(expired.terminal().outcome, Outcome::Expired);
     assert_eq!(table.publish(started, failed, 41), Ok(false));
