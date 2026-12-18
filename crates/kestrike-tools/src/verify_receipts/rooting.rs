@@ -660,14 +660,15 @@ fn tabled(
     declared: &Declared,
     listed: &mut Listed<'_>,
     target: &str,
+    asked: Kind,
 ) -> Result<Vec<Candidate>, Stop> {
     let mut found = Vec::new();
     for table in declared.tables.iter().filter(|table| table.keyed(target)) {
         let (kind, name) = (table.kind, &table.name);
         let test = kind == "test";
-        if !test && table.tested.is_none() {
+        if table.tested.is_none() {
             return Err(Stop::Unread(format!(
-                "gives the bin target {name} a test member that is no boolean"
+                "gives the {kind} target {name} a test member that is no boolean"
             )));
         }
         let (rooting, shown) = match &table.path {
@@ -691,9 +692,11 @@ fn tabled(
                 (rooting, format!("the [[{kind}]] table {name}"))
             }
         };
-        // Path validation can fail even for a `[[bin]]` table with `test = false`, so
-        // `tabled` validates the path before skipping the table.
-        if !test && table.tested == Some(false) {
+        // Path validation can fail even for a table with `test = false`, so `tabled`
+        // validates the path before skipping the table. Such a table builds no test
+        // executable for a command that names no kind, and a `--test` command builds the
+        // test target it names whatever the member says.
+        if table.tested == Some(false) && !(test && asked == Kind::Test) {
             continue;
         }
         let selected = test.then_some(Kind::Test);
@@ -797,7 +800,7 @@ fn candidates(
             custom: false,
         });
     }
-    found.extend(tabled(declared, listed, target)?);
+    found.extend(tabled(declared, listed, target, kind)?);
     for kind in ["test", "bin"] {
         found.extend(discovered(declared, listed, kind, target)?);
     }
@@ -842,6 +845,10 @@ fn candidates(
 /// table aside. A `path` value of any TOML type other than string yields
 /// [`Rooting::Unread`], and so does an absent `path` when zero or two sources that Cargo
 /// infers match the table's name.
+/// A `[[test]]` table with `test = false` is set aside the same way for a command that names
+/// no kind, which builds no test executable for it, and is a candidate for [`Kind::Test`],
+/// since `--test` builds the target it names whatever the member says. A `test` member of
+/// a table of the target's key that is no boolean yields [`Rooting::Unread`].
 /// Each `rooting` call lists `tests` and `src/bin` at most once each.
 /// `kind` is the kind of target that the asking command builds a test executable for, and
 /// the candidates of that kind alone are counted: every candidate for [`Kind::Every`], the

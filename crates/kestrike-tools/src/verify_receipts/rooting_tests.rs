@@ -1472,3 +1472,39 @@ fn a_binary_runs_its_own_harness_by_the_bin_table_that_roots_it_alone() {
         assert!(reason.ends_with(&tail), "{reason}");
     }
 }
+
+/// A `[[test]]` table with `test = false` is no candidate for a command that names no kind,
+/// which builds no test executable for it, and still owns its file: the flat file is no
+/// inferred target beside the table, and a tested binary of the key then roots the target
+/// alone. A `--test` command builds the target it names, so the table roots the target for
+/// that command at the flat file and at a file directly in `src`. The table with its tests
+/// on, or with no `test` member, roots the target for both commands, and a `test` member
+/// that is no boolean is refused for both, as it is for a binary.
+#[test]
+fn a_test_table_whose_tests_are_off_roots_its_target_for_a_test_command_alone() {
+    let test = |members: &str| format!("{OPEN}\n[[test]]\nname = \"probe\"\n{members}");
+    let off = test("test = false\n");
+    let unbuilt = Ok(Rooting::Unbuilt);
+    assert_eq!(selected(&off, FLAT, "probe", Kind::Every), unbuilt);
+    let found = selected(&off, FLAT, "probe", Kind::Test);
+    assert_eq!(found, Ok(Rooting::Tests));
+    let moved = test("path = \"src/probe.rs\"\ntest = false\n");
+    let alone = ["src/probe.rs"];
+    assert_eq!(selected(&moved, &alone, "probe", Kind::Every), unbuilt);
+    let source = || Rooting::Source("src/probe.rs".to_owned());
+    let found = selected(&moved, &alone, "probe", Kind::Test);
+    assert_eq!(found, Ok(source()));
+    let untyped = unread("gives the test target probe a test member that is no boolean");
+    for kind in [Kind::Every, Kind::Test] {
+        for on in ["", "test = true\n"] {
+            let found = selected(&test(on), FLAT, "probe", kind);
+            assert_eq!(found, Ok(Rooting::Tests), "{on:?} {kind:?}");
+        }
+        let found = selected(&test("test = 0\n"), FLAT, "probe", kind);
+        assert_eq!(found, Ok(untyped.clone()), "{kind:?}");
+    }
+    let beside = format!("{off}{}", table("bin", "\"src/probe.rs\""));
+    let both = ["src/probe.rs", "tests/probe.rs"];
+    let found = selected(&beside, &both, "probe", Kind::Every);
+    assert_eq!(found, Ok(source()));
+}

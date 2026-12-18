@@ -3578,8 +3578,9 @@ const PHANTOM_TABLE_ROOT: &str = concat!(
 );
 
 /// The refusals of one workspace record under [`BINARY`] that cites `tests` with `controls`,
-/// or the fault that ends its judgment. The manifest of `far` holds `tables`, its file
-/// `src/probe.rs` holds `root`, and its file `src/unit.rs` a test `phantom` of another body.
+/// or the fault that ends its judgment. The manifest of `far` holds `tables`, its files
+/// `src/probe.rs` and `src/main.rs` hold `root`, and its file `src/unit.rs` a test `phantom`
+/// of another body.
 fn probed(
     tables: &str,
     root: &str,
@@ -3593,6 +3594,7 @@ fn probed(
         ("crates/far/Cargo.toml", manifest.as_str()),
         ("crates/far/src/lib.rs", "pub fn helper() {}\n"),
         ("crates/far/src/probe.rs", root),
+        ("crates/far/src/main.rs", root),
         (
             "crates/far/src/unit.rs",
             "#[test]\nfn phantom() {\n    assert!(unit())\n}\n",
@@ -3670,6 +3672,36 @@ fn a_cited_test_of_a_binary_that_runs_its_own_harness_is_asked_of_its_table_of_c
     assert_eq!(fault.class(), "ValueError", "{fault}");
     let tail = "crates/far/Cargo.toml: the [[bin]] table probe holds a harness that is no boolean";
     assert!(fault.to_string().ends_with(tail), "{fault}");
+}
+
+/// A `[[test]]` table with `test = false` builds no test executable for a command that names
+/// no kind, as `cargo test --workspace` names none. A record of another crate that cites a
+/// `#[test]` function of such a target, with a control whose violation the function holds,
+/// is refused for want of a test target, at the root of the crate's binary and at another
+/// file directly in `src`: the function stands in a file that no such command builds for a
+/// test. The same table with its tests on, or with no `test` member, is read from its root
+/// and admitted, and a `test` member that is no boolean is refused with the table's name.
+#[test]
+fn a_cited_test_of_a_test_target_whose_tests_are_off_has_no_target_for_a_command_of_no_kind() {
+    let held = [control("phantom", "assert!(holds())")];
+    let cited = |path: &str, member: &str| {
+        let table = format!("[[test]]\nname = \"probe\"\npath = \"{path}\"\n{member}");
+        probed(&table, PHANTOM_ROOT, &["phantom"], &held)
+    };
+    let refused = |words: &str| {
+        let listed = "phantom is listed for the target probe of crate far, and the manifest of far";
+        let one = ("nonexistent-test".to_owned(), format!("{listed} {words}"));
+        Ok(vec![one.clone(), one])
+    };
+    let unbuilt = refused("builds no test target probe at tests/probe.rs");
+    let untyped = refused("gives the test target probe a test member that is no boolean");
+    for path in ["src/main.rs", "src/probe.rs"] {
+        assert_eq!(cited(path, "test = false\n"), unbuilt, "{path}");
+        for on in ["", "test = true\n"] {
+            assert_eq!(cited(path, on), Ok(Vec::new()), "{path} {on:?}");
+        }
+        assert_eq!(cited(path, "test = \"off\"\n"), untyped, "{path}");
+    }
 }
 
 /// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists
