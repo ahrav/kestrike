@@ -49,14 +49,15 @@
 //! cases pin and no arm of this history runs.
 //!
 //! In both fill arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
-//! entries, and its loss record holds no other count and no cause, so it counts no entry omitted and none
-//! withheld: the lost entry is resident again on the payload unit its checkpoint row names, which holds the fill's
-//! record. The GET of its key ends with no byte handed out, and the entry keeps its unit: ahead of the GET and
-//! behind it the entry's slot names the unit and D's allocator holds it, absent from the allocator's free set. The
-//! arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the control, the suffix's first
-//! block is a hole that ends its unflushed tail, which the report counts, and the load raises no certified end. In
-//! `Removed` the report counts no tail and the load raises one certified end, C's suffix through the block of the
-//! removal: the blocks below a certified end are those the load read whole and replayed.
+//! entries, and beside the arm's unflushed tails its loss record holds no other count and no cause, so it counts no
+//! entry omitted and none withheld: the lost entry is resident again on the payload unit its checkpoint row names,
+//! which holds the fill's record. The GET of its key ends with no byte handed out, and the entry keeps its unit:
+//! ahead of the GET and behind it the entry's slot names the unit and D's allocator holds it, absent from the
+//! allocator's free set. The arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the
+//! control, the suffix's first block is a hole that ends its unflushed tail, which the report counts, and the load
+//! raises no certified end. In `Removed` the report counts no tail and the load raises one certified end, C's
+//! suffix through the block of the removal: the blocks below a certified end are those the load read whole and
+//! replayed.
 //!
 //! The client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names
 //! another key `Missing`, as a lookup's fingerprint false positive, and any other failing header check
@@ -177,7 +178,8 @@ fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
 /// - when C's load ends other than open with that one unit failed by its header;
 /// - when it loses other objects than those with a row on the unit;
 /// - when C's loss record holds a count or a cause beside the failed unit, its damage and one entry installed for
-///   each object the load did not lose. The record's reading of the volume's root pair is not compared;
+///   each object the load did not lose. The record's `cold_root`, the cold attach's decision on the volume's root
+///   pair, is not compared;
 /// - when C's allocator lists free the payload units of other objects of the cut than those the load lost;
 /// - in a fill arm, when the fill's unit is the payload unit of no lost object;
 /// - when a command waits on C's device at the tenure's end.
@@ -214,7 +216,8 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
         lost.len() < world.objects.len(),
         "premise: an object of the cut has its row off the faulted unit"
     );
-    // `cold_root` is the load's reading of the volume's root pair, which states no loss, so it is carried over.
+    // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is carried
+    // over.
     let mut accounted = crate::storage::RecoveryReport::default().warm;
     (accounted.failed_units, accounted.first_damage) = (1, report.first_damage);
     accounted.installed = (world.objects.len() - lost.len()) as u64;
@@ -300,7 +303,7 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///   and nothing else, or D's load raises other certified ends than the arm's, in `Removed` C's suffix through the
 ///   block of the removal and in the other arms none;
 /// - when D's loss record holds a count or a cause beside the arm's unflushed tails and the 50 entries installed,
-///   such as an entry omitted or withheld. The record's reading of the volume's root pair is not compared;
+///   such as an entry omitted or withheld. The record's `cold_root` is not compared, as at C;
 /// - when D holds the asked object elsewhere than on the payload unit its checkpoint row names, or D's allocator
 ///   lists that unit free, ahead of the GET or behind it. Every object of this harness holds one payload unit, so
 ///   the unit is the entry's whole extent;
@@ -413,14 +416,15 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
              damage, no dropped insert, no unread or missed block, no overlong suffix and no superseded entry: \
              {report:?}"
         );
-        // `cold_root` is the load's reading of the volume's root pair, which states no loss, so it is carried over.
+        // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is
+        // carried over.
         let mut unlost = crate::storage::RecoveryReport::default().warm;
         (unlost.suffix_tails, unlost.installed) = (tails, 50);
         unlost.cold_root = report.cold_root;
         assert_eq!(
             report, unlost,
             "{arm:?}: beside the arm's unflushed tails and the 50 entries installed D's loss record holds no count \
-             and no cause: no entry omitted, none withheld and no refusal"
+             and no cause: no entry omitted, none withheld and no refusal's cause"
         );
         assert_eq!(
             serving.owner.certified().unwrap_or_default(),
