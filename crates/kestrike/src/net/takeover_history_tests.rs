@@ -436,8 +436,9 @@ struct World {
     /// tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
-    /// device, and the unit's bytes on the media at the arming ([`World::lies_spent`]).
-    lied: Vec<(u32, u64, Vec<u8>)>,
+    /// device, and the bytes that stood on the media at the arming, each with its unit: the lied unit's and, for
+    /// a misdirected read, those of the copy's unit, which the read delivers ([`World::lies_spent`]).
+    lied: Vec<(u32, u64, Vec<(u32, Vec<u8>)>)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
     /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
@@ -1025,7 +1026,10 @@ impl World {
     }
 
     /// Arms each listed lie whose unit a read that waits on `serving`'s device covers, and keeps the arming's
-    /// witness for [`World::lies_spent`]. The lie's damage row is [`activate`]'s to record, once the lie is checked
+    /// witness for [`World::lies_spent`]: the bytes of the lied unit and, for a misdirected read, the bytes of the
+    /// copy's unit, which are the ones the read delivers. Those must fail the lied unit's chunk checksum: the
+    /// history counts the lied unit as failed whatever else its rows show, and a read that delivered whole bytes
+    /// would fail no unit. The lie's damage row is [`activate`]'s to record, once the lie is checked
     /// spent, behind the activation of the tenure that took it.
     /// [`serve`] calls it ahead of each round of a bootstrap, when the reads the owner submitted in the round before
     /// wait unexecuted.
@@ -1033,8 +1037,9 @@ impl World {
     /// # Panics
     ///
     /// When the read does not start at the listed unit or is not one unit long, when a tenure other than the one
-    /// that took a lie takes another, when a misdirected read's copy equals the unit, and when the device refuses
-    /// the fault.
+    /// that took a lie takes another, when `claim_header` rejects the lied unit's header or the bytes on a
+    /// misdirected read's copy unit pass the lied unit's chunk checksum, as the unit's own bytes put there behind
+    /// the copy's preparation do, and when the device refuses the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
         if self.lies.is_empty() {
             return;
@@ -1065,24 +1070,33 @@ impl World {
                 "a lie is listed for a history's last successor alone"
             );
             self.lie_taken = Some(serving.tenure);
+            let mut kept = vec![(unit, self.unit(unit))];
             let fault = match lie {
                 Lie::Corrupt => Fault::CorruptSuccess,
                 Lie::Misdirected { from } => {
-                    let differs = self.unit(from) != self.unit(unit);
-                    assert!(differs, "the copy of unit {unit} on unit {from} equals it");
+                    let copy = self.unit(from);
+                    let (header, chunk_crc) = checked_unit(unit, &kept[0].1);
+                    let fails = Crc32c::detect().checksum(&copy[header..]) != chunk_crc;
+                    assert!(
+                        fails,
+                        "the copy of unit {unit} on unit {from} fails the unit's chunk checksum"
+                    );
+                    kept.push((from, copy));
                     let source = u64::from(from) * IO_UNIT as u64;
                     Fault::MisdirectedRead { source }
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, self.unit(unit)));
+            self.lied.push((unit, ordinal, kept));
         }
     }
 
     /// Asserts behind `serving`'s bootstrap that no lie is left listed, as one is that no read of the bootstrap
     /// took armed, and that each armed lie is spent, with the lie's witness: the device delivered the armed read
-    /// with success, which it does only for a read that executed and so took its fault, and the unit's bytes on the
-    /// media are the ones the arming found. The delivery is read from the device's capture, so it is asked for
+    /// with success, which it does only for a read that executed and so took its fault, and the bytes on the
+    /// media of the lied unit and, for a misdirected read, of the copy's unit are the ones the arming found. So the
+    /// bytes a misdirected read delivered are the ones the arming held to fail the lied unit's chunk checksum. The
+    /// delivery is read from the device's capture, so it is asked for
     /// only of a capture that held every event: one that passed its bound shows no delivery behind the bound, and
     /// the lie is then held by its bytes on the media alone. Returns the units of the lies it checked, in arming
     /// order, for the damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
@@ -1097,7 +1111,7 @@ impl World {
         }
         let capture = serving.control.capture();
         let delivered = successes(&capture);
-        for (unit, ordinal, media) in &self.lied {
+        for (unit, ordinal, kept) in &self.lied {
             // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
             // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
             // `Truncated`.
@@ -1106,10 +1120,12 @@ impl World {
                 succeeded,
                 "the lied read of unit {unit} was delivered with success"
             );
-            assert!(
-                self.unit(*unit) == *media,
-                "unit {unit} keeps its bytes on the media"
-            );
+            for (of, bytes) in kept {
+                assert!(
+                    self.unit(*of) == *bytes,
+                    "unit {of} keeps its bytes on the media"
+                );
+            }
         }
         let checked = std::mem::take(&mut self.lied).into_iter();
         checked.map(|(unit, ..)| unit).collect()
@@ -2714,8 +2730,9 @@ impl<'w> Serving<'w> {
 /// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
 /// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
 /// found, and the rows do not tell whether the load read the unit ahead of it. An armed lie is unspent where the
-/// device's capture held every event and shows no delivery of the lied read with success, or where the unit's
-/// bytes on the media changed. The overflow of the capture is sampled ahead of that check: under a capture that
+/// device's capture held every event and shows no delivery of the lied read with success, or where the bytes on
+/// the media of the lied unit or of a misdirected read's copy changed. The overflow of the capture is sampled
+/// ahead of that check: under a capture that
 /// passed its bound the delivery is not asked for, nothing panics for want of it, and the world's verdict reads
 /// `Truncated`. A warm bootstrap commits with
 /// no root write, so an attach
@@ -5578,7 +5595,7 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, world.unit(unit)));
+    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -5642,28 +5659,44 @@ fn a_later_tenure_takes_no_lie_behind_a_lie_an_earlier_bootstrap_took() {
 /// No tenure activates over a lie that its bootstrap left listed or over an armed lie that is not spent, whichever
 /// driver ran the bootstrap: `attached_from` arms no lie and runs C's bootstrap with every read honest. With a lie
 /// listed on the checkpoint data unit, which that bootstrap reads, the activation stops, so the lie waits for no
-/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness.
+/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness. With
+/// a witness whose read the device delivered and whose kept bytes of a copy's unit are not the ones on the media,
+/// it stops at the copy's unit.
 #[test]
 fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
-    for armed in [false, true] {
+    for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        if armed {
-            world.lied.push((unit, u64::MAX, world.unit(unit)));
-        } else {
-            world.lies.push((unit, Lie::Corrupt));
+        let kept = (unit, world.unit(unit));
+        match arm {
+            "listed" => world.lies.push((unit, Lie::Corrupt)),
+            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            _ => {}
         }
         let grounds = Grounds::over(storage(1));
         let pools = Pools::new(&grounds);
         let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        let copy = unit + 1;
+        if arm == "changed" {
+            // The first command the device delivered with success stands for the lie's read, and the kept bytes
+            // of the copy's unit differ from the media's in their first byte.
+            let delivered = successes(&serving.control.capture())[0];
+            let mut other = world.unit(copy);
+            other[0] ^= 0xFF;
+            world
+                .lied
+                .push((unit, delivered, vec![kept, (copy, other)]));
+        }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);
         });
-        let expected = if armed {
-            format!("the lied read of unit {unit} was delivered with success")
-        } else {
-            format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+        let expected = match arm {
+            "listed" => {
+                format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+            }
+            "undelivered" => format!("the lied read of unit {unit} was delivered with success"),
+            _ => format!("unit {copy} keeps its bytes on the media"),
         };
-        assert!(stopped.contains(&expected), "armed {armed}: {stopped}");
+        assert!(stopped.contains(&expected), "{arm}: {stopped}");
     }
 }

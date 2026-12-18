@@ -66,7 +66,10 @@
 //! the `Activate` row hold no more damage rows of the unit than that. So a row of another kind that a history
 //! sets anywhere moves no repair, and a damage row of the unit that a history sets by hand ahead of the
 //! activation reads as later than every noted repair of the unit. A unit the load's own bootstrap was lied to
-//! about counts whatever stands behind its damage row.
+//! about counts whatever stands behind its damage row. The harness holds the lie's witness for that count: the
+//! device delivered the lied read with success, and the bytes a misdirected read delivers, those of its copy's
+//! unit, fail the lied unit's chunk checksum where the lie is armed and stand unchanged where `activate` checks
+//! the lie spent (`World::arm_lies`, `World::lies_spent`).
 //!
 //! The legs judge a note whose activation names a cut, at its `Activate` row: the one `Activate` row of the noted
 //! tenure and cut, at the noted index or where a history moved it. A load that named no cut read no
@@ -1944,6 +1947,10 @@ fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
 /// another kind between the `Activate` row and the lie's damage row. With a damage row of another unit ahead of
 /// the lie's, the first damage rows behind the activation are not the ones `activate` wrote, and the judgment
 /// stops for want of them.
+///
+/// The count of a lied unit rests on the bytes the lie's read delivered. With the unit's own bytes put on the
+/// copy's unit ahead of the takeover, the misdirected read would deliver a whole unit and the load would count no
+/// failed unit: the arming refuses the lie with the sentence that names the copy, and the history ends there.
 #[test]
 fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
     let drawn = Drawn::of(LYING_ROOTS[0]);
@@ -1995,6 +2002,17 @@ fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
         let _ = judge(&world.events, &world.loads);
     });
     assert!(stop.starts_with(NO_LIE_ROWS), "{stop}");
+
+    let name = "the unit's own bytes on the copy's unit";
+    let (mut whole, _) = suffixed_of(drawn.count, 1, Suffix::Certified, Chain::Short);
+    let copy = whole.lie_about_unit(unit, drawn.byte);
+    whole.land(copy, &whole.unit(unit));
+    let stop = refusal(|| {
+        taken_over_under_lies(&mut whole, None, Some(copy), name);
+    });
+    let fails = format!("the copy of unit {unit} on unit {copy} fails the unit's chunk checksum");
+    assert_eq!(stop, fails, "{name}");
+    assert!(whole.loads.is_empty(), "{name}: no load is noted");
 }
 
 /// `activate` notes every load of a history and `World::judged` judges each, on the deposed fill under the fence,
