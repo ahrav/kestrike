@@ -56,9 +56,9 @@ use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
 
-const H: u64 = 1_000;
+pub(super) const H: u64 = 1_000;
 
-fn watch_bounds() -> WatchBounds {
+pub(super) fn watch_bounds() -> WatchBounds {
     WatchBounds {
         detect: DetectBounds {
             h: H,
@@ -85,7 +85,7 @@ fn watch_bounds() -> WatchBounds {
     }
 }
 
-fn placement() -> Vec<(Host, Partition)> {
+pub(super) fn placement() -> Vec<(Host, Partition)> {
     vec![
         (a_host(), Partition(1)),
         (c_host(), Partition(9)),
@@ -123,7 +123,7 @@ fn dead_votes(agent: &Agent, own: Host, reading: Reading) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
+pub(super) fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
     (out.heartbeats.iter())
         .filter(|(peer, _)| *peer == to)
         .map(|(_, bytes)| bytes.clone())
@@ -140,23 +140,23 @@ fn deliver(out: &Outputs, link: &Link) -> usize {
     nominations
 }
 
-struct Standby {
-    agent: Agent,
+pub(super) struct Standby {
+    pub(super) agent: Agent,
     link: &'static Link,
     now: Cell<u64>,
-    inbound: RefCell<Vec<Vec<u8>>>,
-    nominations: Cell<usize>,
+    pub(super) inbound: RefCell<Vec<Vec<u8>>>,
+    pub(super) nominations: Cell<usize>,
     /// The probers' DEAD reading of a suspect.
-    reading: Reading,
+    pub(super) reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.
-    read: RefCell<Vec<Failure>>,
+    pub(super) read: RefCell<Vec<Failure>>,
     /// Whether C's standby wait runs. Before it does, C's agent turns over a fixed standby status in its place; while
     /// it runs, over the statuses the wait publishes to C's link.
     waiting: Cell<bool>,
 }
 
 impl Standby {
-    fn new(store: &Shared) -> Self {
+    pub(super) fn new(store: &Shared) -> Self {
         Self {
             agent: agent_of(c_host(), store),
             link: Box::leak(Box::default()),
@@ -169,7 +169,7 @@ impl Standby {
         }
     }
 
-    fn turn(&mut self, now: u64) {
+    pub(super) fn turn(&mut self, now: u64) {
         self.now.set(now);
         let statuses: Vec<Status> = match self.waiting.get() {
             true => self.link.status.take().into_iter().collect(),
@@ -742,7 +742,7 @@ fn the_control_whose_preempt_misses_the_predecessor_fails_the_isolation_case() {
 }
 
 /// One turn of `agent` at `now` that syncs the shard record `store` holds.
-fn resync(agent: &mut Agent, store: &Shared, now: u64) {
+pub(super) fn resync(agent: &mut Agent, store: &Shared, now: u64) {
     let records = [shard_now(store)];
     let placement = placement();
     let out = agent.turn(
