@@ -2196,6 +2196,36 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             assert!(found[2].starts_with(&of), "{found:?}");
             assert!(found[2].contains("\\\"credited\\\": true"), "{found:?}");
             assert!(found[2].contains("\\\"credited\\\": false"), "{found:?}");
+            let mut short = recorded();
+            let twin = "allowance-run-mass-invalidation-reached";
+            let fixture = &mut short.fixture;
+            let at = fixture
+                .cases
+                .iter()
+                .position(|made| made.name == twin)
+                .expect("the fixture holds the twin");
+            let (log, tail) = (fixture.cases[at].log, fixture.cases[at].tail);
+            let cut = fixture.logs[log]
+                .find("State 5: ")
+                .expect("the twin's log holds a fifth state");
+            let head = fixture.logs[log][..cut].to_owned();
+            let four = fixture.tails[tail].replace("\"trace\": 11", "\"trace\": 4");
+            assert_ne!(four, fixture.tails[tail]);
+            fixture.logs.push(head);
+            fixture.tails.push(four);
+            fixture.cases[at].log = fixture.logs.len() - 1;
+            fixture.cases[at].tail = fixture.tails.len() - 1;
+            let alone = |row: &Row| row.name == credits;
+            let refused = replayed(&short, "judge", &alone).expect("the row runs");
+            let found = &refused.differences;
+            let status = format!("judge {credits}: status: the script exited 0, the tool Some(1)");
+            assert_eq!(found.first(), Some(&status), "{found:?}");
+            let sentence = format!(
+                "{twin}: the violation's trace holds 4 states, not states 1 to 11 in order"
+            );
+            let stderr = format!("judge {credits}: stderr: ");
+            let named = |line: &&String| line.starts_with(&stderr) && line.contains(&sentence);
+            assert!(found.iter().any(|line| named(&line)), "{found:?}");
         },
     );
 }
