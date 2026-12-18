@@ -1387,6 +1387,11 @@ impl World {
     /// the load's `Activate` row in the world's events.
     /// A pass returns the summed accounts.
     /// Call `judged` after all tenures end so `world` holds their guard records.
+    ///
+    /// # Panics
+    ///
+    /// When a tenure's guard is still armed, and when a noted load lacks what the legs judge it by, with the
+    /// sentence that names the lack ([`report_match::judge`]).
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let total = self.judged_history()?;
         self.ownership()?;
@@ -2640,8 +2645,9 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         ),
     }
     let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
-    // No slot the load installed is retired ahead of the look at the resident slots below: an INVALIDATE reaches
-    // the owner through a client's session, and the tenure's client asks for its session only behind this call.
+    // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
+    // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
+    // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
     let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
     (world.loads).push(report_match::Load::noted(serving, cut, rows, retired));
