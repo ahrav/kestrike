@@ -1506,6 +1506,62 @@ fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
     assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
 }
 
+fn restarted(record: &mut Value, hits: u64) {
+    let span = |phase: &str, hits: u64| {
+        json!({
+            "phase": phase, "length_us": 120_000_000_u64, "completed": 6, "hits": hits,
+            "refused": 0, "failed": 0, "fills_refused": 0, "fills_failed": 0,
+        })
+    };
+    let gets = [("load", 0), ("steady", 6), ("saturation", 6)];
+    let after = [("restart", hits), ("refill", 0)];
+    let spans = gets.into_iter().chain(after);
+    record["spans"] = spans.map(|(phase, hits)| span(phase, hits)).collect();
+}
+
+/// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`. The checker rejects the record with status 1. The checker accepts the same flag when `spans` is empty and `exit` is 0.
+#[test]
+fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    assert_eq!(whole["spans"], json!([]), "{whole}");
+    assert_eq!(whole["seen"]["first_recovered_hit"], true, "{whole}");
+    let read = (0, Some((json!(60250), json!(412.5))));
+    assert_eq!(figured(state, &|_| {}), read, "the whole record");
+    let empty = figured(state, &|record| restarted(record, 0));
+    assert_eq!(empty, (1, None), "exit 0: a restart span of no hit");
+    let exit = figured(state, &|record| {
+        restarted(record, 0);
+        record["exit"] = 1.into();
+        record["undelivered"] = "BrokenPipe".into();
+    });
+    assert_eq!(exit, (1, None), "exit 1: a restart span of no hit");
+}
+
+/// For record `exit` values 0 and 1, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
+#[test]
+fn a_first_recovered_hit_seen_beside_a_restart_span_of_one_hit_reads_its_figure() {
+    let dir = holding();
+    let state = dir.path();
+    let read = (0, Some((json!(60250), json!(412.5))));
+    let one = figured(state, &|record| restarted(record, 1));
+    assert_eq!(one, read, "exit 0: a restart span of one hit");
+    let exit = figured(state, &|record| {
+        restarted(record, 1);
+        record["exit"] = 1.into();
+        record["undelivered"] = "BrokenPipe".into();
+    });
+    assert_eq!(exit, read, "exit 1: a restart span of one hit");
+    let unseen = figured(state, &|record| {
+        restarted(record, 0);
+        record["first_recovered_hit"] = json!(120.0);
+        record["seen"]["first_recovered_hit"] = false.into();
+    });
+    let no_hit = (0, Some((Value::Null, json!(412.5))));
+    assert_eq!(unseen, no_hit, "no hit seen in a span of no hit");
+}
+
 /// The checker reads the record that stands for the run and cycle, whichever measure published it, and its three texts say so: the module's doc, the usage text and the doc of `resulted` each state that a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured. Here the record of an earlier measure stands in the state directory and no later measure has published: the checker prints that record's `ok`, with nothing of a later attempt.
 #[test]
 fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_precondition() {
