@@ -8,8 +8,10 @@
 //! itself is a descriptor whose link reads [`RING`], and its `fdinfo` lists
 //! the table under `UserFiles`: a count, then one line per slot, or per
 //! filled slot on later kernels. The kernel prints each name raw, so
-//! [`registered_files`] reads the listing without trusting any line to end
-//! it.
+//! [`Scan`] reads the listing without trusting any line to end it. A reader
+//! takes a record in pieces of [`CHUNK`] bytes and keeps no line of it, so
+//! what it holds for one record stays under [`SCRATCH`] bytes whatever the
+//! table another process registered.
 //!
 //! procfs names a registered file by the last component of the path it was
 //! opened through, and through Linux 6.13 by nothing else; later kernels
@@ -161,11 +163,13 @@
 //! than twice [`PER_READER`] processes is read by the calling thread alone,
 //! in listing order. A round ends once every reader has finished.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::num::NonZero;
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::panic;
@@ -174,7 +178,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use super::host::Host;
+use super::host::{CHUNK, Host};
 use super::walk::{
     Directory, Listed, RECORDS, TASK_LINKS, Unanswered, WALKERS, closed, entry_guard,
     leader_start_tick, numbers_tasks_as_kcmp, settled, shares_leader_table, unlisted,
@@ -208,17 +212,21 @@ impl Host {
     /// registered that `matches` accepts, once each, in ascending order:
     /// the last path component of each slot `fdinfo` lists, an empty slot's
     /// placeholder included where the kernel prints one. The list can hold
-    /// more than the names, as [`registered_files`] states. The pass reads
+    /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`registered_files`]; an unreadable or unparsable release reads as
+    /// [`Scan`]; an unreadable or unparsable release reads as
     /// one that prints the `UserFiles` count outside the ring's lock.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
     /// Each reader keeps an accepted name once, so the pass holds at most
     /// one copy of each accepted name per reader and one in the result,
-    /// beside the `fdinfo` text it reads and one slice per slot of that
-    /// text.
+    /// beside each reader's scratch for a ring's record, at most
+    /// [`SCRATCH`] bytes whatever the record's length, the length of a
+    /// line of it and its count of slots. The kernel renders a record into
+    /// a buffer of its own, and the reading's elapsed time grows with the
+    /// table: the bound is on the binder's memory for the record and on
+    /// neither of those two.
     ///
     /// With `closing` the pass answers only once the count of entered tasks
     /// stood from before a closing pass until
@@ -250,14 +258,15 @@ impl Host {
     ///   process's `task` directory hold no exact pair, as [`threads`]
     ///   states.
     /// - [`Unanswered::Reads`] when [`READS`] reads of one ring's `fdinfo`
-    ///   each fail [`registered_files`].
+    ///   each read as [`Table::Short`].
     /// - [`Unanswered::Passes`] when [`PASSES`] passes over one task's table
     ///   each showed a sign of a moved ring.
     /// - [`Unanswered::Moving`] when, with `closing`, the count of entered
     ///   tasks moved across every window [`closed`] allows.
     /// - [`Unanswered::Unread`] when `proc` cannot be listed, when a `task`
     ///   or `fd` directory, a descriptor's link or a ring's `fdinfo` cannot
-    ///   be read while its task is [`present`], when a round lists a
+    ///   be read while its task is [`present`], when a ring's `fdinfo`
+    ///   reads as [`Table::Unread`], when a round lists a
     ///   process without a start tick under an ID an earlier round of its
     ///   run listed without one, or, with `closing`, when `proc`'s `stat`
     ///   shows no count of entered tasks or the host refuses the wait
@@ -417,12 +426,7 @@ impl Host {
     ) -> Result<(), Unanswered> {
         let (next, failed) = (AtomicUsize::new(0), OnceLock::new());
         let read = || {
-            let mut reader = Reader {
-                kernel,
-                matches,
-                names: BTreeSet::new(),
-                records: vec![0u8; RECORDS],
-            };
+            let mut reader = Reader::new(kernel, matches);
             while failed.get().is_none() {
                 let Some(&pid) = listed.get(next.fetch_add(1, Ordering::AcqRel)) else {
                     break;
@@ -462,15 +466,32 @@ impl Host {
 
 /// Each reader thread tracks the registered files it discovers that
 /// `matches` accepts, once each per round, and holds a buffer for reading
-/// descriptor-table directory records.
+/// descriptor-table directory records. A reader that meets a ring also
+/// holds, from then on, the piece of [`CHUNK`] bytes it reads a ring's
+/// record through and the [`CARRY`] bytes a [`Scan`] keeps between pieces.
 struct Reader<'m, M> {
     kernel: Kernel,
     matches: &'m M,
     names: BTreeSet<String>,
     records: Vec<u8>,
+    chunk: Vec<u8>,
+    carry: Vec<u8>,
 }
 
-impl<M: Fn(&str) -> bool> Reader<'_, M> {
+impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
+    /// A reader that has kept no name, with its buffer of directory
+    /// records and no scratch for a ring's record yet.
+    fn new(kernel: Kernel, matches: &'m M) -> Self {
+        Self {
+            kernel,
+            matches,
+            names: BTreeSet::new(),
+            records: vec![0u8; RECORDS],
+            chunk: Vec::new(),
+            carry: Vec::new(),
+        }
+    }
+
     /// Adds to the reader's names the registered files of every ring of the
     /// process `pid`, whose procfs directory is `process`: of the table
     /// under the process's ID, of the table of each of its other threads,
@@ -648,27 +669,68 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// # Errors
     ///
     /// [`Unanswered::Unread`] if the file is unreadable while the task is
-    /// [`present`], and [`Unanswered::Reads`] if all [`READS`] reads fail
-    /// [`registered_files`].
+    /// [`present`] or reads as [`Table::Unread`], and [`Unanswered::Reads`]
+    /// if all [`READS`] reads show the table [`Table::Short`].
     fn ring_names(&mut self, task: &Path, info: &Path) -> Result<Option<()>, Unanswered> {
         for _ in 0..READS {
-            let Some(text) = present(task, fs::read(info))? else {
-                return Ok(None);
-            };
-            // A name is the kernel's copy of a path component and can hold any
-            // bytes.
-            let text = String::from_utf8_lossy(&text);
-            if let Some(files) = registered_files(&text, self.kernel.counts_under_lock) {
-                for file in files {
-                    if !self.names.contains(file) && (self.matches)(file) {
-                        self.names.insert(file.to_owned());
-                    }
-                }
-                return Ok(Some(()));
+            match present(task, self.table(info))? {
+                None => return Ok(None),
+                Some(Table::Whole) => return Ok(Some(())),
+                Some(Table::Unread) => return Err(Unanswered::Unread),
+                Some(Table::Short) => thread::yield_now(),
             }
-            thread::yield_now();
         }
         Err(Unanswered::Reads)
+    }
+
+    /// Reads the ring's `fdinfo` at `info` once, through its end, and adds
+    /// to the reader's names each slot's name that `matches` accepts and
+    /// the reader has not kept. The record is opened as [`record`] states
+    /// and read in pieces of [`CHUNK`] bytes, each handed to one [`Scan`],
+    /// so the call holds the piece, the scan's carry and one name's text
+    /// beside the names kept: at most [`SCRATCH`] bytes.
+    ///
+    /// A name that names the volume is never read as absent: the call
+    /// answers [`Table::Whole`] or [`Table::Short`] only for a record read
+    /// to its end.
+    ///
+    /// # Errors
+    ///
+    /// The error of the open or of a read. A read the kernel interrupts is
+    /// made again.
+    fn table(&mut self, info: &Path) -> io::Result<Table> {
+        let mut record = record(info)?;
+        if self.chunk.is_empty() {
+            self.chunk = vec![0; CHUNK];
+            self.carry = Vec::with_capacity(CARRY);
+        }
+        debug_assert!(self.chunk.capacity() + 4 * self.carry.capacity() <= SCRATCH);
+        let Self {
+            kernel,
+            matches,
+            names,
+            chunk,
+            carry,
+            ..
+        } = self;
+        let mut scan = Scan::new(kernel.counts_under_lock, carry);
+        let mut keep = |name: &[u8]| {
+            let name = text(name);
+            if !names.contains(&*name) && matches(&name) {
+                names.insert(name.into_owned());
+            }
+        };
+        loop {
+            match record.read(chunk) {
+                Ok(0) => return Ok(scan.end()),
+                Ok(read) if scan.feed(&chunk[..read], &mut keep).is_break() => {
+                    return Ok(Table::Unread);
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -706,13 +768,116 @@ impl Kernel {
 /// What a kernel that prints a registered file's path appends to the path
 /// of a file with no link left, its space escaped.
 const DELETED: &str = "\\040(deleted)";
+/// What the line of a ring's `fdinfo` that counts its registered-file
+/// table starts with.
+const COUNT: &[u8] = b"UserFiles:";
+/// Bytes of the count's line a [`Scan`] keeps behind [`COUNT`]. The kernel
+/// prints a tab and a 32-bit count there, eleven bytes at most.
+const COUNTED: usize = 32;
+/// Bytes of a slot's text a [`Scan`] keeps between two pieces of a record:
+/// one path component at a time, the text behind the last `/` the scan has
+/// read of the slot's line, which at the line's end is the slot's name.
+/// The kernel prints a component as at most 255 bytes of a file's name,
+/// each as itself or as a four-byte escape, and behind the last one the 13
+/// bytes of [`DELETED`]: 1,033 bytes at most.
+pub(super) const CARRY: usize = 4096;
+/// The most bytes one reader holds on the heap for a ring's record, beside
+/// the names it keeps: the piece of [`CHUNK`] bytes it reads the record
+/// through, the [`CARRY`] bytes of a slot's name, and that name as text,
+/// which takes at most three bytes, a replacement character, for each byte
+/// of a name outside UTF-8. The sum holds for any record: it grows neither
+/// with the record's length nor with a line's nor with the count of slots.
+pub(super) const SCRATCH: usize = CHUNK + CARRY + 3 * CARRY;
 
-/// The last path component of every slot-shaped line a ring's `fdinfo` text
-/// holds after its `UserFiles` count, without the [`DELETED`] suffix of an
-/// unlinked file, which the ring still holds open, or `None` when the text
-/// has no
-/// `UserFiles` count or may list the table short: the count is above zero,
-/// no slot-shaped line follows it, and `counted_under_lock` is unset.
+/// Opens the ring's `fdinfo` at `info` as [`Host::regular`] does: without
+/// waiting, and only as a regular file by the descriptor's own type, which
+/// procfs gives every `fdinfo` entry. A FIFO or a device at that path would
+/// hold a read or never end one.
+///
+/// # Errors
+///
+/// As [`Host::regular`].
+fn record(info: &Path) -> io::Result<File> {
+    // A fixture's FIFO stands for a record the host has yet to print: the
+    // test's writer holds the reading there, and what it writes reaches the
+    // scan as a regular file.
+    #[cfg(test)]
+    if let Some(record) = super::fixture::piped_record(info) {
+        return record;
+    }
+    Host::regular(info)
+}
+
+/// `name` as text, each run of bytes outside UTF-8 as one replacement
+/// character, as [`String::from_utf8_lossy`] reads it. A name is the
+/// kernel's copy of a path component and can hold any bytes. The text of a
+/// name outside UTF-8 is allocated once, at three bytes for each byte of
+/// the name, the most the replacement takes.
+fn text(name: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = str::from_utf8(name) {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(3 * name.len());
+    for part in name.utf8_chunks() {
+        text.push_str(part.valid());
+        if !part.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    Cow::Owned(text)
+}
+
+/// What one read of a ring's `fdinfo`, through its end, showed of the
+/// ring's registered-file table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Table {
+    /// The record lists the table whole, and the scan handed over the name
+    /// of every slot-shaped line behind the count.
+    Whole,
+    /// The record has no `UserFiles` count or may list the table short:
+    /// the count is above zero, no slot-shaped line follows it, and the
+    /// kernel prints the count outside the ring's lock. A later read can
+    /// list the table whole.
+    Short,
+    /// The record cannot be read as a table: its count does not parse or
+    /// passes [`COUNTED`] bytes, a path component of a slot's text passes
+    /// [`CARRY`] bytes, or the record ends inside a line behind the count,
+    /// where a slot's name may be cut. No later read is owed.
+    Unread,
+}
+
+/// Where a [`Scan`] stands in the line it reads.
+#[derive(Clone, Copy)]
+enum At {
+    /// Ahead of the count, this many bytes into a line that reads as
+    /// [`COUNT`] so far.
+    Seek(usize),
+    /// Ahead of the count, in a line that is not the count's.
+    Passed,
+    /// In the count's line, behind [`COUNT`]: the carry holds its text.
+    Count,
+    /// Behind the count, at the start of a line.
+    Start,
+    /// In the blank text that starts a line: the carry holds the bytes of
+    /// a character that is not whole yet.
+    Lead,
+    /// In the digits that follow a line's blank text.
+    Slot,
+    /// Behind the colon that follows those digits.
+    Colon,
+    /// In a slot's text: the carry holds what follows its last `/` so far.
+    Name,
+    /// In a line that is no slot's.
+    Skip,
+}
+
+/// Reads a ring's `fdinfo` piece by piece and hands over the last path
+/// component of every slot-shaped line it holds behind its `UserFiles`
+/// count, without the [`DELETED`] suffix of an unlinked file, which the
+/// ring still holds open. A slot-shaped line is blank text, digits, a colon
+/// and a space, then the slot's text. The scan keeps no line: between two
+/// pieces it holds its place in the line and, in the carry, the count's
+/// text or the bytes behind the last `/` of a slot's text.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -726,29 +891,157 @@ const DELETED: &str = "\\040(deleted)";
 /// The kernel prints a registered name raw, so a name that holds a line
 /// break can supply slot-shaped lines of its own and any line that would
 /// end the table. No line therefore ends the read: each slot's own line
-/// starts a line of the text, and the read takes every such line to the
-/// end of the text. The result is the table's names and can hold more: the
-/// tail of a name after a line break, and the length of each registered
-/// buffer, which the kernel lists in the same shape under `UserBufs`.
-pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Option<Vec<&str>> {
-    let mut lines = info.lines();
-    let count: usize = lines
-        .by_ref()
-        .find_map(|line| line.strip_prefix("UserFiles:"))?
-        .trim()
-        .parse()
-        .ok()?;
-    let files: Vec<&str> = lines
-        .filter_map(|line| {
-            let (slot, file) = line.trim_start().split_once(": ")?;
-            if slot.is_empty() || !slot.bytes().all(|digit| digit.is_ascii_digit()) {
-                return None;
+/// starts a line of the record, and the scan takes every such line to the
+/// end of the record. The names handed over are the table's and can be
+/// more: the tail of a name after a line break, and the length of each
+/// registered buffer, which the kernel lists in the same shape under
+/// `UserBufs`.
+struct Scan<'c> {
+    at: At,
+    counted_under_lock: bool,
+    /// Whether the count reads zero, once its line has ended.
+    empty: Option<bool>,
+    /// Whether a slot-shaped line followed the count.
+    listed: bool,
+    carry: &'c mut Vec<u8>,
+}
+
+impl<'c> Scan<'c> {
+    /// A scan at the start of a record, with `carry` to hold up to
+    /// [`CARRY`] bytes between pieces.
+    fn new(counted_under_lock: bool, carry: &'c mut Vec<u8>) -> Self {
+        carry.clear();
+        Self {
+            at: At::Seek(0),
+            counted_under_lock,
+            empty: None,
+            listed: false,
+            carry,
+        }
+    }
+
+    /// Reads the next `piece` of the record and hands `keep` the name of
+    /// each slot-shaped line that ends in it. Breaks where the record reads
+    /// as [`Table::Unread`] whatever follows.
+    fn feed(&mut self, piece: &[u8], mut keep: impl FnMut(&[u8])) -> ControlFlow<()> {
+        for &byte in piece {
+            let ends = byte == b'\n';
+            self.at = match self.at {
+                At::Seek(read) if COUNT.get(read) == Some(&byte) => {
+                    if read + 1 == COUNT.len() {
+                        At::Count
+                    } else {
+                        At::Seek(read + 1)
+                    }
+                }
+                At::Seek(_) | At::Passed if ends => At::Seek(0),
+                At::Seek(_) | At::Passed => At::Passed,
+                At::Count if ends => {
+                    let count = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
+                    let count = str::from_utf8(count).ok();
+                    let Some(count) = count.and_then(|count| count.trim().parse::<usize>().ok())
+                    else {
+                        return ControlFlow::Break(());
+                    };
+                    self.empty = Some(count == 0);
+                    self.carry.clear();
+                    At::Start
+                }
+                At::Count => self.carried(byte, COUNTED)?,
+                At::Start | At::Lead => self.lead(byte),
+                At::Slot if byte.is_ascii_digit() => At::Slot,
+                At::Slot if byte == b':' => At::Colon,
+                At::Colon if byte == b' ' => At::Name,
+                At::Name if ends => {
+                    let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
+                    keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
+                    self.carry.clear();
+                    self.listed = true;
+                    At::Start
+                }
+                At::Name if byte == b'/' => {
+                    self.carry.clear();
+                    At::Name
+                }
+                At::Name => self.carried(byte, CARRY)?,
+                At::Slot | At::Colon | At::Skip if ends => At::Start,
+                At::Slot | At::Colon | At::Skip => At::Skip,
+            };
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Adds `byte` to the carry, which holds at most `room` bytes, and
+    /// stays in place. Breaks where the carry is full.
+    fn carried(&mut self, byte: u8, room: usize) -> ControlFlow<(), At> {
+        if self.carry.len() == room {
+            return ControlFlow::Break(());
+        }
+        self.carry.push(byte);
+        ControlFlow::Continue(self.at)
+    }
+
+    /// The scan's place behind `byte` of a line that has shown blank text
+    /// alone. Blank text is what [`str::trim_start`] removes, so a
+    /// character of several bytes waits in the carry until it is whole.
+    fn lead(&mut self, byte: u8) -> At {
+        if byte.is_ascii() {
+            let cut = !self.carry.is_empty();
+            self.carry.clear();
+            return match byte {
+                b'\n' => At::Start,
+                _ if cut => At::Skip,
+                b'0'..=b'9' => At::Slot,
+                _ if char::from(byte).is_whitespace() => At::Lead,
+                _ => At::Skip,
+            };
+        }
+        self.carry.push(byte);
+        let blank = match str::from_utf8(self.carry) {
+            Ok(character) => character.chars().all(char::is_whitespace),
+            Err(short) if short.error_len().is_none() => return At::Lead,
+            Err(_) => false,
+        };
+        self.carry.clear();
+        if blank { At::Lead } else { At::Skip }
+    }
+
+    /// What the record showed, once its last piece is read.
+    fn end(&self) -> Table {
+        match (self.at, self.empty) {
+            (At::Seek(_) | At::Passed, _) => Table::Short,
+            (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
+                Table::Whole
             }
-            let name = file.rsplit('/').next().unwrap_or(file);
-            Some(name.strip_suffix(DELETED).unwrap_or(name))
-        })
-        .collect();
-    (count == 0 || counted_under_lock || !files.is_empty()).then_some(files)
+            (At::Start, Some(_)) => Table::Short,
+            _ => Table::Unread,
+        }
+    }
+}
+
+/// What [`registered_files`] read of a record: the names a [`Scan`] handed
+/// over, or `None` where the record did not read as [`Table::Whole`].
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct Files(Option<Vec<String>>);
+
+#[cfg(test)]
+impl PartialEq<Option<Vec<&str>>> for Files {
+    fn eq(&self, names: &Option<Vec<&str>>) -> bool {
+        let read = self.0.as_ref();
+        read.map(|read| read.iter().map(String::as_str).collect::<Vec<_>>()) == *names
+    }
+}
+
+/// The names a [`Scan`] hands over for the record `info`, read one byte a
+/// piece, so that every place of the record is the end of a piece once.
+#[cfg(test)]
+pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
+    let (mut carry, mut files) = (Vec::with_capacity(CARRY), Vec::new());
+    let mut scan = Scan::new(counted_under_lock, &mut carry);
+    let read = (info.as_bytes().chunks(1))
+        .try_for_each(|piece| scan.feed(piece, |name| files.push(text(name).into_owned())));
+    Files((read.is_continue() && scan.end() == Table::Whole).then_some(files))
 }
 
 /// Whether kernel `release` prints a ring's `UserFiles` count only under
@@ -862,3 +1155,7 @@ fn numeric(name: &std::ffi::OsStr) -> bool {
 #[cfg(test)]
 #[path = "rings_thread_listing_tests.rs"]
 mod thread_listing_tests;
+
+#[cfg(test)]
+#[path = "rings_record_tests.rs"]
+mod record_tests;

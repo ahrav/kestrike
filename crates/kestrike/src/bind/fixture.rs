@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1019,7 +1019,9 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
-/// at that read.
+/// at that read. A ring reading opens no FIFO as a record, so where the
+/// path is a ring's `fdinfo` the reading takes what the writer wrote
+/// through [`piped_record`].
 pub(super) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -1038,6 +1040,28 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(fifo)
         .ok()
+}
+
+/// What a ring reading opens for the record at `record` where a FIFO stands
+/// at that path itself, and `None` elsewhere. The call waits for the FIFO's
+/// writer as a read that waits does, so a test's writer changes the fixture
+/// at that read, and it returns what the writer wrote as a regular file
+/// beside the FIFO, opened as the reading opens a record and with no name
+/// left. A FIFO behind a link at the path is left to the reading, which
+/// opens it without waiting.
+pub(super) fn piped_record(record: &Path) -> Option<io::Result<File>> {
+    use std::os::unix::fs::FileTypeExt;
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let piped = fs::symlink_metadata(record).is_ok_and(|found| found.file_type().is_fifo());
+    piped.then(|| {
+        let written = fs::read(record)?;
+        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+        let copy = record.with_extension(format!("piped{copy}"));
+        fs::write(&copy, written)?;
+        let opened = Host::regular(&copy);
+        fs::remove_file(&copy)?;
+        opened
+    })
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
