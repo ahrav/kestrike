@@ -33,6 +33,8 @@ pub(crate) enum Plant {
     UnboundStep2,
     /// The restart starts its device before step 1's record reads, and not again after them.
     StartBeforeRecords,
+    /// The lineage arm issues and judges a shard reread ahead of its volume reread; its two standing rereads follow.
+    ShardRereadBeforeVolume,
 }
 
 thread_local! {
