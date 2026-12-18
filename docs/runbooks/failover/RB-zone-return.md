@@ -172,8 +172,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   reads `E = 0`, or the baseline is missing, no runbook of this directory takes the case: escalate to
   `{escalation_owner}` with the record and the baseline. A replacement that started shows in the shard's row, which
   the list below routes. In the repetition before a later batch, an owner that changed at the same volume and
-  generation is judged by step 3's precondition, which records a takeover by a host that returned earlier and goes
-  on; every other difference stops the return as before the first batch. The repetition before step 5 clears the
+  generation is judged by step 3's precondition, by whichever outcome it states: it accepts and records a
+  takeover by a host that returned earlier, keeps one pending, or stops the return; every other difference
+  stops the return as before the first batch. The repetition before step 5 clears the
   hold judges a changed owner the same way, and an owner step 3 recorded as a takeover passes every later
   repetition. A record names no checkpoint: its restart
   is cold; escalate to `{escalation_owner}` before its batch starts. The stop test is rows 5 to 8 and 11 of the table in
@@ -285,6 +286,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   A changed owner whose report does not advance, as step 4's Expected invariant reads a report, has not passed
   the serving check either, whatever its entry reads: the takeover stays pending the same way, under the same
   bound, and no further batch starts meanwhile.
+  The wait applies only where the withhold, the label or the report's advance is all that the entry lacks: a
+  changed owner whose entry also does not show the warm load takes the escalation below at once, with no wait
+  for the two fields.
   A changed owner whose entry serves at the
   record's tenure and does not show the warm load is no accepted takeover either: start no further batch, keep the
   hold and escalate to `{escalation_owner}` with the entry, as step 4's Deviation reads an owner entry that
@@ -317,7 +321,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard
   served by the host its record names. Then repeat step 2, and verify by step 4 the hosts of the stopped batch
   that were started, every owner entry of theirs included: those two fields are short of step 4's reads, and step
-  4's Deviation applies, so an entry that serves without the warm load, a host that does not run or report, or an
+  4's Deviation applies, so an entry that serves with a withhold or a refusal label, an entry that serves
+  without the warm load, a host that does not run or report, or an
   origin rate past `{origin_load_budget}` above `{origin_baseline}` keeps the return stopped. Then repeat step 2
   once more, right before the start, as the Precondition asks before each batch: that step 4 pass takes time and
   reads the shards of the started hosts alone, and a write that a stopped host left in flight can commit in the
@@ -410,9 +415,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   behind that event, and not by the time the report states: that time is its writer's best-effort wall clock
   and orders against no time of the operator. The reads show that a later report of the host arrived between
   them, and no more: they do not show when the host sealed it.
-  `entries.withheld` reads true while the owner's read gate
-  answers each new GET as a miss, and a read admitted earlier still completes: its own read of the
-  shard record is stale while a peer of its zone reports a successful shard-record read, of whatever shard
+  `entries.withheld` reads true while the owner's serving gate answers each GET that reaches it as a miss, a
+  GET parked behind a fill at its wake included; a device read already admitted runs on, and the flag
+  promises nothing of how it ends. The owner withholds where its own read of the shard record is stale and a
+  peer of its zone reported a successful shard-record read, of whatever shard, after this tenure's first
+  failed one; that report keeps the withhold until the owner's own read succeeds again
   ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). `entries.refusal` reads
   null while the owner's read gate admitted a read when the entry was built; a label there on a serving entry
   names the last recorded cause, or reads `admission` where none is recorded, and shows that the owner's read
@@ -429,14 +436,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   [RB-blocker](RB-blocker.md) for that shard. A warm load that refused is such an entry: it never reads `serving`.
   An owner entry that reads `serving` with `entries.withheld` true, or with a label in `entries.refusal`, keeps
   the batch pending until a later report reads `entries.withheld` false and `entries.refusal` null: the batch is
-  not verified, so start no further batch and keep the hold. The later report's entry is taken again at the
-  record's owner, active volume and tenure, and it ends the wait only where it passes the whole serving check,
-  `entries.serving` `serving` included: an entry that then reads another state, or that no longer stands at the
-  record's tenure, goes by the deviation of this step that it meets. The other deviations of this step apply to
+  not verified, so start no further batch and keep the hold. With each later report, read the shard record
+  again, strongly consistent, and take the entry at the owner, active volume and tenure that the record names
+  then: it ends the wait only where it passes the whole serving check, `entries.serving` `serving` included.
+  A record that then names another owner goes by this step's deviation for a changed owner; an entry that
+  then reads another state, or that does not stand at the tenure the record names then, goes by the deviation
+  of this step that it meets. The other deviations of this step apply to
   a pending entry at once, with no wait for the two fields, as for an entry that does not show the warm load.
   A batch still pending when the Timeout ends is a
   return stopped at an unverified batch: read `holds.operator` in the current document then, and the record
-  names it as read, with the entry and the two fields as each report read them.
+  names it as read, with the entry and the two fields as each report read them. A return stopped so resumes
+  as step 3's Deviation resumes a stopped return: by a repeat of step 2 and this step's verification of the
+  batch, which asks the whole serving check of a later entry.
   `holds.operator` reads false in a read of this step: start no further batch, and step 1's Action applies;
   repeat step 2 and this step's reads once the hold reads true.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
