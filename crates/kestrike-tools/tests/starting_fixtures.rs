@@ -204,6 +204,20 @@ fn scratch(names: &[&str], linked: Option<&str>) -> PathBuf {
     scratch
 }
 
+/// Removes the directory `scratch` of a case: each of `entries` by its name, and then the directory by a
+/// removal that takes an empty directory alone.
+///
+/// # Errors
+///
+/// `removed` fails where an entry of `entries` is absent or is a directory, and where the directory
+/// holds an entry beyond them, which then stays as it stands.
+fn removed(scratch: &Path, entries: &[&str]) -> io::Result<()> {
+    for entry in entries {
+        fs::remove_file(scratch.join(entry))?;
+    }
+    fs::remove_dir(scratch)
+}
+
 /// Parsing an empty fixture would fail; opening the dangling stray link would also fail. The
 /// name-mismatch panic distinguishes name validation from both failures. Following the declared link
 /// would read its committed trace, and the reader would then fail on the next entry, an empty fixture.
@@ -211,17 +225,19 @@ fn scratch(names: &[&str], linked: Option<&str>) -> PathBuf {
 #[test]
 fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
     let declared = declared();
+    let made: Vec<&str> = declared.iter().map(String::as_str).collect();
     let scratch = |linked: Option<&str>| scratch(&names(), linked);
     let extra = scratch(None);
     symlink("absent", extra.join("stray.itf.json")).expect("the stray link is made");
     let names = refusal(&extra);
-    fs::remove_dir_all(&extra).expect("the scratch directory is removed");
+    let with_stray: Vec<&str> = made.iter().copied().chain(["stray.itf.json"]).collect();
+    removed(&extra, &with_stray).expect("the scratch directory is removed");
     let first = declared[0].as_str();
     let link = scratch(Some(first));
     let target = top().join(COMMITTED).join(first);
     symlink(target, link.join(first)).expect("the declared link is made");
     let kind = refusal(&link);
-    fs::remove_dir_all(&link).expect("the scratch directory is removed");
+    removed(&link, &made).expect("the scratch directory is removed");
     assert!(
         names.contains("the fixture names differ from the declared names"),
         "{names}"
@@ -249,10 +265,7 @@ fn a_scratch_leaf_is_created_anew_in_a_directory_of_the_crate_s_scratch_root() {
     assert_eq!(kept, "held");
     let absent = fs::symlink_metadata(&target).expect_err("the link's target is not made");
     assert_eq!(absent.kind(), io::ErrorKind::NotFound);
-    for made in [&held, &link] {
-        fs::remove_file(made).expect("an entry the case made is removed");
-    }
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    removed(&scratch, &["held", "link"]).expect("the scratch directory is removed");
 }
 
 /// A name of the tables that is no single file-name component is refused ahead of every write. The
@@ -277,6 +290,22 @@ fn a_name_that_leaves_the_scratch_directory_is_refused_ahead_of_every_write() {
         let entries = fs::read_dir(&beside).expect("the directory lists").count();
         assert_eq!(entries, 1, "{name:?}");
     }
-    fs::remove_file(&sentinel).expect("the sentinel is removed");
-    fs::remove_dir(&beside).expect("the directory is removed");
+    removed(&beside, &["sentinel.itf.json"]).expect("the directory is removed");
+}
+
+/// The removal takes the entries a case names and then the directory alone: a scratch directory that holds
+/// another entry stays, and that entry keeps what it holds.
+#[test]
+fn the_removal_leaves_a_scratch_directory_that_holds_an_entry_the_case_did_not_name() {
+    let scratch = scratch(&["kill_restart"], None);
+    let other = scratch.join("other");
+    fs::create_dir(&other).expect("the other directory is made");
+    fs::write(other.join("kept"), "kept").expect("the kept file is written");
+    let refused = removed(&scratch, &["kill_restart.itf.json"]);
+    let refused = refused.expect_err("a directory that holds another entry is not removed");
+    assert_eq!(refused.kind(), io::ErrorKind::DirectoryNotEmpty);
+    let kept = fs::read_to_string(other.join("kept")).expect("the kept file reads");
+    assert_eq!(kept, "kept");
+    removed(&other, &["kept"]).expect("the other directory is removed");
+    removed(&scratch, &[]).expect("the scratch directory is removed");
 }
