@@ -51,6 +51,12 @@ impl PortableExpiry {
             lifetime_ms,
         })
     }
+
+    /// `earliest_ns` returns the publication reading's earliest bound, or zero for [`ABSENT`](Self::ABSENT).
+    pub(crate) fn earliest_ns(&self) -> u64 {
+        self.deadline_ns
+            .saturating_sub(u64::from(self.lifetime_ms) * NANOS_PER_MILLI)
+    }
 }
 
 /// Publications that persisted no portable pair, one counter per cause in [`Absent`]'s order; each publication counts at most once.

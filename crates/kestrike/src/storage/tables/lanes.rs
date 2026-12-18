@@ -322,4 +322,4 @@ impl Lane<'_> {
 
 #[cfg(test)]
 #[path = "lanes_tests.rs"]
-mod tests;
+pub(super) mod tests;

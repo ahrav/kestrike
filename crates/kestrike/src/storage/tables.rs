@@ -71,6 +71,7 @@ use super::slot::Record;
 use super::volume::VolumeWatermarks;
 use super::word;
 
+mod instants;
 mod lanes;
 pub use super::word::SlotState;
 pub(crate) use lanes::{Folded, Lane, lane_len};

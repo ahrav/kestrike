@@ -1823,6 +1823,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `MetadataFailed`; each capture visit takes the pool gate, so the poisoned gate keeps every one from reading the
     /// unfolded membership words. A fold that panics poisons capture serialization before the panic leaves, also in a
     /// tick made while its thread already unwinds.
+    ///
+    /// The tick that installs the last entry orders the restored domain by publication instant in the same hold
+    /// (`Tables::order_restored`).
     fn install(&mut self) {
         let (cpus, writer) = (self.storage.recovery.cpus, self.authority.session().get());
         let Some((pool, mut access)) = self.admitted() else {
@@ -1901,6 +1904,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
         let folded = tables.fold_lanes(pool, walk.0, folds);
+        if spent && refusals.is_empty() {
+            const _: () = assert!(
+                size_of::<(u64, u32)>() <= size_of::<[u64; 4]>(),
+                "the ordering's scratch for one member exceeds the four words warm_estimate counts for an entry's probe table"
+            );
+            tables.order_restored();
+        }
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);

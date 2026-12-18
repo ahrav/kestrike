@@ -18,11 +18,11 @@ use super::super::super::word::{self, INCARNATION, MARKER};
 use super::super::{Naming, SlotState, Tables};
 use super::{Folded, lane_len};
 
-const SLOTS: usize = 1024;
+pub(in super::super) const SLOTS: usize = 1024;
 const WRITER: u64 = (1 << 32) | 4;
 
 /// A storage of `slots` slots.
-fn storage(slots: usize) -> Storage<TestPlatform> {
+pub(in super::super) fn storage(slots: usize) -> Storage<TestPlatform> {
     if slots == SLOTS {
         return storage_shaped_as(
             Shape {
@@ -114,7 +114,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
 
 /// A planted lane defect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plant {
+pub(in super::super) enum Plant {
     None,
     /// The fold skips the summary bits of the words a lane emptied.
     NoSummaries,
@@ -127,7 +127,7 @@ enum Plant {
 }
 
 /// Installs `restored` over `lanes` lanes, one thread each, and folds them.
-fn parallel(
+pub(in super::super) fn parallel(
     tables: &mut Tables<'_>,
     live: &Pool,
     restored: &[Restored],
