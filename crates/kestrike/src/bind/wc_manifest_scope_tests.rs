@@ -3,16 +3,23 @@
 
 use super::fixture::{Fixture, SRCVERSION};
 use super::host::Host;
-use super::wc::{WcError, WcManifest};
+use super::wc::{WcError, WcManifest, WcModule, sha256};
 
 /// A VFIO backend module outside the three-module set.
 const OTHER: &str = "vfio_iommu_type1";
+/// The `srcversion` that [`OTHER`]'s file declares and its sysfs entry reports, distinct from `vfio_pci`'s.
+const OTHER_SRCVERSION: &str = "9A8B7C6D5E4F3A2B1C0D9E8";
+const OTHER_FILE: &str = "/lib/modules/6.1.0-wc/kernel/drivers/vfio/vfio_iommu_type1.ko";
+
+fn other_bytes(srcversion: &str) -> String {
+    format!("\x7fELF vfio iommu type1\0srcversion={srcversion}\0depends=vfio\0")
+}
 
 fn load_other(fixture: &Fixture) {
     fixture.file(&format!("sys/module/{OTHER}/initstate"), "live\n");
     fixture.file(
         &format!("sys/module/{OTHER}/srcversion"),
-        &format!("{SRCVERSION}\n"),
+        &format!("{OTHER_SRCVERSION}\n"),
     );
 }
 
@@ -24,16 +31,14 @@ fn answers(host: &Host, manifest: &WcManifest) -> [Result<(), WcError>; 3] {
     ]
 }
 
-/// The entry for [`OTHER`] reuses the first module's file so `check_wc` can validate the digest against an existing file.
-fn listing_other(fixture: &Fixture, srcversion: &str, sha256: Option<&str>) -> WcManifest {
+fn listing_other(fixture: &Fixture, srcversion: &str, sha256: &str) -> WcManifest {
     let mut manifest = Fixture::manifest_of(&fixture.host);
-    let mut module = manifest.modules[0].clone();
-    module.name = OTHER.to_owned();
-    module.srcversion = srcversion.to_owned();
-    if let Some(sha256) = sha256 {
-        module.sha256 = sha256.to_owned();
-    }
-    manifest.modules.push(module);
+    manifest.modules.push(WcModule {
+        name: OTHER.to_owned(),
+        file: OTHER_FILE.into(),
+        sha256: sha256.to_owned(),
+        srcversion: srcversion.to_owned(),
+    });
     manifest
 }
 
@@ -52,23 +57,39 @@ fn a_loaded_module_outside_the_three_needs_no_line() {
 #[test]
 fn a_listed_module_outside_the_three_is_held_to_its_line() {
     let fixture = Fixture::new(512);
+    let approved = other_bytes(OTHER_SRCVERSION);
+    fixture.file(&OTHER_FILE[1..], &approved);
+    let digest = sha256(approved.as_bytes());
+    let listed = |srcversion: &str, sha256: &str| {
+        answers(&fixture.host, &listing_other(&fixture, srcversion, sha256))
+    };
+    let unloaded = listed(OTHER_SRCVERSION, &digest);
     load_other(&fixture);
+    let matching = listed(OTHER_SRCVERSION, &digest);
+    let vfio_pci_srcversion = listed(SRCVERSION, &digest);
+    let other_digest = listed(OTHER_SRCVERSION, &"0".repeat(64));
+    let redeclared = other_bytes(SRCVERSION);
+    fixture.file(&OTHER_FILE[1..], &redeclared);
+    let other_declaration = listed(OTHER_SRCVERSION, &sha256(redeclared.as_bytes()));
     let loaded = || Err(WcError::Loaded(OTHER.to_owned()));
     let module = || Err(WcError::Module(OTHER.to_owned()));
-    let matching = answers(&fixture.host, &listing_other(&fixture, SRCVERSION, None));
-    let other_srcversion = answers(&fixture.host, &listing_other(&fixture, "0000", None));
-    let other_digest = answers(
-        &fixture.host,
-        &listing_other(&fixture, SRCVERSION, Some(&"0".repeat(64))),
-    );
     assert_eq!(
-        [matching, other_srcversion, other_digest],
         [
+            unloaded,
+            matching,
+            vfio_pci_srcversion,
+            other_digest,
+            other_declaration
+        ],
+        [
+            [loaded(), loaded(), loaded()],
             [Ok(()), Ok(()), Ok(())],
             [loaded(), loaded(), loaded()],
             [module(), Ok(()), Ok(())],
+            [module(), Ok(()), Ok(())],
         ],
-        "a line for {OTHER} at its srcversion, at another srcversion, and with another digest"
+        "a line for {OTHER} with the module not loaded, at its own values, at vfio_pci's srcversion, with another \
+         digest, and over a file that declares another srcversion"
     );
 }
 
