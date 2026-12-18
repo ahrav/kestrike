@@ -60,15 +60,68 @@ fn alert(flag: &str, instance: &str) -> Alert {
 #[test]
 fn an_identity_is_the_sha256_of_profile_zero_byte_key() {
     assert_eq!(
-        identity("p", "k"),
+        identity("p", "k", "b"),
         crate::file::sha256(b"p\0k"),
         "the stored contract"
     );
-    assert_ne!(identity("p\0k", ""), identity("p", "\0k"));
-    let id = identity("p", "k");
+    assert_ne!(identity("p\0k", "", "b"), identity("p", "\0k", "b"));
+    let id = identity("p", "k", "b");
     assert_eq!(failure_id(&failure_key(&id)), Some(id.as_str()));
     assert_eq!(failure_id("events/failure-x.json"), None);
     assert_eq!(failure_id("events/hosts-1.json"), None);
+}
+
+#[test]
+fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
+    for key in ["out of memory: ", "wall limit: "] {
+        assert_eq!(
+            identity("p", key, "b"),
+            crate::file::sha256(format!("p\0{key}\0b").as_bytes()),
+            "{key}"
+        );
+        assert_ne!(identity("p", key, "b"), identity("p", key, "c"), "{key}");
+    }
+    for key in [
+        "panic: src/a.rs:1:1",
+        "violation: 0201",
+        "other",
+        "wall limit:",
+    ] {
+        assert_eq!(identity("p", key, "b"), identity("p", key, "c"), "{key}");
+    }
+}
+
+#[test]
+fn each_build_that_lists_a_key_with_an_empty_identity_field_is_recorded() {
+    let (low, high) = ("1".repeat(64), "2".repeat(64));
+    let limit = "out of memory: ";
+    let named = "panic: src/a.rs:1:1";
+    let builds = |limit_root: &str| json!([group("p", limit, limit_root), group("p", named, "r")]);
+    let first = document(
+        json!({&low: {"failures": builds("sim.i-0000000a.aa")}}),
+        json!({}),
+    );
+    let mut known = BTreeSet::new();
+    let writes = decided(&first, &known, &BTreeSet::new(), None, NOW);
+    assert_eq!(writes.failures.len(), 2, "the low build's two keys");
+    known.extend(writes.failures.iter().map(|record| record.id.clone()));
+    let both = document(
+        json!({
+            &low: {"failures": builds("sim.i-0000000a.aa")},
+            &high: {"failures": builds("sim.i-0000000b.bb")},
+        }),
+        json!({}),
+    );
+    let writes = decided(&both, &known, &BTreeSet::new(), None, NOW);
+    assert_eq!(writes.failures.len(), 1, "the high build's limit key alone");
+    let Record { id, body: record } = &writes.failures[0];
+    assert_eq!(id, &identity("p", limit, &high));
+    assert_eq!(record["build"], high.as_str());
+    assert_eq!(record["key"], limit);
+    assert_eq!(record["rerun"]["campaign"], "sim.i-0000000b.bb");
+    known.insert(id.clone());
+    let again = decided(&both, &known, &BTreeSet::new(), None, NOW);
+    assert!(again.failures.is_empty(), "each identity once");
 }
 
 #[test]
@@ -102,7 +155,7 @@ fn a_cycle_creates_at_most_sixteen_records_lowest_id_first() {
     sorted.sort();
     assert_eq!(ids, sorted, "lowest id first");
     let all: BTreeSet<String> = (0..20)
-        .map(|index| identity("p", &format!("k{index}")))
+        .map(|index| identity("p", &format!("k{index}"), "b"))
         .collect();
     assert_eq!(
         ids.iter().map(|id| (*id).clone()).collect::<BTreeSet<_>>(),
@@ -151,7 +204,7 @@ fn a_record_carries_the_group_of_the_lowest_build_that_lists_it() {
             "{order}: one identity across builds"
         );
         let Record { id, body: record } = &writes.failures[0];
-        assert_eq!(id, &identity("p", "k"));
+        assert_eq!(id, &identity("p", "k", &high));
         assert_eq!(failure_key(id), format!("events/failure-{id}.json"));
         let expected = group("p", "k", "sim.i-0000000a.aa");
         assert_eq!(record["build"], low.as_str(), "{order}");

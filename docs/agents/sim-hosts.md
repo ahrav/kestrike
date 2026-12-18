@@ -1209,9 +1209,14 @@ at the same readings.
 
 ### Failure records
 
-A failure identity is a profile and a suspect key, across builds. Its
-record is `events/failure-<id>.json`, where `<id>` is the SHA-256 of the
-profile, a zero byte and the key; this derivation is part of the stored
+A failure identity is a profile and a suspect key, across builds, where
+the key carries the identity its run reported. A key that ends in `: `
+carries a class alone, as `out of memory: ` and `wall limit: ` do for a
+run that a limit ended, and its identity also takes the build: each build
+that lists such a key under a profile gets one record. A record is
+`events/failure-<id>.json`, where `<id>` is the SHA-256 of the
+profile, a zero byte and the key, followed for a key that ends in `: ` by
+a zero byte and the build's id; this derivation is part of the stored
 contract, and a change to it announces every known identity again. The
 record holds `format` (1), `id`, and the `build`, `profile`, `key`,
 `count`, `roots` and `rerun` of the report group of the lowest build id
