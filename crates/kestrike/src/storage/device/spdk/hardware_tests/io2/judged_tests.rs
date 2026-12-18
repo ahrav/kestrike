@@ -1899,11 +1899,13 @@ fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_l
     for text in [
         "reads the published record alone: the measure publishes it ahead of its lines",
         "neither a normal exit of the measure nor a delivery of its lines",
-        "ended between the record's publication and the last line's delivery",
+        "ended between the record's publication and the last write of its output",
+        "behind a write that failed and ahead of its removal of the record",
         "amendment of the record and its removal both failed",
     ] {
         assert_eq!(source.matches(text).count(), 3, "{text}");
     }
+    assert_eq!(source.matches("the last line's delivery").count(), 0);
     assert_eq!(source.matches("were not delivered states").count(), 0);
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
