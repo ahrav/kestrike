@@ -3858,6 +3858,11 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             ),
             "premise: the control's read waits behind the same spent poll: {spent:?}"
         );
+        assert!(
+            account(volume) == before,
+            "premise: the control's deferral leaves the warm report, the failed count and the warm decision as they stood: {:?}",
+            account(volume)
+        );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
         assert!(
@@ -3945,6 +3950,11 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
             ),
             (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
             "premise: the overdue read stays loading behind the spent poll"
+        );
+        assert!(
+            account(volume) == before,
+            "premise: the deferral leaves the warm report, the failed count and the warm decision as they stood: {:?}",
+            account(volume)
         );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
