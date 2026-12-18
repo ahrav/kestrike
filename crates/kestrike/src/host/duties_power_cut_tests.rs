@@ -25,6 +25,7 @@
 //! - STALE: a restart over an older image of the media serves at least the certified prefix, the ledger's length at
 //!   the last idle turn whose store record certified the log's durable end.
 //! - COLD: a restart behind the fallback's drop answers every GET missing.
+//! - KEPT: a restart behind the fallback's drop reads a shard record whose `checkpoint` is `None`.
 //! - OLDER: a restart over an earlier tenure's image serves a prefix of the cut tenure's ledger.
 
 use std::collections::BTreeMap;
@@ -91,6 +92,7 @@ enum Planted {
     Write,
     Table,
     Capture,
+    Delayed,
     DurableBlock,
     Payload,
     Pages,
@@ -130,6 +132,26 @@ fn damage(left: &Left) {
                     *byte ^= 0x5a;
                 }
             }
+        }
+        Some(Planted::Delayed) => {
+            use crate::failover::records::Record;
+            use crate::storage::store::{Store, Write};
+            let key = Key::Shard(shard());
+            let item = (left.store.0.borrow().current(&key).cloned())
+                .expect("the store holds the shard record");
+            let record = ShardRecord::decode(&item.value).expect("the shard record decodes");
+            let dropped = ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Default::default(),
+                ..record
+            };
+            left.store.schedule(Arm::Delay);
+            let write = Write::Exact {
+                expect: item.version,
+                value: dropped.encode(),
+            };
+            let _ = left.store.clone().write(&key, &write);
         }
         Some(Planted::Pages) => {
             use crate::storage::store::Store;
@@ -716,6 +738,7 @@ enum Opened {
     Live {
         reason: String,
         warm: bool,
+        named: bool,
         installed: String,
         served: BTreeMap<u8, Got>,
     },
@@ -727,9 +750,11 @@ enum Opened {
 }
 
 fn read_keys(mut stage: Stage<'_>) -> Opened {
-    let owner = stage.owner.as_ref().expect("a Live stage holds its owner");
-    let reason = owner.open_reason().to_string();
-    let warm = owner.warm_layout().is_some();
+    let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+    let warm = owner.warm_committed();
+    let named =
+        crate::host::serve::named_read(owner).is_some_and(|read| read.value().checkpoint.is_some());
+    let reason = format!("{} {}", owner.open_reason(), path_of(warm));
     let installed = format!("{:?}", owner.recovery_report().warm.installed);
     let keys: Vec<u8> = KEYS.collect();
     let mut served = BTreeMap::new();
@@ -776,6 +801,7 @@ fn read_keys(mut stage: Stage<'_>) -> Opened {
     Opened::Live {
         reason,
         warm,
+        named,
         installed,
         served,
     }
@@ -825,14 +851,23 @@ fn taken_over(store: &Shared, media: &Media) -> Opened {
     ran.unwrap_or_else(Opened::Panicked)
 }
 
+fn path_of(warm: bool) -> &'static str {
+    if warm { "warm" } else { "cold" }
+}
+
 fn path_mark(warm: bool, named: bool) -> Option<String> {
-    let path = |warm| if warm { "warm" } else { "cold" };
     (warm != named).then(|| {
         format!(
-            "PATH: the restart opened {} where its record asks a {} open",
-            path(warm),
-            path(named)
+            "PATH: the restart opened {} where the record it read asks a {} open",
+            path_of(warm),
+            path_of(named)
         )
+    })
+}
+
+fn kept_mark(named: bool) -> Option<String> {
+    named.then(|| {
+        "KEPT: the restart behind the drop read a record that names a checkpoint".to_owned()
     })
 }
 
@@ -1262,6 +1297,7 @@ fn sweep(
                 Opened::Live {
                     reason,
                     warm,
+                    named,
                     installed,
                     served,
                 } => {
@@ -1270,7 +1306,7 @@ fn sweep(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
                     marks = judged;
-                    marks.extend(path_mark(warm, left.record.checkpoint.is_some()));
+                    marks.extend(path_mark(warm, named));
                     served_prefix = prefix;
                 }
                 Opened::Short { exit, outcome } => {
@@ -1514,6 +1550,7 @@ fn sweep_open(
                     Opened::Live {
                         reason,
                         warm,
+                        named,
                         installed,
                         served,
                     } => {
@@ -1531,7 +1568,7 @@ fn sweep_open(
                         if odd || shown != *expected {
                             marks.push(format!("SERVED: the restart serves {:?}", shown.keys()));
                         }
-                        marks.extend(path_mark(warm, record.checkpoint.is_some()));
+                        marks.extend(path_mark(warm, named));
                         break;
                     }
                     Opened::Short { exit, outcome } => {
@@ -1665,6 +1702,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
             Opened::Live {
                 reason,
                 warm,
+                named,
                 installed,
                 served,
             } => {
@@ -1673,7 +1711,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                     " -> Live {reason} installed {installed} prefix {prefix:?}"
                 ));
                 marks = judged;
-                marks.extend(path_mark(warm, record.checkpoint.is_some()));
+                marks.extend(path_mark(warm, named));
                 served_prefix = prefix;
                 held = (served.into_iter())
                     .filter_map(|(n, got)| match got {
@@ -1781,6 +1819,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     Opened::Live {
                         reason,
                         warm,
+                        named,
                         installed,
                         served,
                     } => {
@@ -1788,8 +1827,10 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                         line.push_str(&format!(
                             " -> Live {reason} installed {installed} prefix {prefix:?}"
                         ));
-                        let named = tries == 1 && newer.record.checkpoint.is_some();
                         marks.extend(path_mark(warm, named));
+                        if tries > 1 {
+                            marks.extend(kept_mark(named));
+                        }
                         if tries == 1 {
                             marks.extend(
                                 judged
@@ -1920,6 +1961,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     Opened::Live {
                         reason,
                         warm,
+                        named,
                         installed,
                         served,
                     } => {
@@ -1927,8 +1969,10 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                         line.push_str(&format!(
                             " -> Live {reason} installed {installed} prefix {prefix:?}"
                         ));
-                        let named = tries == 1 && newer.record.checkpoint.is_some();
                         marks.extend(path_mark(warm, named));
+                        if tries > 1 {
+                            marks.extend(kept_mark(named));
+                        }
                         let shown: Held = (served.iter())
                             .filter_map(|(n, got)| match got {
                                 Got::Bytes(bytes) => Some((*n, bytes.clone())),
@@ -2284,6 +2328,22 @@ fn control_a_replay_that_drops_every_insert_fails_the_warm_sweep_at_every_cut() 
         "{failure}"
     );
     assert_eq!(dropped.marked("PREFIX"), dropped.rows.len());
+}
+
+#[test]
+fn a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record_the_restart_read()
+{
+    let swept = under(Planted::Delayed, PLAIN);
+    assert!(!swept.rows.is_empty());
+    assert!(swept.rows.iter().all(|row| row.named), "{:#?}", swept.lines);
+    let cold = |line: &&String| line.contains(" cold installed ");
+    assert_eq!(
+        swept.lines.iter().filter(cold).count(),
+        swept.rows.len(),
+        "{:#?}",
+        swept.lines
+    );
+    assert_eq!(swept.marked("PATH"), 0, "{:#?}", swept.lines);
 }
 
 #[test]
