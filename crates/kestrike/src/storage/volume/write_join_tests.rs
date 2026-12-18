@@ -560,6 +560,14 @@ fn a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_b
             2,
             "prepend {prepend}: no run holds both"
         );
+        held_matches_census(&volume, "the two runs");
+        for (index, (reservation, _)) in sets.iter().enumerate() {
+            assert_eq!(
+                slot_refs(&storage, reservation),
+                1,
+                "prepend {prepend}: set {index}"
+            );
+        }
         let mut out = Vec::with_capacity(8);
         poll(&mut volume, &mut out);
         assert_eq!(accepted_writes(&control).len(), 2, "prepend {prepend}");
@@ -602,7 +610,9 @@ fn a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_b
         (0, 0)
     );
     assert_eq!(slot_refs(&storage, &sets[1].0), 0);
+    assert_eq!(slot_refs(&storage, &sets[0].0), 1);
     assert_eq!(volume.runs[volume.open_runs[0] as usize].members.len(), 1);
+    held_matches_census(&volume, "the refusals");
 }
 
 fn joined_pair<'s, 'a>(
