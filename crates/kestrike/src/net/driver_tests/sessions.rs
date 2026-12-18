@@ -2294,6 +2294,13 @@ struct Late {
     stale: u64,
 }
 
+impl Late {
+    /// Whether both ends hold a session and hold the same one. Two ends that hold none do not agree.
+    fn one_session(&self) -> bool {
+        self.client_epoch.is_some() && self.client_epoch == self.owner_epoch
+    }
+}
+
 /// Delivers every datagram of the scene `rounds` rounds late, in each direction.
 fn deliver_late(scene: &Scene<'_, '_>, rounds: u64) {
     let late = Rule::new(Selector::Any, Effect::Delay(rounds));
@@ -2349,7 +2356,7 @@ fn handshake_replies_inside_one_resend_interval_open_the_session() {
     assert_eq!(
         (
             left.generation,
-            left.client_epoch == left.owner_epoch,
+            left.one_session(),
             left.client_epoch == left.first_epoch
         ),
         (2, true, false),
@@ -2387,7 +2394,7 @@ fn a_late_ready_to_the_last_confirm_of_a_spent_train_opens_the_session() {
     assert_eq!(
         (
             left.generation,
-            left.client_epoch == left.owner_epoch,
+            left.one_session(),
             left.client_epoch == left.first_epoch,
             left.activations
         ),
@@ -2426,6 +2433,11 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     scene_sized(0x1A80, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         let first_epoch = scene.driver.client().session_epoch();
+        assert_eq!(
+            (owner_epoch(&scene), first_epoch.is_some()),
+            (first_epoch, true),
+            "premise: both ends hold the first session"
+        );
         let (before, sent) = (refused(&scene), scene.hellos.len());
         let hold = Effect::Delay(opening_times * open_rounds);
         let rules = vec![Rule::new(Selector::Kind(Kind::Ready), hold)];
@@ -2453,7 +2465,7 @@ fn a_ready_to_a_spent_trains_last_confirm_read_inside_the_backoff_opens_the_sess
     assert_eq!(
         (
             late.generation,
-            late.client_epoch == late.owner_epoch,
+            late.one_session(),
             late.client_epoch == late.first_epoch,
             left.refused,
             left.hellos
