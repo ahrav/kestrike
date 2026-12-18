@@ -136,8 +136,8 @@
 //!
 //! [`Client::take_over`]: crate::storage::store::Client::take_over
 
-use crate::failover::detect::host::Revalidated;
 use crate::failover::attachments::InstanceId;
+use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};

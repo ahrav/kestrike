@@ -1730,7 +1730,9 @@ impl<'a> Zone<'a> {
         let volume = &records.active;
         let (shard, owner) = (record.shard, record.owner);
         let standby = record.standby?;
-        let enrolled = volume.live(standby).and_then(|seq| volume.pinned(standby, seq));
+        let enrolled = volume
+            .live(standby)
+            .and_then(|seq| volume.pinned(standby, seq));
         let shared = record.reach == Reach::Shared && volume.volume == record.active;
         if record.attempts == 0 || !shared || enrolled.is_none() {
             return None;
@@ -1741,9 +1743,7 @@ impl<'a> Zone<'a> {
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         match event.kind {
-            EventKind::Attach if deposes && binds => {
-                Some(Step::End { shard, host: owner })
-            }
+            EventKind::Attach if deposes && binds => Some(Step::End { shard, host: owner }),
             EventKind::Attach if deposes => {
                 self.refused.push(Step::End { shard, host: owner });
                 None

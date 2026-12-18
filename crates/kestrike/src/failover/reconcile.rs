@@ -1625,7 +1625,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let ended = witness.ended().ok_or(ReconcileError::Conflict)?;
         let (seq, instance, owner) = (ended.seq, ended.instance, witness.owner());
-        let read = self.client.read::<VolumeRecord>(Key::Volume(witness.volume))?;
+        let read = self
+            .client
+            .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
         if held.deposed(owner) == Some((seq, instance)) {
             return Ok(());

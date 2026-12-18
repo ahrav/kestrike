@@ -4828,26 +4828,47 @@ mod tests {
         };
         let decoded = |record: &VolumeRecord| VolumeRecord::decode(&record.encode());
         for (what, prior) in [
-            ("an owner's attach that binds its instance", live(Some(owner_instance))),
+            (
+                "an owner's attach that binds its instance",
+                live(Some(owner_instance)),
+            ),
             ("an owner's attach that binds none", live(None)),
         ] {
             let first = ended(&prior);
             for (write, from, to) in [
-                ("the end and the detach in one write", &prior, marked(&prior)),
+                (
+                    "the end and the detach in one write",
+                    &prior,
+                    marked(&prior),
+                ),
                 ("the detach behind the end", &first, marked(&first)),
             ] {
                 assert_eq!(to.succeeds(from), Ok(()), "{what}: {write}");
                 assert_eq!(decoded(&to).as_ref(), Ok(&to), "{what}: {write}");
                 let (seq, latest) = to.latest(owner).unwrap();
-                assert_eq!((seq, latest.kind, latest.instance), (2, EventKind::Detach, None));
+                assert_eq!(
+                    (seq, latest.kind, latest.instance),
+                    (2, EventKind::Detach, None)
+                );
                 let end = to.event(0).unwrap();
-                assert_eq!((end.kind, end.instance), (EventKind::Ended, Some(owner_instance)));
-                assert_eq!(to.pinned(owner, 0), Some(pair(0xE1, 1, 1)), "{what}: {write}");
+                assert_eq!(
+                    (end.kind, end.instance),
+                    (EventKind::Ended, Some(owner_instance))
+                );
+                assert_eq!(
+                    to.pinned(owner, 0),
+                    Some(pair(0xE1, 1, 1)),
+                    "{what}: {write}"
+                );
                 assert_eq!(to.live(owner), None, "{what}: {write}");
                 assert_eq!(to.live(standby), Some(1), "{what}: {write}");
             }
             assert_eq!(first.succeeds(&prior), Ok(()), "{what}: the end alone");
-            assert_eq!(decoded(&first).as_ref(), Ok(&first), "{what}: the end alone");
+            assert_eq!(
+                decoded(&first).as_ref(),
+                Ok(&first),
+                "{what}: the end alone"
+            );
         }
     }
 

@@ -791,7 +791,9 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
         let (_, outcomes) = cell.tick();
         let record = cell.shard(1);
         let enrolled = |named: Host| cell.volume(1).enrolled(named).is_some();
-        let fenced = record.standby.is_some_and(|named| named != standby && enrolled(named));
+        let fenced = record
+            .standby
+            .is_some_and(|named| named != standby && enrolled(named));
         for outcome in &outcomes {
             if let Step::End { host, .. } = outcome.step {
                 assert!(host != record.owner || fenced, "{outcome:?}");

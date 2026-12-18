@@ -50,7 +50,9 @@ fn run(cell: &mut Cell, ticks: usize, done: impl Fn(&Cell) -> bool) -> Vec<(u64,
 }
 
 fn first_at(seen: &[(u64, Vec<Outcome>)], wanted: impl Fn(&Outcome) -> bool) -> Option<u64> {
-    let mut found = seen.iter().filter(|(_, outcomes)| outcomes.iter().any(&wanted));
+    let mut found = seen
+        .iter()
+        .filter(|(_, outcomes)| outcomes.iter().any(&wanted));
     found.next().map(|(at, _)| *at)
 }
 
@@ -90,12 +92,21 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     let end = first_at(&seen, advanced_end(owner)).unwrap();
     let detach = first_at(&seen, requested(owner)).unwrap();
     let mark = seen.last().unwrap().0;
-    assert!(end < detach, "the end at {end} follows the detach at {detach}");
-    assert!(mark >= detach + 2 * settle, "the mark at {mark}, the detach at {detach}");
+    assert!(
+        end < detach,
+        "the end at {end} follows the detach at {detach}"
+    );
+    assert!(
+        mark >= detach + 2 * settle,
+        "the mark at {mark}, the detach at {detach}"
+    );
     assert!(!listed(&cell, owner));
     let (seq, bound) = held.deposed(owner).unwrap();
     assert_eq!(bound, instance(owner.get()));
-    assert!(held.pinned(owner, seq).is_some(), "the owner's pair stays recorded");
+    assert!(
+        held.pinned(owner, seq).is_some(),
+        "the owner's pair stays recorded"
+    );
     assert_eq!(cell.shard(1).owner, owner);
     assert_eq!(detach_calls(&cell, owner), 1);
     cell.clean();
@@ -106,7 +117,11 @@ fn a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behin
     let (mut cell, owner) = fenced_cell();
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
-    cell.fixture.world.faults.detach.extend(vec![DetachFault::Lingers; 64]);
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .extend(vec![DetachFault::Lingers; 64]);
     cell.lose(owner.get());
     let alarmed = |outcome: &Outcome| {
         owner_step(owner)(outcome) && outcome.verdict == Verdict::Alarm(Reason::Fence)
@@ -124,18 +139,33 @@ fn a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behin
     let first = first_at(&seen, requested(owner)).unwrap();
     let alarm = first_at(&seen, alarmed).unwrap();
     let bound = settle * FENCE_PERIODS;
-    assert!(alarm >= first + bound, "the alarm at {alarm}, the first detach at {first}");
-    assert!(alarm <= first + bound + 2 * tick, "the alarm at {alarm}, the first detach at {first}");
+    assert!(
+        alarm >= first + bound,
+        "the alarm at {alarm}, the first detach at {first}"
+    );
+    assert!(
+        alarm <= first + bound + 2 * tick,
+        "the alarm at {alarm}, the first detach at {first}"
+    );
     assert!(detach_calls(&cell, owner) >= FENCE_PERIODS as usize);
-    assert!(!marked(&cell.volume(1), owner), "no mark while the owner is listed");
+    assert!(
+        !marked(&cell.volume(1), owner),
+        "no mark while the owner is listed"
+    );
 
     cell.fixture.world.faults.detach.clear();
     let forced = cell.now_us;
     let (volume, bound_instance) = (cell.shard(1).active, instance(owner.get()));
     cell.fixture.world.detach(volume, bound_instance);
     run(&mut cell, TICKS, |cell| marked(&cell.volume(1), owner));
-    assert!(marked(&cell.volume(1), owner), "no mark after the force-detach");
-    assert!(cell.now_us >= forced + 2 * settle, "the mark came before two settled listings");
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark after the force-detach"
+    );
+    assert!(
+        cell.now_us >= forced + 2 * settle,
+        "the mark came before two settled listings"
+    );
     cell.clean();
 }
 
@@ -144,11 +174,18 @@ fn an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end() {
     let (mut cell, owner) = fenced_cell();
     let seq = cell.volume(1).live(owner).unwrap();
     plant_volume(&cell, 1, |held| {
-        let entry = held.events.iter_mut().find(|entry| entry.seq == seq).unwrap();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
         (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(owner.get())));
     });
     let seen = run(&mut cell, TICKS, |cell| marked(&cell.volume(1), owner));
-    assert!(marked(&cell.volume(1), owner), "no mark within {TICKS} ticks");
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark within {TICKS} ticks"
+    );
     assert_eq!(first_at(&seen, advanced_end(owner)), None);
     assert!(first_at(&seen, requested(owner)).is_some());
     cell.clean();
@@ -178,13 +215,18 @@ fn reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop() {
     take_over(&cell, 1);
     let gone = |cell: &Cell| {
         let held = cell.volume(1);
-        held.event(seq).is_some_and(|entry| entry.kind == EventKind::Gone)
+        held.event(seq)
+            .is_some_and(|entry| entry.kind == EventKind::Gone)
     };
     run(&mut cell, TICKS, gone);
     let held = cell.volume(1);
     assert!(gone(&cell), "{held:?}");
     assert!(held.pinned(owner, seq).is_none());
     let latest = held.latest(owner).map(|(_, event)| event.kind);
-    assert_eq!(latest, Some(EventKind::Detach), "the mark closes the host's attach");
+    assert_eq!(
+        latest,
+        Some(EventKind::Detach),
+        "the mark closes the host's attach"
+    );
     cell.clean();
 }

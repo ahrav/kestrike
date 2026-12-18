@@ -39,11 +39,11 @@ use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, bound as bound_instance,
-    end_binds,
+    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate,
+    bound as bound_instance, end_binds,
 };
-use crate::failover::retire::Target;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
@@ -333,7 +333,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let now_us = tick.now_us;
         let settling = |instance| self.detach_settling(&(volume, instance), now_us);
         if event.instance.is_some_and(settling) {
-            return (self.fencing(tick, owner, (volume, seq, shard), Reason::Settling), None);
+            return (
+                self.fencing(tick, owner, (volume, seq, shard), Reason::Settling),
+                None,
+            );
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let deposed = match owner {
@@ -358,7 +361,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(error) => return (self.failed(error), None),
             }
         };
-        let witness = match (&ended, &relisted, deposed.as_ref().and_then(Deposition::ended)) {
+        let witness = match (
+            &ended,
+            &relisted,
+            deposed.as_ref().and_then(Deposition::ended),
+        ) {
             (Some(witness), ..) => Witness::Ended(witness),
             (_, Some(witness), _) => Witness::Relisted(witness),
             (.., Some(bound)) if surveyed(bound.seq(), bound.instance()) => Witness::Deposed(bound),
@@ -481,7 +488,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Settling), None);
         }
         if owner {
-            return self.mark(gate, &record, (seq, instance), (at, ids), (requested, budget));
+            return self.mark(
+                gate,
+                &record,
+                (seq, instance),
+                (at, ids),
+                (requested, budget),
+            );
         }
         let witness = match self.reconciler.detachable(&record, volume, host) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
@@ -550,7 +563,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let config = self.bounds.config();
         let floor = tick.started_us.saturating_add(config.tick_us);
         let bound = config.detach_settle_us.saturating_mul(FENCE_PERIODS);
-        let from = self.deposing.get(&entry).and_then(|(_, sent)| sent.returned_us);
+        let from = self
+            .deposing
+            .get(&entry)
+            .and_then(|(_, sent)| sent.returned_us);
         from.is_some_and(|from| tick.surveyed_us >= from.max(floor).saturating_add(bound))
     }
 

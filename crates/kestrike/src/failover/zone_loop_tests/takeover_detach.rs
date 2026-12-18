@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 
-use crate::failover::attachments::InstanceId;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::Exhid;
@@ -82,7 +81,10 @@ impl takeover::Device for Plane<'_> {
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
         self.command()?;
         let table = self.table.borrow();
-        Ok(crate::storage::gate_fixture::encode_report(table.rtype, &table.entries))
+        Ok(crate::storage::gate_fixture::encode_report(
+            table.rtype,
+            &table.entries,
+        ))
     }
 
     fn register(&mut self, own: Pair) -> Result<(), Failed> {
@@ -102,7 +104,9 @@ impl takeover::Device for Plane<'_> {
         let mut table = self.table.borrow_mut();
         let named = preempt.preempted();
         let own = self.own;
-        table.entries.retain(|entry| entry.pair == own || entry.pair.key != named);
+        table
+            .entries
+            .retain(|entry| entry.pair == own || entry.pair.key != named);
         for entry in &mut table.entries {
             entry.holder = entry.pair == own;
         }
@@ -187,7 +191,10 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     let record = cell.shard(1);
     let (owner, standby, volume) = (record.owner, record.standby.unwrap(), record.active);
     let held = cell.volume(1);
-    let (a_pair, c_pair) = (held.enrolled(owner).unwrap(), held.enrolled(standby).unwrap());
+    let (a_pair, c_pair) = (
+        held.enrolled(owner).unwrap(),
+        held.enrolled(standby).unwrap(),
+    );
     let registrant = crate::failover::fresh::tests::registrant;
     let table = RefCell::new(Table {
         entries: vec![registrant(a_pair, 1, true), registrant(c_pair, 2, false)],
@@ -195,13 +202,19 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     });
     let local = local_of(standby, volume, c_pair);
     let release = |table: &RefCell<Table>| {
-        table.borrow_mut().entries.retain(|entry| entry.pair != c_pair);
+        table
+            .borrow_mut()
+            .entries
+            .retain(|entry| entry.pair != c_pair);
         table.borrow_mut().rtype = 0;
     };
-    let mut probe = |cell: &Cell, done: Restarted| {
+    let probe = |cell: &Cell, done: Restarted| {
         let acknowledged = invalidate(cell, done);
         release(&table);
-        (acknowledged, lands(cell, &table.borrow(), volume, (owner, a_pair)))
+        (
+            acknowledged,
+            lands(cell, &table.borrow(), volume, (owner, a_pair)),
+        )
     };
     let early = take_over(&cell, &table, (standby, c_pair), &local);
     let early_refused = early.is_err();
@@ -209,7 +222,12 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
 
     cell.lose(owner.get());
     let marked = |cell: &Cell| {
-        let latest = cell.volume(1).events.iter().rfind(|event| event.host == owner).copied();
+        let latest = cell
+            .volume(1)
+            .events
+            .iter()
+            .rfind(|event| event.host == owner)
+            .copied();
         latest.is_some_and(|event| event.kind == EventKind::Detach)
     };
     let mut listed_at_mark = None;
@@ -231,7 +249,11 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         "the preempted predecessor's medium command lands with no reservation standing"
     );
     assert!(early_refused, "C took over while A's entry was live");
-    assert_eq!(listed_at_mark, Some(false), "the mark committed while A was listed");
+    assert_eq!(
+        listed_at_mark,
+        Some(false),
+        "the mark committed while A was listed"
+    );
     assert!(acknowledged, "C's INVALIDATE is acknowledged");
 
     let now = cell.volume(1);
@@ -252,7 +274,15 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     };
     let seq = crate::failover::records::attachment_seq(a_pair.key);
     let bounds = cell.bounds.bounds();
-    let verdict = poll(&holder, Target::of(&record), a_pair, seq, Ok(&report), &reads, bounds);
+    let verdict = poll(
+        &holder,
+        Target::of(&record),
+        a_pair,
+        seq,
+        Ok(&report),
+        &reads,
+        bounds,
+    );
     let withdraws = matches!(verdict, Poll::Withdraw | Poll::Deposed | Poll::Retire(_));
     assert!(withdraws, "{verdict:?}");
     cell.clean();

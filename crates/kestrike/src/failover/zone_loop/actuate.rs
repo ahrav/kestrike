@@ -1579,12 +1579,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(&listing.shard),
             },
         );
-        self.deposing.retain(
-            |(volume, seq), (shard, _)| match by_shard.get(shard) {
+        self.deposing
+            .retain(|(volume, seq), (shard, _)| match by_shard.get(shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(shard),
-            },
-        );
+            });
         self.unissued.retain(
             |shard, &mut (request, attempt, _)| match records(view, *shard) {
                 Some(held) => pending(held).is_some_and(|receipt| {

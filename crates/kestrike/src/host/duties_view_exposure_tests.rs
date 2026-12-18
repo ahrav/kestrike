@@ -295,7 +295,9 @@ fn succeed(store: &Shared, registry: &Control, media: &Media) {
     );
     let mut progress = Progress::Unresolved;
     for _ in 0..4 {
-        progress = fencing.cover_page(&mut client, &[entry]).expect("C's page write");
+        progress = fencing
+            .cover_page(&mut client, &[entry])
+            .expect("C's page write");
         if progress == Progress::Done {
             break;
         }
@@ -427,7 +429,10 @@ fn a_predecessor_behind_the_takeover_fence_returns_no_byte_behind_the_successors
         for phase in [2, rounds / 2] {
             let attached = released(phase, false, period);
             println!("ROW takeover attached phase={phase} period={period} {attached:?}");
-            assert!(attached.hits > 0, "phase {phase}: the plant reads no byte: {attached:?}");
+            assert!(
+                attached.hits > 0,
+                "phase {phase}: the plant reads no byte: {attached:?}"
+            );
             let fenced = released(phase, true, period);
             println!("ROW takeover detached phase={phase} period={period} {fenced:?}");
             assert_eq!(

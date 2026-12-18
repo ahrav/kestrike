@@ -590,11 +590,14 @@ impl Cell {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
             let record = self.shard(number);
-            let read = client.read::<VolumeRecord>(Key::Volume(record.active)).unwrap();
+            let read = client
+                .read::<VolumeRecord>(Key::Volume(record.active))
+                .unwrap();
             let held = read.value();
             let ended = |pair: &RecordedPair| {
                 let ended = held.event(pair.attach);
-                pair.host != record.owner && ended.is_some_and(|event| event.kind == EventKind::Ended)
+                pair.host != record.owner
+                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
             };
             if held.pairs.iter().any(ended) {
                 let mut next = held.clone();
@@ -743,7 +746,11 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
             let record = records.map(|records| records.record);
             let fenced = records.is_some_and(|records| {
                 let (record, volume) = (&records.record, &records.active);
-                let enrolled = |standby| volume.live(standby).and_then(|seq| volume.pinned(standby, seq));
+                let enrolled = |standby| {
+                    volume
+                        .live(standby)
+                        .and_then(|seq| volume.pinned(standby, seq))
+                };
                 host == record.owner && record.standby.and_then(enrolled).is_some()
             });
             let named = |record: ShardRecord| record.owner == host || record.standby == Some(host);
@@ -1583,7 +1590,9 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     let reserving = |step: &Step, number: u32| matches!(*step, Step::Reserve { shard: at, .. } if at == shard(number));
     let survey = cell.planned(|step| reserving(step, 1));
     let steps = &survey.plan().steps;
-    let first = steps.iter().find(|step| matches!(step, Step::Reserve { .. }));
+    let first = steps
+        .iter()
+        .find(|step| matches!(step, Step::Reserve { .. }));
     assert!(first.is_some_and(|step| reserving(step, 3)), "{steps:?}");
     let outcomes = cell.actuate(&survey);
     let verdict = |number| {
