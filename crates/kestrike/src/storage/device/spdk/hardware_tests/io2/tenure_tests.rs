@@ -988,7 +988,7 @@ thread_local! {
     static HOOK_FROM: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
+/// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit. The samples hold the steady span as opened at that cut, so the tenure leaves its phase in `cut_span` with a count of zero rows.
 #[test]
 fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_the_stop() {
     let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
@@ -1029,6 +1029,11 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
     assert_eq!(
         (steady.word.as_str(), steady.begin_us),
         ("steady", opened_us)
+    );
+    let no_row = Some(("steady", Counted::default()));
+    assert_eq!(
+        ran.cut_span, no_row,
+        "the span that opened and did not close"
     );
 }
 

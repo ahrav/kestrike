@@ -535,8 +535,11 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
-        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it.
-        pass.borrow_mut().start(begin_us, || self.now())?;
+        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it. The samples hold the steady span as opened by then, so a start that returns a cut leaves the span in `cut_span` with a count of zero rows.
+        if let Err(cut) = pass.borrow_mut().start(begin_us, || self.now()) {
+            self.left.cut_span = Some(("steady", Counted::default()));
+            return Err(cut);
+        }
         let replay = Mode::Open {
             begin_us,
             until_us: None,
