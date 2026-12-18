@@ -56,6 +56,8 @@ mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod raw_volume;
+#[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]

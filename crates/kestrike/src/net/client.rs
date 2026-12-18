@@ -1372,7 +1372,7 @@ impl<'m> Inbox<'_, 'm> {
                     Err(_) => Taken::Dropped,
                 }
             }
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error => {
+            Kind::Start | Kind::Data | Kind::Complete | Kind::Error | Kind::Parked => {
                 let Some(session) = self.admit_response(frame) else {
                     return Taken::Dropped;
                 };
@@ -1387,6 +1387,7 @@ impl<'m> Inbox<'_, 'm> {
                         return Taken::Data(session, wanted);
                     }
                     Kind::Complete => self.fetch.complete(self.requests, session, &header),
+                    Kind::Parked => self.fetch.parked(self.requests, session, &header),
                     _ => self.fetch.error(self.requests, session, &header),
                 }
                 Taken::Accepted

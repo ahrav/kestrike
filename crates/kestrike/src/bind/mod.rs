@@ -45,7 +45,10 @@
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
 //!   owner refuse a file naming any other. The owner refuses a file from another
-//!   instance or boot and re-identifies the device before any payload I/O.
+//!   instance or boot and re-identifies the device before any payload I/O. Its
+//!   admission, its restart authority, its fresh records and its storage
+//!   connect hold the file to the host's instance and boot as the binder
+//!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
 //!   for it, inside its subnet and on its device. Its permanent MAC names

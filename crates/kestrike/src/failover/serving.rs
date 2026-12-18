@@ -504,7 +504,8 @@ impl Machine {
             && self.epoch == session.epoch()
     }
 
-    #[cfg(test)]
+    /// The availability withhold's inputs. Whether they withhold a GET is judged at a clock reading
+    /// ([`Withhold::withholds`]).
     pub(crate) fn withhold(&self) -> &Withhold {
         &self.withhold
     }

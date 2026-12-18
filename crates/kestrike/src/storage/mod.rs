@@ -720,6 +720,8 @@ pub(crate) use extent::work_bound;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod capture_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod capture_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod check_bound_policy_tests;
@@ -1322,6 +1324,8 @@ pub(crate) use shards::ShardImage;
 pub use shards::ShardReport;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Coded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
