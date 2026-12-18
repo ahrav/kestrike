@@ -9,11 +9,15 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use super::declarations::PATH;
 use super::{ExpectedPanic, Reader};
+use crate::classes::{compiled, is_word};
 use crate::paths::tests::Scratch;
-use crate::rust_text;
+use crate::rust_text::{self, Lexeme};
 use crate::rust_tokens::{interpreted, shebang_end};
 
 /// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
@@ -738,6 +742,33 @@ fn stays_below(depth: usize, path: &str) -> bool {
     depth.is_some() && Path::new(path).extension() == Some(OsStr::new("rs")) && !path.contains('\\')
 }
 
+/// An `include!` call up to its opening delimiter, in the masked code of a source.
+static INCLUDE_CALL: LazyLock<Regex> = LazyLock::new(|| compiled(r"include!\s*[(\[{]"));
+
+/// The literal of each `include!` call that `source` spells in its code and whose literal holds
+/// a backslash, as the source spells the literal. A call is found in the masked code, so one
+/// spelled in a comment or in a string is none, and its literal is the first string behind its
+/// opening delimiter, with white space and comments alone between the two. A source whose text
+/// holds no `include!` is not masked.
+fn escaped_includes(source: &str) -> Vec<&str> {
+    if !source.contains("include!") {
+        return Vec::new();
+    }
+    let code = rust_text::code(source);
+    let lexemes = rust_text::lexemes(source);
+    let calls = INCLUDE_CALL.find_iter(&code);
+    let literals = calls.filter_map(|call| {
+        let behind = lexemes.partition_point(|&(_, start, _)| start < call.end());
+        let mut strings = lexemes[behind..]
+            .iter()
+            .filter(|found| found.0 == Lexeme::String);
+        let &(_, start, end) = strings.next()?;
+        let own = !code[..call.start()].ends_with(is_word);
+        (own && code[call.end()..start].trim().is_empty()).then(|| &source[start..end])
+    });
+    literals.filter(|literal| literal.contains('\\')).collect()
+}
+
 /// The count of the `.rs` files below `directory`, and one line for each thing among them that
 /// the read of an expected panic text rests on the absence of, in the lines' order: a source
 /// that holds a carriage return with no line feed behind it, with the offset of the first; a
@@ -748,6 +779,10 @@ fn stays_below(depth: usize, path: &str) -> bool {
 /// on below it, where the reader's mask of the root, which reads the line, parts from the
 /// compiler's; and a link to a directory, which the scan
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
+/// A line also names each `include!` call of a source whose literal holds a backslash, with the
+/// literal: the compiler decodes an escape of the literal where the reader splices the file
+/// that the literal spells, so the two can read two files. The line refuses such a call in
+/// these sources and changes nothing of the reader, which still splices the spelled file.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
     let (mut read, mut held) = (0, Vec::new());
@@ -788,6 +823,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                         held.push(format!("{shown}: #[path = {named:?}]"));
                     }
                 }
+                for literal in escaped_includes(&text) {
+                    held.push(format!("{shown}: include!({literal})"));
+                }
             }
         }
     }
@@ -807,7 +845,11 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// but the root of a crate opens with one. The reader masks a root with its interpreter line,
 /// which the compiler discards, so the case also holds that no root's interpreter line opens a
 /// comment or a literal that runs on below it: there the walk, the splice and the selection
-/// would read another text than the compiler. A module file that a `#[path]` attribute of an
+/// would read another text than the compiler. A root's `include!` call names its sibling by a
+/// literal whose escapes the compiler decodes and the reader does not: the reader still splices
+/// the file that the literal spells, another file than the compiler's where both stand, so the
+/// case holds that no `include!` call of those sources spells a backslash in its literal. A
+/// module file that a `#[path]` attribute of an
 /// included sibling of another extension names, and one below an inline module whose own
 /// `#[path]` names a directory, stay outside the case.
 #[test]
@@ -832,7 +874,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// a comment that runs on below it, and a root with a line that opens none is not. A path that
 /// opens with `./` is judged as the path behind it. A link to a
 /// directory is named and not entered, and a link to a file is read as the file by the link's
-/// own name, also where the file it leads to is no Rust source by its name.
+/// own name, also where the file it leads to is no Rust source by its name. An `include!` call
+/// in the code of a root whose name holds an escape is named with its literal, which the reader
+/// would splice by its spelling.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -870,9 +914,11 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "#!/usr/bin/env tool /*\n*/ fn main() {}\n",
     )
     .unwrap();
+    fs::write(other.join("lib.rs"), "include!(\"c\\x61ses.rs\");\n").unwrap();
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
     std::os::unix::fs::symlink(source.join("notes.txt"), source.join("again.rs")).unwrap();
     let held = [
+        "j/src/lib.rs: include!(\"c\\x61ses.rs\")",
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
         "k/src/again.rs: byte 6",
         "k/src/last.rs: byte 9",
@@ -890,6 +936,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (10, held.map(str::to_owned).to_vec())
+        (11, held.map(str::to_owned).to_vec())
     );
 }
