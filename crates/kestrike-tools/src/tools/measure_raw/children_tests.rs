@@ -754,10 +754,12 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
         Some(()),
         "the child of the held start ended and stays unreaped"
     );
-    let probes = std::cell::Cell::new(0_u32);
-    let mut probe = || {
-        probes.set(probes.get() + 1);
-        Ok(Wait::Running)
+    let mut probe = || -> io::Result<Wait> {
+        panic!(
+            "a wait ran where the last wait refuses a start that is out at its bound; the start \
+             reads out: {}",
+            starts.out()
+        )
     };
     let out = reaped_to(
         soon(),
@@ -767,7 +769,6 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
         &mut probe,
     )
     .expect_err("the start is out at the bound");
-    assert_eq!(probes.get(), 0, "a wait ran with the start out");
     assert!(out.starts_with(STILL_OUT), "{out}");
     let _ = release.send(());
     let mut wait = || {
