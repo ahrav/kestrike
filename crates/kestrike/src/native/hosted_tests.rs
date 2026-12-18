@@ -3019,13 +3019,31 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 4] = [
+    let rows: [(&str, Words, &str, &str); 6] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Clients)"),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
             "Config(Sources)",
+        ),
+        (
+            "read-response buffers shorter than one fragment",
+            Box::new(|state| {
+                let pools = ["read-response:8x4096", POOLS[1], POOLS[2]];
+                start_over("serve", state, ROUTED, &pools, &[])
+            }),
+            "unstarted",
+            "Config(Sources)",
+        ),
+        (
+            "receive buffers whose room passes an mbuf's",
+            Box::new(|state| {
+                let pools = [POOLS[0], "packet-receive:8x131072", POOLS[2]];
+                start_over("serve", state, ROUTED, &pools, &[])
+            }),
+            "unstarted",
+            "Config(PacketRoom(PacketReceive))",
         ),
         (
             "a reserve at the receive pool's count",
