@@ -152,6 +152,9 @@ enum Start {
     Starts,
     /// Fails with the client left in its place.
     Fails,
+    /// Fails with the client left in its place, by an error of another kind that carries a payload whose drop
+    /// is quiet.
+    Carries,
     /// Unwinds with the client left in its place.
     Unwinds,
     /// Fails with the client left in its place, by an error whose drop unwinds.
@@ -168,6 +171,10 @@ enum Start {
     /// Takes the client, drops it with the lane it started, and fails by an error that unwinds as it drops.
     SoursTaken,
 }
+
+/// The payload of the start's error under [`Start::Carries`]: a text, which no part of the incarnation's end
+/// holds.
+const PAYLOAD: &str = "the start's own words";
 
 /// The payload of the start's error under [`Start::Bursts`]: its drop unwinds.
 #[derive(Debug)]
@@ -775,6 +782,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         match start {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+            Start::Carries => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, PAYLOAD)),
             Start::Unwinds => panic!("the lane's start unwinds"),
             Start::Bursts => Err(std::io::Error::other(Bursting)),
             Start::Sours => Err(std::io::Error::other(Dropping(sours))),
@@ -3361,7 +3369,9 @@ fn uncaptured() -> Serving {
 /// stop: a lane that fails to start, duties that refuse their capture policy, a lane whose start unwinds, and
 /// a start whose error unwinds as it drops, with the client left in its place or already taken, which ends as
 /// a start that unwound. The open writer takes each
-/// refusal's line, the fault with its text among them.
+/// refusal's line, the fault with its text among them. A start that fails by an error that carries a payload
+/// ends with the kind of its error alone, as a start whose error carries none does: its fault and its line
+/// hold that kind and no word of the payload.
 /// The caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
 /// client still in its place leaves it there, and the client returns; a start that took the client and dropped
 /// it returns none, whatever its error; duties that refused their policy hold the started lane, which ends behind the caller's stop
@@ -3382,6 +3392,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             fault("lane WouldBlock"),
             unstarted,
             failed,
+        ),
+        (
+            Start::Carries,
+            linked(),
+            fault("lane TimedOut"),
+            unstarted,
+            "Exit::Fault lane TimedOut",
         ),
         (
             Start::Drops,
