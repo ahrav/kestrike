@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
-use super::runner::{appended, appended_within, entered};
+use super::runner::{appended, appended_within, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
@@ -199,6 +199,26 @@ fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procf
     // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
     let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
     assert_eq!((ready, polled.revents), (0, 0), "a writer opened the FIFO");
+}
+
+/// The entry takes a regular file of its own user with one name, and each refusal rests on one
+/// thing of the file. No fixture puts a file of another user under a directory that the case's
+/// user alone can write, so the rows hold the judgment that [`appended`] asks of the file it
+/// looked at: a row that differs from the admitted one in the owner alone is refused as a file of
+/// another user, root's among them, and so is each row that differs in its kind or in its count
+/// of names alone.
+#[test]
+fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
+    assert_eq!(leaf_refusal(true, 7, 1, 7), None);
+    let another = Some("it is a file of another user");
+    assert_eq!(leaf_refusal(true, 8, 1, 7), another);
+    assert_eq!(leaf_refusal(true, 0, 1, 7), another);
+    assert_eq!(leaf_refusal(false, 7, 1, 7), Some("it is no regular file"));
+    assert_eq!(
+        leaf_refusal(true, 7, 2, 7),
+        Some("it has more than one name")
+    );
+    assert_eq!(leaf_refusal(true, 7, 0, 7), Some("it has no name"));
 }
 
 /// An entry that has no copy of its standard error keeps the line of a start that is refused ahead

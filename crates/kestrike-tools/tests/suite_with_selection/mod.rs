@@ -4319,15 +4319,18 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
 /// `tools.err` with a line. An entry that is given the file under the link's name ends 1 behind its
 /// one line, with nothing on standard output: it starts no program, and the file of `second` holds
 /// its line and no other byte. An entry whose file stands in a directory that its group can write
-/// ends the same way. The entry that is given the file under `second`'s own name starts the
-/// program, which ends 7, and the program's line stands in the file behind the first: the two
+/// ends the same way, and so does one whose file stands in a directory that other users can write
+/// and its group cannot. An entry that is given a name under a directory of another user, as `/`,
+/// `/usr` and `/etc` are for a user other than root on most hosts, ends 1 behind the line of a
+/// directory of another user, ahead of any look at the name. The entry that is given the file under `second`'s own name starts the
+/// program, which ends 7, and the program's line stands in the file behind the first: the
 /// refusals rest on the directory and on nothing else of the start.
 #[test]
 fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can_write() {
     let case = Case::new();
-    let [second, shared] = ["second", "shared"].map(|name| case.dir.join(name));
+    let [second, shared, open] = ["second", "shared", "open"].map(|name| case.dir.join(name));
     let held = "a line of the second run\n";
-    for (home, mode) in [(&second, 0o700), (&shared, 0o770)] {
+    for (home, mode) in [(&second, 0o700), (&shared, 0o770), (&open, 0o707)] {
         fs::create_dir(home).expect("the directory is made");
         fs::write(home.join("tools.err"), held).expect("the directory's file is written");
         fs::set_permissions(home, fs::Permissions::from_mode(mode)).expect("the mode is set");
@@ -4374,11 +4377,29 @@ fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can
     );
     assert_eq!(stands(&second), held, "the entry wrote through the link");
     let why = "its directory can be written by its group or by other users";
-    assert_eq!(
-        entry(&shared),
-        (Some(1), String::new(), unopened(&shared, why), false)
-    );
-    assert_eq!(stands(&shared), held);
+    for home in [&shared, &open] {
+        assert_eq!(
+            entry(home),
+            (Some(1), String::new(), unopened(home, why), false)
+        );
+        assert_eq!(stands(home), held);
+    }
+    // A directory of another user: the first of these whose owner the kernel reports as another
+    // than the case's user. Root owns each on most hosts; where the case's user owns each, as
+    // where root runs the case, the case judges nothing here.
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let foreign = ["/", "/usr", "/etc"]
+        .map(Path::new)
+        .into_iter()
+        .find(|home| fs::metadata(home).is_ok_and(|held| held.uid() != user));
+    if let Some(home) = foreign {
+        let why = "its directory is another user's";
+        assert_eq!(
+            entry(home),
+            (Some(1), String::new(), unopened(home, why), false)
+        );
+    }
     let output = "made: a line on standard output\n";
     assert_eq!(
         entry(&second),

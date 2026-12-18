@@ -117,18 +117,32 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
     }
     let checked = open_at(Some(&directory), &named(leaf)?, libc::O_PATH)?;
     let found = checked.metadata()?;
-    if !found.is_file() {
-        return Err(io::Error::other("it is no regular file"));
-    }
-    if found.uid() != user {
-        return Err(io::Error::other("it is a file of another user"));
-    }
-    match found.nlink() {
-        1 => {}
-        0 => return Err(io::Error::other("it has no name")),
-        _ => return Err(io::Error::other("it has more than one name")),
+    if let Some(why) = leaf_refusal(found.is_file(), found.uid(), found.nlink(), user) {
+        return Err(io::Error::other(why));
     }
     appended_within(Path::new(DESCRIPTORS), on_procfs, &checked, &found)
+}
+
+/// Why the entry of the effective user `user` takes no file of the owner `owner` that has `names`
+/// names and is a regular file or none, as `regular` says, or `None` where it takes the file: a
+/// regular file of that user with one name.
+pub(super) fn leaf_refusal(
+    regular: bool,
+    owner: u32,
+    names: u64,
+    user: u32,
+) -> Option<&'static str> {
+    if !regular {
+        return Some("it is no regular file");
+    }
+    if owner != user {
+        return Some("it is a file of another user");
+    }
+    match names {
+        1 => None,
+        0 => Some("it has no name"),
+        _ => Some("it has more than one name"),
+    }
 }
 
 /// Opens for appending the file that the look `checked` holds, whose status is `found`, through
