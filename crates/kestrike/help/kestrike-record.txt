@@ -57,8 +57,10 @@ that selects the endpoint and authenticates no table. The example checks the
 item's ver and val alone, and the store client also refuses an item whose
 wid is not 16 bytes, so a decoded value shows what the item holds and not
 what the reconciler accepts. The value's bytes pass through a file that
-mktemp makes under TMPDIR, a directory where no other user can rename or
-replace the operator's files, as in a sticky /tmp.
+mktemp makes under TMPDIR, which must name a directory where no other user
+can rename or replace the operator's files, as a sticky /tmp is: mktemp
+makes the file's name exclusive and relies on the directory's permissions
+to keep the file from replacement.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
