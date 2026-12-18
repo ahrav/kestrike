@@ -645,7 +645,12 @@ fn a_write_past_the_file_size_limit_exits_2_with_the_usage() {
         assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");
     }
     let other = shard_record().encode();
-    for (name, args, status) in [("usage", &[][..], 2), ("refused", &["shard#8"][..], 1)] {
+    let cut = other[..other.len() - 1].to_vec();
+    for (name, args, input, status) in [
+        ("usage", &[][..], &other[..], 2),
+        ("named", &["shard#8"][..], &other[..], 1),
+        ("refused", &["shard#7"][..], &cut[..], 1),
+    ] {
         let path = Path::new(&dir).join(name);
         let errors = OpenOptions::new()
             .write(true)
@@ -655,7 +660,7 @@ fn a_write_past_the_file_size_limit_exits_2_with_the_usage() {
         let mut child = capped(command(args).stdin(Stdio::piped()).stderr(errors))
             .spawn()
             .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(&other);
+        let _ = child.stdin.take().unwrap().write_all(input);
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(status), "{name}");
         assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");
@@ -707,6 +712,18 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "item unreadable\n",
         ),
         ("printf '5\\t!!!!\\n'", 2, "item unreadable\n"),
+        ("printf 'None\\tAAAA\\n'", 2, "item unreadable\n"),
+        ("printf 'x5\\tAAAA\\n'", 2, "item unreadable\n"),
+        (
+            "printf '5\\t'; base64 -w0 < \"$RECORD\"; echo; exit 254",
+            2,
+            "read failed\n",
+        ),
+        (
+            "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '!!'; echo",
+            2,
+            "item unreadable\n",
+        ),
     ];
     for (reply, status, printed) in cases {
         let aws = bin.join("aws");
@@ -739,7 +756,10 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "{reply}: {stdout} {}",
             text(&output.stderr)
         );
-        assert!(stdout.starts_with(printed), "{reply}: {stdout}");
+        match status {
+            0 => assert!(stdout.starts_with(printed), "{reply}: {stdout}"),
+            _ => assert_eq!(stdout, printed, "{reply}"),
+        }
     }
     fs::remove_dir_all(&dir).unwrap();
 }
