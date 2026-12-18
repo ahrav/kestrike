@@ -853,4 +853,4 @@ pub(super) fn run_planted(
 }
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }

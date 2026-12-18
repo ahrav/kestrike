@@ -602,4 +602,4 @@ pub(crate) fn chunk(dir: &Path, at: usize, line: &str) -> Result<Vec<u8>, String
 }
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }

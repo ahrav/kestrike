@@ -30,7 +30,7 @@
 
 mod acceptance;
 #[cfg(test)]
-mod acceptance_tests;
+unit_test! { mod acceptance_tests; }
 mod bound;
 mod monitor;
 mod open;
@@ -40,17 +40,17 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
-mod full_ledger_tests;
+unit_test! { mod full_ledger_tests; }
 #[cfg(test)]
-mod monitor_tests;
+unit_test! { mod monitor_tests; }
 #[cfg(test)]
-mod reach_tests;
+unit_test! { mod reach_tests; }
 mod receipt;
 #[cfg(test)]
 mod scripted;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
-mod writer_tests;
+unit_test! { mod writer_tests; }
 
 pub use acceptance::{Judged, device_acceptance, exit_status};
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};

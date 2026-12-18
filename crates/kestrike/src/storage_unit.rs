@@ -1,5 +1,6 @@
 //! Outside `cfg(clippy)`, `storage_unit` compiles the `storage_unit_test!`
-//! tests from `mod.rs`.
+//! tests from `mod.rs`, with the test modules the tree hands whole to that
+//! macro and without the ones it hands to another target's.
 //!
 //! Fixtures shared with other test targets can leave dead code, unused
 //! imports, and unused macros in `storage_unit`.
@@ -35,6 +36,7 @@ pub(crate) use failover_unit_test;
 
 #[cfg(not(clippy))]
 macro_rules! storage_unit_test {
+    (mod $module:ident;) => { mod $module; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 

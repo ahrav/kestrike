@@ -1501,8 +1501,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 }
 
 #[cfg(test)]
-mod successor_control_tests;
+unit_test! { mod successor_control_tests; }
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
-mod volume_memo_tests;
+unit_test! { mod volume_memo_tests; }

@@ -440,4 +440,4 @@ pub(crate) fn resolve(hash: &[u8]) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }

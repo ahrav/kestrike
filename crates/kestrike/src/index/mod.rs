@@ -57,7 +57,7 @@
 //! per visible key under churn at the configured load.
 
 #[cfg(test)]
-mod activation_order_tests;
+unit_test! { mod activation_order_tests; }
 mod bucket;
 #[cfg(kani)]
 mod bucket_kani;
@@ -65,16 +65,16 @@ mod geometry;
 mod hash;
 mod lanes;
 #[cfg(test)]
-mod reduce_oracle_tests;
+unit_test! { mod reduce_oracle_tests; }
 mod scan;
 #[cfg(all(test, loom))]
 mod scan_model;
 #[cfg(test)]
-mod scan_pending_pair_tests;
+unit_test! { mod scan_pending_pair_tests; }
 mod sequence;
 mod summary;
 #[cfg(test)]
-mod summary_rate_tests;
+unit_test! { mod summary_rate_tests; }
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,

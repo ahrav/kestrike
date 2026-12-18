@@ -43,7 +43,7 @@
 
 mod acceptance;
 #[cfg(test)]
-mod acceptance_tests;
+unit_test! { mod acceptance_tests; }
 mod area;
 #[cfg(kani)]
 mod area_kani;
@@ -55,63 +55,63 @@ mod custody;
 #[cfg(test)]
 pub(crate) mod custody_witness;
 #[cfg(test)]
-mod custody_witness_tests;
+unit_test! { mod custody_witness_tests; }
 mod disk;
 #[cfg(test)]
 mod disk_contract;
 #[cfg(test)]
-mod disk_contract_control_tests;
+unit_test! { mod disk_contract_control_tests; }
 #[cfg(test)]
-mod dropped_posting_tests;
+unit_test! { mod dropped_posting_tests; }
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
-mod fidelity_tests;
+unit_test! { mod fidelity_tests; }
 #[cfg(test)]
-mod fit_tests;
+unit_test! { mod fit_tests; }
 mod geometry;
 mod identify;
 #[cfg(test)]
-mod identify_bytes_tests;
+unit_test! { mod identify_bytes_tests; }
 #[cfg(test)]
-mod identify_capture_tests;
+unit_test! { mod identify_capture_tests; }
 #[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
-mod nic_held_return_tests;
+unit_test! { mod nic_held_return_tests; }
 #[cfg(test)]
 mod nic_tests;
 #[cfg(test)]
-mod nvme_status_table_tests;
+unit_test! { mod nvme_status_table_tests; }
 #[cfg(test)]
-mod own_record_count_tests;
+unit_test! { mod own_record_count_tests; }
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
-mod persistence_tests;
+unit_test! { mod persistence_tests; }
 mod pool;
 #[cfg(test)]
-mod pool_census_tests;
+unit_test! { mod pool_census_tests; }
 #[cfg(test)]
-mod pool_replay_tests;
+unit_test! { mod pool_replay_tests; }
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]
-mod power_cut_tests;
+unit_test! { mod power_cut_tests; }
 mod profile;
 #[cfg(test)]
-mod profile_tests;
+unit_test! { mod profile_tests; }
 mod reach;
 #[cfg(test)]
-mod refused_report_bytes_tests;
+unit_test! { mod refused_report_bytes_tests; }
 #[cfg(test)]
-mod report_over_bound_tests;
+unit_test! { mod report_over_bound_tests; }
 mod reservation;
 #[cfg(test)]
-mod reserved_completion_tests;
+unit_test! { mod reserved_completion_tests; }
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
@@ -125,23 +125,23 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
-mod table_admit_tests;
+unit_test! { mod table_admit_tests; }
 #[cfg(test)]
-mod table_cancel_closed_tests;
+unit_test! { mod table_cancel_closed_tests; }
 #[cfg(test)]
-mod table_capacity_tests;
+unit_test! { mod table_capacity_tests; }
 #[cfg(test)]
-mod table_charge_tests;
+unit_test! { mod table_charge_tests; }
 #[cfg(test)]
-mod table_custody_tests;
+unit_test! { mod table_custody_tests; }
 #[cfg(test)]
-mod table_driver_refusal_tests;
+unit_test! { mod table_driver_refusal_tests; }
 #[cfg(test)]
-mod table_stopped_drain_tests;
+unit_test! { mod table_stopped_drain_tests; }
 #[cfg(test)]
-mod table_tests;
+unit_test! { mod table_tests; }
 #[cfg(test)]
-mod table_unaligned_tests;
+unit_test! { mod table_unaligned_tests; }
 mod torn_write;
 #[cfg(test)]
 mod write_cache;

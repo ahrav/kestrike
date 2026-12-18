@@ -26,10 +26,12 @@
 
 // A root that brings in the `#[test]` attribute of `unit-test-attribute`
 // receives each test function of the tree through the `unit_test!` in scope
-// where the function stands. This one covers every module that defines none
-// of its own and gives the tests to the library's test target; `net` and
-// `failover` define their own. A root without the attribute compiles the
-// standard `#[test]` and never expands these macros.
+// where the function stands, and every root receives through it each test
+// module declared as `unit_test! { mod name; }`. This one covers every
+// module that defines none of its own and gives the tests and those modules
+// to the library's test target; `net` and `failover` define their own. A
+// root without the attribute compiles the standard `#[test]`, so these
+// macros reach it with module declarations alone, which it drops.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -71,7 +73,7 @@ mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod records_tests;
+unit_test! { mod records_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -80,13 +82,13 @@ mod scratch;
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod seccomp_tests;
+unit_test! { mod seccomp_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod exact_child_tests;
+unit_test! { mod exact_child_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
@@ -108,7 +110,7 @@ mod sim;
 pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod soak_tests;
+unit_test! { mod soak_tests; }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;

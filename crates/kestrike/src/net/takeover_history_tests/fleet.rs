@@ -145,41 +145,41 @@ pub(crate) mod waves;
 pub(crate) mod zones;
 
 #[cfg(test)]
-mod alarm_tests;
+unit_test! { mod alarm_tests; }
 #[cfg(test)]
-mod degraded_tests;
+unit_test! { mod degraded_tests; }
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
-mod fallback_tests;
+unit_test! { mod fallback_tests; }
 #[cfg(test)]
-mod handoff_tests;
+unit_test! { mod handoff_tests; }
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
-mod owner_tests;
+unit_test! { mod owner_tests; }
 #[cfg(test)]
-mod park_tests;
+unit_test! { mod park_tests; }
 #[cfg(test)]
-mod planned_handoff_tests;
+unit_test! { mod planned_handoff_tests; }
 #[cfg(test)]
-mod repair_tests;
+unit_test! { mod repair_tests; }
 #[cfg(test)]
-mod rerun_tests;
+unit_test! { mod rerun_tests; }
 #[cfg(test)]
-mod restarting_tests;
+unit_test! { mod restarting_tests; }
 #[cfg(test)]
-mod serving_tests;
+unit_test! { mod serving_tests; }
 #[cfg(test)]
-mod successive_tests;
+unit_test! { mod successive_tests; }
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
-mod wave_tests;
+unit_test! { mod wave_tests; }
 #[cfg(test)]
-mod zone_tests;
+unit_test! { mod zone_tests; }
 
 use self::draws::{Draws, Refusal, Tag};
 use self::faults::{Faults, Hostile, Reach};

@@ -383,4 +383,4 @@ fn shortfall(
 }
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }

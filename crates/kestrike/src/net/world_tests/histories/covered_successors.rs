@@ -808,4 +808,4 @@ pub(super) const COVERED_SUCCESSORS: [History; 13] = [
 ];
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }

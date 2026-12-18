@@ -10,19 +10,19 @@
 mod clock;
 mod contract;
 #[cfg(test)]
-mod contract_provider_tests;
+unit_test! { mod contract_provider_tests; }
 mod expiry;
 #[cfg(test)]
-mod expiry_tests;
+unit_test! { mod expiry_tests; }
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
-mod reason_tests;
+unit_test! { mod reason_tests; }
 pub(crate) mod recovery;
 #[cfg(test)]
-mod recovery_tests;
+unit_test! { mod recovery_tests; }
 #[cfg(test)]
 pub(crate) mod scripted;
 mod segment_v2;

@@ -134,10 +134,10 @@ use super::{
 pub(crate) mod causes;
 mod order;
 #[cfg(test)]
-mod order_tests;
+unit_test! { mod order_tests; }
 mod swarm;
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }
 
 /// The generator version every cluster profile's record names.
 pub(crate) const GENERATOR: u8 = 4;

@@ -522,7 +522,7 @@ pub(crate) fn order_loads() {
 mod fault_tests;
 
 #[cfg(test)]
-mod raw_words_tests;
+unit_test! { mod raw_words_tests; }
 
 #[inline(always)]
 fn linux_open(path: &CStr, flags: i32) -> i32 {

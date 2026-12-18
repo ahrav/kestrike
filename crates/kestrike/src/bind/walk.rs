@@ -387,36 +387,36 @@ use super::joined_threads::joined;
 use super::tool::{Word, raw};
 
 #[cfg(all(test, not(loom)))]
-mod closing_tests;
+unit_test! { mod closing_tests; }
 #[cfg(all(test, not(loom)))]
-mod early_id_tests;
+unit_test! { mod early_id_tests; }
 #[cfg(all(test, not(loom)))]
-mod exec_window_tests;
+unit_test! { mod exec_window_tests; }
 #[cfg(all(test, not(loom)))]
-mod fd_move_tests;
+unit_test! { mod fd_move_tests; }
 #[cfg(all(test, not(loom)))]
-mod id_order_tests;
+unit_test! { mod id_order_tests; }
 #[cfg(all(test, not(loom)))]
-mod late_join_tests;
+unit_test! { mod late_join_tests; }
 #[cfg(all(test, not(loom)))]
-mod leader_unshare_tests;
+unit_test! { mod leader_unshare_tests; }
 #[cfg(all(test, not(loom)))]
-mod listing_tests;
+unit_test! { mod listing_tests; }
 #[cfg(all(test, not(loom)))]
-mod refused_attributes_tests;
+unit_test! { mod refused_attributes_tests; }
 #[cfg(all(test, not(loom)))]
-mod reused_id_tests;
+unit_test! { mod reused_id_tests; }
 #[cfg(all(test, not(loom)))]
-mod task_change_tests;
+unit_test! { mod task_change_tests; }
 #[cfg(all(test, not(loom)))]
-mod task_stat_tests;
+unit_test! { mod task_stat_tests; }
 #[cfg(all(test, loom))]
 mod walk_model;
 #[cfg(all(test, not(loom)))]
-mod walk_tests;
+unit_test! { mod walk_tests; }
 
 #[cfg(all(test, not(loom)))]
-mod tests;
+unit_test! { mod tests; }
 
 /// The count of work not yet finished: [`AtomicUsize`] in a walk.
 trait Count: Default + Sync {

@@ -51,7 +51,7 @@
 //!   reserved.
 
 #[cfg(test)]
-mod accepted_submit_tests;
+unit_test! { mod accepted_submit_tests; }
 mod admin;
 #[cfg(test)]
 mod attach_tests;
@@ -60,35 +60,35 @@ mod authority_tests;
 mod certify;
 mod checks;
 #[cfg(test)]
-mod checks_tests;
+unit_test! { mod checks_tests; }
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
-mod ctratt_attach_tests;
+unit_test! { mod ctratt_attach_tests; }
 #[cfg(test)]
-mod deposition_tests;
+unit_test! { mod deposition_tests; }
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
 mod hardware_tests;
 #[cfg(test)]
-mod inline_refusal_tests;
+unit_test! { mod inline_refusal_tests; }
 mod limits;
 #[cfg(test)]
-mod limits_tests;
+unit_test! { mod limits_tests; }
 mod native;
 #[cfg(test)]
-mod notice_tests;
+unit_test! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
-mod reach_tests;
+unit_test! { mod reach_tests; }
 #[cfg(test)]
-mod record_tests;
+unit_test! { mod record_tests; }
 #[cfg(test)]
-mod report_share_tests;
+unit_test! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
 mod staging;
@@ -96,13 +96,13 @@ mod staging;
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
+unit_test! { mod statistics_picks_tests; }
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
-mod stop_register_tests;
+unit_test! { mod stop_register_tests; }
 #[cfg(test)]
-mod stop_tests;
+unit_test! { mod stop_tests; }
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};

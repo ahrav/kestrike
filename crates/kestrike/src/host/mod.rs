@@ -74,9 +74,9 @@ pub use serve::{
 };
 
 #[cfg(test)]
-mod agent_composed_tests;
+unit_test! { mod agent_composed_tests; }
 #[cfg(test)]
-mod exit_tests;
+unit_test! { mod exit_tests; }
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]

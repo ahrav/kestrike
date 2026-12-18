@@ -72,8 +72,15 @@
 // that defines its own gives the tests below it to another target; each
 // names the root macro of the target that keeps its tests. A root keeps its
 // own target's tests as standard tests and drops the others' ahead of type
-// checking. A dropped test's fixtures still compile, so a root that drops
-// tests allows the dead code they leave.
+// checking. A test module that only its own tests use is declared as
+// `unit_test! { mod name; }`, so it goes whole to the root that keeps its
+// tests: that root declares the module and every other root drops the
+// declaration, and with it the module's fixtures, before the module's file
+// is read. A module declared in the plain form compiles in every root, as a
+// module that another target's code names must, so a root that drops tests
+// allows the dead code such fixtures leave. A module that defines its own
+// `unit_test!` keeps the plain form: the macro in scope at its declaration
+// names another target than the one its tests go to.
 //
 // Clippy lints the tests and their fixtures together here: under
 // `cfg(clippy)` this target keeps every test, `net_unit` and `failover_unit`
@@ -101,6 +108,7 @@ extern crate unit_test_attribute;
 
 #[cfg(test)]
 macro_rules! library_unit_test {
+    (mod $module:ident;) => { mod $module; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
@@ -113,6 +121,7 @@ macro_rules! net_unit_test {
 
 #[cfg(all(test, clippy))]
 macro_rules! net_unit_test {
+    (mod $module:ident;) => { mod $module; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
@@ -125,6 +134,7 @@ macro_rules! failover_unit_test {
 
 #[cfg(all(test, clippy))]
 macro_rules! failover_unit_test {
+    (mod $module:ident;) => { mod $module; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
@@ -137,6 +147,7 @@ macro_rules! storage_unit_test {
 
 #[cfg(all(test, clippy))]
 macro_rules! storage_unit_test {
+    (mod $module:ident;) => { mod $module; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]

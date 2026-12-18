@@ -160,33 +160,33 @@ mod binder;
 #[cfg(test)]
 mod binder_tests;
 #[cfg(test)]
-mod capture_closing_tests;
+unit_test! { mod capture_closing_tests; }
 #[cfg(test)]
-mod changed_pci_identity_tests;
+unit_test! { mod changed_pci_identity_tests; }
 mod changes;
 mod checkpoint;
 #[cfg(test)]
 pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
-mod count_cut_tests;
+unit_test! { mod count_cut_tests; }
 #[cfg(test)]
-mod cut_tests;
+unit_test! { mod cut_tests; }
 #[cfg(test)]
-mod derived_flags_tests;
+unit_test! { mod derived_flags_tests; }
 mod eni;
 #[cfg(test)]
-mod eni_preflight_tests;
+unit_test! { mod eni_preflight_tests; }
 #[cfg(test)]
-mod eni_tests;
+unit_test! { mod eni_tests; }
 #[cfg(test)]
-mod eni_thread_view_tests;
+unit_test! { mod eni_thread_view_tests; }
 #[cfg(test)]
-mod entering_ring_tests;
+unit_test! { mod entering_ring_tests; }
 #[cfg(test)]
-mod entering_task_tests;
+unit_test! { mod entering_task_tests; }
 #[cfg(test)]
-mod expected_identity_tests;
+unit_test! { mod expected_identity_tests; }
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
@@ -194,115 +194,115 @@ mod fault_tests;
 #[cfg(test)]
 pub(crate) mod fixture;
 #[cfg(test)]
-mod fixture_tests;
+unit_test! { mod fixture_tests; }
 mod group;
 #[cfg(test)]
-mod group_hardware_tests;
+unit_test! { mod group_hardware_tests; }
 #[cfg(test)]
-mod guest_tests;
+unit_test! { mod guest_tests; }
 mod held_directory;
 #[cfg(test)]
-mod held_directory_tests;
+unit_test! { mod held_directory_tests; }
 #[cfg(test)]
-mod held_sysfs_tests;
+unit_test! { mod held_sysfs_tests; }
 mod host;
 mod identity;
 #[cfg(test)]
-mod identity_tests;
+unit_test! { mod identity_tests; }
 #[cfg(test)]
-mod identity_thread_view_tests;
+unit_test! { mod identity_thread_view_tests; }
 mod joined_threads;
 #[cfg(test)]
-mod joined_threads_tests;
+unit_test! { mod joined_threads_tests; }
 mod kind;
 #[cfg(test)]
-mod kind_guard_tests;
+unit_test! { mod kind_guard_tests; }
 #[cfg(test)]
-mod kind_tests;
+unit_test! { mod kind_tests; }
 mod lock;
 #[cfg(test)]
-mod lock_contention_tests;
+unit_test! { mod lock_contention_tests; }
 #[cfg(test)]
 mod lock_directory_tests;
 #[cfg(test)]
-mod lock_link_tests;
+unit_test! { mod lock_link_tests; }
 #[cfg(test)]
-mod lock_state_path_tests;
+unit_test! { mod lock_state_path_tests; }
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
 mod metadata;
 #[cfg(test)]
-mod metadata_tests;
+unit_test! { mod metadata_tests; }
 #[cfg(test)]
-mod mount_order_tests;
+unit_test! { mod mount_order_tests; }
 #[cfg(test)]
-mod network_tests;
+unit_test! { mod network_tests; }
 #[cfg(test)]
-mod next_hop_recheck_tests;
+unit_test! { mod next_hop_recheck_tests; }
 #[cfg(test)]
-mod next_hop_refusal_tests;
+unit_test! { mod next_hop_refusal_tests; }
 #[cfg(test)]
-mod other_format_tests;
+unit_test! { mod other_format_tests; }
 #[cfg(test)]
-mod reading_order_tests;
+unit_test! { mod reading_order_tests; }
 #[cfg(test)]
-mod record_removal_tests;
+unit_test! { mod record_removal_tests; }
 pub(crate) mod record_step;
 #[cfg(test)]
-mod release_record_states_tests;
+unit_test! { mod release_record_states_tests; }
 #[cfg(test)]
-mod release_replay_tests;
+unit_test! { mod release_replay_tests; }
 #[cfg(test)]
-mod release_retry_record_tests;
+unit_test! { mod release_retry_record_tests; }
 #[cfg(test)]
-mod reloaded_module_tests;
+unit_test! { mod reloaded_module_tests; }
 #[cfg(test)]
-mod rename_tests;
+unit_test! { mod rename_tests; }
 #[cfg(test)]
 mod replay_control;
 #[cfg(test)]
-mod replay_tests;
+unit_test! { mod replay_tests; }
 #[cfg(test)]
-mod restore_second_read_tests;
+unit_test! { mod restore_second_read_tests; }
 #[cfg(test)]
-mod restore_target_tests;
+unit_test! { mod restore_target_tests; }
 mod rings;
 #[cfg(test)]
-mod rings_closing_tests;
+unit_test! { mod rings_closing_tests; }
 #[cfg(test)]
-mod rings_tests;
+unit_test! { mod rings_tests; }
 #[cfg(test)]
-mod round_trip_tests;
+unit_test! { mod round_trip_tests; }
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
 #[cfg(test)]
-mod uptime_tests;
+unit_test! { mod uptime_tests; }
 mod walk;
 #[cfg(test)]
-mod walk_thread_capability_tests;
+unit_test! { mod walk_thread_capability_tests; }
 mod wc;
 #[cfg(test)]
-mod wc_bar_rows_tests;
+unit_test! { mod wc_bar_rows_tests; }
 #[cfg(test)]
-mod wc_first_check_tests;
+unit_test! { mod wc_first_check_tests; }
 #[cfg(test)]
-mod wc_kernel_release_tests;
+unit_test! { mod wc_kernel_release_tests; }
 #[cfg(test)]
-mod wc_loaded_tests;
+unit_test! { mod wc_loaded_tests; }
 #[cfg(test)]
-mod wc_manifest_link_tests;
+unit_test! { mod wc_manifest_link_tests; }
 #[cfg(test)]
-mod wc_module_digest_tests;
+unit_test! { mod wc_module_digest_tests; }
 #[cfg(test)]
-mod wc_module_srcversion_tests;
+unit_test! { mod wc_module_srcversion_tests; }
 #[cfg(test)]
-mod wc_repeated_module_tests;
+unit_test! { mod wc_repeated_module_tests; }
 #[cfg(test)]
-mod wc_tests;
+unit_test! { mod wc_tests; }
 #[cfg(test)]
-mod wc_value_equals_tests;
+unit_test! { mod wc_value_equals_tests; }
 
 pub use authority::FreshRecords;
 #[cfg(test)]

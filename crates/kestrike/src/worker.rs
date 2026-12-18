@@ -22,7 +22,8 @@
 //! process stays on one thread between stopped boundaries.
 //!
 //! The module tree's tests and their fixtures compile here without the
-//! harness that runs them, so the worker allows the dead code and unused
+//! harness that runs them, less the test modules the tree hands whole to a
+//! unit-test target, so the worker allows the dead code and unused
 //! imports and macros they leave; its own cases keep those lints.
 
 #![allow(
@@ -35,6 +36,30 @@
 )]
 
 ::core::include!("mod.rs");
+
+// The tree hands each test module that only its own tests use to the root
+// macro of the target that keeps those tests. The worker runs no unit test,
+// and a module its cases name is declared in the plain form, so it drops
+// every module that reaches these macros.
+macro_rules! library_unit_test {
+    (mod $module:ident;) => {};
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    (mod $module:ident;) => {};
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    (mod $module:ident;) => {};
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    (mod $module:ident;) => {};
+}
+pub(crate) use storage_unit_test;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {

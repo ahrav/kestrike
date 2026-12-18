@@ -66,7 +66,7 @@ use super::bundle::{ACT, PUT, Stops, UploadState, admit, run_settled};
 use super::{CLIENT_POLL, Geometry, Mixed, Plan, Plant, SERVICE, TTL_MS};
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }
 
 /// Turns a settled scenario keeps taking once its goal holds.
 pub(super) const DRAIN: u32 = 32;

@@ -68,45 +68,45 @@
 //!   limitation explicitly.
 
 #[cfg(test)]
-mod arena_pool_charge_tests;
+unit_test! { mod arena_pool_charge_tests; }
 mod burst;
 #[cfg(test)]
-mod burst_poison_tests;
+unit_test! { mod burst_poison_tests; }
 #[cfg(test)]
 mod burst_tests;
 #[cfg(test)]
-mod bus_master_clear_tests;
+unit_test! { mod bus_master_clear_tests; }
 #[cfg(test)]
-mod chain_tests;
+unit_test! { mod chain_tests; }
 mod containment;
 #[cfg(test)]
-mod containment_lost_channel_tests;
+unit_test! { mod containment_lost_channel_tests; }
 #[cfg(test)]
-mod containment_tests;
+unit_test! { mod containment_tests; }
 mod dataplane;
 #[cfg(test)]
-mod dataplane_tests;
+unit_test! { mod dataplane_tests; }
 mod dma;
 mod ena;
 #[cfg(test)]
-mod ena_tests;
+unit_test! { mod ena_tests; }
 #[cfg(test)]
-mod ended_watch_tests;
+unit_test! { mod ended_watch_tests; }
 mod env;
 #[cfg(test)]
 mod env_latch_tests;
 #[cfg(test)]
-mod env_tests;
+unit_test! { mod env_tests; }
 mod mempool;
 #[cfg(test)]
-mod mempool_forget_tests;
+unit_test! { mod mempool_forget_tests; }
 #[cfg(test)]
-mod mempool_tests;
+unit_test! { mod mempool_tests; }
 #[cfg(test)]
 pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
-mod pci_tests;
+unit_test! { mod pci_tests; }
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -116,11 +116,11 @@ mod watchdog;
 pub(crate) mod watchdog_tests;
 mod wire;
 #[cfg(test)]
-mod wire_checksum_tests;
+unit_test! { mod wire_checksum_tests; }
 #[cfg(test)]
 pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
-mod wire_tests;
+unit_test! { mod wire_tests; }
 
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,

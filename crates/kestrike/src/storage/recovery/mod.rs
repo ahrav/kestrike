@@ -78,23 +78,23 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
-mod capture_membership_tests;
+unit_test! { mod capture_membership_tests; }
 #[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
 #[path = "capture_trace_tests.rs"]
 pub(crate) mod capture_trace;
 #[cfg(test)]
-mod capture_unrecorded_leave_tests;
+unit_test! { mod capture_unrecorded_leave_tests; }
 #[cfg(test)]
-mod cause_tests;
+unit_test! { mod cause_tests; }
 pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]
-mod corruption_tests;
+unit_test! { mod corruption_tests; }
 #[cfg(test)]
-mod damaged_slot_tests;
+unit_test! { mod damaged_slot_tests; }
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
@@ -103,12 +103,12 @@ mod delta_replay_tests;
 pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
-mod first_landing_tests;
+unit_test! { mod first_landing_tests; }
 #[cfg(test)]
-mod guarded_load_cold_tests;
+unit_test! { mod guarded_load_cold_tests; }
 pub(crate) mod io_share;
 #[cfg(test)]
-mod io_share_tests;
+unit_test! { mod io_share_tests; }
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
@@ -116,34 +116,34 @@ mod journal;
 pub(crate) mod label_tests;
 mod layout;
 #[cfg(test)]
-mod layout_tests;
+unit_test! { mod layout_tests; }
 #[cfg(test)]
-mod load_guard_tests;
+unit_test! { mod load_guard_tests; }
 mod persisted;
 #[cfg(test)]
-mod persisted_tests;
+unit_test! { mod persisted_tests; }
 mod root;
 #[cfg(test)]
-mod root_tests;
+unit_test! { mod root_tests; }
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
 #[cfg(kani)]
 mod sector_kani;
 #[cfg(test)]
-mod sector_tests;
+unit_test! { mod sector_tests; }
 mod session;
 #[cfg(test)]
-mod session_move_tests;
+unit_test! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
-mod stale_root_tests;
+unit_test! { mod stale_root_tests; }
 #[cfg(test)]
-mod stored_generation_tests;
+unit_test! { mod stored_generation_tests; }
 pub(crate) mod suffix;
 #[cfg(test)]
-mod suffix_refusal_tests;
+unit_test! { mod suffix_refusal_tests; }
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]

@@ -25,13 +25,13 @@ pub(crate) mod action;
 pub(crate) mod choice;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod activation_tests;
+unit_test! { mod activation_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod attach_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod capture_tests;
+unit_test! { mod capture_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod coverage_tests;
+unit_test! { mod coverage_tests; }
 
 pub(crate) mod chaos;
 
@@ -48,7 +48,7 @@ pub(crate) mod cut;
 pub(crate) mod cut_guard_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod device_tests;
+unit_test! { mod device_tests; }
 
 #[cfg(test)]
 pub(crate) mod cut_tests;
@@ -83,7 +83,7 @@ pub(crate) mod ledger;
 pub(crate) mod ledger_tests;
 
 #[cfg(test)]
-mod lint_tests;
+unit_test! { mod lint_tests; }
 
 #[cfg(test)]
 pub(crate) mod long_run_tests;

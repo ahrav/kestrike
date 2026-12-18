@@ -122,7 +122,7 @@ pub(crate) mod census;
 pub(crate) mod ledger;
 pub(crate) mod tape;
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }
 
 use self::ledger::{Accounted, Conservation, Sample};
 use self::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};

@@ -988,7 +988,7 @@ fn candidates((edit, manifest): &(Edit, Manifest), turns: u64) -> Vec<(Change, E
 }
 
 #[cfg(test)]
-mod tests;
+unit_test! { mod tests; }
 
 #[cfg(test)]
-mod recovery_tests;
+unit_test! { mod recovery_tests; }
