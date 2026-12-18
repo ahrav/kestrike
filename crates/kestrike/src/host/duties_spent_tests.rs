@@ -16,11 +16,14 @@ use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
 use crate::storage::device::sim::Media;
 
+use crate::storage::page_coverage::{Entry, Interval};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::{invalidation_of, object_key};
-use crate::storage::{FillPublishError, InvalidateError, LSN_LIMIT, WorkBudget};
+use crate::storage::{
+    CacheVersion, FillPublishError, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
+};
 
 /// The record names a checkpoint of objects 1 to 4 and one suffix `[LSN_LIMIT, LSN_LIMIT + 1)` certified to its end,
 /// whose one block replaces object 2 and holds the invalidation of object 3.
@@ -44,6 +47,8 @@ pub(crate) fn spent_volume() -> (Shared, Media) {
     (store, media)
 }
 
+type Early = (Result<(), InvalidateError>, bool, Vec<Entry>, usize);
+
 #[derive(Debug)]
 pub(super) struct Spent {
     pub(super) opens: Vec<Result<bool, WriteRefused>>,
@@ -57,6 +62,8 @@ pub(super) struct Spent {
     pub(super) wire_sent: Option<bool>,
     pub(super) invalidated: bool,
     pub(super) held: usize,
+    pub(super) early: Option<Early>,
+    pub(super) covered: Option<(bool, bool)>,
     pub(super) served: Vec<(u8, Fetched, Vec<u8>)>,
     /// The shard record's, the volume record's and the coverage pages' commits from the open's stop to the run's end.
     pub(super) writes: usize,
@@ -65,6 +72,11 @@ pub(super) struct Spent {
 
 /// The wire INVALIDATE and `invalidate_interval` use `ABSENT` for object 9.
 pub(crate) const ABSENT: (u64, u64) = (0, 1 << 20);
+
+fn absent_interval() -> Interval {
+    let (low, high) = ABSENT;
+    Interval::new(CacheVersion(low), CacheVersion(high)).expect("an ordered interval")
+}
 
 pub(crate) fn page_commits(store: &Shared) -> usize {
     let pages = shard_record(store).pages.get();
@@ -109,7 +121,7 @@ fn duties_on<'w>(
     Duties::new(gates, lane, records(), None, bounds(), periods())
 }
 
-fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Media)) {
+fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, (Shared, Media)) {
     staged_over(volume, |mut stage| {
         let mut duties = duties_on(&stage, capture);
         let (store, storage) = (stage.store.clone(), stage.storage);
@@ -119,7 +131,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
         let (wired, acknowledged) = (Cell::new(None::<bool>), Cell::new(false));
         let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut absent, mut entry_spent) = (None, None, None, None);
-        let mut held = 0;
+        let (mut held, mut pre, mut covered) = (0, None, None);
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 let mut client = rounds.client.borrow_mut();
@@ -138,9 +150,27 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
                 }
             },
             |owner, now| {
+                let settled = matches!(duties.open, Open::Opened | Open::Stopped);
+                if early && pre.is_none() && !settled && owner.readiness() == Readiness::Live {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let hold = owner.invalidate_interval(
+                        &object_key(8),
+                        absent_interval(),
+                        4,
+                        &mut budget,
+                    );
+                    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+                    let mut acknowledged = Vec::new();
+                    let written = owner.cover_pending(&mut client, &mut acknowledged, now);
+                    let opens = duties.lane.inline_mut().opens().len();
+                    pre = Some((hold.map(drop), written.is_ok(), acknowledged, opens));
+                }
                 let exit = duties.turn(owner, now);
                 if duties.open == Open::Stopped && stopped.get().is_none() {
                     stopped.set(Some((now, commits(&store))));
+                    let fencing = owner.coverage_mut().expect("the fencing");
+                    let refused = |n| !fencing.admits(&object_key(n), CacheVersion(4));
+                    covered = Some((refused(8), refused(9)));
                 }
                 let Some((at, _)) = stopped.get() else {
                     return exit;
@@ -151,14 +181,12 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&object_key(1), 4, &mut budget);
                     invalidate = Some(refused.map(drop));
-                    let (low, high) = ABSENT;
-                    let interval = crate::storage::page_coverage::Interval::new(
-                        crate::storage::CacheVersion(low),
-                        crate::storage::CacheVersion(high),
+                    let refused = owner.invalidate_interval(
+                        &object_key(9),
+                        absent_interval(),
+                        4,
+                        &mut budget,
                     );
-                    let interval = interval.expect("an ordered interval");
-                    let refused =
-                        owner.invalidate_interval(&object_key(9), interval, 4, &mut budget);
                     absent = Some(refused.map(drop));
                     mutated.set(true);
                 }
@@ -182,6 +210,8 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
             wire_sent: wired.get(),
             invalidated: acknowledged.get(),
             held,
+            early: pre,
+            covered,
             served: gets.into_inner().done,
             writes: commits(&store) - at_stop,
             attempts: shard_record(&store).attempts,
@@ -245,11 +275,50 @@ fn a_tenure_behind_a_spent_sequence_serves_hits_refuses_mutations_and_a_restart_
     for capture in [true, false] {
         let volume = spent_volume();
         let before = shard_record(&volume.0).attempts;
-        let (first, volume) = spent_tenure(volume, capture);
+        let (first, volume) = spent_tenure(volume, capture, false);
         assert_stopped_on_spent(&first, before + 1, &format!("capture {capture}, first"));
-        let (second, _) = spent_tenure(volume, capture);
+        let (second, _) = spent_tenure(volume, capture, false);
         assert_stopped_on_spent(&second, before + 2, &format!("capture {capture}, restart"));
+        assert_eq!(
+            (first.covered, second.covered),
+            (Some((false, false)), Some((false, false))),
+            "capture {capture}: a refused INVALIDATE leaves object 9 outside the coverage"
+        );
     }
+}
+
+/// The coverage page acknowledges object 8's INVALIDATE before any open, and the entry stands covered at the `Spent`
+/// stop and behind the restart's fence.
+#[test]
+fn an_invalidate_a_coverage_page_acknowledged_before_the_open_settled_stands_covered_behind_a_restart()
+ {
+    let volume = spent_volume();
+    let before = shard_record(&volume.0).attempts;
+    let (first, volume) = spent_tenure(volume, false, true);
+    let (hold, written, acknowledged, opens) = first.early.clone().expect("the early INVALIDATE");
+    assert_eq!(
+        (hold, written, opens),
+        (Ok(()), true, 0),
+        "held and written ahead of any open"
+    );
+    assert_eq!(
+        acknowledged,
+        [(object_key(8), absent_interval())],
+        "the page write acknowledged it"
+    );
+    assert_stopped_on_spent(&first, before + 1, "early, first");
+    assert_eq!(
+        first.covered,
+        Some((true, false)),
+        "early, first: object 8 covered at the stop"
+    );
+    let (second, _) = spent_tenure(volume, false, false);
+    assert_stopped_on_spent(&second, before + 2, "early, restart");
+    assert_eq!(
+        second.covered,
+        Some((true, false)),
+        "the restart's fence carries the acknowledged INVALIDATE of object 8"
+    );
 }
 
 #[test]
@@ -289,7 +358,7 @@ fn negative_control_an_open_without_the_spent_check_stops_on_a_codec_error_and_t
     use crate::storage::checkpoint::{PLANT, Plant};
     use crate::storage::store::StoreError;
     PLANT.with(|plant| plant.set(Some(Plant::Unspent)));
-    let (unchecked, _) = spent_tenure(spent_volume(), true);
+    let (unchecked, _) = spent_tenure(spent_volume(), true, false);
     PLANT.with(|plant| plant.set(None));
     let coded = WriteRefused::Store(StoreError::Codec(CodecError::Field));
     assert_eq!(unchecked.opens, [Err(coded)], "the codec names the state");
