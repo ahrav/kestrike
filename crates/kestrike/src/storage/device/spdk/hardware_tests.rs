@@ -1006,7 +1006,9 @@ fn witness<'a, N: Native>(
 /// reads the registers once, so each later call's report is a fresh read.
 /// Each diagnostic is one write that standard error may refuse, and a
 /// refusal is dropped: an unwind between the disable's start and its proof
-/// would end the process with writes outstanding.
+/// would end the process with writes outstanding. The two census checks
+/// ahead of the proof still unwind: a census that differs is the driver's
+/// defect and not an output's.
 fn stop_outstanding<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -1076,7 +1078,8 @@ fn stop_outstanding<'a, N: Native>(
 }
 
 impl Stopped {
-    /// Sorts the terminals in `out` by how they ended.
+    /// Sorts the terminals in `out` by how they ended. Its one diagnostic is a write that standard error may
+    /// refuse, and a refusal is dropped: an unwind behind the proof would lose the stop's terminals.
     fn sorted(
         reports: Vec<StopReport>,
         first_outstanding: u32,
@@ -1106,9 +1109,12 @@ impl Stopped {
                 other => stopped.completed.push(other.token()),
             }
         }
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "returns after stop: completed {:?}, quiesced reads {:?}, writes of unknown outcome {:?}",
-            stopped.completed, stopped.quiesced_reads, stopped.unknown_writes
+            stopped.completed,
+            stopped.quiesced_reads,
+            stopped.unknown_writes
         );
         stopped
     }
