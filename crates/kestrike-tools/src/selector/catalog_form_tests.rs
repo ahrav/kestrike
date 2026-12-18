@@ -341,6 +341,29 @@ fn a_deeper_indentation_is_refused_at_the_first_member() {
     );
 }
 
+/// A line is held to the layout's line character by character. A tab in the place of the first
+/// blank of line 2 leaves the line its length and its width in bytes, and the line is refused
+/// from its first character: a rule that compared the lines' lengths would pass it.
+#[test]
+fn a_character_replaced_by_another_of_its_width_is_refused_at_its_line() {
+    let formed = formed();
+    let tabbed = formed.replacen("\n  \"baseline\"", "\n\t \"baseline\"", 1);
+    assert_ne!(tabbed, formed);
+    assert_eq!(
+        (tabbed.len(), tabbed.chars().count()),
+        (formed.len(), formed.chars().count())
+    );
+    let shown = &BASELINE[..33];
+    assert_eq!(
+        refusal(&tabbed),
+        format!(
+            "the catalog's line 2 holds '\\t \"baseline\": \"{shown}'... where its layout writes \
+             '  \"baseline\": \"{shown}'..., from character 1{}",
+            cure()
+        )
+    );
+}
+
 #[test]
 fn a_text_with_no_records_to_order_is_refused_for_what_it_lacks() {
     assert_eq!(
