@@ -1334,6 +1334,12 @@ fn pins() -> Object {
 }
 
 /// `evidence` returns the result tail and the log that the judge credits for the declared case `f`.
+///
+/// # Panics
+///
+/// `evidence` panics, naming the case, for a form its sample does not cover: a case that is no TLC
+/// check of an invariant without a loop, and a violation whose sample trace is not longer than the
+/// `after` the case declares. The judge would refuse such evidence where the case's form is at fault.
 fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
     if f.command == Form::Typecheck {
         return (String::new(), "typecheck completed\n".into());
@@ -1366,6 +1372,14 @@ fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
         None if f.recipe.is_empty() => 4,
         None => steps,
     };
+    let short = |after: &&Integer| **after >= Integer::from(trace);
+    if let Some(after) = f.after.as_ref().filter(short) {
+        panic!(
+            "{}: no evidence of this form: the sample trace of {trace} states is not longer than \
+             the {after} the case declares",
+            f.name
+        );
+    }
     let states: String = (1..=trace)
         .map(|at| format!("State {at}: fixture\n"))
         .collect();
@@ -3756,6 +3770,44 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
 fn a_word_of_which_no_row_runs_is_refused() {
     let refusal = replayed(&recorded(), "shard", &|_| false).expect_err("no row ran");
     assert_eq!(refusal, "no row of shard ran");
+}
+
+/// The sample evidence of a violation holds four states for a case with no recipe and no stated trace.
+/// A case that declares an `after` below that gets its evidence, and one that declares an `after` of
+/// four or more is refused by its name, where the judge would otherwise refuse the evidence.
+#[test]
+fn a_violation_whose_sample_trace_is_not_past_its_declared_after_gets_no_evidence() {
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    let loaded = loaded.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let reach = |case: &&Case| {
+        let f = case.fields();
+        let free = f.recipe.is_empty() && f.trace.is_none() && !f.lasso;
+        born().made(&f.name).is_some() && f.expected == Expected::Violation && free
+    };
+    let case = loaded.cases().iter().find(reach);
+    let mut fields = case
+        .expect("a listed family declares a free witness")
+        .fields()
+        .clone();
+    let name = fields.name.clone();
+    fields.after = Some(Integer::from(3u64));
+    let (tail, log) = evidence(&fields, None);
+    assert!(tail.ends_with("\"trace\": 4"), "{tail}");
+    assert_eq!(log.matches("\nState ").count(), 4, "{log}");
+    for after in [4u64, 5] {
+        fields.after = Some(Integer::from(after));
+        let ended =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| evidence(&fields, None)));
+        let panicked = ended.expect_err("a form the sample does not cover is refused");
+        let said = panicked.downcast_ref::<String>();
+        assert_eq!(
+            said.expect("the refusal is a sentence"),
+            &format!(
+                "{name}: no evidence of this form: the sample trace of 4 states is not longer than \
+                 the {after} the case declares"
+            )
+        );
+    }
 }
 
 /// The standard output of the built tool's `shard --shard <shard>` at the checkout's top.
