@@ -18,10 +18,13 @@
 //! `shared_directories`, for a suite that holds its scratch root to that rule.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
-//! which re-exports its names, and the `tools` test executable declares it in `tests/paths/mod.rs`,
+//! which re-exports its names, and the `tools` test executable includes it from
+//! `tests/paths/helper.rs`, a module that holds no case, and re-exports it in `tests/paths/mod.rs`,
 //! so both builds name the type `crate::paths::tests::Scratch`. The text names no path of either
 //! crate: each includer supplies `SHARED` of the library's `ownership` module by `super::`, and the
-//! text reads the real user id itself. The `tools` executable has the two checking entries alone.
+//! text reads the real user id itself. The `tools` executable has the two checking entries alone:
+//! the items this text marks `pub(super)`, `Scratch::unchecked` among them, end at the module that
+//! includes it.
 //! The library's unit tests add `Scratch::made` and `Scratch::under` in `src/paths_tests.rs`, which
 //! check no lineage and trust the parent their caller passes.
 
@@ -184,9 +187,9 @@ impl Scratch {
     }
 
     /// `unchecked` makes the directory in `parent` by [`private_dir`] and checks nothing of
-    /// `parent`. It passes over a taken name for the next. The checking entries call it behind
-    /// their checks, and the library's unit tests give it to their callers as `Scratch::made` and
-    /// `Scratch::under`.
+    /// `parent` but that its path is absolute. It passes over a taken name for the next. The
+    /// checking entries call it behind their checks, and the library's unit tests give it to their
+    /// callers as `Scratch::made` and `Scratch::under`.
     ///
     /// # Errors
     ///
@@ -196,10 +199,17 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// `unchecked` panics, before any `mkdir`, if `label` holds `/`: the directory would then lie
+    /// `unchecked` panics, before any `mkdir`, if `parent` is relative, since the drop removes by
+    /// the path the scratch was made at, and if `label` holds `/`: the directory would then lie
     /// below another one than `parent`.
     pub(super) fn unchecked(parent: &Path, label: &str) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        assert!(
+            parent.is_absolute(),
+            "the scratch parent {} is relative; pass an absolute path, by which the drop removes \
+             the directory whatever the working directory then is",
+            parent.display()
+        );
         assert!(
             !label.contains('/'),
             "the scratch label {label:?} holds '/', so its directory would not lie in {} itself; \

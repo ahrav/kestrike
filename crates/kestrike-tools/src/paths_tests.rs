@@ -41,9 +41,10 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
 }
 
 /// The checked scratch helper is the text of `tests/paths/scratch.rs`, which the `tools` test
-/// executable compiles too. The text takes `SHARED` from this module by `super::`, and the
-/// re-export keeps `crate::paths::tests::Scratch` and `private_dir` as the names the library's test
-/// files import, and gives `shared_above` the path it has in the other build.
+/// executable compiles too, from a module that holds no case. The text takes `SHARED` from this
+/// module by `super::`, and the re-export keeps `crate::paths::tests::Scratch` and `private_dir` as
+/// the names the library's test files import, and gives `shared_above` the path it has in the
+/// other build.
 #[path = "../tests/paths/scratch.rs"]
 mod scratch;
 
@@ -65,14 +66,9 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// `made` panics, before any `mkdir`, for a relative `parent` and for a label that holds `/`.
+    /// `made` panics as `unchecked` of the helper's text does: before any `mkdir`, for a relative
+    /// `parent` and for a label that holds `/`.
     pub(crate) fn made(parent: &Path, label: &str) -> io::Result<Self> {
-        assert!(
-            parent.is_absolute(),
-            "the scratch parent {} is relative; pass an absolute path, by which the drop removes \
-             the directory whatever the working directory then is",
-            parent.display()
-        );
         Self::unchecked(parent, label)
     }
 
