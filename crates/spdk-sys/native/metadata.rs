@@ -1,6 +1,7 @@
-//! The install's static pkg-config link metadata and release header, read
-//! into the final link's plan or refused, and the answers of the build's
-//! `pkg-config` queries, read into the values the build uses.
+//! The build derives the link plan from the install's static pkg-config
+//! metadata, checks the SPDK release against the installed header, and checks
+//! the environment archive's symbols for evidence that initialization bypasses
+//! SPDK's log.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -297,8 +298,8 @@ enum Token<'a> {
 
 /// Classifies a token, refusing any the plan does not recognize.
 ///
-/// Library search paths come from libdpdk's libdir, so the plan ignores
-/// SPDK's `-L` entries, which also name its build tree. The Rust link supplies
+/// The plan resolves archive names against libdpdk's `libdir`. A `-L` entry
+/// classifies as [`Token::Ignored`]: SPDK's entries also name its build tree. The Rust link supplies
 /// `-lpthread` and `--as-needed`, and the binary resolves every DPDK symbol
 /// statically, so the plan ignores `-pthread`, `--as-needed` and
 /// `--export-dynamic`. Every other token names one library, as `-l<name>` or
@@ -377,4 +378,73 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A thin archive stores member paths, so relocating the archive can break relative paths.
+///
+/// # Errors
+///
+/// If `opening` differs from `b"!<arch>\n"`, the error reports `archive` and renders `opening` as lossy UTF-8.
+pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), String> {
+    if opening == b"!<arch>\n" {
+        return Ok(());
+    }
+    Err(std::format!(
+        "{} opens with {:?}, not the `!<arch>` magic of an archive that holds its members; the \
+         build links a copy of each archive, so it refuses a thin archive",
+        archive.display(),
+        String::from_utf8_lossy(opening)
+    ))
+}
+
+/// The link name of the build script's checked copy of the install's archive
+/// `lib<archive>.a`.
+pub fn checked_name(archive: &str) -> String {
+    std::format!("spdk_sys_checked_{archive}")
+}
+
+/// Checks `symbols`, the `nm --format=posix` listing of the install's
+/// `libspdk_env_dpdk.a` at `archive`, member by member. The check requires
+/// at least one member with a `T` record for `spdk_env_init`, and it rejects
+/// the archive if any such member has an `ERR_print_errors_fp` record with a
+/// type field: in SPDK's environment init that call writes OpenSSL's error
+/// queue outside SPDK's log.
+///
+/// # Errors
+///
+/// Each error names `archive` and the rejected or missing symbol.
+pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
+    let mut init: Option<(&str, bool)> = None;
+    let (mut member, mut defines, mut names) = ("", false, false);
+    for record in symbols.lines().chain(core::iter::once("]:")) {
+        if let Some(header) = record.strip_suffix("]:") {
+            if defines {
+                init = match init {
+                    Some((_, true)) => init,
+                    _ => Some((member, names)),
+                };
+            }
+            let name = header.rsplit_once('[').map_or(header, |(_, name)| name);
+            (member, defines, names) = (name, false, false);
+            continue;
+        }
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("spdk_env_init"), Some("T")) => defines = true,
+            (Some("ERR_print_errors_fp"), Some(_)) => names = true,
+            _ => {}
+        }
+    }
+    match init {
+        None => Err(std::format!(
+            "{} defines no spdk_env_init",
+            archive.display()
+        )),
+        Some((member, true)) => Err(std::format!(
+            "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
+             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+            archive.display()
+        )),
+        Some((_, false)) => Ok(()),
+    }
 }
