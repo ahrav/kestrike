@@ -857,7 +857,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         metadata.stage(ROOT, command);
     }
 
-    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once as `Written` or `Read` while the volume still admits checkpoint-unit commands and as `Failed` otherwise, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
+    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once, as `Written` or `Read` for a device success while the volume still admits checkpoint-unit commands and as `Failed` for every other terminal, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
     pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>) {
         if matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. }) {
             self.report.metadata_done += 1;
