@@ -810,11 +810,14 @@ type Named = (Shard, Host, Namespace);
 /// shard record stays without one. The constructor takes `lock` exclusively for the client's life and returns
 /// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
 /// local records and the disk through the view while the client lives, and no second call takes the lock
-/// until the client and the view are gone, so a lock has one client at a time. The lock excludes another
-/// process's writer and this borrow a second client of this process, and the store's exact-version write and
-/// the watermark log's slot table are right only with one writer: two clients over one directory can
-/// acknowledge one bump twice or lose a mark. The client is `Send`, so a lane thread of a scope the lock
-/// outlives can own it while the caller's thread keeps the view.
+/// until the client and the view are gone, so a lock has one client at a time. This borrow excludes a second
+/// client of this process. The lock excludes another process's writer for a store directory that stays under
+/// its name in the locked state directory from this call's open through the client's last use, and keeping
+/// it there is the caller's duty, which no type holds: a directory moved under another state directory is
+/// reached under that directory's lock as well, while this client keeps writing the directory it opened.
+/// The store's exact-version write and the watermark log's slot table are right only with one writer: two
+/// clients over one directory can acknowledge one bump twice or lose a mark. The client is `Send`, so a lane
+/// thread of a scope the lock outlives can own it while the caller's thread keeps the view.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
 /// The call itself works, and not the client's first request. It reads the mappings record of the locked

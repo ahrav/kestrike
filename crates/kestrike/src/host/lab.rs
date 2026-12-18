@@ -5,7 +5,8 @@
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
 //!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
 //!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
-//!   time.
+//!   time. The lock keeps another process's writer out only of a store directory that stays under its name in
+//!   the locked state directory while the client lives, which is the caller's to hold.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
