@@ -1591,9 +1591,11 @@ fn role_that_makes_a_scratch() {
         .expect("the note is written");
 }
 
-/// The checking entries check a lineage for one user, the real one, and `mkdir` makes the scratch
-/// for the effective one. With the two ids apart the helper refuses, by the sentence that names
-/// both; with the two equal it reads that id.
+/// The checking entries check a lineage for one user, the real one, and refuse a process whose
+/// effective user id differs from it. With the two ids apart `one_user` refuses, by the sentence
+/// that names both; with the two equal it returns that id. Which two ids `real_uid` hands to
+/// `one_user` is held by no case: a test process cannot run with a real and an effective user id
+/// that differ, so no case can make that call refuse, and the helper has no seam for it.
 #[test]
 fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
     let said = refusal(Path::new("the ids 7 and 8"), || one_user(7, 8));
