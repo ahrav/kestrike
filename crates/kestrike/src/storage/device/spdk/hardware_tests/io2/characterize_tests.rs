@@ -1353,6 +1353,7 @@ fn fio_run_stages_its_output_in_the_locked_directory_under_a_state_name_that_lea
     staged_behind_a_swap("fio-run", 1);
 }
 
+/// The test swaps directories inside the check of the node behind `fio-run`, after the driver compares the named state directory with the locked directory behind that tool and before the judge starts.
 #[test]
 fn the_judge_stages_its_output_in_the_locked_directory_under_a_state_name_that_leads_elsewhere() {
     staged_behind_a_swap("the judge", 2);
