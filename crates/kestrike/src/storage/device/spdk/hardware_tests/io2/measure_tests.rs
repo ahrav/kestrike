@@ -1108,6 +1108,90 @@ fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
     );
 }
 
+/// The hold of the inputs by their paths names the state's variable where the state directory cannot be resolved and the input's own where the input's lookup fails, since it holds what it cannot read as taken. A state path with no directory at it refuses by the state's variable, whatever the inputs are. An input whose path leads through a link to itself cannot be looked up: each of the six inputs given so is refused by its own variable, with the state directory resolved and every other input clear of it.
+#[test]
+fn the_hold_by_path_names_the_state_it_cannot_resolve_and_the_input_it_cannot_look_up() {
+    let (state, outside) = (Dir::new(), Dir::new());
+    let own = |name: &str| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("the operator's {name}\n")).unwrap();
+        path
+    };
+    let given = Inputs {
+        state: state.path().to_owned(),
+        wc_manifest: own("wc-manifest"),
+        workload: own("workload.json"),
+        tools: own("tools"),
+        top: own("top"),
+        shape: Some(own("shape")),
+        ..inputs(state.path(), false)
+    };
+    let targets = own("targets.json");
+    let stated = |targets: &Path| {
+        let targets = targets.to_owned().into_os_string();
+        move |name: &str| (name == "KESTRIKE_CELL_TARGETS").then(|| targets.clone())
+    };
+    assert_eq!(colliding_input(&stated(&targets), &given), None, "premise");
+
+    let unresolved = Inputs {
+        state: outside.path().join("no-directory"),
+        ..given.clone()
+    };
+    let refused = colliding_input(&stated(&targets), &unresolved);
+    assert_eq!(refused, Some("KESTRIKE_CELL_STATE"), "no state directory");
+
+    let looped = outside.path().join("looped");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let unread = looped.join("below");
+    let rows: [(&str, Inputs, &Path); 6] = [
+        (
+            "KESTRIKE_CELL_WC_MANIFEST",
+            Inputs {
+                wc_manifest: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_WORKLOAD",
+            Inputs {
+                workload: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_TOOLS",
+            Inputs {
+                tools: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_TOP",
+            Inputs {
+                top: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        ("KESTRIKE_CELL_TARGETS", given.clone(), &unread),
+        (
+            "KESTRIKE_CELL_SHAPE",
+            Inputs {
+                shape: Some(unread.clone()),
+                ..given.clone()
+            },
+            &targets,
+        ),
+    ];
+    for (variable, inputs, targets) in rows {
+        let refused = colliding_input(&stated(targets), &inputs);
+        assert_eq!(refused, Some(variable), "a lookup that fails");
+    }
+}
+
 /// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. The two reads of an input's level are told apart by a link: an input that is a link to the entry at such a name is refused by the read that follows it, and an input whose own entry, a link, also stands at the name by the read that does not. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
 #[test]
 fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
