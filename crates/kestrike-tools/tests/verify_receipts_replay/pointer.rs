@@ -769,6 +769,8 @@ const NAMED_BASE: &[Edit] = &[
     Set(E, "rows/1/status", CREDITED),
 ];
 const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
+/// A third row of the fixture's ledger that reads credited under a judge that names [`NAMED`].
+const ROW_NAMED_TOO: &str = r#"{"id": "e-named-too", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-too --job workspace --record unit-one"}"#;
 /// The judge of that row with the project file beside the fixture's other verification ledger
 /// named in the place of [`NAMED`]: a file of the tree whose list freezes nothing under the
 /// directory that [`NAMED`] freezes. And the one refusal of a row that reads `credited` at the
@@ -2218,6 +2220,17 @@ const CASES: &[Case] = &[
         falsifier: "a second frozen_paths key behind a tag is no key to the guard on a second key, and the rule compares the list one reader gives where the other reads another",
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n!!str frozen_paths:\n  - verification/e/others/\n")]],
         refused: &[("ledger-project", E, "is no plain key with its colon directly behind it")], ..ON_E },
+    Case { name: "a credited row's judge names a project file whose list reads empty in a flow form, with no base",
+        falsifier: "a head judged alone passes a credited row whose judge names a project file with no list the rule reads, on which the command row gives no verdict",
+        head: &[&[Write(NAMED, "frozen_paths: []\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its line \"frozen_paths: []\" holds text behind the key or spells it otherwise, which the list's two readers read differently$")], ..ON_E },
+    Case { name: "two credited rows' judges name one project file whose list the rule cannot read, with no base",
+        falsifier: "a head judged alone passes a named project file with no list the rule reads, or refuses it once for each credited row that names it",
+        head: &[&[Write(NAMED, "frozen_paths:\n"), Set(E, JUDGE, J_NAMED), Set(E, "rows/2", ROW_NAMED_TOO)], ROW_CREDITED],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its list frozen_paths reads empty or holds over 512 items$")], ..ON_E },
+    Case { name: "a credited row's judge names a project file with a list both readers give alike, with no base",
+        falsifier: "a head judged alone refuses a credited row over a named project file whose list the rule reads",
+        head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED], ..ON_E },
 ];
 
 #[test]
@@ -2538,6 +2551,63 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
         let named = ended.1.contains(reason) || ended.2.contains(reason);
         assert!(ended.0 == 2 && named, "{ended:?}");
     }
+}
+
+/// The block of a case of a Quint record that a credited row assumes is read from the `blocked`
+/// mapping as the lane validates it, at the head as at the base. A head whose mapping is no
+/// object is none the lane credits a case under, so it ends the run with the lane's own crash,
+/// under a credit that stands and under one that a row comes to, where a mapping read as it is
+/// written would hold no block of the case, as the base's empty one. A gate that the lane
+/// validates on such a case, the same at the base and at the head, refuses nothing of the row
+/// that assumes the record, and a gate that the head alone holds is a changed item.
+#[test]
+fn a_head_s_blocked_mapping_that_is_no_object_is_a_crash_under_a_credit_that_assumes_a_quint_record()
+ {
+    const ASSUMES_QUINT: &[Edit] = &[
+        Set(E, "rows/1/strength", r#""sampled""#),
+        Set(
+            E,
+            "rows/1/assumptions",
+            r#"["verification/obligations.json, record binder-unlink-only-after-restores-model"]"#,
+        ),
+    ];
+    const EMPTY: &[Edit] = &[Set(EXPECTED, "blocked", "{}")];
+    const LISTED: &[Edit] = &[Set(EXPECTED, "blocked", "[]")];
+    const GATED: &[Edit] = &[Set(EXPECTED, BLOCKED, r#""an external gate""#)];
+    let reason = "Crash: the blocked mapping names an undeclared case or empty gate";
+    let unvalidated = [
+        Case {
+            base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+            head: &[LISTED],
+            ..BASE_E
+        },
+        Case {
+            base: &[ASSUMES_QUINT, EMPTY],
+            head: &[ROW_CREDITED, LISTED],
+            ..BASE_E
+        },
+    ];
+    for case in &unvalidated {
+        let ended = ran(case);
+        let named = ended.1.contains(reason) || ended.2.contains(reason);
+        assert!(ended.0 == 2 && named, "{ended:?}");
+    }
+    let gated = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, GATED],
+        ..BASE_E
+    };
+    assert_eq!(difference(&gated, &ran(&gated)), None);
+    let changed = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+        head: &[GATED],
+        refused: &[(
+            "ledger-change",
+            ROW,
+            "the block of the case binder-reach-guarded-unlink differs from the base's, where the row reads credited, and the head's row does not read open$",
+        )],
+        ..BASE_E
+    };
+    assert_eq!(difference(&changed, &ran(&changed)), None);
 }
 
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
