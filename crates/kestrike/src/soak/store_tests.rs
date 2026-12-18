@@ -1124,6 +1124,11 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
     );
 }
 
+fn lock_held(record: &Path) -> bool {
+    let probe = fs::File::open(record).unwrap();
+    matches!(probe.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
 /// `contending` starts the second store's writes while the caller's store operation is paused and returns whether
 /// the record file's lock was held then. With the lock free, `run` ends inside the pause. With the lock held, `run`
 /// waits on its own thread, and the returned closure joins that thread once the paused operation has returned.
@@ -1131,10 +1136,7 @@ fn contending<T: Send + 'static>(
     record: &Path,
     run: impl FnOnce() -> T + Send + 'static,
 ) -> (bool, Box<dyn FnOnce() -> T>) {
-    let probe = fs::File::open(record).unwrap();
-    let held = matches!(probe.try_lock(), Err(fs::TryLockError::WouldBlock));
-    drop(probe);
-    if held {
+    if lock_held(record) {
         let waiting = std::thread::spawn(run);
         return (true, Box::new(move || waiting.join().unwrap()));
     }
@@ -1168,8 +1170,13 @@ fn a_settling_read_paused_behind_its_slot_selection_loses_no_commit_of_a_second_
     let (mut reader, mut second) = (open(), Some(open()));
     let writes = [exact(2, "six"), exact(3, "ten")];
     let paused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let selecting = std::rc::Rc::new(std::cell::Cell::new(None));
     let (noted, record) = (std::rc::Rc::clone(&paused), state.join("shard-1"));
+    let probed = std::rc::Rc::clone(&selecting);
     SLOT_STEPS.set(Some(Box::new(move |_, step| {
+        if probed.get().is_none() {
+            probed.set(Some((step, lock_held(&record))));
+        }
         if matches!(step, SlotStep::Write { .. })
             && let Some(mut store) = second.take()
         {
@@ -1187,6 +1194,62 @@ fn a_settling_read_paused_behind_its_slot_selection_loses_no_commit_of_a_second_
     let committed = ended();
     let held = open().read(&key);
     assert_eq!(
+        (selecting.get(), locked, read, committed, held),
+        (
+            Some((SlotStep::Sync, true)),
+            true,
+            Ok(Some(item(2, "two"))),
+            [3, 4].map(|at| Outcome::Committed(version(at))),
+            Ok(Some(item(4, "ten")))
+        ),
+        "a second store's two exact writes, started while a settling read stands between its slot selection \
+         and its write-back: the read's first slot step, the data sync ahead of its slot selection, with \
+         whether the record file's lock was held at it, whether the lock was held at the pause, the read, the \
+         two writes, and the record behind the read and both writes"
+    );
+    remove(&state);
+}
+
+/// Version 2 committed before the read began, so returning version 1 would violate read linearizability.
+#[test]
+fn a_settled_read_paused_inside_its_slot_selection_returns_no_record_below_an_earlier_commit() {
+    let state = state("paused-settled-read");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    let version = |version: u64| Version::new(version).unwrap();
+    let item = |at: u64, text: &str| Item {
+        version: version(at),
+        value: text.as_bytes().to_vec(),
+    };
+    let exact = |expect: u64, text: &str| Write::Exact {
+        expect: version(expect),
+        value: text.as_bytes().to_vec(),
+    };
+    let (mut reader, mut second) = (open(), open());
+    assert_eq!(
+        [
+            reader.write(&key, &Write::Create(b"one".to_vec())),
+            second.write(&key, &exact(1, "two"))
+        ],
+        [1, 2].map(|at| Outcome::Committed(version(at))),
+        "premise: the reader keeps version 1 at offset zero, and the record stands at version 2 in the other \
+         slot through the second store"
+    );
+    let writes = [exact(2, "six"), exact(3, "ten")];
+    let paused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, record) = (std::rc::Rc::clone(&paused), state.join("shard-1"));
+    let change = move || {
+        let run = move || writes.map(|write| second.write(&key, &write));
+        noted.set(Some(contending(&record, run)));
+    };
+    HEADED.set(Some((SECOND, Box::new(change))));
+    let read = reader.read(&key);
+    let (locked, ended) = paused
+        .take()
+        .expect("premise: the read reached the value of the other slot");
+    let committed = ended();
+    let held = open().read(&key);
+    assert_eq!(
         (locked, read, committed, held),
         (
             true,
@@ -1194,9 +1257,9 @@ fn a_settling_read_paused_behind_its_slot_selection_loses_no_commit_of_a_second_
             [3, 4].map(|at| Outcome::Committed(version(at))),
             Ok(Some(item(4, "ten")))
         ),
-        "a second store's two exact writes, started while a settling read stands between its slot selection \
-         and its write-back: whether the record file's lock was held at the pause, the read, the two writes, \
-         and the record behind the read and both writes"
+        "a second store's two exact writes, started while a read of a settled key stands between the head and \
+         the value of the other slot: whether the record file's lock was held at the pause, the read, the two \
+         writes, and the record behind the read and both writes"
     );
     remove(&state);
 }
@@ -1219,22 +1282,32 @@ fn an_exact_write_paused_behind_its_slot_selection_commits_alone_at_its_version(
     );
     let mut other = open();
     let paused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let selecting = std::rc::Rc::new(std::cell::Cell::new(None));
     let (noted, record, beside) = (
         std::rc::Rc::clone(&paused),
         state.join("shard-1"),
         exact("six"),
     );
+    let (probed, probe) = (std::rc::Rc::clone(&selecting), record.clone());
+    SLOT_STEPS.set(Some(Box::new(move |_, step| {
+        if probed.get().is_none() {
+            probed.set(Some((step, lock_held(&probe))));
+        }
+        Ok(())
+    })));
     LOADED.set(Some(Box::new(move || {
         let run = move || other.write(&key, &beside);
         noted.set(Some(contending(&record, run)));
     })));
     let written = first.write(&key, &exact("two"));
+    drop(SLOT_STEPS.take());
     let (locked, ended) = paused.take().expect("premise: the write loaded the record");
     let contended = ended();
     let held = open().read(&key);
     assert_eq!(
-        (locked, written, contended, held),
+        (selecting.get(), locked, written, contended, held),
         (
+            Some((SlotStep::Sync, true)),
             true,
             Outcome::Committed(second),
             Outcome::NotCommitted(Refusal::Condition),
@@ -1244,8 +1317,9 @@ fn an_exact_write_paused_behind_its_slot_selection_commits_alone_at_its_version(
             }))
         ),
         "a second store's exact write at version 1, started while the first store's exact write at version 1 \
-         stands between its slot selection and its slot write: whether the record file's lock was held at the \
-         pause, the first write, the second store's write, and the record behind both"
+         stands between its slot selection and its slot write: the first write's first slot step, the data \
+         sync ahead of its slot selection, with whether the record file's lock was held at it, whether the \
+         lock was held at the pause, the first write, the second store's write, and the record behind both"
     );
     remove(&state);
 }

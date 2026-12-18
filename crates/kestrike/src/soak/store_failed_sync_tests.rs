@@ -629,7 +629,7 @@ fn a_settled_store_writes_back_the_slot_a_second_store_left_unsynced() {
             (
                 "read",
                 format!("{:?}", Ok::<_, Unavailable>(Some(six.clone()))),
-                vec![sync, sync, wrote(0), sync],
+                vec![sync, wrote(0), sync],
                 Some(two.clone()),
                 None,
                 Some(six.clone()),
