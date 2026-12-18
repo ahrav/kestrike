@@ -5076,7 +5076,9 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
 }
 
 /// Sets the soft limit of open descriptors of the process that calls it to seven and keeps its hard
-/// limit: the process then holds the descriptors 0 to 6 and no further one.
+/// limit: the process then holds the descriptors 0 to 6 and no further one. Ahead of that it marks
+/// each descriptor above 2 that the process holds to close at its `execve`, so the program it
+/// becomes starts with its three streams alone, whatever descriptors the test runner inherited.
 fn limit_descriptors() -> io::Result<()> {
     let mut limit = libc::rlimit64 {
         rlim_cur: 0,
@@ -5085,6 +5087,12 @@ fn limit_descriptors() -> io::Result<()> {
     // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which names `limit`.
     if unsafe { libc::getrlimit64(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
+    }
+    let held = i32::try_from(limit.rlim_cur.min(1 << 16)).unwrap_or(1 << 16);
+    for descriptor in 3..held {
+        // SAFETY: `fcntl` with `F_SETFD` takes a descriptor's number and one flag word by value; a
+        // number that names no open descriptor is refused and changes nothing.
+        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     limit.rlim_cur = 7;
     // SAFETY: `setrlimit64` reads one initialized `rlimit64` through the pointer.
