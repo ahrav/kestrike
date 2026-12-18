@@ -78,7 +78,7 @@ struct Left {
     table: (Vec<Registrant>, u8),
     refused: u64,
     cut: bool,
-    ended: String,
+    ended: Option<Exit>,
     first_ack: Option<u64>,
     own: Option<(u64, u64)>,
 }
@@ -95,6 +95,7 @@ enum Planted {
     Delayed,
     Kept,
     Overflow,
+    Ends,
     DurableBlock,
     Payload,
     Pages,
@@ -183,7 +184,8 @@ fn damage(left: &Left) {
             | Planted::Table
             | Planted::Capture
             | Planted::Kept
-            | Planted::Overflow,
+            | Planted::Overflow
+            | Planted::Ends,
         )
         | None => {}
     }
@@ -481,6 +483,7 @@ fn tenure(
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = Cell::new(0);
             let span = Cell::new((u64::MAX, 0));
+            let turned = Cell::new(None::<u64>);
             let windowed = Cell::new(None::<u64>);
             let mut turns = 0;
             let (served, _) = stage.serve_until(
@@ -538,7 +541,7 @@ fn tenure(
                             table: table_of(&table),
                             refused: histories.get(),
                             cut: true,
-                            ended: String::new(),
+                            ended: None,
                             first_ack: first_ack.get(),
                             own: own.get(),
                         });
@@ -549,10 +552,20 @@ fn tenure(
                     }
                 },
                 |owner, now| {
+                    turned.set(Some(span.get().1));
                     if dead.get() {
                         return None;
                     }
                     let exit = duties.turn(owner, now);
+                    let exit = match cut {
+                        Some((offset, _))
+                            if PLANTED.get() == Some(Planted::Ends)
+                                && span.get().1 + 1 == span.get().0 + offset =>
+                        {
+                            Some(Exit::Deposed)
+                        }
+                        _ => exit,
+                    };
                     turns += 1;
                     if turns > CYCLE_TURNS {
                         failure.replace(Some(format!(
@@ -685,6 +698,11 @@ fn tenure(
                 return Err(failure);
             }
             if dead.get() {
+                if let Some(left) = taken.borrow_mut().as_mut()
+                    && turned.get() != Some(left.rounds)
+                {
+                    left.ended = Some(served.exit);
+                }
                 return Ok(None);
             }
             if served.exit != Exit::Stopped && shape.faults.is_none() {
@@ -713,7 +731,7 @@ fn tenure(
                 table: table_of(&stage.registry),
                 refused: histories.get(),
                 cut: false,
-                ended: format!("{:?}", served.exit),
+                ended: Some(served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
             }))
@@ -1342,7 +1360,7 @@ fn sweep(
             .map_err(|failure| format!("round {round} cut seed {cut_seed}: {failure}"))?;
             if !left.cut {
                 return Err(format!(
-                    "round {round} cut seed {cut_seed}: the tenure ended {} ahead of its cut",
+                    "round {round} cut seed {cut_seed}: the tenure ended {:?} ahead of its cut",
                     left.ended
                 ));
             }
@@ -1741,6 +1759,12 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
             &Start::Owner,
             Some((round, cut_seed)),
         );
+        let ran = ran.and_then(|left| match &left.ended {
+            Some(exit) if *exit != Exit::Stopped => Err(format!(
+                "the tenure ended {exit:?} ahead of its drawn round"
+            )),
+            Some(_) | None => Ok(left),
+        });
         let left = match ran {
             Ok(left) => left,
             Err(failure) => {
@@ -1771,7 +1795,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
             "chain seed {seed} step {step} {} round {}+{round}: waiting [{}] ledger {} refused {} first ack {:?} durable {} named {:?} cut {} ancestry {} attempts {}",
             match left.cut {
                 true => "cut",
-                false => left.ended.as_str(),
+                false => "Stopped",
             },
             left.first,
             regions(&left.waiting),
@@ -2289,6 +2313,22 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
             let swept = crate::host::serve::tests::inline(|| chain(seed, 8, shape, 40));
             unmarked("chain", &swept);
         }
+    }
+}
+
+#[test]
+fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the_chain() {
+    let faulted = Shape {
+        faults: Some(0),
+        ..PLAIN
+    };
+    for shape in [PLAIN, faulted] {
+        let swept = planted(Planted::Ends, || {
+            crate::host::serve::tests::inline(|| chain(1, 8, shape, 40))
+        });
+        let failure = failure_of("chain", &swept);
+        let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
+        assert_eq!(swept.marked(ended), 1, "{failure}");
     }
 }
 
