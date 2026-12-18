@@ -282,7 +282,9 @@ impl<'a> Reader<'a> {
     /// `cases_from` returns the names of the cases that the root `start` names for
     /// `crate_name` declares in its table of cases, as [`table_cases`] reads it, for the one
     /// build named `build`, for which `gate` answers: the cases of a target that runs its own
-    /// harness. The root is read as a placed test's source, with its sibling includes. The
+    /// harness. The root is read as a placed test's source: a root directly in `src` with
+    /// the sibling files it includes spliced, as a crate's root is, and the flat root of an
+    /// integration target, `tests/<target>.rs`, with no sibling include spliced. The
     /// table counts where the build compiles it: the reader follows the inline modules that
     /// enclose the table from the root, by [`table_place`], and weighs each one's attributes
     /// with `gate`, as a lookup from one root weighs the way to a function. The inner `Err`

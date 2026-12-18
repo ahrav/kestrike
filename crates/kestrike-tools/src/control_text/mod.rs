@@ -8,15 +8,16 @@
 //! that it reads as the build reads them, and it refuses a form outside the list: a file or a
 //! module on the way that it cannot read with the file's path, and a declaration that it
 //! cannot read by refusing the cited name for its target. It takes no neighbouring file, no
-//! other spelling and no other declaration in its place. The lenient walk, the library
-//! holder's read through it and a citation with no placed origin search more widely, and their
-//! answer names no exact target.
+//! other spelling and no other declaration in its place. The lenient walk searches more
+//! widely, from each root of a package or of every package, and its answer names no exact
+//! target.
 //!
-//! No admission of the receipt verifier rests on such an answer. The verifier reads a holder
-//! at its crate's library, and a citation that no list places, by a strict lookup, or it
-//! refuses the citation. The lenient walk answers two reports alone, the tool
-//! `classify-atomics` and the verifier's bulk check of witness sources, and neither decides
-//! an admission.
+//! No admission of the receipt verifier rests on such an answer. The verifier reads every
+//! citation by a strict lookup from one root: a holder at its crate's library, a target that
+//! a committed list or the entry of the citing lane places, and the library of a lane that
+//! runs one crate's library; a citation that none of them places is refused. The lenient
+//! walk answers two reports alone, the tool `classify-atomics` and the verifier's bulk
+//! check of witness sources, and neither decides an admission.
 
 mod cases;
 mod cfg;
