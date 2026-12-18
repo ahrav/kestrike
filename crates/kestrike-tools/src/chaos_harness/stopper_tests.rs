@@ -50,9 +50,9 @@ fn seconds(seconds: u64) -> Integer {
 /// it gets in `group-terms`. Both run until SIGKILL. The command writes `ready` once both traps
 /// stand.
 const SLEEPER: &str = r#"trap 'echo term >> "$PWD/terms"' TERM
-(trap 'echo term >> "$PWD/group-terms"' TERM; : > "$PWD/member"
+(trap 'echo term >> "$PWD/group-terms"' TERM
+ read -r pid rest < /proc/self/stat; echo "$pid" > "$PWD/sleeper"; : > "$PWD/member"
  while :; do /usr/bin/sleep 0.05; done) &
-echo "$!" > "$PWD/sleeper"
 while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
@@ -77,11 +77,11 @@ fn cut_unready(
     let deadline = Duration::from_secs(deadline_s);
     let terms = bench.file("terms");
     let sleeper = bench.file("sleeper");
+    let member = bench.path("member").exists();
     let unready = !bench.path("ready").exists() && terms.is_empty();
-    let unstarted = sleeper.is_empty() && !bench.path("member").exists();
+    let unstarted = !bench.path("sleeper").exists() && !member;
     let explained = match exit {
-        Ok(None) => unready && unstarted && ran >= deadline,
-        Ok(Some(-15)) => unready && ran >= deadline,
+        Ok(None | Some(-15)) => unready && unstarted && ran >= deadline,
         Ok(Some(-9)) => terms == "term\n" && ran >= deadline + wait,
         _ => false,
     };
@@ -95,9 +95,11 @@ fn cut_unready(
         "",
         "SIGTERM goes to the command, not to its group"
     );
+    let pid = sleeper.strip_suffix('\n');
+    let pid = pid.filter(|pid| pid.parse::<u32>().is_ok());
     assert!(
-        sleeper.is_empty() || wait_gone(&sleeper),
-        "the group of a run its deadline ended got SIGKILL"
+        pid.map_or(!member && sleeper.is_empty(), wait_gone),
+        "the group of a run its deadline ended got SIGKILL, the member {sleeper:?} with it"
     );
 }
 
@@ -444,7 +446,7 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         "SIGKILL is due {wait:?} behind the first SIGTERM"
     );
     assert_eq!(kept, Some(armed), "a later SIGTERM keeps that instant");
-    for deadline_s in DEADLINES.into_iter().skip(1) {
+    for deadline_s in DEADLINES {
         let bench = Bench::new(SLEEPER);
         let interrupt = Interrupt::new();
         let mut stopper = Stopper::within(&interrupt, &seconds(deadline_s), wait);
@@ -455,7 +457,7 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         let (exit, first, end) = std::thread::scope(|scope| {
             let signals = scope.spawn(|| {
                 let opens = due - Duration::from_millis(1000);
-                let stood = bench.ready(opens);
+                let stood = bench.ready(due - Duration::from_millis(800));
                 std::thread::sleep(opens.saturating_duration_since(Instant::now()));
                 let first = Instant::now();
                 if !stood || first + Duration::from_millis(800) > due {
@@ -527,7 +529,7 @@ fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired
         let began = Instant::now();
         let (exit, ran) = std::thread::scope(|scope| {
             scope.spawn(|| {
-                let cutoff = Instant::now() + Duration::from_secs(deadline_s + 30);
+                let cutoff = Instant::now() + Duration::from_secs(deadline_s + 29);
                 while bench.file("terms").is_empty() && Instant::now() < cutoff {
                     if ended.load(Ordering::SeqCst) {
                         return;
