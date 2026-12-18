@@ -6,19 +6,21 @@
 //! standard error, a fourth holds the bound on a line that the tool reads for a marker, and a fifth
 //! holds that a marker the tool carries is one the judge's reader leaves as it stands.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
 
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
-use super::runner::{appended, entered};
+use super::runner::{appended, appended_within, entered};
 use crate::paths::tests::Scratch;
 use crate::selector;
+use crate::verify_receipts::{on_procfs, open_at};
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
 /// descriptors that a case's thread holds open at once.
@@ -153,6 +155,50 @@ fn a_work_file_is_read_through_its_descriptor_whatever_stands_at_its_name() {
     assert_eq!(read_through(&made, &work), written, "a link at the name");
     fs::remove_file(&work).unwrap();
     assert_eq!(read_through(&made, &work), written, "no entry at the name");
+}
+
+/// The entry opens its file for appending through an entry of a directory that it has held to a
+/// process file system, and opens nothing under another directory. The case looks at a stream's
+/// file as the entry does and gives [`appended_within`] a plain directory in the place of the
+/// descriptors' directory, with a FIFO under the look's number whose read end the case holds. The
+/// open is refused for the directory, and no writer has opened the FIFO: its read end reports no
+/// hang-up, which it reports once a writer has opened and closed it. An open that reaches for the
+/// numbered entry ahead of the check of its directory opens the FIFO for writing.
+#[test]
+fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procfs() {
+    let scratch = Scratch::new("suite-appended-within");
+    let [stream, numbers] = ["stream.err", "fd"].map(|name| scratch.0.join(name));
+    fs::write(&stream, "").unwrap();
+    fs::create_dir(&numbers).unwrap();
+    let named = |path: &Path| CString::new(path.as_os_str().as_bytes()).expect("no NUL byte");
+    let checked = open_at(None, &named(&stream), libc::O_PATH).expect("the look opens");
+    let found = checked.metadata().expect("the look gives its status");
+    let fifo = numbers.join(checked.as_raw_fd().to_string());
+    // SAFETY: `mkfifo` reads a NUL-terminated path, which outlives the call, and a mode.
+    let made = unsafe { libc::mkfifo(named(&fifo).as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    let reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect("the FIFO's read end opens");
+    let refused = appended_within(&numbers, on_procfs, &checked, &found)
+        .expect_err("a plain directory holds no descriptor's entry");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "{} is no directory of a procfs, which its open for appending needs",
+            numbers.display()
+        )
+    );
+    let mut polled = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
+    assert_eq!((ready, polled.revents), (0, 0), "a writer opened the FIFO");
 }
 
 /// An entry that has no copy of its standard error keeps the line of a start that is refused ahead

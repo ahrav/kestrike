@@ -21,7 +21,9 @@
 //! a second name reaches are each refused, and so is a FILE whose spelling ends in a separator, or
 //! in a separator and a dot, which names a directory. The entry looks at what stands at the name without opening
 //! it for data, and opens for appending the file that the look holds and no other, so it opens no
-//! FIFO and waits for no reader. These checks
+//! FIFO and waits for no reader. It makes that open through the look's entry under
+//! `/proc/thread-self/fd`: it holds that directory to a process file system and looks at the entry
+//! ahead of the open for data. These checks
 //! hold against an entry that another user or a link put at FILE's name, and against a link or a
 //! directory of another user at the name of FILE's directory, as another user can put one there
 //! under a sticky parent once the tool has removed its own. They do not hold against a
@@ -51,11 +53,11 @@
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -64,7 +66,7 @@ use super::NAME;
 use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
-use crate::verify_receipts::{open_at, reopened};
+use crate::verify_receipts::{DESCRIPTORS, on_procfs, open_at, open_followed, reopened};
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
@@ -77,7 +79,9 @@ pub(super) const ENTRY: &str = "--test-program-runner";
 /// own name, with `O_PATH` and `O_NOFOLLOW`: the look follows no link, opens nothing for data and
 /// waits for no reader, and it holds a regular file of the entry's effective user with one name. The
 /// file `appended` returns is an open of the file that the look holds, made through the look's entry
-/// in the calling thread's descriptor table and held to the look's device and inode.
+/// in the calling thread's descriptor table and held to the look's device and inode, as
+/// [`appended_within`] states: the directory of those entries is held to a process file system and
+/// the entry is looked at ahead of the open for data.
 ///
 /// A spelling of `file` that ends in a separator, or in a separator and a dot, names a directory,
 /// and `appended` refuses it ahead of every open: the directory and the name it looks under are
@@ -124,12 +128,72 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
         0 => return Err(io::Error::other("it has no name")),
         _ => return Err(io::Error::other("it has more than one name")),
     }
-    let again = OpenOptions::new()
-        .append(true)
-        .open(format!("/proc/thread-self/fd/{}", checked.as_raw_fd()))?;
-    let second = again.metadata()?;
-    if (second.dev(), second.ino()) != (found.dev(), found.ino()) {
-        return Err(io::Error::other("its second open reached another file"));
+    appended_within(Path::new(DESCRIPTORS), on_procfs, &checked, &found)
+}
+
+/// Opens for appending the file that the look `checked` holds, whose status is `found`, through
+/// the look's entry in the directory `descriptors`, in the order of the crate's
+/// `verify_receipts::reopened_within`. It opens `descriptors` as a directory, following no link at
+/// its name, and holds it to a process file system by `procfs`. Under that directory's descriptor
+/// it looks at the entry of the look's number without opening it for data, and holds what the entry
+/// names to the device and inode of `found`. Only then it opens the entry for appending, with
+/// `O_NONBLOCK`, so the open waits for no reader, and holds the opened file to that device and
+/// inode again. It takes `O_NONBLOCK` off the opened file, which is the program's standard error.
+///
+/// # Errors
+///
+/// `descriptors` does not open as a directory, `procfs` answers false or fails, an open or a
+/// status read fails, or the entry names a file of another device or inode.
+pub(super) fn appended_within(
+    descriptors: &Path,
+    procfs: impl Fn(&File) -> io::Result<bool>,
+    checked: &File,
+    found: &Metadata,
+) -> io::Result<File> {
+    let needed = |words: String| {
+        io::Error::other(format!(
+            "{} {words}, which its open for appending needs",
+            descriptors.display()
+        ))
+    };
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(descriptors)
+        .map_err(|error| needed(format!("does not open as a directory ({error})")))?;
+    match procfs(&directory) {
+        Ok(true) => {}
+        Ok(false) => return Err(needed("is no directory of a procfs".to_owned())),
+        Err(error) => {
+            return Err(needed(format!(
+                "did not give its filesystem's type ({error})"
+            )));
+        }
+    }
+    let number = CString::new(checked.as_raw_fd().to_string()).map_err(io::Error::other)?;
+    let same = |opened: &File| {
+        let second = opened.metadata()?;
+        if (second.dev(), second.ino()) != (found.dev(), found.ino()) {
+            return Err(io::Error::other("its second open reached another file"));
+        }
+        Ok(())
+    };
+    same(&open_followed(Some(&directory), &number, libc::O_PATH)?)?;
+    let flags =
+        libc::O_WRONLY | libc::O_APPEND | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: `directory` keeps its descriptor open for the call, `number` is a NUL-terminated
+    // string that outlives it, and `openat` reads both by value.
+    let opened = unsafe { libc::openat(directory.as_raw_fd(), number.as_ptr(), flags) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `opened` is a new open descriptor that this call alone owns.
+    let again = unsafe { File::from_raw_fd(opened) };
+    same(&again)?;
+    // SAFETY: `fcntl` with `F_SETFL` takes the descriptor and one flag word by value, and `again`
+    // keeps the descriptor open.
+    if unsafe { libc::fcntl(again.as_raw_fd(), libc::F_SETFL, libc::O_APPEND) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(again)
 }
