@@ -1365,12 +1365,22 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
             fencer,
             (&mut local, &[], &mut Refusals::default()),
         );
+        let bumped = match &recovery {
+            Recovery::Ended(ended) => ended.bumped,
+            _ => panic!("a coverage refusal ends the recovery"),
+        };
         let (exit, device) = ended(recovery);
         let expected = parked.map_or(Exit::Deposed, |withdraw| {
             Exit::Refused(Refusal::Fresh(fresh::Check::Fence(withdraw)))
         });
         assert_eq!(exit, expected, "fresh {parked:?}");
         assert_eq!(exit.parks(), parked.is_some());
+        assert_eq!(
+            bumped,
+            parked.is_some(),
+            "fresh {parked:?}: a coverage refusal that parks follows the acknowledged bump, so its park waits \
+             as the restart role the record names"
+        );
         assert!(matches!(device, Release::Driver(_)));
         assert!(!local.refused, "{parked:?}: the retention released");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
