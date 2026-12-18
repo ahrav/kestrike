@@ -130,7 +130,7 @@ fn the_recordings_name_the_historical_family_blobs() {
 }
 
 #[test]
-fn the_recording_holds_the_twenty_tables_in_order_and_eighty_three_schedule_rows() {
+fn the_recording_holds_the_twenty_tables_in_order_and_eighty_five_schedule_rows() {
     let names: Vec<&str> = TABLES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -157,7 +157,7 @@ fn the_recording_holds_the_twenty_tables_in_order_and_eighty_three_schedule_rows
             "TAKEOVER_CASES",
         ]
     );
-    assert_eq!(calls("schedule").count(), 83);
+    assert_eq!(calls("schedule").count(), 85);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn the_nine_model_texts_are_the_recorded_texts() {
 }
 
 #[test]
-fn the_51_mutants_are_the_recorded_rows_in_order() {
+fn the_53_mutants_are_the_recorded_rows_in_order() {
     let recorded: Vec<_> = object(table("MUTANTS"))
         .iter()
         .map(|(name, row)| {
@@ -223,7 +223,7 @@ fn the_51_mutants_are_the_recorded_rows_in_order() {
             .filter(|mutant| mutant.replacements().len() == n);
         rows.count()
     });
-    assert_eq!(shapes, [44, 6, 1]);
+    assert_eq!(shapes, [46, 6, 1]);
 }
 
 #[test]

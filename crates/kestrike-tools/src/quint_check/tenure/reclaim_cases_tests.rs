@@ -154,8 +154,8 @@ fn a_missing_run_root_or_action_is_refused_and_yields_no_case() {
         "tenure-mutant-reclaim-takeover-refuses-ended-holder: its recipe holds no action takeoverReport1(3)"
     );
     for (root, case) in [
-        ("takenOver", "tenure-reach-witnessFourthEntry"),
-        ("ended", "tenure-reach-witnessFourthAttach"),
+        ("serving", "tenure-reach-witnessFourthEntry"),
+        ("takenOver", "tenure-reach-witnessFourthAttach"),
     ] {
         let roots: Vec<ReclaimRoot> = RECLAIM_ROOTS
             .iter()
@@ -270,29 +270,34 @@ fn each_builder_reads_the_tables_it_is_given() {
 #[test]
 fn the_bound_controls_read_the_prefix_and_turns_of_their_named_roots() {
     let mut roots = RECLAIM_ROOTS.to_vec();
+    roots[0].2 = 7;
     roots[1].1.truncate(4);
-    roots[1].2 = 7;
-    roots[2].1.truncate(3);
-    roots[2].2 = 5;
+    roots[1].2 = 5;
     let cases = reclaim(&roots, &*RECLAIM_RUNS);
-    for (name, limit, after, from) in [
-        ("tenure-reach-witnessFourthEntry", "11", 5u64, 4),
-        ("tenure-reach-witnessFourthAttach", "8", 4, 3),
-    ] {
-        let reach = case(&cases, name);
-        assert_eq!(
-            (bound(reach), reach.after.clone()),
-            (limit, Some(Integer::from(after)))
-        );
-        assert!(
-            reach
-                .extra
-                .contains(&format!("all {{ turn >= {from}, reclaimStep }}"))
-        );
-    }
+    let entry = case(&cases, "tenure-reach-witnessFourthEntry");
+    assert_eq!(
+        (bound(entry), entry.after.clone()),
+        ("7", Some(Integer::from(1u64)))
+    );
+    assert!(entry.extra.contains("  action prefixed = reclaimStep\n"));
+    let attach = case(&cases, "tenure-reach-witnessFourthAttach");
+    let attached = r_attach("h4", 4);
+    let prefix = [&roots[1].1[..], &attached].concat();
+    assert_eq!(
+        (bound(attach), attach.after.clone()),
+        ("12", Some(Integer::from(8u64)))
+    );
+    assert_eq!(
+        attach.extra,
+        format!(
+            "{RECLAIM_INIT}{}  val unreached = not(witnessFourthAttach)\n",
+            prefixed(&prefix, None)
+        )
+    );
+    assert!(attach.extra.contains("all { turn >= 7, reclaimStep }"));
     let unended = case(&cases, "tenure-mutant-reclaim-no-end");
-    assert_eq!(bound(unended), "11");
-    assert_eq!(unended.depth, Some(Depth::from(Integer::from(12u64))));
+    assert_eq!(bound(unended), "7");
+    assert_eq!(unended.depth, Some(Depth::from(Integer::from(8u64))));
 }
 
 #[test]

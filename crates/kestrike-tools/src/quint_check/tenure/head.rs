@@ -25,7 +25,7 @@ pub const INVARIANTS: [&str; 15] = [
     "OwnBumpBeforeFB",
 ];
 
-pub const TAKEOVER_INVARIANTS: [&str; 12] = [
+pub const TAKEOVER_INVARIANTS: [&str; 13] = [
     "NoEpochReuse",
     "OwnBumpBeforeFB",
     "RecordsBeforeDevice",
@@ -37,6 +37,7 @@ pub const TAKEOVER_INVARIANTS: [&str; 12] = [
     "RestartRetiresOnlyOnObservation",
     "DeviceFailureRetainsVolume",
     "OwnBumpBeforePreempt",
+    "TakeoverBehindFence",
     "ArmFbConfirmed",
 ];
 
@@ -101,6 +102,8 @@ pub const CONFIRMED: &str = concat!(
 );
 pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
 pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
+pub const FENCE_GUARD: &str =
+    "not(named) or deposed(rec.owner), advance(\"takeoverStart\", nextId),";
 pub const TENURE_CHECK: &str =
     "val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)";
 pub const BIND_WITHOUT_EVENT: Replacement = (
@@ -162,7 +165,7 @@ const _: () = assert!(
 );
 
 #[rustfmt::skip]
-pub const MUTANTS: [ModelMutant; 51] = [
+pub const MUTANTS: [ModelMutant; 53] = [
     mutant("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
     mutant("bump-on-counter-alone", "NoBumpAfterFlip", &[
         ("r.g == s.g and r.active == s.active and r.owner == s.owner and r.e == s.e", "r.e == s.e"),
@@ -268,6 +271,13 @@ pub const MUTANTS: [ModelMutant; 51] = [
     mutant("takeover-device-before-cas", "TakeoverCasBeforeDevice", &[
         ("q.phase == \"bumped\", advance(\"takeoverReport1\", p)",
          "(q.phase == \"bumped\" or q.phase == \"sent\"), advance(\"takeoverReport1\", p)"),
+    ]),
+    mutant("takeover-skips-fence", "TakeoverBehindFence", &[(FENCE_GUARD, "advance(\"takeoverStart\", nextId),")]),
+    mutant("takeover-fence-on-end-alone", "TakeoverBehindFence", &[
+        (FENCE_GUARD, concat!(
+            "not(named) or (newest(rec.owner) > 0 and rc.attaches.get(newest(rec.owner)).state == \"ended\"), ",
+            "advance(\"takeoverStart\", nextId),",
+        )),
     ]),
     mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
