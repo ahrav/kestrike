@@ -343,7 +343,8 @@ fn named(wanted: &Key, own: Key) -> Result<(), Refused> {
 }
 
 /// `decoded` returns the formatted fields for `key`, behind a `format:` line that reports the big-endian version in
-/// `value[4..6]`, only after the record's decoder accepts `value` and the record names `key`.
+/// `value[4..6]`, only after the record's decoder accepts `value` and, except for a coverage page, the record names
+/// `key`.
 fn decoded(key: &Key, value: &[u8]) -> Result<String, Refused> {
     let [_, _, _, _, high, low, ..] = *value else {
         return Err(Refused::Codec(CodecError::Length));

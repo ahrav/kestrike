@@ -23,9 +23,10 @@ item's ver and val from one reply, as in
   read -r ver val <<< "$reply"; echo "ver: $ver"
   printf '%s' "$val" | base64 -d | kestrike-record "$pk"
 
-A read that fails prints `read failed`, and a reply with no item prints
-`ver: None`; either way the command then reads no byte and exits 2, and
-the record is unread.
+A read that fails prints `read failed`: the record is unread. A reply with
+no item prints `ver: None`: the strongly consistent read shows that no item
+stands under the key. Either way the command then reads no byte and exits
+2 with no field.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
