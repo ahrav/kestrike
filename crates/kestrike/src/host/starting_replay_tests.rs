@@ -24,10 +24,11 @@
 //! - PROJECTED-STATE: [`World::check`] compares with the model's state: the core's state with the fields the
 //!   model holds for it (`child` and `served` while it runs, `child` while it stops, `handing`, `triesLeft`
 //!   and `until` in a hand-over, `until` in a backoff), its last incarnation, its exit label against
-//!   `behind` read as `leave` or not, the clock, the count of incarnations that run, the running
-//!   incarnation's number and whether it published `Starting`, the publish try with the caller against
-//!   `handing`, the cell's untaken status, the agent's row of the volume, the three history flags and the
-//!   two history incarnations (`handed`, `covered`). It reads no `turn`, tells no `kill` from `none` in
+//!   `behind`, which is `none`, `kill` or `leave` and gives the label for `leave` alone, the clock, the
+//!   count of incarnations that run, the running incarnation's number and whether it published `Starting`,
+//!   the publish try with the caller against `handing`, the cell's untaken status and the agent's row of
+//!   the volume, where a status that names no incarnation holds the empty phase, the three history flags and
+//!   the two history incarnations (`handed`, `covered`). It reads no `turn`, tells no `kill` from `none` in
 //!   `behind`, and reads no `served`, `triesLeft` or `until` outside the states named. `early` and `late` are
 //!   the replay's own bookkeeping of what its stand-ins published and of what the agent's turn kept.
 
@@ -248,13 +249,35 @@ fn flag(v: &Value, key: &str) -> Result<bool, String> {
         .ok_or_else(|| format!("fixture flag {key}"))
 }
 
+/// The status the model's `cell` or `agent` holds: none where its incarnation is 0, which the model writes
+/// with the empty phase.
+///
+/// # Errors
+///
+/// `held` refuses a status whose `phase` is absent or no text, an incarnation's status whose phase the
+/// model does not name, and a status of no incarnation that holds another phase than the empty one.
 fn held(model: &Value) -> Result<Option<(u64, Phase)>, String> {
     let incarnation = n(model, "inc")?;
-    if incarnation == 0 {
-        return Ok(None);
+    let name = model["phase"].as_str().ok_or("fixture phase")?;
+    match (incarnation, phase(name)) {
+        (0, None) if name.is_empty() => Ok(None),
+        (1.., Some(phase)) => Ok(Some((incarnation, phase))),
+        _ => Err("fixture phase".into()),
     }
-    let phase = model["phase"].as_str().and_then(phase);
-    Ok(Some((incarnation, phase.ok_or("fixture phase")?)))
+}
+
+/// The exit label the model's `behind` gives the next start: `Stopped` behind a `leave`, and none behind a
+/// `kill` and behind no end.
+///
+/// # Errors
+///
+/// `behind` refuses a `behind` that is absent or holds another value than the model's three.
+fn behind(model: &Value) -> Result<Option<Ended>, String> {
+    match model["behind"].as_str() {
+        Some("leave") => Ok(Some(Ended::Stopped)),
+        Some("none" | "kill") => Ok(None),
+        _ => Err("fixture behind".into()),
+    }
 }
 
 fn recorded_action(act: &str, ev: &Value) -> String {
@@ -476,7 +499,7 @@ impl World {
         if self.core.last() != incarnation("last")? {
             return Err(format!("last incarnation {:?}", self.core.last()));
         }
-        let label = (model["behind"] == "leave").then_some(Ended::Stopped);
+        let label = behind(model)?;
         if self.core.ended() != label {
             return Err(format!("exit label {:?}", self.core.ended()));
         }
@@ -903,11 +926,21 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     assert_eq!(off(&cut), "fixture recipe length");
 }
 
+/// The status of state 0 that `holder`, the model's `cell` or `agent`, holds in `trace`: one of no
+/// incarnation.
+fn empty<'a>(trace: &'a mut Value, holder: &str) -> &'a mut Value {
+    let status = &mut trace["states"][0][STATE][holder];
+    assert_eq!(status["inc"]["#bigint"], "0", "{holder}");
+    status
+}
+
 /// A trace that lacks a field the replay reads, or holds it under another type, fails with that field's name
 /// at its state, and reads as no agreement: a history flag that is absent or null, a number that is absent, a
-/// phase the model does not name, a `#bigint` beside another member or of no number, and the choice of a
-/// `leave` or a `handOver` in a seeded trace, which no recipe holds. A trace whose step count is the largest
-/// number fails on its length, and one whose running incarnation's `announced` differs fails at that state.
+/// phase the model does not name, a `behind` that is absent, null or another word than the model's three, a
+/// status of no incarnation that holds a phase or lacks its empty one, a `#bigint` beside another member or
+/// of no number, and the choice of a `leave` or a `handOver` in a seeded trace, which no recipe holds. A
+/// trace whose step count is the largest number fails on its length, and one whose running incarnation's
+/// `announced` differs fails at that state.
 #[test]
 fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name() {
     let broken = |name: &str, edit: &dyn Fn(&mut Value)| {
@@ -946,6 +979,34 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
         }),
         "fixture phase at 2"
     );
+    assert_eq!(
+        broken("kill_restart", &without(0, "behind")),
+        "fixture behind at 0"
+    );
+    for (at, word) in [(0, Value::Null), (5, "Kill".into()), (5, "".into())] {
+        assert_eq!(
+            broken("kill_restart", &with(at, "behind", word.clone())),
+            format!("fixture behind at {at}"),
+            "{word}"
+        );
+    }
+    for holder in ["cell", "agent"] {
+        assert_eq!(
+            broken("kill_restart", &|trace| {
+                empty(trace, holder)["phase"] = "Parked".into();
+            }),
+            "fixture phase at 0",
+            "{holder}"
+        );
+        assert_eq!(
+            broken("kill_restart", &|trace| {
+                let status = empty(trace, holder).as_object_mut().unwrap();
+                assert!(status.remove("phase").is_some());
+            }),
+            "fixture phase at 0",
+            "{holder}"
+        );
+    }
     for bigint in [
         serde_json::json!({"#bigint": "1", "extra": true}),
         serde_json::json!({"#bigint": "one"}),
