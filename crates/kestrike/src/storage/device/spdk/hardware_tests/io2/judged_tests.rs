@@ -1524,6 +1524,57 @@ fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_pre
     assert_eq!(result.expect("the line")["ok"], true);
 }
 
+/// The refusals of an arm's member hold at every exit, and the usage text names both: an arm stated as printed with a word or as withheld with none, and an arm stated as printed with no relayed target or with an `owed` that is null or an empty list. A record of exit 1 with such an arm ends with exit 1 and no `RESULT` line, where a record of exit 1 otherwise reads `judged:cut`, also with an arm stated as withheld beside an `owed` of null. The records are a candidate's, whose `owed` is held to no list of the kind's own.
+#[test]
+fn the_usage_text_names_both_refusals_of_an_arm_s_member_and_each_holds_at_every_exit() {
+    let source = include_str!("judged.rs");
+    for (text, times) in [
+        (
+            "Exit 1 as well, at every exit, for an arm of the record that is stated as printed with a word of why not or as\nwithheld with none, and for an arm stated as printed with no relayed target or with an owed that is null or an\nempty list. An arm stated as withheld can state an owed of null.",
+            1,
+        ),
+        (
+            "to none of these contradictions of exit 0 and, where no other rule of this text refuses it, reads judged:cut:",
+            1,
+        ),
+        ("to none of these, and reads judged:cut", 0),
+    ] {
+        assert_eq!(source.matches(text).count(), times, "{text}");
+    }
+    let dir = holding();
+    let state = dir.path();
+    let read = |capture: Value| {
+        changed(state, &|record| {
+            record["exit"] = 1.into();
+            record["class"] = "candidate".into();
+            record["targets_sha256"] = "5e".repeat(32).into();
+            (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+            record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+            let none = arm_stated(None, &OWED_NONE, Some(&OWED_NONE));
+            record["arms"] = json!({"none": none, "capture": capture.clone()});
+        })
+    };
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let whole = arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    assert_eq!(read(whole), cut, "premise: a record of exit 1");
+    let withheld = arm_stated(Some("judge"), &[], None);
+    assert_eq!(read(withheld), cut, "withheld beside an owed of null");
+    let stated = |printed: bool, withheld: Value| json!({"printed": printed, "withheld": withheld, "targets": OWED_CAPTURE, "owed": OWED_CAPTURE});
+    let refused = [
+        (stated(true, "judge".into()), "printed with a word"),
+        (stated(false, Value::Null), "withheld with none"),
+        (
+            arm_stated(None, &[], Some(&OWED_CAPTURE)),
+            "no relayed target",
+        ),
+        (arm_stated(None, &OWED_CAPTURE, None), "an owed of null"),
+        (arm_stated(None, &OWED_CAPTURE, Some(&[])), "an empty owed"),
+    ];
+    for (capture, row) in refused {
+        assert_eq!(read(capture), (1, None), "{row}");
+    }
+}
+
 /// `ok` reflects the published record alone. If line delivery, record amendment, and record removal all fail, the measure exits with status 1, but the checker reports `ok: true` from the surviving `exit: 0` record.
 #[test]
 fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_limit() {

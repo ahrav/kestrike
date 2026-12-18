@@ -88,9 +88,13 @@ that is no unsigned whole number or is less than the number of arms the record s
 number of target ids its two arms state as relayed; a
 verdict that is not null beside such an arm; a kernel_read that is not a text; or, under
 gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
-to none of these, and reads judged:cut: a run whose write of a line or of RECORD returned an error states exit
+to none of these contradictions of exit 0 and, where no other rule of this text refuses it, reads judged:cut:
+a run whose write of a line or of RECORD returned an error states exit
 1 and, under undelivered, the kind of the error, which this case holds to null or a text, where the measure's
 second publication of the record succeeded.
+Exit 1 as well, at every exit, for an arm of the record that is stated as printed with a word of why not or as
+withheld with none, and for an arm stated as printed with no relayed target or with an owed that is null or an
+empty list. An arm stated as withheld can state an owed of null.
 ok reads the published record alone: the measure publishes it ahead of its lines, so ok shows
 neither a normal exit of the measure nor a delivery of its lines. A record of exit 0 can stand for a measure
 whose lines failed to arrive where the measure's process
