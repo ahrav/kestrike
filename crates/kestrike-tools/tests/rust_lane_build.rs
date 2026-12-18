@@ -1420,8 +1420,9 @@ fn owner_fixture(root: &Path) {
 
 /// The workspace lane starts the lab-built owner binary through Cargo, so it starts the file Cargo built for
 /// the package and no file left where a build without a target triple puts the binary. The lane's own line,
-/// taken from its text, runs behind the lane's `fail`, `lab_probe` and `runner_variable` over the pinned
-/// stable's Cargo and a fixture package whose binary states the count of its environment's variables. With the
+/// taken from its text, runs behind the lane's `fail`, `step` and `runner_variable` over the pinned
+/// stable's Cargo and a fixture package whose binary states the count of its environment's variables; the
+/// launcher is a stand-in that starts the tools' binary Cargo built for this test executable. With the
 /// host triple named as Cargo's build target, and with no target named, the probe passes on the built binary's
 /// line, which counts no variable, while a stand-in that prints another line and exits 2 stands at the host
 /// path ahead of the start. Under the triple the stand-in keeps its bytes: Cargo wrote the binary elsewhere.
@@ -1436,15 +1437,15 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     };
     let script = lane_script();
     let start = first(
-        r#"\n  (lab_probe lab-line 2 '\^' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
+        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
         body(&script, "workspace"),
     )[1]
     .to_owned();
-    let functions = cut(&script, &["fail", "lab_probe", "runner_variable"]);
+    let functions = cut(&script, &["fail", "step", "runner_variable"]);
     let program = format!(
         "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\nrunner_variable\n\
          lab=(env CARGO_TARGET_DIR=\"$LAB\" CARGO_BUILD_BUILD_DIR=\"$LAB\" cargo \"+$STABLE\")\n\
-         lab_line='built by cargo with 0 variables'\n{start}\n"
+         lab_line='built by cargo with 0 variables'\nset -o noclobber\n{start}\n"
     );
     let left = "#!/bin/sh\necho 'left at the host path' >&2\nexit 2\n";
     let rows = [
@@ -1470,6 +1471,14 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
         }
         let package = lane.path("package");
         owner_fixture(&package);
+        made(&package.join("scripts"));
+        executable(
+            &package.join("scripts/tool.sh"),
+            &format!(
+                "#!/bin/bash\nexec {} . \"$@\"\n",
+                shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+            ),
+        );
         let lab = lane.path("lab");
         made(&lab);
         made(&lab.join("debug"));

@@ -909,50 +909,6 @@ same_features() {
   done
 }
 
-# Runs one command of the lane case behind the workspace lane's lab step, under a deadline of one minute: `$1`
-# names the command, `$2` is the status it must end with, `$3` is a pattern and `$4` a line, and the words behind
-# them are the command. The lane fails unless the command ended with that status and the first line of its
-# standard error that matches the pattern is that line, whole and by its bytes. For the start of the lab-built
-# owner binary the pattern takes the first line. For a build that the kernel crate's lab guard must refuse it takes
-# the first line that states an error, so an error the compiler reports ahead of the guard's fails the lane; the
-# compiler also quotes the guard's source, which holds the message, under any error it reports at the item, and no
-# quoted line opens with `error`.
-# The command's standard error stands in <name>.txt in the evidence, and its standard output goes nowhere. The
-# function removes what stands at that name and creates the file under `noclobber`, so its open follows no link
-# left there, truncates no file and waits on no FIFO; where it cannot create the file, the lane fails and the
-# command does not run. It runs the command on that one descriptor and reads the
-# lines of its verdict and the 40 lines of a failure through the descriptor, never by the name, and the name must
-# still be the opened file's behind the command. It prints the line `step` prints behind a command. A command that
-# its deadline stopped ended with 124: the function leaves 124 in exit.txt, as a stopped step does, and the failure
-# names the deadline.
-lab_probe() {
-  local -
-  local name=$1 status=$2 first=$3 line=$4 code=0 began=$SECONDS log= reason
-  shift 4
-  set -o noclobber
-  rm -f -- "$EVIDENCE/$name.txt" 2> /dev/null && { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$log" ] \
-    || fail "$name: the lane could not create $name.txt in the evidence, so its command did not run"
-  deadline 1m "$@" > /dev/null 2>&"$log" {log}>&- || code=$?
-  echo "$name took $((SECONDS - began)) s of its 1m deadline"
-  [ ! -L "$EVIDENCE/$name.txt" ] && [ "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ] \
-    && [ "$code" -eq "$status" ] && grep -m 1 -- "$first" "/proc/self/fd/$log" | grep -qxF -- "$line" || {
-    reason="$name exited $code, where it exits $status, or the first line of its standard error that matches '$first' is not '$line'"
-    if [ "$code" -eq 124 ]; then
-      (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt")
-      printf '124\n' > "$EVIDENCE/exit.txt"
-      reason="$name reached its 1m deadline"
-    fi
-    if [ -L "$EVIDENCE/$name.txt" ] || [ ! "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ]; then
-      echo "$name: $name.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines"
-    else
-      tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
-    fi
-    fail "$reason; see $name.txt in the evidence"
-  }
-  exec {log}>&-
-}
-
 workspace() {
   local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
   local lab_case
@@ -1136,17 +1092,25 @@ workspace() {
   # names the cfg's setter in that variable, and this step is the tree's one setter of both. The marker stands in
   # no flags variable, so a command that only inherits the step's flags carries none. The line ahead of the step
   # states the marker beside the flags. Each command's Cargo runs with CARGO_TERM_COLOR=never and
-  # CARGO_TERM_PROGRESS_WHEN=never, so `lab_probe` reads an error line as the compiler states it, at a line's
-  # start, whatever the lane's own environment says of color and of progress.
+  # CARGO_TERM_PROGRESS_WHEN=never, so the tool `lane-probe` reads an error line as the compiler states it, at a
+  # line's start, whatever the lane's own environment says of color and of progress.
   # The lane case of the guard stands behind the step's two commands, in the step's directory. `lab-owner` builds
   # the owner binary under the step's environment, as a setter's lab build makes it: without the package's
   # dev-dependencies, which give `lab-test`'s build other features of units the kernel library depends on, so
-  # `lab-owner` compiles that library again. It runs through `step` under `noclobber`, behind a removal of its
-  # log's name, so the open of its log follows no link left at that name and truncates no file there, as
-  # `lab_probe`'s does not; the step's two commands keep the open that every step of the lane has.
+  # `lab-owner` compiles that library again. It and the four commands behind it each run through `step` under
+  # `noclobber`, behind a removal of the log's name, so the open of a log follows no link left at that name and
+  # truncates no file there; the step's two commands keep the open that every step of the lane has.
+  # Each of the four commands behind `lab-owner` is the command of the tool `lane-probe`, which its step starts
+  # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
+  # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
+  # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
+  # the line the lane gives, whole and by its bytes. The tool reads that line from the command's pipe, so its
+  # verdict rests on no file of the evidence. A probe that fails is a step that fails, with the tool's line last
+  # in the step's log, and a probe that its deadline stopped leaves 124 in exit.txt, as every stopped step does.
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
-  # and the lab line, which names the cfg, as the first line of the program's standard error (`lab_probe`). Cargo
-  # starts it: `run --quiet` under the step's environment finds the build `lab-owner` made, links the binary at
+  # and the lab line, which names the cfg, as the first line of the program's standard error: the prefix is empty,
+  # which takes the first line. Cargo starts it: `run --quiet` under the step's environment finds the build
+  # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
   # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this checkout's build,
@@ -1159,7 +1123,10 @@ workspace() {
   # separator is the unit separator, and with the marker set to the empty string. The lane requires of each
   # Cargo's status for a build that failed, 101, and the build's own error line as the first error it states: the
   # line `env!` gives for an unset marker, and for the empty one the line of the assertion, which the compiler
-  # states under E0080. A build that passed shows no refusal: it compiled the lab items, with no setter named in
+  # states under E0080. The prefix is `error`, so the first line that states an error is compared: the compiler
+  # also quotes the guard's source, which holds the message, under any error it reports at the item, and no
+  # quoted line opens with `error`. A build that passed shows no refusal: it compiled the lab items, with no
+  # setter named in
   # the command's environment, whatever a Cargo configuration of the host gave the compiler in the marker's
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
@@ -1172,7 +1139,9 @@ workspace() {
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
   # three times it, as a build step's does, and each of the other four is one minute, the least whole minute that
-  # holds twice its command's run. These figures are an aarch64 host's as the step's are, and the `took` lines of
+  # holds twice its command's run. Those four were read with each command started under its deadline alone; the
+  # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
+  # These figures are an aarch64 host's as the step's are, and the `took` lines of
   # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
@@ -1196,10 +1165,16 @@ workspace() {
   lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
   lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
   lab_encoded=${lab_flags// /$'\037'}
-  lab_probe lab-line 2 '^' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
-  lab_probe lab-refused-flags 101 '^error' "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
-  lab_probe lab-refused-encoded 101 '^error' "error: $lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}" build --locked -p kestrike-aws
-  lab_probe lab-refused-empty 101 '^error' "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  set -o noclobber
+  rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
+  step lab-line deadline 1m bash scripts/tool.sh lane-probe 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
+  step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
+  step lab-refused-encoded deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
+  step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  set +o noclobber
   unheld_kept
 }
 

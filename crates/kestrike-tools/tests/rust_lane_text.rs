@@ -1329,6 +1329,10 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "lab-clippy",
             "lab-test",
             "lab-owner",
+            "lab-line",
+            "lab-refused-flags",
+            "lab-refused-encoded",
+            "lab-refused-empty",
         ]
     );
     let recorded = |name| {
@@ -1387,20 +1391,6 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         bounded(&compiled(r"deadline \d+m "), lane).len(),
         named.len() + 2,
         "workspace minute deadlines belong to a named step, the listing template or the census tool's build"
-    );
-    // `lab_probe` runs one command under its one deadline, and the lane calls it for the start of the lab-built
-    // owner binary and for each build the lab guard must refuse.
-    let probe = function(&script, "lab_probe");
-    let probed = bounded(&compiled(r"deadline (\d+)m "), probe);
-    assert_eq!(probed.len(), 1, "lab_probe sets one deadline in minutes");
-    assert!(
-        bounded(&compiled(r"deadline \d+s "), probe).is_empty(),
-        "lab_probe sets no deadline in seconds"
-    );
-    let probes = lane.matches("\n  lab_probe ").count();
-    assert_eq!(
-        probes, 4,
-        "the lane starts the lab-built owner binary and runs a refused build for the marker unset under each spelling of the flags and for the empty marker"
     );
     let mut seconds = Vec::new();
     for name in ["unheld_case", "suite_hold"] {
@@ -1464,7 +1454,6 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             int(judgment[0]),
             int(tool_build[0]),
         ])
-        .chain(std::iter::repeat_n(int(&probed[0][1]), probes))
         .collect();
     let spent = times(total(&nested), 60)
         .checked_add(total(&seconds))
@@ -1677,14 +1666,11 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
 /// first line of its standard error. It then runs three builds of the owner binary's package: with the marker
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
-/// and its own error line as the first error the build states. The start and the three builds run through
-/// `lab_probe`, which the script defines once, at column 0, and in no other form or place: it opens the
-/// command's log once, under `noclobber` behind a
-/// removal of the name, fails where it cannot create the log, reads and prints it through that descriptor alone,
-/// compares the line whole and by its
-/// bytes, and leaves 124 in `exit.txt` behind a command its deadline stopped, with a failure that names the
-/// deadline. Every Cargo command names the one package and
-/// the step's directory, and each `took` line states the deadline its command ran under. The lab line and the
+/// and its own error line as the first error the build states. The start and the three builds each run as the
+/// command of the tool `lane-probe`, through `step` under a deadline and under `noclobber` behind a removal of
+/// the log's name: the lane gives the tool the status, the prefix a line starts with (none for the start, `error`
+/// for a build) and the line, and the tool's cases hold what it does with them. Every Cargo command names the
+/// one package and the step's directory. The lab line and the
 /// guard's message the lane expects are the ones the sources hold: the lane takes the cfg's name from the
 /// step's flags and the marker's name from the step's marker, and with those names its two texts are the owner
 /// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
@@ -1707,56 +1693,24 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
         "  lab_guard=\"kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}\"\n",
         "  lab_encoded=${lab_flags// /$'\\037'}\n",
-        "  lab_probe lab-line 2 '^' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
-        "  lab_probe lab-refused-flags 101 '^error' \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
-        "  lab_probe lab-refused-encoded 101 '^error' \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=\"$lab_encoded\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
-        "  lab_probe lab-refused-empty 101 '^error' \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  set -o noclobber\n",
+        "  rm -f -- \"$EVIDENCE/lab-line.txt\" 2> /dev/null || true\n",
+        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  rm -f -- \"$EVIDENCE/lab-refused-flags.txt\" 2> /dev/null || true\n",
+        "  step lab-refused-flags deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  rm -f -- \"$EVIDENCE/lab-refused-encoded.txt\" 2> /dev/null || true\n",
+        "  step lab-refused-encoded deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=\"$lab_encoded\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  rm -f -- \"$EVIDENCE/lab-refused-empty.txt\" 2> /dev/null || true\n",
+        "  step lab-refused-empty deadline Nm bash scripts/tool.sh lane-probe 101 error \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  set +o noclobber\n",
         "  unheld_kept",
     );
     let unlimited = |text: &str| {
-        let text = compiled(r"deadline \d+m").replace_all(text, "deadline Nm");
-        compiled(r"its \d+m deadline")
-            .replace_all(&text, "its Nm deadline")
+        compiled(r"deadline \d+m")
+            .replace_all(text, "deadline Nm")
             .into_owned()
     };
     assert_eq!(unlimited(case), commands);
-    let probe = concat!(
-        "\n  local -\n",
-        "  local name=$1 status=$2 first=$3 line=$4 code=0 began=$SECONDS log= reason\n",
-        "  shift 4\n",
-        "  set -o noclobber\n",
-        "  rm -f -- \"$EVIDENCE/$name.txt\" 2> /dev/null && { exec {log}> \"$EVIDENCE/$name.txt\"; } 2> /dev/null \\\n",
-        "    && [ -f \"/proc/self/fd/$log\" ] \\\n",
-        "    || fail \"$name: the lane could not create $name.txt in the evidence, so its command did not run\"\n",
-        "  deadline Nm \"$@\" > /dev/null 2>&\"$log\" {log}>&- || code=$?\n",
-        "  echo \"$name took $((SECONDS - began)) s of its Nm deadline\"\n",
-        "  [ ! -L \"$EVIDENCE/$name.txt\" ] && [ \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ] \\\n",
-        "    && [ \"$code\" -eq \"$status\" ] && grep -m 1 -- \"$first\" \"/proc/self/fd/$log\" | grep -qxF -- \"$line\" || {\n",
-        "    reason=\"$name exited $code, where it exits $status, or the first line of its standard error that matches '$first' is not '$line'\"\n",
-        "    if [ \"$code\" -eq 124 ]; then\n",
-        "      (trap - ERR; set +h; command -p rm -f -- \"$EVIDENCE/exit.txt\")\n",
-        "      printf '124\\n' > \"$EVIDENCE/exit.txt\"\n",
-        "      reason=\"$name reached its Nm deadline\"\n",
-        "    fi\n",
-        "    if [ -L \"$EVIDENCE/$name.txt\" ] || [ ! \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ]; then\n",
-        "      echo \"$name: $name.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines\"\n",
-        "    else\n",
-        "      tail -n 40 \"/proc/self/fd/$log\" || echo \"$name: the lane could not read the log it opened\"\n",
-        "    fi\n",
-        "    fail \"$reason; see $name.txt in the evidence\"\n",
-        "  }\n",
-        "  exec {log}>&-",
-    );
-    assert_eq!(script.matches("\nlab_probe() {").count(), 1, "{script}");
-    let defined = ["lab_probe()", "lab_probe ()", "function lab_probe"]
-        .map(|form| script.matches(form).count());
-    assert_eq!(defined, [1, 0, 0], "{script}");
-    let probing = function(&script, "lab_probe");
-    assert_eq!(unlimited(probing), probe);
-    let ran = find_all(r"\n  deadline (\d+m) ", probing);
-    let stated = find_all(r" its (\d+m) deadline", probing);
-    assert_eq!((ran.len(), stated.len()), (1, 2), "{probing}");
-    assert!(stated.iter().all(|limit| *limit == ran[0]), "{probing}");
     let named = |text: &str| {
         text.replace("$lab_cfg", "kestrike_lab")
             .replace("${lab_marker%%=*}", "KESTRIKE_LAB_SETTER")
