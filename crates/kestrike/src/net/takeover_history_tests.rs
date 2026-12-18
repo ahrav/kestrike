@@ -451,6 +451,9 @@ struct World {
     /// [`CUT`], and of A's payloads. [`activate`] copies the repairs that stand ahead of a load's activation into
     /// the load's note.
     repairs: Vec<(u32, usize)>,
+    /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
+    /// bootstrap ([`open`]); `None` leaves each device its own bound.
+    capture_bound: Option<usize>,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -605,10 +608,10 @@ impl Members {
 #[derive(Default)]
 struct Steps {
     list: Vec<Step>,
-    /// Set in each deposed turn, whose success list reads the capture, when each tenure's `serve` call returns and
-    /// when a torn-down tenure's drain ends.
-    /// A judgment inside a tenure sees that tenure's overflow only from a deposed turn it follows; no later tenure
-    /// clears the flag.
+    /// Set when [`activate`] notes a tenure's load, in each deposed turn, whose success list reads the capture,
+    /// when each tenure's `serve` call returns and when a torn-down tenure's drain ends.
+    /// A judgment inside a tenure sees that tenure's overflow from its activation and from a deposed turn it
+    /// follows; no later tenure clears the flag.
     overflowed: bool,
     /// The length of `World::events` at the previous `Fenced` step, zero before the first, which bounds the events
     /// a fence scans for a recorded whole-volume loss.
@@ -728,6 +731,7 @@ impl World {
             lie_taken: None,
             loads: Vec::new(),
             repairs: Vec::new(),
+            capture_bound: None,
         }
     }
 
@@ -1199,7 +1203,7 @@ impl World {
     }
 
     /// The ownership monitor's verdict over the volume's steps; `Truncated` when a device capture passed its bound, as
-    /// sampled at a deposed turn or at a tenure's end.
+    /// sampled at an activation, at a deposed turn or at a tenure's end.
     fn ownership(&self) -> Result<(), Verdict> {
         let steps = self.steps.borrow();
         if steps.overflowed {
@@ -1467,8 +1471,17 @@ impl World {
     ///
     /// # Panics
     ///
-    /// When a tenure's guard is still armed, and when a noted load lacks what the legs judge it by, with the
-    /// sentence that names the lack ([`report_match::judge`]).
+    /// In the order the checks run:
+    ///
+    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds and groups the history. Its
+    ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and two groups'
+    ///   accounts of one activation that name different tenures.
+    /// - Behind the verdicts of the oracle and of the ownership monitor, when a noted load lacks what the legs
+    ///   judge it by, with the sentence that names the lack ([`report_match::judge`]).
+    /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
+    ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let total = self.judged_history()?;
         self.ownership()?;
@@ -2644,6 +2657,9 @@ fn open<'w>(
     let storage = &grounds.storage;
     let (volume, control, registry) =
         attach_successor(storage, &grounds.buffers, &world.a.media, authority, own);
+    if let Some(bound) = world.capture_bound {
+        control.set_capture_bound(bound);
+    }
     let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -2780,7 +2796,9 @@ impl<'w> Serving<'w> {
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
 /// Every load, a refused one included, is noted with a copy of the owner's recovery report and of the repairs the
 /// world made ahead of it ([`World::land_again`]), for the legs of
-/// [`report_match`], which `World::judged` runs; the note judges nothing here.
+/// [`report_match`], which `World::judged` runs; the note judges nothing here. The overflow of the tenure's
+/// capture is sampled as the load is noted, so the world's ownership verdict reads `Truncated` from the
+/// activation on.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
 /// A lie that the bootstrap took is checked spent ahead of the activation ([`World::lies_spent`]), and its damage
@@ -2827,6 +2845,10 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
     let retired = 0;
+    // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
+    // here, so a judgment made while the tenure is live reads `Truncated` ahead of the legs, and the note holds
+    // that its capture is not whole.
+    sample_overflow(&world.steps, &serving.control);
     let rows = (world.events.len(), lied.as_slice());
     let note = report_match::Load::noted(serving, cut, rows, retired, &world.repairs);
     world.loads.push(note);

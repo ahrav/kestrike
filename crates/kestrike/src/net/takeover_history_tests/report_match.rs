@@ -17,11 +17,14 @@
 //! the units the load read: the units its checkpoint names under the layout of the warm read, and none where the
 //! attach began no warm read, so such a load reports no failed unit. Of those units, one of which the tenure's
 //! device delivered no read with success was read by no check of the load, by the device's own capture, and a
-//! damage row on it names no failed unit.
+//! damage row on it names no failed unit. The capture is that evidence while it is whole. `activate` samples its
+//! overflow as it notes the load: the world's ownership verdict then reads `Truncated` ahead of the legs, and a
+//! direct judgment of the note stops.
 //!
 //! The leg counts every damaged unit the load read, whether or not the load's cut captured an entry on it, until
 //! one of two things shows the unit whole behind its last damage row, and it holds `failed_units` to that count
-//! exactly.
+//! exactly. A damage row between the cut record and the unit's first `Captured` row of the cut makes the unit
+//! count like any other, where the oracle accounts a damage row to an entry only behind the entry's capture.
 //!
 //! The first is the oracle's witness for row-unit damage (`oracle::retention`, `damages`), which accounts a
 //! damage row to an entry of the judged cut whose row unit it names, until a restore shows the unit read whole:
@@ -54,21 +57,29 @@
 //!
 //! The legs judge a note whose activation names a cut, at its `Activate` row: the one `Activate` row of the noted
 //! tenure and cut, at the noted index or where a history moved it. A load that named no cut read no
-//! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row lies
-//! among its damage rows, since that row names no unit, and when the load began a warm read and ended with no
-//! verdict of its slot, neither open nor refused as unloadable, since it then counted no failed unit of the units
-//! it read.
+//! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row
+//! stands between its cut record and its `Activate` row, since that row names no unit, and when the load began a
+//! warm read and the owner holds its loss account as undecided (`Volume::warm_decided`): the load ended ahead of
+//! the stage that records the account, or stopped ahead of its commit, so its report holds no count of failed
+//! units that its attach decided. A warm load that recorded its account and then ended refused, as unloadable,
+//! collided or with failed metadata, is decided like one that committed, and the leg judges it. A note that names
+//! no range of its checkpoint's units stops the judgment ahead of that second skip, so an undecided warm read
+//! under another layout than the fixture's stops it as a decided one does.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
-//! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
-//! of its cut ahead of its activation where a row the count reads, a damage row of a unit the load read or a
-//! whole-volume row, stands between the places a record could stand, a warm read under another layout than
-//! the fixture's, under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's
-//! units, a checkpoint whose range of units ends past the last unit a `u32` names, or other damage rows behind its `Activate` row than those
-//! of its lies, which `activate` wrote there first, ahead of the tenure's restores. Each is a fault of the history's own bookkeeping, as a row
-//! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs the note's one
-//! `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of any, so no such stop hides
-//! a load's installed count.
+//! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record of its cut
+//! ahead of its activation where a row the count reads, a damage row of a unit the load read or a whole-volume
+//! row, stands between the places a record could stand, a warm read under another layout than the fixture's,
+//! under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's units, a
+//! checkpoint the exclusive end of whose range of units no `u32` holds, a capture of its device that passed its
+//! bound before `activate` noted the load, which shows no delivery behind the bound and so proves no unit unread,
+//! or other damage rows behind its `Activate` row than those of its lies, which `activate` wrote there first: the
+//! first damage rows, a whole-volume row among them, ahead of the next `Activate`, `Restore` or `Read` row of any
+//! tenure and of the first row the tenure wrote behind its load, its own `Dropped` row or a `Publish` or
+//! `Invalidate` row tagged with it. Each is a fault of the history's own bookkeeping, as a row rewritten by hand
+//! leaves it, and no figure of a report passes behind one. The installed leg needs the note's one `Activate` row
+//! and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of any, so no
+//! such stop hides a load's installed count.
 //!
 //! The legs reach the loads of a history that `World::judged` judges and no other. `World::judged_history`,
 //! `World::judged_group` and the cycles' own judgment of a window call the oracle without them. A history that
@@ -101,14 +112,18 @@ const NO_UNITS: &str =
 /// another than the fixture's, the one the harness writes those rows under.
 const OTHER_LAYOUT: &str =
     "the report match lacks Captured rows under a noted load's layout, which is not the fixture's";
-/// What a note lacks when the judgment stops on it: a `u32` for the end of its checkpoint's range of units, which
-/// ends past the last unit a `u32` names.
+/// What a note lacks when the judgment stops on it: a `u32` for the exclusive end of its checkpoint's range of
+/// units, which no `u32` holds.
 const PAST_UNITS: &str =
-    "the report match lacks a noted load's checkpoint units past the last unit a u32 names";
+    "the report match lacks a u32 for the exclusive end of a noted load's checkpoint units";
 /// What a note lacks when the judgment stops on it: the damage rows of its lies as the first damage rows behind
 /// its `Activate` row.
 const NO_LIE_ROWS: &str =
     "the report match lacks the damage rows of a noted load's lies behind its Activate row";
+/// What a note lacks when the judgment stops on it: the whole capture of its device. The capture passed its bound
+/// before `activate` noted the load, so it shows no delivery behind the bound and proves no unit unread.
+const NO_CAPTURE: &str =
+    "the report match lacks the whole capture of a noted load's device, which passed its bound";
 
 /// One load as [`activate`] noted it.
 pub(super) struct Load {
@@ -128,10 +143,15 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    /// Whether the load's count of failed units stands: its attach began no warm read, or the load ended with a
-    /// verdict of its slot, open or refused as unloadable. A load that began a warm read and ended otherwise, as
-    /// one stopped ahead of its slot's checks, counted no failed unit of the units it read, and the failed-units
-    /// leg leaves it unjudged.
+    /// Whether the device's capture held every event when `activate` noted the load. A capture that passed its
+    /// bound shows no delivery behind the bound, so `unread` then proves no unit unread, and the judgment stops
+    /// on the note.
+    complete: bool,
+    /// Whether the load's count of failed units stands: its attach began no warm read, or the owner holds the
+    /// warm load's loss account as decided (`Volume::warm_decided`), by its commit or by an ending refused as
+    /// unloadable, collided or with failed metadata behind the stage that recorded the account. A load that began
+    /// a warm read and ended ahead of that stage, or stopped ahead of its commit, holds no decided count, and the
+    /// failed-units leg leaves it unjudged.
     staged: bool,
     /// The owner's recovery report at the activation, of which the legs read the warm report.
     report: crate::storage::RecoveryReport,
@@ -149,8 +169,9 @@ pub(super) struct Load {
 /// # Errors
 ///
 /// The sentence of what a note of the checkpoint lacks: [`NO_UNITS`] where the layout does not hold the slot, and
-/// where the checkpoint names no unit or more units than a slot holds, and [`PAST_UNITS`] for a range that ends
-/// past the last unit a `u32` names, whose end no `Range<u32>` holds: a damage row names its unit in a `u32`, and
+/// where the checkpoint names no unit or more units than a slot holds, and [`PAST_UNITS`] for a range whose
+/// exclusive end no `u32` holds, so that no `Range<u32>` names it, as the range of the checkpoint whose one unit
+/// is the last a `u32` names: a damage row names its unit in a `u32`, and
 /// no world of the harness holds a device of that many units.
 fn named_units(named: NamedCheckpoint, layout: &Layout) -> Result<Range<u32>, &'static str> {
     if !(1..=layout.slot_units).contains(&named.units) {
@@ -160,6 +181,23 @@ fn named_units(named: NamedCheckpoint, layout: &Layout) -> Result<Range<u32>, &'
     let first = u32::try_from(first).map_err(|_| PAST_UNITS)?;
     let end = first.checked_add(named.units).ok_or(PAST_UNITS)?;
     Ok(first..end)
+}
+
+/// The device units a load of `named` read, by the layout of the warm read its attach began: the units the
+/// checkpoint names in its slot under that layout, and none where the attach began no warm read.
+///
+/// # Errors
+///
+/// [`OTHER_LAYOUT`] for a warm read under another layout than the fixture's, whatever the checkpoint names: the
+/// harness writes its `Captured` rows under the fixture's layout, so such a load has no rows to be held to. For
+/// a warm read under the fixture's layout, as [`named_units`] states.
+fn read_units(named: NamedCheckpoint, layout: Option<Layout>) -> Result<Range<u32>, &'static str> {
+    let fixture = crate::storage::warm_sim::layout();
+    match layout {
+        Some(layout) if layout != fixture => Err(OTHER_LAYOUT),
+        Some(layout) => named_units(named, &layout),
+        None => Ok(0..0),
+    }
 }
 
 /// The units of `slot` of which the device delivered no read with success, by the commands and deliveries of a
@@ -212,25 +250,15 @@ impl Load {
         repairs: &[(u32, usize)],
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
-        let fixture = crate::storage::warm_sim::layout();
-        let slot = loaded.map_or(Err(NO_UNITS), |named| match serving.owner.warm_layout() {
-            // The harness writes its `Captured` rows under the fixture's layout, so a warm read under another
-            // layout has no rows to be held to, and the judgment stops on its note.
-            Some(layout) if layout != fixture => Err(OTHER_LAYOUT),
-            Some(layout) => named_units(named, &layout),
-            // The attach began no warm read, so the load read no unit of the checkpoint.
-            None => Ok(0..0),
-        });
-        let capture = crate::net::adapters::boundary(&serving.control.capture());
+        let layout = serving.owner.warm_layout();
+        let slot = loaded.map_or(Err(NO_UNITS), |named| read_units(named, layout));
+        let device = serving.control.capture();
+        let complete = !device.overflow;
+        let capture = crate::net::adapters::boundary(&device);
         let unread = slot
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&capture, units));
-        let outcome = serving.owner.volume_metadata_outcome();
-        let ended = matches!(
-            outcome,
-            MetadataOutcome::Open | MetadataOutcome::Unloadable(_)
-        );
-        let staged = ended || serving.owner.warm_layout().is_none();
+        let staged = serving.owner.warm_layout().is_none() || serving.owner.warm_decided();
         Self {
             tenure: serving.tenure,
             cut,
@@ -238,6 +266,7 @@ impl Load {
             lies: lies.to_vec(),
             slot,
             unread,
+            complete,
             staged,
             report: serving.owner.recovery_report(),
             retired,
@@ -295,14 +324,16 @@ impl Load {
     /// The number of damaged units the failed-units leg holds the report to, for the load of `cut` whose
     /// `Activate` row stands at index `at` of `events`, as the module states them: the units the load read of its
     /// checkpoint that a damage row of the load names and that neither a restore read whole nor a noted repair
-    /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged: a whole-volume damage row stands among the load's damage rows,
-    /// or the load began a warm read and ended with no verdict of its slot.
+    /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged:
+    /// a whole-volume damage row stands between the cut record and the `Activate` row, which is looked for behind
+    /// the damage rows of the noted lies,
+    /// or the load began a warm read whose loss account the owner holds as undecided.
     ///
     /// # Errors
     ///
     /// The sentence of what the leg lacks: the note's own, [`NO_UNITS`], [`OTHER_LAYOUT`] or [`PAST_UNITS`], when
-    /// the note names no
-    /// range of units, [`NO_RECORD`] when
+    /// the note names no range of units, [`NO_CAPTURE`] when the capture of the load's device passed its bound
+    /// before the load was noted, [`NO_RECORD`] when
     /// `events` holds no cut record of `cut` ahead of the activation, or more than one, and a row the count reads
     /// stands where the window's readings differ, and [`NO_LIE_ROWS`] when the first damage
     /// rows behind the `Activate` row are not the damage rows of the noted lies.
@@ -312,13 +343,20 @@ impl Load {
         (cut, at): (CutId, usize),
     ) -> Result<Option<u64>, String> {
         let tenure = self.tenure;
-        if !self.staged {
-            return Ok(None);
-        }
+        // The note's own lack stands ahead of the skip of an undecided load: a warm read whose note names no range
+        // of the checkpoint's units stops the judgment whether or not the owner decided its account.
         let slot = match self.slot.as_ref() {
             Ok(slot) => slot,
             Err(lack) => return Err(format!("{lack}: {tenure:?} of {cut:?}")),
         };
+        if !self.staged {
+            return Ok(None);
+        }
+        // A capture that passed its bound shows no delivery behind the bound, so it proves no unit of `unread`
+        // unread, and the count of the units the load read has no ground.
+        if !self.complete {
+            return Err(format!("{NO_CAPTURE}: {tenure:?} of {cut:?}"));
+        }
         let ahead = &events[..at];
         let read = |unit: &u32| slot.contains(unit) && !self.unread.contains(unit);
         let counts = |event: &Event| match event {
@@ -342,6 +380,47 @@ impl Load {
         if events[differ].iter().any(counts) {
             return Err(format!("{NO_RECORD}: {tenure:?} of {cut:?}"));
         }
+        // The rows behind the `Activate` row, up to the first that ends the load's bootstrap: an `Activate`,
+        // `Restore` or `Read` row of any tenure, or a row the tenure wrote behind its load, its own `Dropped` row
+        // or a `Publish` or `Invalidate` row tagged with it. The damage rows among them open with the noted lies,
+        // which `activate` writes ahead of them all. A whole-volume row is a damage row here as it is in the
+        // window: it names no unit, so one in a lie's place is not that lie's row.
+        let behind = events.iter().enumerate().skip(at + 1);
+        let behind = behind.take_while(|(_, event)| {
+            let later = match event {
+                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. } => true,
+                Event::Dropped { tenure: by, .. } => *by == tenure,
+                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
+                    *by == Some(tenure)
+                }
+                _ => false,
+            };
+            !later
+        });
+        let mut lied = behind.filter_map(|(row, event)| match event {
+            Event::Damaged { unit } => Some((Some(*unit), row)),
+            Event::VolumeLost => Some((None, row)),
+            _ => None,
+        });
+        // The units the load's own bootstrap was lied to about, each with the index of its damage row: the device
+        // delivered those reads, so each counts. The lie rows are asked for ahead of the look at the window, so a
+        // note whose lie rows are missing stops the judgment where a whole-volume row stands in the window as well.
+        let mut taken = Vec::new();
+        for lie in &self.lies {
+            match lied.next() {
+                Some((Some(unit), row)) if unit == *lie => {
+                    if read(&unit) {
+                        taken.push((unit, row));
+                    }
+                }
+                _ => {
+                    let lies = &self.lies;
+                    return Err(format!(
+                        "{NO_LIE_ROWS}: {tenure:?} of {cut:?}, lied about {lies:?}"
+                    ));
+                }
+            }
+        }
         // Each damaged unit the load read with the index of the last damage row that names it.
         let mut damaged = BTreeMap::new();
         for (row, event) in events.iter().enumerate().take(at).skip(record) {
@@ -353,38 +432,7 @@ impl Load {
                 _ => {}
             }
         }
-        // The rows of the tenure behind its `Activate` row and ahead of its first restore or read; the damage
-        // rows among them open with the noted lies, which `activate` writes ahead of the tenure's restores.
-        let behind = events.iter().enumerate().skip(at + 1);
-        let behind = behind.take_while(|(_, event)| {
-            let later = matches!(
-                event,
-                Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. }
-            );
-            !later
-        });
-        let mut lied = behind.filter_map(|(row, event)| match event {
-            Event::Damaged { unit } => Some((*unit, row)),
-            _ => None,
-        });
-        // The units the load's own bootstrap was lied to about: the device delivered those reads, so each counts.
-        let mut taken = Vec::new();
-        for lie in &self.lies {
-            match lied.next() {
-                Some((unit, row)) if unit == *lie => {
-                    if read(&unit) {
-                        damaged.insert(unit, row);
-                        taken.push(unit);
-                    }
-                }
-                _ => {
-                    let lies = &self.lies;
-                    return Err(format!(
-                        "{NO_LIE_ROWS}: {tenure:?} of {cut:?}, lied about {lies:?}"
-                    ));
-                }
-            }
-        }
+        damaged.extend(taken.iter().copied());
         // The rows ahead of the activation of the tenure that wrote the `Restore` row at index `row`, and ahead
         // of the judged load's own: a restore reads what its cut captured before its tenure opened.
         let opened = |restorer: Tenure, row: usize| {
@@ -416,8 +464,9 @@ impl Load {
             let later = |(of, next): &(u32, usize)| *of == unit && next + at > since + self.at;
             cut == CUT && self.repairs.iter().any(later)
         };
+        let lied_to = |unit: &u32| taken.iter().any(|(of, _)| of == unit);
         let failed = |(unit, since): (&u32, &usize)| {
-            taken.contains(unit) || !(whole(*unit, *since) || repaired(*unit, *since))
+            lied_to(unit) || !(whole(*unit, *since) || repaired(*unit, *since))
         };
         Ok(Some(
             damaged.iter().filter(|unit| failed(*unit)).count() as u64
@@ -460,9 +509,11 @@ fn violation(at: usize, rule: &'static str) -> Verdict {
 ///
 /// When a noted load that names a cut lacks what the legs judge it by, with the sentence that names the lack:
 /// [`NO_ROW`], which stops both legs at that load in the first pass, and [`NO_RECORD`], [`NO_UNITS`],
-/// [`OTHER_LAYOUT`], [`PAST_UNITS`] or
+/// [`OTHER_LAYOUT`], [`PAST_UNITS`], [`NO_CAPTURE`] or
 /// [`NO_LIE_ROWS`], which stop the failed-units leg in the second pass, behind the installed leg's judgment of
-/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge.
+/// every load. The judgment of such a history stops, so no report passes behind a note the legs cannot judge. The
+/// first pass reads the row of every note before it returns, so a note with no one row stops the judgment ahead
+/// of any leg's violation, an earlier load's broken installed leg included.
 pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     let judged = loads.iter().filter_map(|load| load.broken(events));
     let judged: Vec<_> = judged.collect();
@@ -503,6 +554,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         lies: Vec::new(),
         slot: Ok(9..12),
         unread: Vec::new(),
+        complete: true,
         staged: true,
         report: Default::default(),
         retired: 0,
@@ -514,7 +566,9 @@ fn note(tenure: Tenure, at: usize) -> Load {
 ///
 /// # Panics
 ///
-/// With the sentence of what the failed-units leg lacks, where it lacks it.
+/// When the world holds no load or more than one; when its load names a cut and the rows hold no `Activate` row
+/// of the load's tenure and cut, or a second one ([`Load::judged`]); and with the sentence of what the
+/// failed-units leg lacks, where it lacks it.
 fn broken(world: &World) -> Vec<&'static str> {
     assert_eq!(world.loads.len(), 1, "the loads of the history");
     let judged = world.loads[0].broken(&world.events);
@@ -543,9 +597,10 @@ fn broken(world: &World) -> Vec<&'static str> {
 ///   and the installed leg passes.
 /// - Under the reader that refuses the whole slot on a damaged unit, the load is refused and the history fails by
 ///   the oracle's retention rule, ahead of the legs. The legs alone pass the refused load, which reads no `Restore`
-///   row against 0 installed and counts the damaged unit failed. With no install counted, its report with no
-///   failed unit fails by the failed-units leg alone, and with `installed` raised by one it fails by the installed
-///   leg.
+///   row against 0 installed and counts the damaged unit failed. One slot retired from that load, which installed
+///   none, fails the installed leg alone, so the subtraction does not stop at zero. With no install counted, its
+///   report with no failed unit fails by the failed-units leg alone, and with `installed` raised by one it fails
+///   by the installed leg.
 ///
 /// The repaired arm, in which a restore of the damaged unit's rows retires its damage row against 0 failed units,
 /// is `injected_damage_loses_exactly_its_damage_set_and_a_repeated_landing_repairs_it`, which `World::judged`
@@ -639,6 +694,15 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
         "a refused load installs nothing and counts the damaged unit"
     );
     assert_eq!(broken(&refused), [""; 0], "the refused load");
+    // The refused load counts no install over no `Restore` row, so a subtraction that stopped at zero would pass
+    // a retired slot here.
+    refused.loads[0].retired = 1;
+    assert_eq!(
+        broken(&refused),
+        [installed],
+        "a retired slot of a load that installed none"
+    );
+    refused.loads[0].retired = 0;
     refused.loads[0].report.warm.failed_units = 0;
     assert_eq!(
         broken(&refused),
@@ -666,7 +730,9 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// checkpoint, through `judge` and through `World::judged`, behind the installed leg, which still fails a raised
 /// install count of that note; another cut's record in the place of the record of the
 /// load's cut, with or without a record of the load's cut behind the activation; and an `Activate` row rewritten
-/// to name another cut or another tenure, which leaves the note no row.
+/// to name another cut or another tenure, which leaves the note no row. With a second record of the load's cut
+/// ahead of the first, the damage row stands behind both and still counts: the true report passes, and a report
+/// of one failed unit more or of none fails by the failed-units leg.
 #[test]
 fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     let (mut world, ..) = lost_row_unit(None);
@@ -727,6 +793,14 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     assert_eq!(broken(&world), [FAILED_UNITS], "the rows again");
     world.events.insert(0, Event::Cut { cut: CUT });
     assert_eq!(broken(&world), [FAILED_UNITS], "a second record");
+    // The damage row stands behind both records, where every reading of them opens the window: it still counts.
+    let raised = world.loads[0].report.warm.failed_units;
+    world.loads[0].report.warm.failed_units = raised - 1;
+    assert_eq!(broken(&world), [""; 0], "a second record: the true report");
+    world.loads[0].report.warm.failed_units = 0;
+    let none = "a second record: no failed unit";
+    assert_eq!(broken(&world), [FAILED_UNITS], "{none}");
+    world.loads[0].report.warm.failed_units = raised;
     world.events.insert(1, Event::VolumeLost);
     stopped(&world, NO_RECORD, "a whole-volume row between two records");
     world.events.drain(..2);
@@ -996,10 +1070,20 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// captured on the unit, from a cut that captured it there as well, the load's own or the third, behind the unit's
 /// last damage row and either ahead of the activation or in the load's tenure. A `Captured` row behind the
 /// activation shows nothing, for the load's cut and for the restore's, and neither does one behind the activation
-/// of an earlier tenure that restored. The first damage rows behind the `Activate` row
+/// of an earlier tenure that restored. A `Captured` row of the restore's cut between another tenure's activation
+/// and the restoring tenure's own is read, so the bound is the restoring tenure's activation. A restore from
+/// another cut that captured the entry on the unit shows nothing where the load's cut captured it there only
+/// behind the activation. The first damage rows behind the `Activate` row
 /// are the load's where they are the damage rows of the noted lies, as many as the note counts and in its order,
 /// with a row of another kind passed over;
-/// where they are other damage rows, the judgment stops for want of them.
+/// where they are other damage rows, the judgment stops for want of them. A whole-volume row is a damage row
+/// there: in a lie's place it stops the judgment, and behind the matched lie rows it changes nothing. The lie rows
+/// are asked for ahead of the look at the window, so a note whose lie row is missing stops the judgment where a
+/// whole-volume row in the window would leave the leg unjudged, and with the lie row found that row leaves it
+/// unjudged. The rows the lie rows are looked for in end at an `Activate`, `Restore` or `Read` row of any tenure
+/// and at a row the load's tenure wrote behind its load, its own `Dropped` row or a `Publish` or `Invalidate` row
+/// tagged with it: with the lie row taken out, a later damage row of the lied unit behind such a row stops the
+/// judgment. The same rows of another tenure and an untagged row are passed over.
 ///
 /// A noted repair shows the unit whole where the history's next row at the repair stands behind the unit's last
 /// damage row, with or without an entry on the unit. A repair ahead of the damage row, one ahead of the unit's
@@ -1011,7 +1095,7 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// well, the true report of one failed unit passes and a report of none fails by the leg.
 #[test]
 fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
-    let [earlier, tenure, later] = [10, 12, 14].map(|a| Tenure { g: 3, a });
+    let [earliest, earlier, tenure, later] = [8, 10, 12, 14].map(|a| Tenure { g: 3, a });
     let (unit, elsewhere) = (10, 11);
     let [other, third, fourth] = [1, 2, 3].map(|n| CutId(CUT.0 + n));
     let captured = |label, row, cut| Event::Captured {
@@ -1092,6 +1176,92 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     });
     let behind_restores = "a damage row behind the tenure's restores";
     assert!(stop.starts_with(NO_LIE_ROWS), "{behind_restores}: {stop}");
+    // A whole-volume row is a damage row to the matcher. In the lie's place it is not the lie's row, and with no
+    // lie row the judgment stops though the whole-volume row in the window would leave the leg unjudged. Behind
+    // the matched lie row it changes nothing, and with the lie row found the one in the window leaves the leg
+    // unjudged.
+    let lost = || Event::VolumeLost;
+    // A row the tenure wrote behind its load ends the rows the lie rows are looked for in: its own `Dropped` row
+    // and a `Publish` or `Invalidate` row tagged with it. With the lie row taken out, a later damage row of the
+    // lied unit behind such a row is not the lie's row. The same rows of another tenure, and an untagged row, are
+    // rows of another kind and are passed over.
+    let dropped = |tenure| Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    };
+    let published = |tenure| Event::Publish {
+        n: 1,
+        label: first(1),
+        tenure,
+    };
+    let invalidated = |tenure| Event::Invalidate { n: 1, tenure };
+    let unmatched = [
+        (
+            "a whole-volume row in the lie's place",
+            [vec![], vec![], vec![lost(), damaged(unit)]],
+        ),
+        (
+            "a whole-volume row in the window and no lie row",
+            [vec![], vec![lost()], vec![]],
+        ),
+        (
+            "a damage row behind the tenure's own Dropped row",
+            [vec![], vec![], vec![dropped(tenure), damaged(unit)]],
+        ),
+        (
+            "a damage row behind a Publish row of the tenure",
+            [vec![], vec![], vec![published(Some(tenure)), damaged(unit)]],
+        ),
+        (
+            "a damage row behind an Invalidate row of the tenure",
+            [
+                vec![],
+                vec![],
+                vec![invalidated(Some(tenure)), damaged(unit)],
+            ],
+        ),
+    ];
+    for (name, rows) in unmatched {
+        let stop = refusal(|| {
+            counted(rows, &[unit]);
+        });
+        assert!(stop.starts_with(NO_LIE_ROWS), "{name}: {stop}");
+    }
+    let matched = [
+        (
+            "a whole-volume row behind the lie row",
+            [vec![], vec![], vec![damaged(unit), lost()]],
+            Some(1),
+        ),
+        (
+            "a whole-volume row in the window and the lie row",
+            [vec![], vec![lost()], vec![damaged(unit)]],
+            None,
+        ),
+        (
+            "another tenure's Dropped row ahead of the lie row",
+            [vec![], vec![], vec![dropped(earlier), damaged(unit)]],
+            Some(1),
+        ),
+        (
+            "another tenure's Publish row ahead of the lie row",
+            [
+                vec![],
+                vec![],
+                vec![published(Some(earlier)), damaged(unit)],
+            ],
+            Some(1),
+        ),
+        (
+            "an untagged Invalidate row ahead of the lie row",
+            [vec![], vec![], vec![invalidated(None), damaged(unit)]],
+            Some(1),
+        ),
+    ];
+    for (name, rows, units) in matched {
+        assert_eq!(counted(rows, &[unit]), units, "{name}");
+    }
     let first_unit = [vec![], vec![damaged(9), damaged(unit)], vec![]];
     assert_eq!(
         counted(first_unit, &[]),
@@ -1273,6 +1443,27 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
             0,
         ),
         (
+            "an earlier tenure's restore from a cut captured between another activation and its own",
+            [
+                vec![],
+                vec![
+                    damaged(unit),
+                    Event::Activate {
+                        tenure: earliest,
+                        cut: Some(fourth),
+                    },
+                    captured(first(1), unit, fourth),
+                    Event::Activate {
+                        tenure: earlier,
+                        cut: Some(fourth),
+                    },
+                    restore(1, first(1), earlier, fourth),
+                ],
+                vec![],
+            ],
+            0,
+        ),
+        (
             "a restore of an entry the load's cut captured on another unit",
             [vec![], vec![damaged(elsewhere)], own(first(1), other)],
             1,
@@ -1284,6 +1475,18 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                 vec![damaged(elsewhere)],
                 vec![
                     restore(1, first(1), tenure, CUT),
+                    captured(first(1), elsewhere, CUT),
+                ],
+            ],
+            1,
+        ),
+        (
+            "a restore from another cut, with the load's cut's captured row behind the activation",
+            [
+                vec![],
+                vec![damaged(elsewhere)],
+                vec![
+                    restore(1, first(1), tenure, other),
                     captured(first(1), elsewhere, CUT),
                 ],
             ],
@@ -1340,10 +1543,16 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
 /// more units than a slot holds and one in a slot past the layout name no range, so the failed-units leg judges no
 /// load against the units of a neighbouring slot.
 ///
-/// The unit numbers end at the last one a `u32` names. Under a layout of one-unit slots, the checkpoint whose
-/// range ends at that unit is the last that fits: it names its unit, and a load of it is judged and passes. The
-/// checkpoint one slot on, whose range ends past that unit, and the one whose range starts past it name no
-/// range, and the judgment of a load of the first stops with the sentence that says so.
+/// A load read the units its checkpoint names under the layout of its warm read where that layout is the
+/// fixture's, and none where its attach began no warm read. Under the wider layout, which is another than the
+/// fixture's, a checkpoint of one unit, one of a whole slot and one of no unit each give the sentence of the other
+/// layout, ahead of what the checkpoint names there.
+///
+/// A range of units is held by its exclusive end, and the last number a `u32` holds is the last such end. Under
+/// a layout of one-unit slots, the checkpoint whose range ends there is the last that fits: it names its unit,
+/// and a load of it is judged and passes. The checkpoint one slot on, whose one unit is the last a `u32` names
+/// and whose range would end one past it, and the checkpoint a further slot on name no range, and the judgment
+/// of a load of the first stops with the sentence that names the end.
 #[test]
 fn a_checkpoint_names_units_of_its_own_slot_alone() {
     let fixture = crate::storage::warm_sim::layout();
@@ -1369,6 +1578,13 @@ fn a_checkpoint_names_units_of_its_own_slot_alone() {
         }
         let past = named_units(named(layout.slots, 1), &layout);
         assert_eq!(past, Err(NO_UNITS), "a slot past the layout");
+    }
+    let read = |units, layout| read_units(named(0, units), layout);
+    assert_eq!(read(1, Some(fixture)), Ok(9..10), "the fixture's layout");
+    assert_eq!(read(1, None), Ok(0..0), "no warm read");
+    for units in [1, wider.slot_units, 0] {
+        let other = read(units, Some(wider));
+        assert_eq!(other, Err(OTHER_LAYOUT), "the wider layout: {units}");
     }
 
     // Slot `s` of this layout is device unit 9 + s.
@@ -1437,6 +1653,150 @@ fn a_load_that_began_no_warm_read_reports_no_failed_unit() {
         [FAILED_UNITS],
         "a failed unit of a slot the load never read"
     );
+}
+
+/// The failed-units leg judges a warm load by the owner's own decision of its loss account, which the note reads
+/// from the owner, and not by the outcome the load ended in, on the row-unit fault: tenure A's cut of 50 objects
+/// with the unit of the last object's row flipped, and C's takeover and bootstrap, each load noted from C's owner.
+///
+/// - The load that opens and the load that the reader of `Plant::AllOrNothing` refuses as unloadable are decided.
+///   So is the load that ends `MetadataFailed` behind the stage that recorded its account: the pool's gate is
+///   poisoned ahead of the attach, so the load reads its slot, records one failed unit and fails at its first
+///   hold of the pool. Each is judged: its own report passes, and with no failed unit counted it fails by the leg.
+/// - The load that ends `MetadataFailed` ahead of that stage, where a slot job of its read panics, recorded no
+///   account and is not decided: the leg leaves it unjudged, whatever failed units its report counts.
+/// - The attach refused at its root probes began no warm read, so the leg asks no decision of it: it is judged
+///   against no unit, and a report of one failed unit fails by the leg.
+#[test]
+fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
+    use crate::storage::RECOVERY_PANIC;
+    use crate::storage::checkpoint::PLANT;
+    // What a row changes of the world and of the grounds ahead of the attach.
+    type Spoil = fn(&mut World, &Grounds);
+    // C's load of the row-unit fault over a world and grounds that `spoil` changed ahead of the attach: the world
+    // with the load's note, the outcome, and whether the attach began a warm read and the owner holds the load's
+    // account as decided.
+    let noted = |spoil: Spoil| {
+        let mut world = World::new(50, false);
+        let last = world.objects.last().expect("an object").n;
+        let (row, _) = world.units(last);
+        world.corrupt(row);
+        let grounds = Grounds::over(storage(1));
+        let pools = Pools::new(&grounds);
+        spoil(&mut world, &grounds);
+        let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        PLANT.with(|planted| planted.set(None));
+        RECOVERY_PANIC.with(|panic| panic.set(false));
+        let outcome = activate(&mut world, &mut serving, Source::Named);
+        let owner = &serving.owner;
+        let decision = (owner.warm_layout().is_some(), owner.warm_decided());
+        (world, outcome, decision)
+    };
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let decided: [(&str, Spoil, MetadataOutcome, u64); 3] = [
+        ("a load that opens", |_, _| {}, MetadataOutcome::Open, 41),
+        (
+            "a load refused as unloadable",
+            |_, _| PLANT.with(|planted| planted.set(Some(Plant::AllOrNothing))),
+            stale,
+            0,
+        ),
+        (
+            "a load that fails behind the stage of its account",
+            |_, grounds| crate::storage::owner_fixture::poison_pool(&grounds.storage),
+            MetadataOutcome::MetadataFailed,
+            0,
+        ),
+    ];
+    for (name, spoil, ending, installed) in decided {
+        let (mut world, outcome, decision) = noted(spoil);
+        assert_eq!((outcome, decision), (ending, (true, true)), "{name}");
+        let warm = world.loads[0].report.warm;
+        let counted = (warm.installed, warm.failed_units);
+        assert_eq!(counted, (installed, 1), "{name}: the load's report");
+        assert!(world.loads[0].staged, "{name}: the note");
+        assert_eq!(broken(&world), [""; 0], "{name}: the load's report");
+        world.loads[0].report.warm.failed_units = 0;
+        assert_eq!(broken(&world), [FAILED_UNITS], "{name}: no failed unit");
+    }
+
+    let name = "a load that fails ahead of the stage of its account";
+    let (mut world, outcome, decision) = noted(|_, _| RECOVERY_PANIC.with(|panic| panic.set(true)));
+    let ending = MetadataOutcome::MetadataFailed;
+    assert_eq!((outcome, decision), (ending, (true, false)), "{name}");
+    assert!(!world.loads[0].staged, "{name}: the note");
+    for failed_units in [0, 1, 5] {
+        world.loads[0].report.warm.failed_units = failed_units;
+        assert_eq!(broken(&world), [""; 0], "{name}: {failed_units}");
+    }
+
+    let name = "an attach refused at its root probes";
+    let (mut world, outcome, decision) = noted(|world, _| {
+        fleet::earlier_format(&world.a.media, false);
+    });
+    let refused = matches!(outcome, MetadataOutcome::ForeignFormat { .. });
+    assert!(refused, "{name}: {outcome:?}");
+    assert_eq!(decision, (false, false), "{name}");
+    assert!(world.loads[0].staged, "{name}: the note");
+    assert_eq!(broken(&world), [""; 0], "{name}: the load's report");
+    world.loads[0].report.warm.failed_units = 1;
+    assert_eq!(broken(&world), [FAILED_UNITS], "{name}: one failed unit");
+}
+
+/// A capture that passed its bound is no evidence that a unit went unread, on the lost arm of the injected-damage
+/// history with a row-unit fault. The history lowers the capture of C's device to no event ahead of C's bootstrap,
+/// so the capture shows no delivery of the damaged unit, which the warm load read and counted: the load opens and
+/// its report counts 41 installs and one failed unit.
+///
+/// `activate` samples the overflow as it notes the load. `World::judged`, called while C's tenure is live and has
+/// read every object, returns `Truncated` ahead of the legs, and the note holds that its capture is not whole. A
+/// direct judgment of the note stops with the sentence that names the capture, for the load's own report and for
+/// a report of no failed unit, so neither passes or fails by a unit the capture left unwitnessed; a raised install
+/// count is named ahead of the stop.
+#[test]
+fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
+    let mut world = World::new(50, false);
+    let last = world.objects.last().expect("an object").n;
+    let (row, _) = world.units(last);
+    world.corrupt(row);
+    world.capture_bound = Some(0);
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("the takeover");
+    let live = serve(
+        &mut world,
+        taken,
+        Source::Named,
+        |world, serving, outcome| {
+            assert_eq!(outcome, MetadataOutcome::Open);
+            let served = serving.read_all(world);
+            assert_eq!(served.len(), 41, "the objects off the damaged unit");
+            let overflow = serving.control.capture().overflow;
+            assert!(overflow, "the capture passed its bound");
+            world.judged().map(|_| ())
+        },
+    );
+    let truncated = Verdict::Inconclusive(Inconclusive::Truncated);
+    assert_eq!(live, Err(truncated), "World::judged in the live tenure");
+    let load = &world.loads[0];
+    let warm = load.report.warm;
+    let counted = (warm.installed, warm.failed_units);
+    assert_eq!(counted, (41, 1), "the load's own report");
+    let noted = (load.complete, load.slot.clone());
+    assert_eq!(noted, (false, Ok(9..12)), "the note");
+    let unwitnessed = load.unread.contains(&row);
+    assert!(unwitnessed, "the capture shows no delivery of unit {row}");
+    let named = format!("{NO_CAPTURE}: {:?} of {CUT:?}", load.tenure);
+    for failed_units in [1, 0] {
+        world.loads[0].report.warm.failed_units = failed_units;
+        let stop = refusal(|| {
+            let _ = judge(&world.events, &world.loads);
+        });
+        assert!(stop.starts_with(&named), "{failed_units} failed: {stop}");
+    }
+    world.loads[0].report.warm.installed += 1;
+    let raised = Err(violation(world.loads[0].at, INSTALLED));
+    let ahead = "the installed leg ahead of the stop";
+    assert_eq!(judge(&world.events, &world.loads), raised, "{ahead}");
 }
 
 /// The failed-units leg judges a live load whose bootstrap took a lie, on the unit arm of the lying-read history
@@ -1544,8 +1904,13 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// device delivered no read leaves the damaged unit counted. The units a device delivered no
 /// read of are those no successful read covers whole: a read that ended in an error, a write, a write delivered
 /// under the token of that failed read, and a read of a neighbouring unit deliver none.
+///
+/// A load whose account the owner holds as undecided is left unjudged where its note names the units of its
+/// checkpoint. Where the note names no range, for a layout that does not hold the checkpoint's units or for
+/// another layout than the fixture's, the judgment stops with the note's sentence ahead of that skip, and behind
+/// the installed leg, which names a raised install count first.
 #[test]
-fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
+fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     let tenure = Tenure { g: 3, a: 12 };
     let rows = |unit| {
         [
@@ -1590,14 +1955,32 @@ fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
         let legs = failed_leg(unit, unread, counts);
         assert_eq!(legs, [false, broken], "unit {unit}, {unread:?}: {counts:?}");
     }
-    let mut stopped = note(tenure, 3);
-    (stopped.staged, stopped.report.warm.failed_units) = (false, 5);
-    let unjudged = stopped.broken(&rows(10)).map(|(_, _, leg)| leg);
+    let mut undecided = note(tenure, 3);
+    (undecided.staged, undecided.report.warm.failed_units) = (false, 5);
+    let unjudged = undecided.broken(&rows(10)).map(|(_, _, leg)| leg);
     assert_eq!(
         unjudged,
         Some(Ok(false)),
-        "a load with no verdict of its slot"
+        "a load whose account the owner holds as undecided"
     );
+    // The same note with no range of its checkpoint's units: the stop stands ahead of the skip and behind the
+    // installed leg.
+    for lack in [NO_UNITS, OTHER_LAYOUT] {
+        undecided.slot = Err(lack);
+        let legs = undecided.broken(&rows(10));
+        let legs = legs.map(|(_, installed, leg)| (installed, leg));
+        let named = format!("{lack}: {tenure:?} of {CUT:?}");
+        assert_eq!(legs, Some((false, Err(named))), "undecided: {lack}");
+    }
+    undecided.report.warm.installed = 1;
+    let raised = judge(&rows(10), std::slice::from_ref(&undecided));
+    let ahead = "the installed leg ahead of the stop";
+    assert_eq!(raised, Err(violation(3, INSTALLED)), "{ahead}");
+    undecided.report.warm.installed = 0;
+    let stop = refusal(|| {
+        let _ = judge(&rows(10), std::slice::from_ref(&undecided));
+    });
+    assert!(stop.starts_with(OTHER_LAYOUT), "undecided: {stop}");
     let unrecorded = [Event::Activate {
         tenure,
         cut: Some(CUT),
@@ -1661,9 +2044,10 @@ fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
 ///   report of no failed unit fails by the leg.
 /// - The first unit and a row unit left flipped: the load counts both, and a report of one failed unit fails by
 ///   the leg.
-/// - Both row units flipped and one landed again by a write attempt that covers both, which the case adds to A's
-///   by hand since each write of the capturing tenure covers one unit: the note holds a repair of each unit, the
-///   load counts no failed unit, and a report of one fails by the leg.
+/// - The first unit and the first row unit flipped, and the row unit landed again by a write attempt that covers
+///   both, which the case adds to A's by hand since each write of the capturing tenure covers one unit: the note
+///   holds a repair of each unit, the load counts no failed unit, and a report of one fails by the leg. No restore
+///   shows the first unit whole, so the load's own report passes by the repair noted for that unit.
 ///
 /// A landing records no repair of a unit that it leaves with other bytes than A's last write of it: an attempt
 /// of two units that A's own write of the first unit followed leaves that unit stale.
@@ -1761,7 +2145,7 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
         bytes: [world.unit(row - 1), world.unit(row)].concat(),
     };
     let wide = |world: &mut World| {
-        let (row, _) = last_row(world);
+        let row = header(world) + 1;
         let attempt = two_units(world, row);
         world.a.attempts.push(attempt);
         world.corrupt(row - 1);
@@ -1769,7 +2153,7 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
         assert_eq!(world.land_again(row), 2, "A's write and the wide one");
     };
     let (world, counts) = loaded(World::new(50, false), &wide, name);
-    let ((row, _), at) = (last_row(&world), world.loads[0].at);
+    let (row, at) = (header(&world) + 1, world.loads[0].at);
     assert_eq!(world.loads[0].repairs, [(row - 1, at), (row, at)], "{name}");
     assert_eq!(counts, (50, 0), "{name}");
     wrong(world, 1, name);
