@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
-    stop, zero, zero_held,
+    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
+    open, stop, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -382,7 +382,10 @@ struct Gate<'g, C> {
     samples: &'g mut Samples,
     commanded: Option<(&'static str, u64)>,
     command: Option<Result<u64, Cut>>,
+    warm_s: Option<u64>,
 }
+
+const UNOBSERVED: &str = "open: no attach reading";
 
 impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
     fn admit(&mut self) -> Result<(), Cut> {
@@ -403,6 +406,24 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
             Ok(at)
         });
         self.command = Some(read);
+    }
+
+    /// With `warm_s` set, `turn` uses a deadline `warm_s` seconds after the `command` reading. A missing or failed `command` or deadline overflow returns `Turn::Cut` before `turn` reads the clock. Otherwise, `turn` takes one reading and returns `Turn::Taken` before the deadline, `Turn::Over` at or after it, or `Turn::Cut` if the reading fails.
+    fn turn(&mut self) -> Turn {
+        let Some(span_s) = self.warm_s else {
+            return Turn::Patience;
+        };
+        let until = match &self.command {
+            Some(Ok(command_us)) => after(*command_us, span_s),
+            Some(Err(cut)) => Err(cut.clone()),
+            None => Err(Cut::new(UNOBSERVED)),
+        };
+        let within = until.and_then(|until| Ok(reading(self.clock, self.limit_us)? < until));
+        match within {
+            Ok(true) => Turn::Taken,
+            Ok(false) => Turn::Over,
+            Err(cut) => Turn::Cut(cut),
+        }
     }
 }
 
@@ -462,6 +483,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         storages: &'s Storages,
         commanded: Option<(&'static str, u64)>,
+        warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let mut gate = Gate {
             clock: &mut self.clock,
@@ -469,6 +491,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             samples: &mut self.samples,
             commanded,
             command: None,
+            warm_s,
         };
         let shape = &self.plan.shape;
         let dir = self.held.as_deref().unwrap_or(&self.dir);
@@ -485,7 +508,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         match (tenure, command) {
             (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
             (Some(tenure), Some(Err(cut))) => Err(halt(rig, tenure, cut)),
-            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new("open: no attach reading"))),
+            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new(UNOBSERVED))),
             (None, command) => {
                 let observed = command.and_then(|read| read.err());
                 let mut cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
@@ -644,7 +667,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, _) = self.open(rig, &storages, None)?;
+        let (tenure, _) = self.open(rig, &storages, None, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
 
@@ -676,7 +699,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, restart)?;
+        // If the warm load is still running when `plan.restart_span_s` seconds have elapsed since `command_us`, `open` shuts the warm volume and attaches cold.
+        let span_s = Some(plan.restart_span_s);
+        let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
@@ -693,7 +718,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, refill)?;
+        let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),

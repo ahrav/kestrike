@@ -104,7 +104,12 @@ const STEP_US: u64 = 250;
 const HELD_TURNS: usize = 8;
 const PREPARE_US: u64 = 7_000;
 
-struct Watched<'a, 'c> {
+const AMPLE: usize = match <Sim<'static> as Rig<'static>>::PATIENCE {
+    Patience::Polls(polls) => polls,
+    Patience::Wall(_) => panic!("the simulated rig waits by polls"),
+};
+
+struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     sim: Sim<'a>,
     now: &'c Cell<u64>,
     starts: u32,
@@ -117,12 +122,19 @@ struct Watched<'a, 'c> {
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
     stepped: Vec<(u64, usize)>,
+    loading: Vec<u64>,
     steps: Arc<AtomicUsize>,
     exchange: Option<(u64, Exchange<'a>)>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
     fn new(arena: &'a BufferArena<TestPlatform>, shape: &Shape, now: &'c Cell<u64>) -> Self {
+        Self::patient(arena, shape, now)
+    }
+}
+
+impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
+    fn patient(arena: &'a BufferArena<TestPlatform>, shape: &Shape, now: &'c Cell<u64>) -> Self {
         Self {
             sim: Sim::shaped(arena, shape),
             now,
@@ -136,16 +148,17 @@ impl<'a, 'c> Watched<'a, 'c> {
             caps: Cell::new(0),
             other_cap_at: None,
             stepped: Vec::new(),
+            loading: Vec::new(),
             steps: Arc::default(),
             exchange: None,
         }
     }
 }
 
-impl<'a> Rig<'a> for Watched<'a, '_> {
+impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
     type Disk = <Sim<'a> as Rig<'a>>::Disk;
 
-    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+    const PATIENCE: Patience = Patience::Polls(POLLS);
 
     fn attach<'s>(
         &mut self,
@@ -173,6 +186,9 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
             }
             _ => self.sim.step(volume, out),
         }
+        if volume.readiness().initializing() {
+            self.loading.push(self.now.get());
+        }
         if let (Some(from_us), Some(control)) = (self.unproven_from_us, self.sim.control())
             && self.now.get() >= from_us
         {
@@ -194,7 +210,7 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
     }
 }
 
-impl<'a> CellRig<'a> for Watched<'a, '_> {
+impl<'a, const POLLS: usize> CellRig<'a> for Watched<'a, '_, POLLS> {
     fn records(&mut self) -> Option<&mut super::binding::Records> {
         self.sim.records()
     }
@@ -265,7 +281,7 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 }
 
-impl<'a> Bench<'a> for Watched<'a, '_> {
+impl<'a, const POLLS: usize> Bench<'a> for Watched<'a, '_, POLLS> {
     fn over<C: FnMut() -> Option<u64>>(
         &mut self,
         run: &mut Runner<'_, C>,
@@ -289,6 +305,7 @@ pub(crate) struct Watch {
     attached: bool,
     log: Vec<u64>,
     writes: Vec<usize>,
+    loading: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -307,6 +324,16 @@ struct Faults {
 }
 
 fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch {
+    strained::<AMPLE>(plan, tape, scratch, faults)
+}
+
+/// `POLLS` limits each wait governed by `Rig::PATIENCE`.
+fn strained<const POLLS: usize>(
+    plan: &Plan,
+    tape: &str,
+    scratch: &Scratch,
+    faults: Faults,
+) -> Watch {
     let Faults {
         failed_reading,
         refused_stop,
@@ -323,7 +350,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, &plan.shape, &now);
+    let mut rig = Watched::<POLLS>::patient(&arena, &plan.shape, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     (rig.gone_from_us, rig.unproven_from_us) = (gone_from_us, unproven_from_us);
     (rig.refusal_unproven, rig.other_cap_at) = (refusal_unproven, other_cap_at);
@@ -365,6 +392,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         attached: rig.sim.attached(),
         log,
         writes: writes.take(),
+        loading: rig.loading,
     }
 }
 
@@ -681,6 +709,227 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
     );
     assert_eq!(restart.of("fill", "acked").len(), 0, "{text}");
     assert_eq!(restart.gets().len(), hits.len() + 1);
+}
+
+/// On the simulated disk, poll `WARM_TURNS` completes the warm load of `WARM_TAPE`'s checkpoint.
+const WARM_TURNS: usize = 12;
+
+/// `loads` counts, for each volume attach in order, the polls that left the volume loading.
+fn loads(watch: &Watch) -> Vec<usize> {
+    let attaches = &watch.attached_at;
+    let ends = attaches.iter().skip(1).copied().chain([u64::MAX]);
+    let count = |(&from_us, until_us): (&u64, u64)| {
+        let own = |at: &&u64| from_us <= **at && **at < until_us;
+        watch.loading.iter().filter(own).count()
+    };
+    attaches.iter().zip(ends).map(count).collect()
+}
+
+/// When the rig's patience is one poll short of the warm load but the restart span covers it, the restart opens warm on a single attach and hits a loaded key before the span ends.
+#[test]
+fn a_restart_s_warm_load_that_outlasts_the_rig_s_patience_inside_the_span_opens_warm() {
+    let (plan, faults) = (planned(200_000), Faults::default());
+    let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), faults);
+    let text = watch.ran.samples.text();
+    assert_eq!(watch.ran.cut, None, "{text}");
+    assert_eq!(
+        opens(&watch.ran),
+        [
+            (Opened::Cold, "Open", false, false),
+            (Opened::Warm, "Open", true, false),
+            (Opened::Cold, "Open", false, false),
+        ]
+    );
+    assert_eq!(watch.attached_at.len(), 3);
+    assert_eq!(loads(&watch)[1], WARM_TURNS - 1);
+    let (_, _, phases) = form(text);
+    let restart = &phases[3];
+    let until_us = restart.command_us.unwrap() + plan.restart_span_s * SECOND_US;
+    let loaded = |row: &&Row| row.key < plan.population && row.end_us < until_us;
+    assert!(restart.of("get", "hit").iter().any(loaded), "{text}");
+    assert_eq!((watch.starts, watch.attached), (watch.stops, false));
+}
+
+/// If a warm-wait reading equals the restart cutoff, the restart shuts the warm volume before polling that turn, after one poll per earlier turn. The next session attaches cold as `Bootstrapping`, and the restart reports `replay-behind`. On turn `WARM_TURNS`, a reading one microsecond before the cutoff allows a warm open.
+#[test]
+fn a_restart_whose_span_ends_at_a_turn_of_its_warm_wait_falls_back_cold_as_bootstrapping() {
+    let (plan, none) = (planned(200_000), Faults::default());
+    let whole = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), none);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let command_us = phases[3].command_us.unwrap();
+    let command = reading_of(&whole, command_us);
+    let span_us = plan.restart_span_s * SECOND_US;
+    let until_us = command_us + span_us;
+    let landing = |turn: u64, at_us: u64| Faults {
+        jump: Some((command + turn, at_us - command_us - turn * STEP_US)),
+        ..none
+    };
+    let open = taped(WARM_TAPE, "open");
+    let overdue = open.iter().filter(|row| row.0 + 300_000 <= span_us);
+    let behind = format!(
+        "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due 300000 us or more before it",
+        overdue.count()
+    );
+    for turn in [1, 2, WARM_TURNS as u64] {
+        let scratch = Scratch::new();
+        let late = landing(turn, until_us);
+        let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &scratch, late);
+        let read = watch.log[(command + turn) as usize - 1];
+        assert_eq!(read, until_us, "turn {turn}");
+        assert_eq!(
+            opens(&watch.ran)[1..],
+            [(Opened::Cold, "Bootstrapping", true, true)],
+            "turn {turn}"
+        );
+        assert_eq!(watch.attached_at.len(), 3, "turn {turn}");
+        assert_eq!(loads(&watch)[1], turn as usize - 1, "turn {turn}");
+        let next = whole.ran.opens[2].session;
+        assert_eq!(watch.ran.opens[1].session, next, "turn {turn}");
+        assert_eq!(cut_of(&watch.ran), Some(behind.as_str()), "turn {turn}");
+        assert_eq!((watch.starts, watch.attached), (watch.stops, false));
+        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    }
+    let under = landing(WARM_TURNS as u64, until_us - 1);
+    let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), under);
+    assert_eq!(
+        opens(&watch.ran)[1..],
+        [(Opened::Warm, "Open", true, false)]
+    );
+    assert_eq!(loads(&watch)[1], WARM_TURNS - 1);
+}
+
+/// A failed warm-wait reading cuts the run as `clock`; a reading that reaches the run limit cuts the run as `limit`. Each earlier turn receives one poll, and the cut precedes the failing turn's poll. The warm volume is the final attachment. The open records `refused` as `warm-wait`. The warm volume's driver stops; a refused driver stop follows the cut.
+#[test]
+fn a_failed_or_limit_reading_in_the_restart_s_warm_wait_cuts_the_run_behind_the_warm_volume_s_shut()
+{
+    let (plan, none) = (planned(200_000), Faults::default());
+    let whole = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), none);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let command = reading_of(&whole, phases[3].command_us.unwrap());
+    for turn in [1, 2, WARM_TURNS as u64] {
+        let reading = command + turn;
+        let clock = Faults {
+            failed_reading: Some(reading),
+            ..none
+        };
+        let limited = Plan {
+            limit_us: whole.log[reading as usize - 1],
+            ..plan.clone()
+        };
+        for (plan, faults, named) in [(plan.clone(), clock, "clock"), (limited, none, "limit")] {
+            let (scratch, at) = (Scratch::new(), format!("{named} at turn {turn}"));
+            let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &scratch, faults);
+            assert_eq!(cut_of(&watch.ran), Some(named), "{at}");
+            assert_eq!(watch.ran.opens.len(), 2, "{at}");
+            let last = &watch.ran.opens[1];
+            let stopped = last.cut.as_ref().map(|cut| cut.what.as_str());
+            assert_eq!(
+                (last.open, last.reason_code.as_str(), stopped),
+                (Opened::Refused, "warm-wait", Some(named)),
+                "{at}"
+            );
+            assert_eq!((last.fallback, last.stop.as_deref()), (false, None), "{at}");
+            assert_eq!(watch.attached_at.len(), 2, "{at}");
+            assert_eq!(loads(&watch)[1], turn as usize - 1, "{at}");
+            assert_eq!((watch.starts, watch.attached), (watch.stops, false), "{at}");
+            let owner = state::read(scratch.path(), state::OWNER).unwrap();
+            assert!(owner.is_some(), "{at}");
+            let (_, _, begun) = form(watch.ran.samples.text());
+            assert_eq!(names(&begun), PHASES[..4], "{at}");
+            assert_eq!((begun[3].end_us, begun[3].rows.len()), (None, 0), "{at}");
+
+            let refused = Faults {
+                refused_stop: Some(watch.stops),
+                ..faults
+            };
+            let unstopped =
+                strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), refused);
+            let behind = format!("{named}; stop stop-driver");
+            assert_eq!(cut_of(&unstopped.ran), Some(behind.as_str()), "{at}");
+            let stop = unstopped.ran.opens[1].stop.as_deref();
+            assert_eq!(stop, Some("stop-driver"), "{at}");
+            assert_eq!(loads(&unstopped)[1], turn as usize - 1, "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_or_limit_command_reading_cuts_the_restart_ahead_of_its_warm_load_s_first_poll() {
+    let (plan, none) = (planned(200_000), Faults::default());
+    let whole = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), none);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let command_us = phases[3].command_us.unwrap();
+    let clock = Faults {
+        failed_reading: Some(reading_of(&whole, command_us)),
+        ..none
+    };
+    let limited = Plan {
+        limit_us: command_us,
+        ..plan.clone()
+    };
+    for (plan, faults, named) in [(plan.clone(), clock, "clock"), (limited, none, "limit")] {
+        let watch = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), faults);
+        assert_eq!(cut_of(&watch.ran), Some(named));
+        let last = &watch.ran.opens[1];
+        let stopped = last.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!(
+            (last.open, last.reason_code.as_str(), stopped),
+            (Opened::Refused, "warm-wait", Some(named))
+        );
+        let polls = (watch.attached_at.len(), loads(&watch)[1]);
+        assert_eq!(polls, (2, 0), "{named}");
+        assert_eq!(
+            (watch.starts, watch.attached),
+            (watch.stops, false),
+            "{named}"
+        );
+        let (_, _, begun) = form(watch.ran.samples.text());
+        assert_eq!(names(&begun), PHASES[..3], "{named}");
+    }
+}
+
+#[test]
+fn the_usage_text_states_the_restart_s_warm_wait_in_the_words_of_its_runs() {
+    let (plan, none) = (planned(200_000), Faults::default());
+    let whole = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), none);
+    let text = whole.ran.samples.text();
+    let (_, _, phases) = form(text);
+    let (begin_us, command_us) = (phases[3].begin_us, phases[3].command_us.unwrap());
+    let line =
+        format!("{{\"phase\":\"restart\",\"begin_us\":{begin_us},\"command_us\":{command_us}}}\n");
+    assert!(text.contains(&line), "{text}");
+    let first = reading_of(&whole, command_us) + 1;
+    let late = Faults {
+        jump: Some((first, plan.restart_span_s * SECOND_US - STEP_US)),
+        ..none
+    };
+    let clock = Faults {
+        failed_reading: Some(first),
+        ..none
+    };
+    let limited = Plan {
+        limit_us: whole.log[first as usize - 1],
+        ..plan.clone()
+    };
+    let late = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), late);
+    let failed = strained::<{ WARM_TURNS - 1 }>(&plan, WARM_TAPE, &Scratch::new(), clock);
+    let limit = strained::<{ WARM_TURNS - 1 }>(&limited, WARM_TAPE, &Scratch::new(), none);
+    let (fallback, refused) = (&late.ran.opens[1], &failed.ran.opens[1]);
+    let behind = cut_of(&late.ran).and_then(|cut| cut.split(':').next());
+    let outcomes = format!(
+        "At a reading at or past that instant with the load still running, the open shuts the warm volume and attaches {} as the fallback with the reason {}; the span has then passed, and the restart is cut as {} where a row was due the slack or more before the span's end. A failed reading in that wait, or one at or past the command's limit, shuts the warm volume and cuts the run with {} or {}, and that open's entry reads {} with the reason {}.",
+        fallback.open.word(),
+        fallback.reason_code,
+        behind.unwrap(),
+        cut_of(&failed.ran).unwrap(),
+        cut_of(&limit.ran).unwrap(),
+        refused.open.word(),
+        refused.reason_code,
+    );
+    let stated = super::inputs_tests::usage_words();
+    assert_eq!(stated.matches(&outcomes).count(), 1, "{outcomes}");
+    let bound = "The restart's open gives its warm load the restart's span: each turn of the load's wait starts with a reading of the run's clock, and the load is polled in that turn while the reading stands under the reading ahead of the open's first attach, which the samples file's restart line states as command_us, plus durations.restart_span_s.";
+    assert_eq!(stated.matches(bound).count(), 1);
 }
 
 #[test]
@@ -3705,12 +3954,12 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
 }
 
 #[test]
-fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
+fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     assert_eq!(
         digest,
-        "e3274969fa952bb2b8dac54830da2e7b08e8844582359c77d17ae2ae27e96e05"
+        "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90"
     );
 }
 

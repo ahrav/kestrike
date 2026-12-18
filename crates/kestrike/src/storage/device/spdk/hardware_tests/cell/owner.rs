@@ -422,11 +422,43 @@ pub(crate) trait Attach {
     fn admit(&mut self) -> Result<(), Cut>;
 
     fn observe(&mut self) {}
+
+    /// A warm load's wait calls `turn` before each attempt. The default answer leaves the wait to the rig's patience.
+    fn turn(&mut self) -> Turn {
+        Turn::Patience
+    }
+}
+
+/// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Patience,
+    Taken,
+    Over,
+    Cut(Cut),
 }
 
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
     fn admit(&mut self) -> Result<(), Cut> {
         self()
+    }
+}
+
+/// `cut` holds the cut that refused the open.
+struct Hooks<'h> {
+    attach: &'h mut dyn Attach,
+    cut: Option<Cut>,
+}
+
+impl Hooks<'_> {
+    fn admit(&mut self) -> Result<(), Refused> {
+        let admitted = self.attach.admit();
+        admitted.map_err(|cut| self.refused("attach", cut))
+    }
+
+    fn refused(&mut self, code: &str, cut: Cut) -> Refused {
+        self.cut = Some(cut);
+        Refused::new(code)
     }
 }
 
@@ -879,9 +911,20 @@ impl OwnerFile {
     }
 }
 
-fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    let (started, mut polls) = (Instant::now(), 0);
-    while R::PATIENCE.allows(polls, started.elapsed()) {
+fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    let started = Instant::now();
+    turned(
+        |polls| R::PATIENCE.allows(polls, started.elapsed()),
+        attempt,
+    )
+}
+
+fn turned<T>(
+    mut granted: impl FnMut(usize) -> bool,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let mut polls = 0;
+    while granted(polls) {
         if let Some(done) = attempt() {
             return Some(done);
         }
@@ -1040,11 +1083,13 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 }
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
+/// The wait asks `hooks.attach.turn()` before each attempt. On `Turn::Cut`, `warm` records the cut in `hooks.cut`, calls `shut`, and returns the `warm-wait` refusal in the outer `Err`.
 fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
     entries: usize,
+    hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
@@ -1061,7 +1106,18 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None
         }
     };
-    let opened = waited::<R, _>(|| {
+    let started = Instant::now();
+    let mut cut = None;
+    let granted = |polls: usize| match hooks.attach.turn() {
+        Turn::Patience => R::PATIENCE.allows(polls, started.elapsed()),
+        Turn::Taken => true,
+        Turn::Over => false,
+        Turn::Cut(ended) => {
+            cut = Some(ended);
+            false
+        }
+    };
+    let opened = turned(granted, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
         }
@@ -1077,6 +1133,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => replayed(rig, &mut volume, &mut out, polled),
         }
     });
+    if let Some(cut) = cut {
+        return Err(hooks.refused("warm-wait", cut).behind(shut(rig, volume)));
+    }
     if let Some(failure) = rig.read_failure() {
         return Err(Refused::new(failure).behind(shut(rig, volume)));
     }
@@ -1232,13 +1291,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     storages: &'s Storages,
     attach: &mut dyn Attach,
 ) -> (OpenRecord, Option<Tenure<'s, 'a, R::Disk>>) {
-    let mut stopped = None;
-    let mut admit = |attach: &mut dyn Attach| {
-        attach.admit().map_err(|cut| {
-            stopped = Some(cut);
-            Refused::new("attach")
-        })
-    };
+    let mut hooks = Hooks { attach, cut: None };
     let mut record = OpenRecord {
         open: Opened::Refused,
         reason_code: String::new(),
@@ -1296,14 +1349,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let mut drawn = None;
         if let Some(file) = placing {
             let storage = storages.slot(&storages.first, (shape, true))?;
-            admit(attach)?;
+            hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
             match sourced(layout, file, &authority) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
-                    attach.observe();
-                    match warm(rig, storage, loading, file.captured.entries)? {
+                    hooks.attach.observe();
+                    match warm(rig, storage, loading, file.captured.entries, &mut hooks)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
@@ -1335,7 +1388,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let authority = match drawn {
             Some(authority) => authority,
             None => {
-                admit(attach)?;
+                hooks.admit()?;
                 let authority = rig.authority()?;
                 note(&mut record, &authority);
                 authority
@@ -1346,7 +1399,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
         })?;
-        attach.observe();
+        hooks.attach.observe();
         let volume = cold(rig, storage, authority)?;
         record.open = Opened::Cold;
         if !record.fallback {
@@ -1367,8 +1420,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.fallback = false;
             record.reason_code = refused.code;
             record.reason = refused.reason;
-            record.unproven = refused.unproven || stopped.as_ref().is_some_and(|cut| cut.unproven);
-            record.cut = stopped;
+            record.unproven =
+                refused.unproven || hooks.cut.as_ref().is_some_and(|cut| cut.unproven);
+            record.cut = hooks.cut;
             (record, None)
         }
     }
