@@ -1627,6 +1627,54 @@ fn a_seek_over_entries_decided_ahead_of_their_slot_gives_each_its_own_fate() {
     );
 }
 
+/// Identity exclusion and key supersession preserve `Seek` both before its first slot search and after a search on
+/// either side of the probe slot. A slot search records its slot, so the slot-decided probe changes `Seek` in each
+/// of those states, confirming that the `Debug` comparison detects the search.
+#[test]
+fn an_entry_decided_ahead_of_its_slot_leaves_the_seek_as_it_was() {
+    let (live, gone) = (owner(7, &[(5000, 1)]), owner(30, &[(7000, 1)]));
+    let records = [Record::Insert(live.clone()), remove(&gone, Cause::Evict)];
+    let mut medium = Medium::default();
+    let end = medium.write(0, packed(0, &records));
+    let (_, report, patch) = medium.patch(0, &[suffix(0, end, end)]);
+    assert_eq!(report.excluded, [identity_of(&gone)]);
+    // Only the slot decides this entry: its key and its unit lie outside the suffix's.
+    let plain = |slot: usize| {
+        let mut entry = owner(slot, &[(100, 1)]);
+        entry.key[17] = 1;
+        entry
+    };
+    let (mut keyed, slotted) = (plain(30), plain(30));
+    keyed.key = live.key;
+    let probes = [
+        (&gone, Fate::Excluded, false),
+        (&keyed, Fate::Superseded, false),
+        (&slotted, Fate::Kept, true),
+    ];
+    let state = |seek: &Seek| format!("{seek:?}");
+    for searched in [None, Some(3), Some(41)] {
+        for (probe, expected, searches) in probes {
+            let mut seek = Seek::default();
+            if let Some(slot) = searched {
+                let first = plain(slot);
+                let fate = patch.fate(&mut seek, &identity_of(&first), &first.extents);
+                assert_eq!(
+                    fate,
+                    Fate::Kept,
+                    "premise: slot {slot} is free in the patch"
+                );
+            }
+            let before = state(&seek);
+            let fate = patch.fate(&mut seek, &identity_of(probe), &probe.extents);
+            assert_eq!(
+                (fate, state(&seek) != before),
+                (expected, searches),
+                "the {expected:?} entry behind a search of {searched:?}"
+            );
+        }
+    }
+}
+
 /// An extent far longer than any valid one, which the load guard refuses as out of bounds, gets its exact fate: it
 /// meets the suffix's span and is superseded, or lies past it and is kept.
 #[test]
