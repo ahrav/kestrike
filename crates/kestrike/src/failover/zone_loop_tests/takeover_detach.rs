@@ -194,7 +194,18 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         rtype: 2,
     });
     let local = local_of(standby, volume, c_pair);
+    let release = |table: &RefCell<Table>| {
+        table.borrow_mut().entries.retain(|entry| entry.pair != c_pair);
+        table.borrow_mut().rtype = 0;
+    };
+    let mut probe = |cell: &Cell, done: Restarted| {
+        let acknowledged = invalidate(cell, done);
+        release(&table);
+        (acknowledged, lands(cell, &table.borrow(), volume, (owner, a_pair)))
+    };
     let early = take_over(&cell, &table, (standby, c_pair), &local);
+    let early_refused = early.is_err();
+    let mut after = early.ok().map(|done| probe(&cell, done));
 
     cell.lose(owner.get());
     let marked = |cell: &Cell| {
@@ -210,21 +221,16 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
             break;
         }
     }
-    let late = take_over(&cell, &table, (standby, c_pair), &local);
-    let taken = early.is_err().then_some(()).and(late.as_ref().ok().map(|_| ()));
-    let acknowledged = match (early, late) {
-        (Ok(done), _) | (_, Ok(done)) => invalidate(&cell, done),
-        _ => false,
-    };
-
-    table.borrow_mut().entries.retain(|entry| entry.pair != c_pair);
-    table.borrow_mut().rtype = 0;
-    let a_lands = lands(&cell, &table.borrow(), volume, (owner, a_pair));
+    if after.is_none() {
+        let late = take_over(&cell, &table, (standby, c_pair), &local);
+        after = late.ok().map(|done| probe(&cell, done));
+    }
+    let (acknowledged, a_lands) = after.expect("C took over");
     assert!(
         !a_lands,
         "the preempted predecessor's medium command lands with no reservation standing"
     );
-    assert_eq!(taken, Some(()), "C took over only behind the mark");
+    assert!(early_refused, "C took over while A's entry was live");
     assert_eq!(listed_at_mark, Some(false), "the mark committed while A was listed");
     assert!(acknowledged, "C's INVALIDATE is acknowledged");
 
