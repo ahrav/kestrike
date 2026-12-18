@@ -906,12 +906,20 @@ mod linux {
     /// first copy of a pass that began once the tool had read the end of the chain's last call. A
     /// byte that a process the chain left behind writes later is not copied.
     ///
+    /// Where a chain that is not the last is over, and its text holds a byte and ends at no line feed,
+    /// `shown` writes one line feed behind that text, to standard output and to `judged` alike and
+    /// ahead of the chain's standard-error section, so the next chain's first line starts at a line's
+    /// start. A text that holds no byte, a text that ends at a line feed, the last chain's text and a
+    /// copy of a chain that still runs get none. The joins between the calls of one chain stay as
+    /// the calls wrote them.
+    ///
     /// Each piece of a chain's file that goes to standard output is appended to `judged`, where one is
     /// given, behind the write that printed it. No other byte of a standard-error file is, but each of
     /// its lines that the judge reads as a cancel or timeout marker, as [`Markers`] finds them: behind
     /// the last chain's text, `judged` takes each such line of the printed sections as a line of its
-    /// own, in the sections' order. The bytes of `judged` are then the chains' files as standard output
-    /// holds them, in the chains' order, and behind them those lines.
+    /// own, in the sections' order. The bytes of `judged` are then the chains' texts as standard output
+    /// holds them, in the chains' order, each with the line feed that `shown` wrote behind it, and
+    /// behind them those lines.
     fn shown(
         chains: Vec<(Vec<Command>, Text)>,
         mut judged: Option<&mut File>,
@@ -921,12 +929,18 @@ mod linux {
         let (mut chains, mut texts): (Vec<_>, Vec<_>) = chains.into_iter().unzip();
         let mut markers = Markers::new();
         let mut at = 0;
+        let count = texts.len();
+        // The last byte of the pieces of the chain at `at`, across every copy of that chain's file, a
+        // copy that finds no byte among them, and none while the chain's text holds no byte. No write
+        // follows a write that failed, so a line feed stands only behind a text that was written whole.
+        let mut last = None;
         let mut pass = |over: &[bool]| {
             while let Some(text) = texts.get_mut(at) {
                 // A chain that was over ahead of this copy wrote no byte behind it, so the copy reaches
                 // the end of the chain's text and the next chain's text may follow.
                 let whole = over[at];
                 pieces(&mut text.written, |piece| {
+                    last = piece.last().copied().or(last);
                     put(OUT, piece)?;
                     judged
                         .as_mut()
@@ -934,6 +948,18 @@ mod linux {
                 })?;
                 if !whole {
                     break;
+                }
+                // A completed boundary between two chains' texts: this chain is over, its text is
+                // whole, and another chain's text follows. Where the text holds a byte and its last
+                // byte is no line feed, one line feed ends its open last line, on standard output and
+                // in `judged` alike and ahead of the chain's standard-error section, so the next
+                // chain's first line starts at a line's start for the reader and for the judge.
+                let open = last.take().is_some_and(|byte| byte != b'\n');
+                if open && at + 1 < count {
+                    put(OUT, b"\n")?;
+                    if let Some(judged) = judged.as_mut() {
+                        judged.write_all(b"\n").map_err(unjudged)?;
+                    }
                 }
                 if let Some((name, errors)) = &mut text.apart {
                     section(name, errors, &mut markers)?;

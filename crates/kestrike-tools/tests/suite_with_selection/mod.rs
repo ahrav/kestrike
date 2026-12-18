@@ -2395,6 +2395,92 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
     assert_eq!(judged_text, format!("{streams}\n{canceled}\n"));
 }
 
+/// One line feed stands between two streams' texts where the first of them ends at no line end. The
+/// judge reads `Terminated` as a cancel or timeout marker only where it is a line by itself, and the
+/// tool hands the judge the streams' texts in one file: a text that ends with that word and no line
+/// end would stand on one line with the next stream's first bytes, a line the judge passes over, and
+/// the run would be credited. This run passes otherwise: every call ends 0, both listings are whole
+/// and every listed test is reported. The first stream's call writes `Terminated` with no line end
+/// behind its last summary, as a process that holds a test program's standard output can, and runs
+/// on. The row `library` opens with a line of Cargo's that is no header and no outcome. The case
+/// reads the first stream's text whole from the tool while that stream still runs and then lets the
+/// stream end, so the tool's copy of the stream's file behind the stream's end finds no byte: the
+/// tool knows the text's last byte from an earlier copy alone. The judge refuses the run for the
+/// marker, the tool ends with the judge's status behind the closing line that names it, and each
+/// stream's status stays 0. Standard output holds one line feed between the first stream's text and
+/// the second's, and so does the file the tool hands the judge, which the first listing call copies
+/// for the case; neither holds another byte beside the streams' texts, and the texts of the two later
+/// streams, which end at a line feed, follow each other with no byte between them. A tool that wrote
+/// no line feed there would end 0 with the run credited.
+#[test]
+fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next_stream_s_text() {
+    let case = Case::new();
+    let mut planned = passing();
+    let [over, kept] = ["first-stream-over", "judged"].map(|name| case.dir.join(name));
+    let terminated = "Terminated";
+    let finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n";
+    planned.step("list-tools").keep = Some(kept.clone());
+    let first = planned.step("tools");
+    first.chunks.push(out(terminated.to_owned()));
+    first.sleep = Some(LONG);
+    first.sleep_behind = first.chunks.len() - 1;
+    first.leave = Some(over.clone());
+    planned
+        .step("library")
+        .chunks
+        .insert(0, err(finished.to_owned()));
+    let mut started = case.start(&planned, &[]);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let ahead = planned.text(&["tools"]);
+    assert!(ahead.ends_with(&format!("\n{terminated}")), "{ahead}");
+    let lead = planned.text(&BUILD) + &ahead;
+    let reader = led(reader, &lead);
+    File::create(&over).expect("the first stream is let to its end");
+    let (rest, errors) = drained(
+        reader,
+        started.stderr.take().expect("standard error is a pipe"),
+    );
+    let code = ends(&mut started, "the first stream's end");
+    // The report is the last line of standard output, whatever stands between two streams' texts.
+    let (behind, reported) = rest
+        .strip_suffix('\n')
+        .and_then(|rest| rest.rsplit_once('\n'))
+        .expect("the report is the last line of standard output");
+    let judged = parse(reported).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(code, 4, "{errors}");
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains(terminated),
+        "{reason}"
+    );
+    let said = format!("select-tests: {reason}\n");
+    assert!(errors.contains(&said), "{errors}");
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(errors.ends_with(&closed), "{errors}");
+    let later: String = STREAMS[1..]
+        .iter()
+        .map(|(_, calls)| planned.text(calls))
+        .collect();
+    assert!(later.starts_with(finished), "{later}");
+    assert!(
+        format!("{behind}\n") == format!("\n{later}"),
+        "standard output holds one line feed behind the first stream's text, and the later streams' \
+         texts as they were written"
+    );
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == format!("{ahead}\n{later}"),
+        "the judged text holds one line feed behind the first stream's text, and the later streams' \
+         texts as they were written"
+    );
+    assert_eq!(sorted_steps(&case.checked()), whole());
+}
+
 /// The guard of a case that writes to the file a runner word names and starts the word's binary:
 /// `guarded` appends `line` to the file `expected` only where the words `runner` of the runner word
 /// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's
