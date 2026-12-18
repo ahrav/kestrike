@@ -11,11 +11,11 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
 
-use super::linux::{End, Markers, pieces, read_of, send};
+use super::linux::{End, Markers, ended, pieces, read_of, send};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 use crate::selector;
@@ -292,6 +292,55 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
     );
     taken.expect("the kernel takes SIGKILL for an unreaped child");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
+}
+
+/// A command that stops under a trace is a fault of the wait, and the tool leaves no such command
+/// behind. The case's command asks, ahead of its `execve`, to be traced by its parent, so it stops
+/// at that `execve` and the kernel reports the stop to the parent's wait: a status that is neither
+/// a code nor a signal that ended the command. The command writes its process id to a pipe of the
+/// case first. [`ended`] returns the fault of a wait, and a wait for that id then finds no child:
+/// the tool killed the command and read its end. A wait that takes the stop for the command's end
+/// panics where it reads the status.
+#[test]
+fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
+    let (mut reader, writer) = io::pipe().expect("the case's pipe is made");
+    let told = writer.as_raw_fd();
+    let mut call = Command::new("sleep");
+    call.arg("30");
+    // SAFETY: the hook runs in the child between `fork` and `execve` and calls `getpid`, `write`
+    // and `ptrace` alone, each async-signal-safe; `write` reads the four bytes of a live `pid_t`,
+    // and the kernel reads none of the last three arguments of `PTRACE_TRACEME`.
+    unsafe {
+        call.pre_exec(move || {
+            let own = libc::getpid();
+            let wrote = libc::write(told, (&raw const own).cast(), size_of::<libc::pid_t>());
+            let none = std::ptr::null_mut::<libc::c_void>();
+            if wrote != 4 || libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let said = fault(ended(&mut [vec![call]], |_| Ok(())).map(drop));
+    drop(writer);
+    let mut number = [0; 4];
+    reader
+        .read_exact(&mut number)
+        .expect("the command wrote its id");
+    let pid = libc::pid_t::from_ne_bytes(number);
+    assert!(
+        said.starts_with("cannot wait for sleep: its wait status ")
+            && said.ends_with("read its end"),
+        "{said}"
+    );
+    let mut status = 0;
+    // SAFETY: `waitpid` writes at most one status through the pointer, which names a live `c_int`.
+    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+    assert_eq!(
+        (waited, io::Error::last_os_error().raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "the command {pid} is still a child of the case"
+    );
 }
 
 /// Whether the judge, which reads the judged text through the selector's reader of an input, reads

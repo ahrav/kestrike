@@ -215,7 +215,10 @@
 //! wait's
 //! next look. Where a look at a command fails, the tool sends that command nothing further
 //! and does not wait for it, since its process id may by then name another process; a signal sent ahead
-//! of that look stays sent. Where the kernel refuses a signal that the tool sends a command, the tool
+//! of that look stays sent. One look fails with the command still the tool's to end: a look that reads
+//! a wait status which is no end, as the kernel reports the stop of a command that asked to be traced
+//! to its parent. The tool kills that command by its id, waits for its end and takes the fault's road.
+//! Where the kernel refuses a signal that the tool sends a command, the tool
 //! writes one line on standard error that names the signal, the command and the error, does not
 //! send that signal to the command again, and waits for the command as before.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
@@ -411,7 +414,9 @@ mod linux {
         /// `None` where it runs or the chain holds no call. A call that has ended, and a call whose
         /// look failed, leaves the chain: the failed look leaves the child's state unknown, and where
         /// the kernel has reaped it, its id may name another process, so nothing is sent to it behind
-        /// that look. A stop signal that this look sent went out ahead of it; one that the kernel
+        /// that look. A look that reads a wait status which is no end, as the stop of a command
+        /// that asked to be traced, is a failed look too, behind the kill and the wait that
+        /// [`halted`] states. A stop signal that this look sent went out ahead of it; one that the kernel
         /// refused is recorded as sent all the same, behind one line, as [`signalled`] states.
         fn look(&mut self, stopped: Option<i32>) -> io::Result<Option<ExitStatus>> {
             let Some((child, sent)) = &mut self.child else {
@@ -421,12 +426,60 @@ mod linux {
                 signalled(child, signal, &self.program);
                 *sent = true;
             }
-            let looked = child.try_wait();
+            let looked = match child.try_wait() {
+                Ok(Some(status)) if status.code().is_none() && status.signal().is_none() => {
+                    Err(halted(child, status))
+                }
+                looked => looked,
+            };
             if !matches!(looked, Ok(None)) {
                 self.child = None;
             }
             looked
         }
+    }
+
+    /// The error of a look that read `status`, a wait status of `child` that is no end: neither a
+    /// code nor a signal that ended the command. The kernel reports such a status to the tool's
+    /// wait for a command that asked to be traced, whose stops are its parent's to read, and the
+    /// standard library keeps the first status its wait returns as the child's end and waits no
+    /// further. So `halted` sends the command SIGKILL by its id and waits for it by that id until
+    /// the kernel reports its end: the tool is the command's one waiter and has not read its end,
+    /// so the id names the command until this wait reads it. Where the kernel refuses the SIGKILL
+    /// or the wait fails, the command is not waited for further, and the error says so.
+    fn halted(child: &Child, status: ExitStatus) -> io::Error {
+        let raw = status.into_raw();
+        let left = |error: io::Error| {
+            io::Error::other(format!(
+                "its wait status {raw:#x} is no end, and the tool could not end it: {error}"
+            ))
+        };
+        let pid = match libc::pid_t::try_from(child.id()) {
+            Ok(pid) => pid,
+            Err(error) => return left(io::Error::other(error)),
+        };
+        if let Err(error) = send(child, libc::SIGKILL) {
+            return left(error);
+        }
+        loop {
+            let mut ended = 0;
+            // SAFETY: `waitpid` writes one status through the pointer, which names a live `c_int`,
+            // and `pid` is the id of a child of this process whose end no wait has read.
+            let waited = unsafe { libc::waitpid(pid, &raw mut ended, 0) };
+            if waited == pid && (libc::WIFEXITED(ended) || libc::WIFSIGNALED(ended)) {
+                break;
+            }
+            if waited == -1 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return left(error);
+                }
+            }
+        }
+        io::Error::other(format!(
+            "its wait status {raw:#x} is no end, as of a command that stopped under a trace; the \
+             tool killed it and read its end"
+        ))
     }
 
     /// `ended` runs the chains of `chains` side by side, the calls of one chain one after the other,
@@ -450,7 +503,7 @@ mod linux {
     /// whose look failed is sent nothing further and is not waited for. A send that the kernel
     /// refuses is said in one line and counts as sent: it is not tried again, and the call is
     /// waited for as before.
-    fn ended(
+    pub(super) fn ended(
         chains: &mut [Vec<Command>],
         mut waiting: impl FnMut(&[bool]) -> Result<(), End>,
     ) -> Result<Vec<i32>, End> {
