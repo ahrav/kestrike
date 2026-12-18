@@ -93,6 +93,60 @@ fn bound(fixture: &Fixture, steps: Vec<Step<'_>>) -> Bound {
     }
 }
 
+/// Each pair has the same task counts and one device event. In one arm
+/// the very first device sample already includes the event; in the other
+/// it comes inside the last preflight's first process reading. The
+/// budget of closing windows can admit the seventeenth window, not an
+/// invalidated preflight.
+#[test]
+fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
+    let mut rows = Vec::new();
+    for moves in [15, 16] {
+        for inside in [false, true] {
+            let fixture = Fixture::new(4096);
+            let seq = fixture.host.sys.join("kernel/uevent_seqnum");
+            assert_eq!(fs::read_to_string(&seq).unwrap(), "7065\n");
+            let first = if inside { "7065\n" } else { "7066\n" };
+            let mut steps = vec![Step::at(&seq, first, || ())];
+            let stat = fixture.host.proc.join("stat");
+            let processes = |i| format!("processes {}\n", 1 + i);
+            for i in 0..=moves {
+                let seq = &seq;
+                steps.push(Step::at(&stat, &processes(i), move || {
+                    if inside && i == 1 {
+                        fs::write(seq, "7066\n").unwrap();
+                    }
+                }));
+            }
+            // The first equal count ends the first ring reading; the walk
+            // and the second ring reading each need two equal samples.
+            steps.extend((0..5).map(|_| Step::at(&stat, &processes(moves), || ())));
+            let seen = bound(&fixture, steps);
+            assert_eq!(fs::read_to_string(&seq).unwrap(), "7066\n");
+            let answer = match seen.result {
+                Ok(_) => "bound",
+                Err(BindError::Identity(IdentityError::Unverifiable(what))) => what,
+                Err(error) => panic!("unexpected refusal: {error}"),
+            };
+            rows.push((
+                seen.made.checked_sub(1).expect("first device sample"),
+                answer,
+                untouched(&seen.binder),
+                mappings_path(&fixture.state_dir()).exists(),
+            ));
+        }
+    }
+    assert_eq!(
+        rows,
+        [
+            (21, "bound", false, true),
+            (21, "loops", true, false),
+            (22, "bound", false, true),
+            (22, "loops", true, false),
+        ]
+    );
+}
+
 impl Bound {
     /// Asserts that the second capture refused the namespace as in use and
     /// the bind rolled back: the bind's reads reached each of the

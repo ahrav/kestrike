@@ -1785,6 +1785,29 @@ fn a_count_that_stands_across_the_last_window_of_the_budget_ends_the_walk() {
     );
 }
 
+/// Two hosts start the same 300 tasks across the 300 windows of one
+/// budget, ten a second where a window is its wait alone. The first starts
+/// one task in every window and the reading has no answer behind 300
+/// waits. The second starts all 300 inside the first window and the
+/// reading ends at its second window. Two readings of the count taken the
+/// budget apart are the same pair on both hosts, 0 and 300, so a mean rate
+/// of starts does not tell which of the two a host is.
+#[test]
+fn the_same_starts_in_one_window_end_a_reading_that_one_start_a_window_refuses() {
+    let waits = |calls: &[&'static str]| calls.iter().filter(|made| **made == "wait").count();
+    let spread: Vec<Option<u64>> = (0..=300).map(Some).collect();
+    let (ended, calls) = closed_over(&spread, Ok(()));
+    assert_eq!((ended, waits(&calls)), (Err(Unanswered::Moving), 300));
+    let burst: [Option<u64>; 3] = [Some(0), Some(300), Some(300)];
+    let (ended, calls) = closed_over(&burst, Ok(()));
+    assert_eq!((ended, waits(&calls)), (Ok(()), 2));
+    assert_eq!(
+        (spread[0], spread[300]),
+        (burst[0], burst[2]),
+        "premise: both hosts show the same two counts a budget apart"
+    );
+}
+
 /// A count that cannot be read fails the reading as a failed read, ahead
 /// of the first pass and behind a pass alike, and a pass that fails gives
 /// the reading its own cause ahead of its wait. Neither goes on to a
