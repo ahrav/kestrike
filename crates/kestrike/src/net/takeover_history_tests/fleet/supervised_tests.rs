@@ -1067,6 +1067,30 @@ fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s()
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
 }
 
+/// A final status a hand-over published reaches the host's agent where the process's next child publishes
+/// nothing over it, on a seeded fleet. H0's supervisor for s1 hands a final status over, and the host next runs
+/// the process with a start that announces nothing: a wait's child takes its start from the core through
+/// [`Fleet::run_or_start`] and runs no `begin`, so no publication of its own replaces the final status in the
+/// volume's cell. The agent's turn builds no status of the volume and takes the final status, the one status
+/// of the volume, under the ended run, and the cell is empty behind the take.
+#[test]
+fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_nothing() {
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let first = fleet.start_run(0, KILLED);
+    let placement = fleet.cells[KILLED].placement;
+    let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+    fleet.end_child(0, KILLED, Some(Box::new(last)));
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert_eq!(
+        taken(&mut fleet, 0, placement.volume),
+        [(first, Phase::Serving)],
+        "the final status stands in the cell behind a start that publishes nothing"
+    );
+    assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
+}
+
 /// A newer run's `Starting` status reaches the agent behind the `Withdrawn` status of the run ahead of it, on a
 /// seeded fleet. H0's process for s1 holds, and the agent's turn receives its `Held` status. The hold ends and
 /// the process's next incarnation starts: it publishes `Starting` to the volume's cell, and the link side takes

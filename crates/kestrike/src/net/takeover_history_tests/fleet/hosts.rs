@@ -4383,8 +4383,8 @@ impl<'c> Fleet<'c> {
     /// exit label of the run ahead of it, every label but `Held` ([`Fleet::behind`]); a held and a parked status
     /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
     /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
-    /// process of it published this turn, and under the planted early start it replaces the status its
-    /// successor built, behind the successor's `Starting` status where its `begin` published one.
+    /// process of it published this turn under a newer run, and under the planted early start it replaces the
+    /// status its successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
     /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
@@ -4548,10 +4548,20 @@ impl<'c> Fleet<'c> {
             }
         }
         // A final status a supervisor handed over stands in its volume's cell until this take, which reads one
-        // status a volume, the later publication. A child that started since the hand-over closed emptied the
-        // cell, so the legal order leaves no final status beside a status built this turn. The planted early
-        // start publishes the final status here, behind its successor's status, and it replaces that status.
+        // status a volume, the later publication. A child that announced since the hand-over closed emptied the
+        // cell. A child that announces nothing left the final status there: a status the fleet built this turn
+        // under a newer run of the volume is the later publication and stands, and with none built the agent
+        // takes the final status. The planted early start publishes the final status here, behind its
+        // successor's status, and it replaces that status.
         for status in self.handed_over(member) {
+            let cell = self.cell_of(status.shard);
+            let late = cell.is_some_and(|at| self.config.planted_at(Plant::EarlyStart, at));
+            let newer = |built: &LinkStatus| {
+                built.volume == status.volume && built.incarnation > status.incarnation
+            };
+            if !late && statuses.iter().any(newer) {
+                continue;
+            }
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
