@@ -567,8 +567,8 @@ fn the_check_behind_a_run_names_ended_metadata_that_the_shut_does_not() {
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let holder = Holder::default();
     let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     tenure.log(&mut rig, &mut || Ok(())).unwrap();
     assert_eq!(tenure.whole(&mut rig), Ok(()));
     let control = rig.control().unwrap().clone();
@@ -619,7 +619,7 @@ fn drain_under<const POLLS: usize>(
     let (_, tenure) = open(&mut sim, None, dir.path(), plan, &holder, &mut || Ok(()));
     let mut tenure = tenure.unwrap();
     tenure.log(&mut sim, &mut || Ok(())).unwrap();
-    let storage = holder.storage().unwrap();
+    let storage = tenure.volume.storage();
     let control = sim.control().unwrap().clone();
     let unit = first_block(plan, tenure.record().expect("the store's record").cut);
     sealed(&mut sim, &mut tenure);
@@ -988,8 +988,8 @@ fn with_no_log_a_published_fill_waits_for_the_journal_cell() {
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let holder = Holder::default();
     let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     let control = rig.control().expect("the tenure's driver").clone();
     let pair = (tenure.volume.tenure().shard(), tenure.volume.session());
     let set = PossiblyNamed::new(pair, plan.layout, None);
@@ -1028,8 +1028,8 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let holder = Holder::default();
     let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).unwrap();
     // Starts a capture pass as the log's opening starts its first, and returns its policy and counter.
     let started = || {
@@ -1248,8 +1248,8 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     let media = Rc::clone(&rig.media);
     let holder = Holder::default();
     let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut || Ok(()));
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     tenure.log(&mut rig, &mut || Ok(())).unwrap();
     let start = tenure.record().expect("the store's record").cut;
     let (crc, write) = seal(storage).expect("the attached volume's block encoding");

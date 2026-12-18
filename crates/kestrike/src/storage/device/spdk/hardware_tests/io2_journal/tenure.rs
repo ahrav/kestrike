@@ -3,7 +3,7 @@
 //! - PUBLISH-BEFORE-SUFFIX: [`Tenure::log`] runs one capture pass over the tenure's membership, writes and reads back its checkpoint units and publishes it to the store, and asks for the suffix's opening only behind that Publish's `Ok`, so the opening is asked over a record that names a checkpoint. An opening whose log then reads not open returns a cut: the suffix stands recorded in the store where the opening reached its reservation, and where the placement's one try of the capture mutex did not take it the record names the checkpoint alone.
 //! - NO-WARM-SUCCESSOR: the open retires the owner file and the device's authorization that stand at its start, ahead of the attach, and the tenure writes neither. An open of the device by the cell that finds what this tenure left takes the cell's cold arm over the roots this tenure wrote, which record its plan's prefix: where that prefix is another than the cell's, the cold arm is refused `FormatMismatch` until the device is zeroed. An owner file that another writer puts into the state directory behind the retirement is not the tenure's to prevent.
 //! - HELD-DIRECTORY: under the owner lock of its state directory the open admits that directory in the held form, by the io2 case's [`held_form`], so its overlap check and its retirement of the owner file act in the directory the lock holds, whatever takes that directory's name behind the admission, and the tenure keeps that form for every later read or write of its state ([`Tenure::dir`]). The path leads to the locked directory while the lock lives, and on a thread that holds the lock's descriptor at its number; the tenure borrows the lock, so the lock outlives the tenure. Where the cell's binding file stands in its start form the held form is the lock's state path, a name, and each step goes by that name.
-//! - STORAGE-OF-ITS-PLAN: the open builds the tenure's storage from its plan into a [`Holder`] that its caller hands empty, as the cell's open builds its storage from the shape, and the tenure keeps that plan's bounds and the ordered classes of its shape. The open, the frame, the log's opening, the check behind a run and the operations take no storage, no bound and no class beside the plan: the gate, the draw, the retirement and the attach meet the storage of the plan that sized the layout, the log's opening and the check behind a run take the tenure's bounds, and the operations take the tenure's classes. The readings of a log ([`logged`], [`journal`]) and the policy of the first pass take the storage they read.
+//! - STORAGE-OF-ITS-PLAN: the open builds the tenure's storage from its plan into a [`Holder`] that its caller hands empty, as the cell's open builds its storage from the shape, and the tenure keeps that plan's bounds and the ordered classes of its shape. The holder hands its storage to no caller, so between the build and the attach no code of the open's caller reaches it. The open, the frame, the log's opening, the check behind a run and the operations take no storage, no bound and no class beside the plan: the gate, the draw, the retirement and the attach meet the storage of the plan that sized the layout, the log's opening and the check behind a run take the tenure's bounds, and the operations take the tenure's classes. The readings of a log ([`logged`], [`journal`]) and the policy of the first pass take the storage they read.
 //!
 //! What the frame [`tenured`] does not read: the cell's capped disk does not forward its device's loss, so the volume reads a device as lost only at a submit that the device refuses. The frame does not read a loss latched on an idle device that no later submit meets, in the run, in the frame's steps behind the run or in the shut.
 
@@ -88,16 +88,16 @@ fn read(log: &SuffixLog) -> (Journal, Option<Logged>) {
 /// What refuses an open over a [`Holder`] that holds a storage.
 const FILLED: &str = "storage: the holder holds a storage";
 
-/// The one-use holder of a tenure's storage. Its caller makes it empty, one [`open`] fills it with the storage that open builds from its plan, and the tenure borrows the storage from it, so the holder outlives the tenure. No other code fills it: a storage reaches an open by no way but that open's own build from its own plan.
+/// The one-use holder of a tenure's storage. Its caller makes it empty, one [`open`] fills it with the storage that open builds from its plan, and the tenure borrows the storage from it, so the holder outlives the tenure. No other code fills it, and it hands its storage to no caller: a storage reaches an open by no way but that open's own build from its own plan, and between that build and the attach no code of the open's caller holds a path to it, the gate, the rig's draw of a session and a driver's watch among them. A caller reads the storage of a tenure that opened through the tenure's volume.
 #[derive(Default)]
 pub(crate) struct Holder {
     storage: OnceCell<Storage<TestPlatform>>,
 }
 
 impl Holder {
-    /// The storage an open built into the holder, or `None` where no open reached that step: a holder that an open was refused over ahead of it, or over a plan whose storage was refused, stays empty.
-    pub(crate) fn storage(&self) -> Option<&Storage<TestPlatform>> {
-        self.storage.get()
+    /// Whether an open built a storage into the holder. A holder that an open was refused over ahead of that step, or over a plan whose storage was refused, stays empty; a filled holder stays filled, whatever became of its open and its tenure.
+    pub(crate) fn filled(&self) -> bool {
+        self.storage.get().is_some()
     }
 
     /// Builds the storage of `plan` into the empty holder and returns it. The holder is read ahead of the build, and nothing fills it between that reading and the fill: it is shared with no other thread, and the build reaches no holder.
@@ -106,7 +106,7 @@ impl Holder {
     ///
     /// [`FILLED`] for a holder that holds a storage, with no storage built, or `shape` with the plan's refusal of its storage, which leaves the holder empty.
     fn fill(&self, plan: &Planned) -> Result<&Storage<TestPlatform>, Cut> {
-        if self.storage.get().is_some() {
+        if self.filled() {
             return Err(Cut::new(FILLED));
         }
         let built = plan.storage();
@@ -298,13 +298,13 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// Opens a tenure of `plan` cold over `rig`'s volume, with no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory and the capacity against the shape, the storage of `plan` is built into `holder`, as the cell builds its storage from the shape into its caller's holder, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
-/// `holder` is its caller's and empty, and one open fills it: an open over a holder that holds a storage is refused ahead of the build, of the gate and of the draw, whatever that storage is, so a second open over the holder of a live tenure, of a shut one or of an open that was refused behind its build ends there. The tenure borrows the storage from the holder, so the holder outlives it, and keeps the plan's bounds and the ordered classes of its shape. A caller reads the storage behind the open through [`Holder::storage`]. The gate is its caller's code and can read the storage there as well, so the open reads the storage once behind the gate and ahead of the draw: a storage whose admission the gate closed, or that a volume attached inside the gate, is refused with no session drawn and the owner file and the authorization standing.
+/// `holder` is its caller's and empty, and one open fills it: an open over a holder that holds a storage is refused ahead of the build, of the gate and of the draw, whatever that storage is, so a second open over the holder of a live tenure, of a shut one or of an open that was refused behind its build ends there. The tenure borrows the storage from the holder, so the holder outlives it, and keeps the plan's bounds and the ordered classes of its shape. The holder hands its storage to no caller: the gate, the rig's draw and a driver's watch read whether it is filled ([`Holder::filled`]) and nothing more, so no code of the open's caller closes, withdraws or attaches the storage between its build and the attach, and the open reads it nowhere between them. A caller reads the storage of a tenure that opened through the tenure's volume. The attach behind the retirement hands the storage to the rig, whose attach makes the product's own checks: it can still refuse, and a refusal there returns behind the session's draw and both retirements.
 ///
 /// A caller that holds the owner lock of `dir` hands it as `lock`, and the tenure borrows it for as long as it lives. The open then admits `dir` in the held form ahead of the overlap check, by the io2 case's [`held_form`]: the cell's admission for the lock, a name that still leads to the directory the lock holds, the owner and the mode read through the path the lock holds, and a path through the lock's own descriptor. That check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. The path leads to that directory while the lock lives, and on a thread that holds the lock's descriptor at its number. With no lock every step goes by `dir`'s name, for a rig whose state directory no other process reaches.
 ///
 /// # Errors
 ///
-/// Ahead of the session's draw, in this order: `state-directory` for a `dir` that is no absolute path, under `lock` the cut of [`held_form`], which is the cell's refusal of a `dir` that `lock` does not hold or of a held directory that is not private to this user, or a lookup of the name or of the held path that failed, the rig's refusal of its device directory, `state-directory` for a `dir` that is not apart from that directory, `shape capacity N` for a rig whose capacity `N` is not the shape's, `storage: the holder holds a storage` for a `holder` that holds one, `shape` with the plan's refusal of its storage, the cut of `admit`, `Closed` or `AlreadyAttached` for a storage that the gate left so, and the rig's refusal of an authority. Behind the draw: `owner-file` with the kind of the error that the retirement of the authorization or of the owner file returned, or the refusal's code with its reason and the failed step of the refused volume's shut.
+/// Ahead of the session's draw, in this order: `state-directory` for a `dir` that is no absolute path, under `lock` the cut of [`held_form`], which is the cell's refusal of a `dir` that `lock` does not hold or of a held directory that is not private to this user, or a lookup of the name or of the held path that failed, the rig's refusal of its device directory, `state-directory` for a `dir` that is not apart from that directory, `shape capacity N` for a rig whose capacity `N` is not the shape's, `storage: the holder holds a storage` for a `holder` that holds one, `shape` with the plan's refusal of its storage, the cut of `admit`, and the rig's refusal of an authority. Behind the draw: `owner-file` with the kind of the error that the retirement of the authorization or of the owner file returned, or the refusal's code with its reason and the failed step of the refused volume's shut.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     lock: Option<&'s OwnerLock>,
@@ -329,11 +329,6 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         }
         let storage = holder.fill(plan)?;
         admit()?;
-        match (storage.is_closed(), storage.volume_attached()) {
-            (true, _) => return Err(Cut::new("Closed")),
-            (_, true) => return Err(Cut::new("AlreadyAttached")),
-            _ => {}
-        }
         let authority = rig.authority().map_err(Cut::from)?;
         session = Some(authority.session().get());
         revoke(&device, rig.serial())

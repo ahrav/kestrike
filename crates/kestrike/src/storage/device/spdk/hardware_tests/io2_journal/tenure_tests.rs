@@ -307,8 +307,8 @@ fn the_log_reads_open_behind_the_first_publish() {
     rig.drawn = Some(VecDeque::from([Ok(ServingAuthority::fixture_under(drawn))]));
     let holder = Holder::default();
     let (drawn, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut admitted);
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     let session = tenure.volume.session();
     assert_eq!(drawn, Some(session));
     assert_eq!((logged(storage), tenure.record()), (None, None));
@@ -596,7 +596,7 @@ fn a_mode_change_of_the_cases_device_follows_no_name() {
     assert_eq!(mode(&file), 0o600, "the file behind the name, again");
 }
 
-/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A storage whose admission the gate closes through the holder, and one that a volume of another rig attaches inside the gate, are refused behind the gate and ahead of the draw. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement. The case's device stands under a parent the case holds, and its mode is changed and restored through a descriptor on its directory.
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement. The case's device stands under a parent the case holds, and its mode is changed and restored through a descriptor on its directory.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -615,7 +615,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         let holder = Holder::default();
         let (session, opened) = open(rig, None, dir, &plan, &holder, gate);
         let cut = opened.err().map(|cut| cut.what);
-        (session, cut, holder.storage().is_some())
+        (session, cut, holder.filled())
     };
     let undrawn = |what: &str, built: bool| (None, Some(what.to_owned()), built);
     let relative = Path::new("io2-journal-state-of-a-relative-path");
@@ -656,7 +656,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     let (session, opened) = open(&mut rig, None, dir.path(), &unbuilt, &holder, &mut gate);
     let cut = opened.err().map(|cut| cut.what);
     assert_eq!((session, cut), (None, Some(shaped.clone())));
-    assert!(holder.storage().is_none(), "the holder stays empty");
+    assert!(!holder.filled(), "the holder stays empty");
     let ended = tenured(&mut rig, None, dir.path(), &unbuilt, &mut gate, |_, _| {
         Ok(())
     });
@@ -703,41 +703,11 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     let (session, opened) = open(&mut rig, None, dir.path(), &plan, &limited, &mut limit);
     let cut = opened.err().map(|cut| cut.what);
     assert_eq!((session, cut.as_deref()), (None, Some("limit")));
-    assert!(limited.storage().is_some(), "the refused open built it");
+    assert!(limited.filled(), "the refused open built it");
     let again = open(&mut rig, None, dir.path(), &plan, &limited, &mut gate);
     let again = (again.0, again.1.err().map(|cut| cut.what));
     assert_eq!(again, filled, "the holder of a refused open");
     assert_eq!(gated, 0, "a filled holder is refused ahead of the gate");
-
-    // A storage whose admission the gate closes through the holder: it is read behind the gate, ahead of the draw.
-    let (closing, mut read) = (Holder::default(), 0);
-    let mut closes = || {
-        read += 1;
-        closing.storage().expect("built ahead of the gate").close();
-        Ok(())
-    };
-    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &closing, &mut closes);
-    assert_eq!(
-        (session, opened.err().map(|cut| cut.what), read),
-        (None, Some("Closed".to_owned()), 1),
-        "closed by the gate"
-    );
-    // A storage that a volume of the other rig attaches inside the gate: the case shuts that volume behind the open.
-    let (attaching, mut attached) = (Holder::default(), None);
-    let mut attaches = || {
-        let storage = attaching.storage().expect("built ahead of the gate");
-        let authority = other.authority().map_err(Cut::from)?;
-        attached = Some(other.try_attach(storage, authority).map_err(Cut::from)?);
-        Ok(())
-    };
-    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &attaching, &mut attaches);
-    assert_eq!(
-        (session, opened.err().map(|cut| cut.what)),
-        (None, Some("AlreadyAttached".to_owned())),
-        "attached inside the gate"
-    );
-    shut(&mut other, attached.expect("the gate's volume")).unwrap();
-    assert_eq!((other.attached(), other.stops), (false, 2));
 
     let mut limit = || Err(Cut::new("limit"));
     assert_eq!(
@@ -776,7 +746,82 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(state::read(&device, &authorization).unwrap(), None);
 }
 
-/// A plan opens over no storage but its own. A second plan differs from the cases' plan in its read-ahead alone, and a third in its concurrency alone: each has the bytes, the keys, the prefix units and the payload of the cases' plan, and a storage that reads otherwise in its root descriptor or its read limits. The call that crossed two such plans, an open of one over the storage built from the other, no longer compiles: the open takes no storage, and builds its own from its plan into the holder it is handed. Over an empty holder the tenure's volume is attached over the holder's storage, which reads as its own plan's. Over the holder that the other plan's live tenure filled, the open is refused ahead of its gate with no session drawn and no driver attached, and the holder keeps the other plan's storage.
+/// A gate and a draw of a session that hold the open's holder read whether it is filled and nothing more: the holder hands out no storage, so a gate that closes the storage, withdraws it or has a volume attach it no longer compiles, and neither does a draw that does. The rig draws its sessions from a closure of the case's own, which counts its calls, since the simulated rig counts no session that such a closure draws. A gate that reads the holder filled and refuses ends the open with the draw not called. Over a second holder the gate admits, the draw is called once and reads the holder filled, and the open is refused behind it, at the revocation in a device directory that is not private. Behind both refusals the owner file and the authorization hold their bytes, no driver is attached and none was stopped.
+#[test]
+fn a_gate_and_a_draw_that_hold_the_holder_read_its_occupancy_alone() {
+    use super::super::cell::binding::{Reach, Tenancy};
+    use super::super::cell::sim::SingleReach;
+    let dir = Dir::new();
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (gated, drawing) = (Holder::default(), Holder::default());
+    let devices = Dir::new();
+    let held_device = Device::under(devices.path());
+    let mut client = Client::open(Shared::new(), MemLog::default()).unwrap();
+    let read = client.create_shard(record()).unwrap();
+    let drawn = Session::activate(client.bump(&read).unwrap()).unwrap();
+    let (number, mut session) = (drawn.get(), Some(drawn));
+    let (draws, seen) = (Cell::new(0), Cell::new(None));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.device_path = held_device.path.clone();
+    rig.reach = Some(SingleReach {
+        draw: Box::new(|| {
+            draws.set(draws.get() + 1);
+            seen.set(Some((gated.filled(), drawing.filled())));
+            let session = session.take().expect("premise: one draw");
+            Tenancy {
+                authority: ServingAuthority::fixture_under(session),
+                records: None,
+            }
+        }),
+        pair: crate::storage::gate_fixture::own(),
+        reach: Reach::Instance,
+        records: None,
+        failed: None,
+        closed: 0,
+        turn: None,
+    });
+    let (device, authorization) = (rig.device_path.clone(), entry(&rig.serial));
+    state::publish(&device, &authorization, b"an authorization\n").unwrap();
+    state::publish(dir.path(), state::OWNER, b"an owner line\n").unwrap();
+    // What stands behind an open: the two records' bytes, the driver, and the draw's calls.
+    let standing = |rig: &Sim<'_>| {
+        let owner = state::read(dir.path(), state::OWNER).unwrap();
+        let authorized = state::read(&device, &authorization).unwrap();
+        (owner, authorized, rig.attached(), rig.stops, draws.get())
+    };
+    let records = |draws| {
+        let owner = Some("an owner line\n".to_owned());
+        let authorized = Some("an authorization\n".to_owned());
+        (owner, authorized, false, 0, draws)
+    };
+
+    let mut read_filled = None;
+    let mut gate = || {
+        read_filled = Some(gated.filled());
+        Err(Cut::new("limit"))
+    };
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &gated, &mut gate);
+    let cut = opened.err().map(|cut| cut.what);
+    assert_eq!((session, cut.as_deref()), (None, Some("limit")));
+    assert_eq!(read_filled, Some(true), "the gate reads the holder filled");
+    assert_eq!(standing(&rig), records(0), "behind the gate's refusal");
+
+    let private = held_device.remoded(0o755);
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &drawing, &mut admitted);
+    held_device.held.set_permissions(private).unwrap();
+    let cut = opened.err().map(|cut| cut.what);
+    assert_eq!(cut.as_deref(), Some("owner-file InvalidData"));
+    assert_eq!(session, Some(number), "the session the draw gave");
+    assert_eq!(seen.get(), Some((true, true)), "the draw reads both filled");
+    assert_eq!(
+        standing(&rig),
+        records(1),
+        "behind the revocation's refusal"
+    );
+}
+
+/// A plan opens over no storage but its own. A second plan differs from the cases' plan in its read-ahead alone, and a third in its concurrency alone: each has the bytes, the keys, the prefix units and the payload of the cases' plan, and a storage that reads otherwise in its root descriptor or its read limits. The call that crossed two such plans, an open of one over the storage built from the other, no longer compiles: the open takes no storage, and builds its own from its plan into the holder it is handed. Over an empty holder the tenure's volume is attached over a storage that reads as its own plan's. Over the holder that the other plan's live tenure filled, the open is refused ahead of its gate with no session drawn and no driver attached, and that tenure's storage reads as it did.
 #[test]
 fn a_plan_opens_over_no_storage_but_its_own() {
     let stated = br#"{"read_ops":2,"read_commands":6,"read_ahead":2,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
@@ -813,8 +858,8 @@ fn a_plan_opens_over_no_storage_but_its_own() {
         let holder = Holder::default();
         let (_, live) = open(&mut rig, None, dir.path(), &own, &holder, &mut admitted);
         let live = live.unwrap();
-        let held = holder.storage().expect("the open filled the holder");
-        assert!(std::ptr::eq(live.volume.storage(), held), "the tenure's");
+        let held = live.volume.storage();
+        assert!(holder.filled(), "the open filled the holder");
         assert!(read(held) == owns, "the storage of the tenure's own plan");
 
         let (elsewhere, arena) = (Dir::new(), shape.arena(TestPlatform::heap(4096)));
@@ -832,13 +877,13 @@ fn a_plan_opens_over_no_storage_but_its_own() {
         assert_eq!((session, cut.as_deref(), gated), (None, filled, 0));
         let driver = (crossing.sessions(), crossing.attached(), crossing.stops);
         assert_eq!(driver, (sessions, false, 0), "{differs}");
-        assert!(read(held) == owns, "the holder keeps its storage");
+        assert!(read(held) == owns, "the live tenure keeps its storage");
 
         let fresh = Holder::default();
         let (_, opened) = open(&mut crossing, None, path, &other, &fresh, &mut admitted);
         let opened = opened.unwrap();
-        let built = fresh.storage().expect("the open filled the holder");
-        assert!(std::ptr::eq(opened.volume.storage(), built), "{differs}");
+        let built = opened.volume.storage();
+        assert!(fresh.filled(), "{differs}");
         assert!(read(built) == others, "the storage of {differs}'s plan");
         shut(&mut crossing, opened.volume).unwrap();
         shut(&mut rig, live.volume).unwrap();
@@ -883,8 +928,8 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
         };
         let holder = Holder::default();
         let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &holder, &mut gate);
-        let storage = holder.storage().unwrap();
         let mut tenure = tenure.unwrap();
+        let storage = tenure.volume.storage();
         let cut = tenure.log(&mut rig, &mut gate);
         assert_eq!(cut, Err(Cut::new("limit")));
         let counter = storage.pool().capture_lock().unwrap().counter();
@@ -1087,8 +1132,8 @@ fn a_unit_command_of_the_opening_waits_behind_a_busy_journal_cell() {
         let mut sim = Sim::new(&arena, plan.shape.bytes);
         let holder = Holder::default();
         let (_, tenure) = open(&mut sim, None, dir.path(), &plan, &holder, &mut admitted);
-        let storage = holder.storage().unwrap();
         let mut tenure = tenure.unwrap();
+        let storage = tenure.volume.storage();
         let mut readings = 0;
         let mut gate = || {
             readings += 1;
@@ -1251,8 +1296,8 @@ fn drained_under<const POLLS: usize>(
     let mut sim = Sim::new(arena, plan.shape.bytes);
     let holder = Holder::default();
     let (_, tenure) = open(&mut sim, None, dir.path(), plan, &holder, &mut admitted);
-    let storage = holder.storage().unwrap();
     let mut tenure = tenure.unwrap();
+    let storage = tenure.volume.storage();
     tenure.log(&mut sim, &mut admitted).unwrap();
     sealed(&mut sim, &mut tenure);
     let mut short = Latching::<POLLS>::over(&mut sim);
