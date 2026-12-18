@@ -976,7 +976,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// offset, also where the path that the walk's pattern takes from it names a file below the
 /// directory: the planted literal holds a quote and a `]`, and the pattern ends at them. A
 /// `#[path]` attribute whose `#` a space parts from its `[`, on a line of its own above its
-/// `mod` line and with an ordinary name, is named with the offset of its `#`.
+/// `mod` line and with an ordinary name, is named with the offset of its `#`, and so is one
+/// whose `#` a block comment alone parts from its `[` and one whose `[` stands on the line
+/// below a line comment that follows the `#`.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -1006,6 +1008,14 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         ("overrides.rs", overrides),
         ("raw.rs", "#[path = r#\"one.rs\"]two.rs\"#]\nmod raw;\n"),
         ("spaced.rs", "# [path = \"plain.rs\"]\nmod spaced;\n"),
+        (
+            "parted.rs",
+            "#/* a note */[path = \"plain.rs\"]\nmod parted;\n",
+        ),
+        (
+            "lined.rs",
+            "#// a note\n[path = \"plain.rs\"]\nmod lined;\n",
+        ),
     ] {
         fs::write(source.join(name), text).unwrap();
     }
@@ -1032,6 +1042,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/again.rs: byte 6",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
+        "k/src/lined.rs: #[path] with its # apart from its [, byte 0",
         "k/src/nested/src/main.rs: an interpreter line",
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
         "k/src/overrides.rs: #[path = \"./../../../far.rs\"]",
@@ -1040,6 +1051,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"]c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
+        "k/src/parted.rs: #[path] with its # apart from its [, byte 0",
         "k/src/raw.rs: #[path] with a raw literal, byte 0",
         "k/src/spaced.rs: #[path] with its # apart from its [, byte 0",
         "k/src/tool.rs: an interpreter line",
@@ -1047,6 +1059,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (13, held.map(str::to_owned).to_vec())
+        (15, held.map(str::to_owned).to_vec())
     );
 }
