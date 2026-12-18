@@ -46,16 +46,19 @@
 //! captures behind the restoring tenure's activation, the leg counts a unit that the oracle's reading takes as
 //! read whole.
 //!
-//! The second is the harness's own record of a repair. `World::land_again` lands the capturing tenure's writes of
-//! a unit again and records each unit that the landing left with the bytes those writes left, `World::corrupt`
-//! records the unit that its flip left with those bytes, as the second of two flips does, and a load's note holds
+//! The second is the harness's own record of a repair. The world keeps one image of the media as the capturing
+//! tenure left them, taken where the world is built, and a unit is repaired where its bytes on the media equal
+//! the image's whole. `World::land_again` lands the capturing tenure's write attempts of a unit again and
+//! records each unit that the landing left so, and `World::corrupt` records the unit that its flip left so, as
+//! the second of two flips does. The attempts are what lands and no reference, so a unit that an attempt a
+//! history added to the list leaves with other bytes is not repaired. A load's note holds
 //! the repairs that stood when the load's bootstrap started: a tenure copies them there, ahead of every read of
 //! its load, and `activate` notes the load with the copy. A landing made while the bootstrap is open, or behind
 //! its end and ahead of the activation, is no repair of that note and leaves its unit counted for that load.
 //! `activate` stops a tenure whose history gained a unit damage row in that time: the row would stand ahead of
 //! the `Activate` row, and the rows do not tell whether the load read the unit ahead of it. A landing that
-//! leaves a unit it covers
-//! with other bytes, where the unit held those bytes ahead of it, writes a damage row of that unit. The capturing
+//! leaves a unit it covers with other bytes than the image's, where the unit held the image's bytes ahead of it,
+//! writes a damage row of that unit. The capturing
 //! tenure wrote the seeded checkpoint, so a noted repair of the unit behind the unit's last damage row shows the
 //! unit whole to a load whose warm source carried that checkpoint, and to no other: the note holds which
 //! checkpoint the load read, so the number a history gave the checkpoint's cut decides nothing. The repair shows
@@ -180,7 +183,8 @@ pub(super) struct Load {
     retired: u64,
     /// The repairs that stood when the load's bootstrap started, which the tenure copied there: each unit that a
     /// landing of
-    /// `World::land_again` or a flip of `World::corrupt` left with the bytes the capturing tenure's writes left,
+    /// `World::land_again` or a flip of `World::corrupt` left with the bytes of the world's image of the media as
+    /// the capturing tenure left them,
     /// with the number of damage rows of that unit the history held at the repair.
     repairs: Vec<(u32, usize)>,
     /// Whether the load's warm source carried the checkpoint the capturing tenure wrote, whose write attempts
@@ -2214,9 +2218,9 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     assert_eq!(unread, [14, 15], "a read of part of a unit");
 }
 
-/// The failed-units leg counts a damaged unit until the harness landed it again, on the histories below. In each
-/// of the first eight, units
-/// of the seeded checkpoint are flipped before C's takeover, the load opens, and the load's own report passes
+/// The failed-units leg counts a damaged unit until the harness landed it again. In each history of the list
+/// below, units
+/// of the seeded checkpoint are damaged before C's takeover, the load opens, and the load's own report passes
 /// both legs and `World::judged`:
 ///
 /// - The first unit, on which the cut captured no entry, landed again: the load restores every object and counts
@@ -2243,10 +2247,24 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
 ///   stale. The landing of the first unit ends with A's own write of it and notes its repair; the landing of the
 ///   row unit lands the stale attempt and not that write, so it writes a damage row of the first unit behind the
 ///   repair. The load counts one failed unit, and a report of none fails by the leg.
+/// - An attempt of other bytes added behind A's writes: A's list gains, behind A's own write of the first unit, an
+///   attempt of that unit whose first byte differs. The landing of the flipped unit ends with the added attempt,
+///   so the unit holds other bytes than the image's: the note holds no repair, the load counts one failed unit,
+///   and a report of none fails by the leg.
+/// - A unit that A's attempts cover in part, torn in the covered part: A's list keeps one attempt of the first row
+///   unit, over its first half. A tear of a row in that half is landed again and the unit equals the image whole,
+///   though no attempt covers its second half: the note holds the repair, the load restores every object and
+///   counts no failed unit, and a report of one fails by the leg.
+/// - The same unit flipped whole: the landing puts back its first half alone. The note holds no repair, the load
+///   loses the unit's rows and counts the unit, and a report of no failed unit fails by the leg.
+/// - A landing that leaves a unit stale in its last byte: an attempt over both row units, whose bytes of the first
+///   differ in that unit's last byte, stands ahead of A's writes. The landing of the flipped second row unit
+///   leaves the first stale: it writes a damage row of the first and notes a repair of the second alone. The load
+///   loses the first unit's rows and counts one failed unit, and a report of none fails by the leg.
 ///
-/// A landing records no repair of a unit that it leaves with other bytes than A's last write of it, and writes a
-/// damage row of that unit where it held those bytes ahead of the landing: an attempt of two units that A's own
-/// write of the first unit followed leaves that unit stale.
+/// A landing records no repair of a unit that it leaves with other bytes than the image's, and writes a
+/// damage row of that unit where it held the image's bytes ahead of the landing: an attempt of two units that A's
+/// own write of the first unit followed leaves that unit stale.
 ///
 /// A load's note holds the repairs of its bootstrap's start. With the first unit flipped before C's takeover and
 /// landed again behind the end of C's bootstrap, ahead of the activation, the load read the unit flipped: it
@@ -2410,6 +2428,77 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     let rows = |event: &&Event| matches!(event, Event::Damaged { unit } if *unit == first_unit);
     let rows = world.events.iter().filter(rows).count();
     assert_eq!(rows, 2, "{name}: the flip's row and the stale landing's");
+
+    let name = "an attempt of other bytes added behind A's writes";
+    let added = |world: &mut World| {
+        let first_unit = header(world);
+        let mut other = Attempt {
+            start: u64::from(first_unit) * IO_UNIT as u64,
+            bytes: world.unit(first_unit),
+        };
+        other.bytes[0] ^= 0xFF;
+        world.a.attempts.push(other);
+        world.corrupt(first_unit);
+        let landed = world.land_again(first_unit);
+        assert_eq!(landed, 2, "A's write and the added attempt");
+    };
+    let (world, counts) = loaded(World::new(50, false), &added, name);
+    assert_eq!(counts, (50, 1), "{name}");
+    let world = wrong(world, 0, name);
+    assert!(world.loads[0].repairs.is_empty(), "{name}: no repair");
+
+    // A's list keeps one attempt of the first row unit, over the unit's first half; returns the unit.
+    let halved = |world: &mut World| {
+        let row = header(world) + 1;
+        let covering = |attempt: &Attempt| attempt.covers(u64::from(row));
+        world.a.attempts.retain(|attempt| !covering(attempt));
+        let half = Attempt {
+            start: u64::from(row) * IO_UNIT as u64,
+            bytes: world.unit(row)[..IO_UNIT / 2].to_vec(),
+        };
+        world.a.attempts.push(half);
+        row
+    };
+    let name = "a unit covered in part and torn in the covered part";
+    let torn = |world: &mut World| {
+        let row = halved(world);
+        let n = world.rows_on(row).next().expect("a row").n;
+        world.tear(row, n);
+        assert_eq!(world.land_again(row), 1, "the half attempt");
+    };
+    let (world, counts) = loaded(World::new(50, false), &torn, name);
+    assert_eq!(counts, (50, 0), "{name}");
+    let world = wrong(world, 1, name);
+    let row = header(&world) + 1;
+    assert_eq!(world.loads[0].repairs, [(row, 1)], "{name}");
+
+    let name = "a unit covered in part and flipped whole";
+    let half_landed = |world: &mut World| {
+        let row = halved(world);
+        world.corrupt(row);
+        assert_eq!(world.land_again(row), 1, "the half attempt");
+    };
+    let (world, counts) = loaded(World::new(50, false), &half_landed, name);
+    assert_eq!(counts, (9, 1), "{name}");
+    let world = wrong(world, 0, name);
+    assert!(world.loads[0].repairs.is_empty(), "{name}: no repair");
+
+    let name = "a landing that leaves a unit stale in its last byte";
+    let last_byte = |world: &mut World| {
+        let (row, _) = last_row(world);
+        let mut stale = two_units(world, row);
+        stale.bytes[IO_UNIT - 1] ^= 0xFF;
+        world.a.attempts.insert(0, stale);
+        world.corrupt(row);
+        let landed = world.land_again(row);
+        assert_eq!(landed, 2, "the stale attempt and A's write of the row unit");
+    };
+    let (world, counts) = loaded(World::new(50, false), &last_byte, name);
+    assert_eq!(counts, (9, 1), "{name}");
+    let world = wrong(world, 0, name);
+    let (row, _) = last_row(&world);
+    assert_eq!(world.loads[0].repairs, [(row, 1)], "{name}");
+    assert_eq!(world.damage_rows(row - 1), 1, "{name}: the unit left stale");
 
     let name = "a landing that leaves the unit beside it stale";
     let mut world = World::new(50, false);

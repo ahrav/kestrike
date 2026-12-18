@@ -445,13 +445,20 @@ struct World {
     /// [`report_match`].
     loads: Vec<report_match::Load>,
     /// Each repair the harness made: a unit that a landing of [`World::land_again`], or a flip of
-    /// [`World::corrupt`] that put the first bytes back, left with the bytes A's writes left, and the number of
+    /// [`World::corrupt`] that put the first bytes back, left with the bytes of the world's image
+    /// ([`World::image`]), and the number of
     /// damage rows of that unit the history held then, so the repair stands behind that many of the unit's damage
-    /// rows wherever a history sets a row later. A's writes are those of the seeded checkpoint and of A's
+    /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
     /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
     /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
     /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy.
     repairs: Vec<(u32, usize)>,
+    /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
+    /// every write of A's volume and ahead of every flip, tear, lie and landing the world makes. A unit is
+    /// repaired where its bytes on the media equal the image's whole ([`World::as_written`]), so an attempt that
+    /// a history adds to A's list is no reference for its own bytes. A block that a suffix history lands behind
+    /// the build stands on a delta unit and is not in the image.
+    image: Vec<u8>,
     /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
     /// bootstrap ([`open`]); `None` leaves each device its own bound.
     capture_bound: Option<usize>,
@@ -662,7 +669,8 @@ impl World {
     /// clients share `routes`. Its history starts with a publication of each object of `a`'s checkpoint under the
     /// object's first label, the cut record of the seeded cut and that cut's capture of each object; `later` gives
     /// an object its later label and that label's payload
-    /// unit. The caller seeds the records and fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
+    /// unit. The world takes its image of the media here ([`World::image`]). The caller seeds the records and
+    /// fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
     /// `takeover`, `restart_of_a` and `evidence` serve only a world `over` built.
     fn assemble(
         a: TenureA,
@@ -704,6 +712,7 @@ impl World {
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
         let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
+        let image = a.media.borrow().clone();
         Self {
             shard,
             fixture: false,
@@ -732,6 +741,7 @@ impl World {
             lie_taken: None,
             loads: Vec::new(),
             repairs: Vec::new(),
+            image,
             capture_bound: None,
         }
     }
@@ -745,6 +755,7 @@ impl World {
     }
 
     /// Gives the world the media `media` in place of its own, as a replacement volume: no slot of it has landed.
+    /// The world's image stays that of the first volume.
     fn replace_media(&mut self, media: crate::storage::device::sim::Media) {
         self.landed = Rc::new(RefCell::new(Landed::over(&media)));
         self.a.media = media;
@@ -886,8 +897,9 @@ impl World {
             .collect()
     }
 
-    /// Flips every byte of device unit `unit` and records the damage. A flip that puts back the bytes A's writes
-    /// left, as the second of two flips of one unit does, leaves the unit whole behind its damage row, and the
+    /// Flips every byte of device unit `unit` and records the damage. A flip that leaves the unit with the bytes
+    /// of the world's image, as the second of two flips of a unit that held them does, leaves the unit whole
+    /// behind its damage row, and the
     /// world records that as a repair ([`World::repairs`]).
     fn corrupt(&mut self, unit: u32) {
         self.flip(unit);
@@ -1133,8 +1145,10 @@ impl World {
 
     /// Lands again every write attempt of A that wrote device unit `unit`, in A's order, and returns their number.
     /// An attempt lands whole, on each unit it covers. The world records a repair, with the number of the unit's
-    /// damage rows the history holds, for each unit the landing covered that holds the bytes A's writes left
-    /// ([`World::as_written`], [`World::repairs`]). A covered unit that held those bytes ahead of the landing and
+    /// damage rows the history holds, for each unit the landing covered that holds the bytes of the world's image
+    /// whole ([`World::as_written`], [`World::repairs`]). The attempts are what lands and no reference: a unit
+    /// that an attempt a history added to A's list leaves with other bytes than the image's is not repaired. A
+    /// covered unit that held the image's bytes ahead of the landing and
     /// holds other bytes behind it, as a unit does whose own later write the landing left out, is left stale: the
     /// world records a damage row for it, which also stands behind each earlier repair of the unit.
     fn land_again(&mut self, unit: u32) -> usize {
@@ -1163,21 +1177,17 @@ impl World {
         landed
     }
 
-    /// Whether device unit `unit` holds the bytes A's writes left: A's write attempts cover every byte of the
-    /// unit, and each byte on the media is the one the last attempt that covers it wrote.
+    /// Whether device unit `unit` holds the bytes A's tenure left: its bytes on the media equal the unit's bytes
+    /// of the world's image whole ([`World::image`]). The unit is read by a bounded read, and a unit that the
+    /// media or the image do not hold whole holds none of them.
     fn as_written(&self, unit: u64) -> bool {
-        let size = IO_UNIT as u64;
-        let first = unit * size;
-        let mut left = vec![None; IO_UNIT];
-        for attempt in &self.a.attempts {
-            let end = attempt.start + attempt.bytes.len() as u64;
-            for at in attempt.start.max(first)..end.min(first + size) {
-                left[(at - first) as usize] = Some(attempt.bytes[(at - attempt.start) as usize]);
-            }
-        }
+        let first = usize::try_from(unit).ok();
+        let first = first.and_then(|unit| unit.checked_mul(IO_UNIT));
+        let bytes = first.and_then(|first| Some(first..first.checked_add(IO_UNIT)?));
         let media = self.a.media.borrow();
-        let now = &media[first as usize..(first + size) as usize];
-        left.iter().zip(now).all(|(left, now)| *left == Some(*now))
+        let held =
+            bytes.and_then(|bytes| Some((media.get(bytes.clone())?, self.image.get(bytes)?)));
+        held.is_some_and(|(now, left)| now == left)
     }
 
     /// A's acknowledged INVALIDATE of object `n`: its coverage page write and its row.
