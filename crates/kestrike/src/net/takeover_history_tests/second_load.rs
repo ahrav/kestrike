@@ -38,22 +38,27 @@
 //!
 //! In both fill arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
 //! entries: the lost entry is resident again on the payload unit its checkpoint row names, which holds the fill's
-//! record. The GET of its key ends with no byte handed out, and the entry keeps its unit. The client's outcome is
-//! `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another key `Missing`, as a
-//! lookup's fingerprint false positive, and any other failing header check `IntegrityError`, and the client reads
-//! the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one outcome `Missing`. Every
-//! object of this harness has one size, so the fill's header passes the checks ahead of its key. In the control the
-//! same GET returns the entry's exact bytes.
+//! record. The GET of its key ends with no byte handed out, and the entry keeps its unit: ahead of the GET and
+//! behind it the entry's slot names the unit and D's allocator holds it, absent from the allocator's free set. The
+//! client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another
+//! key `Missing`, as a lookup's fingerprint false positive, and any other failing header check `IntegrityError`,
+//! and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one
+//! outcome `Missing`. Every object of this harness has one size, so the fill's header passes the checks ahead of
+//! its key. In the control the same GET returns the entry's exact bytes.
 //!
-//! The case's assertions are each load's own report, the two resident sets, the record on the lost entry's payload
-//! unit and the blocks of C's suffix on the media, and the client's outcome; the history oracle's verdict on the
-//! history lies outside them. The fault is the history's own, armed by [`attached_under_a_corrupt_read`] outside
-//! the world's list of lies ([`World::lies`]), which holds a lie for a history's last successor alone, and the
-//! history holds no damage row for it: here a second successor follows the one whose read is faulted.
+//! The case's assertions are each load's own report, the two resident sets, D's allocator's hold of the lost
+//! entry's payload unit, the record on that unit and the blocks of C's suffix on the media, and the client's
+//! outcome; the history oracle's verdict on the history lies outside them. The fault is the history's own, armed
+//! by [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
+//! history's last successor alone, and the history holds no damage row for it: here a second successor follows the
+//! one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
-use crate::storage::warm_sim::{SuffixRecord, block_unit, invalidation_of, whole_block_records};
+use crate::storage::owner_fixture::units_free;
+use crate::storage::warm_sim::{
+    PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
+};
 
 /// The object C fills: no object of tenure A's cut.
 const FILLED: u8 = 51;
@@ -238,7 +243,8 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 /// `Removed`, the fill's insert on that unit and the filled entry's removal for an invalidation, each in a block
 /// of its own; when D's load ends other than open with no failed and no unread unit, no damage named and 50
 /// entries installed; and when D holds the asked object elsewhere than on the payload unit its checkpoint row
-/// names, ahead of the GET or behind it.
+/// names, or D's allocator lists that unit free, ahead of the GET or behind it. Every object of this harness holds
+/// one payload unit, so the unit is the entry's whole extent.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
     let asked = first_successor(&mut world, arm);
@@ -296,10 +302,16 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
              entries: {load:?}, {report:?}"
         );
         let resident = Some(u64::from(held));
+        // The allocator counts units from the pool's first, behind the volume's metadata prefix.
+        let extent = (u64::from(held) - PREFIX, 1);
         assert_eq!(
             unit_of(serving, asked),
             resident,
             "{arm:?}: D holds object {asked} resident on the payload unit its checkpoint row names"
+        );
+        assert!(
+            !units_free(serving.storage, extent),
+            "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
         let id = serving.send(object_key(asked));
         let (outcome, bytes, _) = serving.finish(id);
@@ -307,6 +319,10 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
             unit_of(serving, asked),
             resident,
             "{arm:?}: object {asked} keeps its unit behind the GET"
+        );
+        assert!(
+            !units_free(serving.storage, extent),
+            "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, behind the GET"
         );
         (outcome, bytes)
     });
