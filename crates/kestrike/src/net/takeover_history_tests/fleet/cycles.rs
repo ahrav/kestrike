@@ -2607,15 +2607,15 @@ mod tests {
         assert!(line.contains(lists), "{line}");
     }
 
-    /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 2 of the `large`
+    /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 12 of the `large`
     /// layout draws two reconciler crashes, one in its last round, and each dropped a loop: the run passes, and its
     /// controls read their verdicts, the log that lacks its last round among them, planted with the loop that round
     /// dropped. The same report with one loop fewer dropped, as a crash that fired on a reconciler still down
-    /// leaves it, reads the rounds witness unrun. Root 2 also draws a volume loss, so its controls hold the report
+    /// leaves it, reads the rounds witness unrun. Root 12 also draws a volume loss, so its controls hold the report
     /// whose release fired in the round of its loss.
     #[test]
     fn a_drawn_reconciler_crash_that_dropped_no_loop_leaves_the_rounds_witness_unrun() {
-        let report = run_shared(&Config::large(2)).expect("a run inside the limits");
+        let report = run_shared(&Config::large(12)).expect("a run inside the limits");
         let crashed = |(kind, _): &Drawn| *kind == Kind::ReconcilerCrash;
         assert!(report.cycles.kinds.last().is_some_and(crashed));
         let crashes = report.cycles.kinds.iter().filter(|drawn| crashed(drawn));
@@ -2624,7 +2624,7 @@ mod tests {
         let lost = |(kind, _): &Drawn| *kind == Kind::VolumeLoss;
         assert!(
             report.cycles.kinds.iter().any(lost),
-            "root 2 loses a volume"
+            "root 12 loses a volume"
         );
         assert_eq!(
             hosts::expected(&report),
