@@ -143,15 +143,33 @@ fn cold_and_silent() -> Fixture {
 
 /// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
 /// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
-/// put `Silent` first. Each kept class is also the class of the part's exception row for the same shard.
+/// put `Silent` first. The asserted tick stands behind a tick on which both shards read `Silent` and behind the
+/// replacement, so the part lists shard 2's older exception row ahead of shard 1's: the survey's rows read 1, 2 and
+/// the part's rows 2, 1, and the kept classes follow the survey's. Each kept class is also the class of the part's
+/// exception row for the same shard.
 #[test]
 fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
-    let mut fixture = cold_and_silent();
-    let tick = tick(&mut fixture, START + 200 * S);
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    let before = tick(&mut fixture, START + 200 * S);
+    assert_eq!(before.classes, [Class::Silent, Class::Silent]);
+    let lost = (volume(1), Health::Lost);
+    reconciler(&fixture.store)
+        .replacement(
+            &StandbyGate::qualified(),
+            Shard::new(1).unwrap(),
+            lost,
+            1,
+            layout(),
+        )
+        .unwrap();
+    let tick = tick(&mut fixture, START + 210 * S);
     let rows = &tick.survey.status().shards;
     let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
     assert_eq!(shards, [1, 2]);
     assert_eq!(tick.classes, [Class::Cold, Class::Silent]);
+    let listed: Vec<u32> = (tick.part.rows.iter()).map(|row| row.shard.get()).collect();
+    assert_eq!(listed, [2, 1], "the part lists its older row first");
     for (row, kept) in rows.iter().zip(&tick.classes) {
         let listed = tick
             .part

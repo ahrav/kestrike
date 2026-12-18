@@ -33,12 +33,13 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
 }
 
 /// A class for each row of [`status`], in the rows' order. The writer prints the classes its context holds: the third
-/// row's class is one that its state, `Replacing`, does not fix, so a writer that took a row's class from its state
-/// would print another.
+/// row's class, `Fresh`, is one that its state, `Replacing`, does not fix, and it stands ahead of `Silent` here and
+/// behind it in the classes' declared order, so a writer that took a row's class from its state, or that sorted its
+/// context's classes before it paired them, would print another.
 static ROWS: [Class; 6] = [
     Class::Served,
     Class::Recovering,
-    Class::Withdrawn,
+    Class::Fresh,
     Class::Silent,
     Class::Silent,
     Class::Silent,
@@ -146,7 +147,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
         "class": "Recovering",
     });
-    let mut replacing = empty(3, "Replacing", "Withdrawn");
+    let mut replacing = empty(3, "Replacing", "Fresh");
     replacing["phase"] = json!("Created");
     replacing["volume"] = json!("vol-0a");
     let mut directory = empty(4, "Unobserved", "Silent");
