@@ -53,8 +53,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
-    AttachFacts, BufferArena, CommandToken, DeviceRange, DeviceStatus, Disk, Operation,
-    PersistenceProfile, PoolKind, QuiesceStatus, RefusalReason, SubmitRefusal,
+    AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
+    Operation, PersistenceProfile, PoolKind, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
 
 const UNIT: u64 = PIECE as u64;
@@ -9416,6 +9416,106 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         let why = &report.observed.unread;
         assert_eq!(verdict(&result), printed, "{what}: {why:?}");
         assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
+    }
+}
+
+/// The read at a landed hold is held to the writes the record states ahead of the held write. A tenure
+/// under `suffix-landed` writes, through the wrapper over the simulated disk, the delta region's first
+/// unit, a payload unit and the delta region's first unit again: the first two complete, and the third
+/// is held, lands and has its completion withheld. The medium then reads back as the held write's bytes
+/// there, so the unit reads whole as its hold requires and each piece of the plan reads as an image the
+/// record admits. Where the medium held the first write's bytes at the hold, the trip record's old image
+/// is that write's and the check passes. Where the medium lost them between that write's completion and
+/// the hold, the trip record states the other bytes the wrapper's read gave: the reading states the
+/// first write's piece as failed, and the check reads `check:completed-write`.
+#[test]
+fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_behind_the_landing() {
+    let landed = Instant::SuffixLanded;
+    // The delta region begins at unit 21 and the payload at unit 32.
+    let layout = Layout {
+        units: 32,
+        slots: 3,
+        slot_units: 4,
+        entries: 1,
+    };
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (lent, other) = ([piece(0xa1), piece(0xf1), piece(0xb2)], piece(0xc3));
+    let arena = arena_with(4, lent.len() as u32);
+    let buffers: Vec<_> = (lent.iter())
+        .map(|bytes| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
+            buffer
+        })
+        .collect();
+    for lost in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        let begun = Header {
+            instant: landed,
+            ..header(1)
+        };
+        let mut writes = Writes::begin(dir, &begun).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let device = control.clone();
+        let hold = writes.arm(&layout, Box::new(|| {})).expect("a hold");
+        hold.turn = Box::new(move || device.tick(64));
+        let mut held = hold::HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        let media = control.shared_media();
+        let place = suffix as usize..suffix as usize + PIECE;
+        for (number, (at, buffer)) in [suffix, fill, suffix].into_iter().zip(&buffers).enumerate() {
+            if lost && number == 2 {
+                // The medium loses the first write's bytes behind its completion and ahead of the hold.
+                media.borrow_mut()[place.clone()].copy_from_slice(&other);
+            }
+            let token = CommandToken::from_raw(number as u64 + 1);
+            let range = DeviceRange::new(at, UNIT as u32).unwrap();
+            let memory = buffer.range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            let submitted = unsafe { held.submit_write(token, range, memory) };
+            assert_eq!(submitted, Ok(()), "write {number}");
+            control.tick(64);
+            let mut done = Vec::with_capacity(4);
+            held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+            assert_eq!(done.len(), usize::from(number < 2), "write {number}");
+        }
+        let trip = Trip::standing(dir)
+            .unwrap()
+            .expect("the hold's trip record");
+        let stood = if lost { &other } else { &lent[0] };
+        assert_eq!(
+            trip.old,
+            [sha256_of(stood)],
+            "what the read at the hold gave"
+        );
+        assert_eq!(trip.new, [sha256_of(&lent[2])], "the held write's bytes");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        let medium = media.borrow().clone();
+        assert_eq!(medium[place], lent[2][..], "the held write landed");
+        started(dir, 2);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let unit = report.held.clone().expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("new", false), "lost: {lost}");
+        let read = (report.observed.read, report.observed.unread.clone());
+        assert_eq!(read, (report.settled, None), "each piece of the plan read");
+        let printed = if lost {
+            (false, UNSTORED)
+        } else {
+            (true, "Warm")
+        };
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        assert_eq!(verdict(&result), printed, "lost: {lost}");
+        assert_eq!(fact_of(dir, &report), lost.then_some(UNSTORED));
+        let failed = lost.then_some(Failed {
+            write: 0,
+            start: suffix,
+            len: PIECE as u32,
+            given: PIECE as u32,
+        });
+        assert_eq!(report.observed.failed, failed, "lost: {lost}");
     }
 }
 

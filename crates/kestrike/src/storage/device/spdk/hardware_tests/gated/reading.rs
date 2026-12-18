@@ -107,7 +107,12 @@
 //!   last line, which states the same hold ([`tripped`]); a record whose last line states a hold beside no
 //!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
 //!   write whose completion it withheld: the last write the record states at the hold's range has no
-//!   terminal, and its digests are the trip record's new image. The check derives the classes
+//!   terminal, and its digests are the trip record's new image. The trip record's old image is what the
+//!   wrapper read at the hold, and is held to the writes the record states ahead of that write: a piece
+//!   under which they state one completed write, of the held piece's length and under no unresolved
+//!   write, read as that write's at the hold, or the write was lost and the reading and the check read
+//!   `check:completed-write`, also where the unit reads whole as the held write's ([`Replay::lost`]). A
+//!   piece the record states no one image of is held to none. The check derives the classes
 //!   again, from the reads the report keeps of the unit and the trip record it finds, and takes the line's
 //!   word for none.
 
@@ -869,9 +874,9 @@ pub(crate) struct Retained {
     /// The hold the last line taken states. The wrapper states nothing behind a hold's line, so no line of
     /// the record follows one.
     parked: Option<Parked>,
-    /// The digests of the write whose completion that hold withheld, for a landed hold: those of the last
-    /// write the record states at the hold's range.
-    landed: Option<Vec<String>>,
+    /// The place among the writes of the write whose completion that hold withheld, for a landed hold: the
+    /// last write the record states at the hold's range.
+    landed: Option<usize>,
     /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
     /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
     ended: bool,
@@ -930,8 +935,9 @@ impl Retained {
     /// A landed hold withheld the completion of a write the wrapper stated and passed on. So the last
     /// write the record states at a landed hold's range is that write, with no terminal: the wrapper
     /// states a hold behind no write of the range that completed, failed or was refused, and behind no
-    /// range it stated no write of. The hold keeps that write's digests, which the trip record's new
-    /// image is held to ([`tripped`]). A kept write has no line, and a kept hold is bound to none.
+    /// range it stated no write of. The hold keeps that write's place: its digests are what the trip
+    /// record's new image is held to ([`tripped`]), and the writes ahead of it state what its range held
+    /// at the hold ([`stood_under`]). A kept write has no line, and a kept hold is bound to none.
     ///
     /// # Errors
     ///
@@ -985,10 +991,10 @@ impl Retained {
         self.parked = parked(line);
         if let Some(hold) = self.parked.as_ref().filter(|hold| !hold.kept) {
             let ranged = (hold.start, u64::from(hold.len));
-            let held = |write: &&Stated| (write.start, write.len) == ranged;
-            let passed = self.writes.iter().rev().find(held);
-            let passed = passed.filter(|write| matches!(write.fate, Fate::Flying));
-            self.landed = Some(passed.ok_or(Untaken::Unpassed)?.digests.clone());
+            let held = |write: &Stated| (write.start, write.len) == ranged;
+            let passed = self.writes.iter().rposition(held);
+            let passed = passed.filter(|at| matches!(self.writes[*at].fate, Fate::Flying));
+            self.landed = Some(passed.ok_or(Untaken::Unpassed)?);
         }
         self.ended |= line.get("unheld").is_some();
         // A line adds at most one write, with the digests the test above counted, or one attach's profile.
@@ -1131,6 +1137,10 @@ pub(crate) fn replay_within(
     let pieces =
         settled(&writes).map_err(|unsettled| format!("{WRITES} states {}", unsettled.stated()))?;
     let unjudged = (pieces.plan.len() - pieces.compared) as u64 - pieces.overlapped;
+    // A landed hold's write is the last the record states at its range: the writes ahead of it state what
+    // the range held when the wrapper read it at the hold.
+    let stood = landed.map_or_else(Vec::new, |held| stood_under(&writes[..held], &writes[held]));
+    let landed = landed.map(|held| writes[held].digests.clone());
     Ok(Replay {
         header,
         plan: pieces.plan,
@@ -1140,9 +1150,37 @@ pub(crate) fn replay_within(
         profiles,
         parked,
         landed,
+        stood,
         reach,
         sha256: sha256_of(record),
     })
+}
+
+/// `stood_under` is what the writes `ahead` of a landed hold's write left at each piece of that write, `held`,
+/// in the device's order, where the record states it as one image: the piece of the one completed write
+/// that stands there, of the held piece's length and under no unresolved write. The wrapper read the
+/// range at the hold with no earlier write over it still with a driver, so such a piece held that
+/// write's bytes then, and the trip record's old image is held to it ([`Replay::lost`]). `None` for a
+/// piece the record states no one image of: fresh space, a piece under a write with no recorded terminal
+/// or under a qualified write that failed, a piece whose completed write is of another length than the
+/// held piece, and every piece where the writes ahead settle no plan ([`settled`]).
+fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
+    let plan = settled(ahead).map_or_else(
+        |_| Vec::new(),
+        |mut pieces| {
+            pieces.plan.truncate(pieces.compared);
+            pieces.plan
+        },
+    );
+    let piece = |at: usize| {
+        let offset = (at * PIECE) as u64;
+        let len = (held.len - offset).min(PIECE as u64) as u32;
+        let place = plan.binary_search_by_key(&(held.start + offset), |piece| piece.start);
+        let under = &plan[place.ok()?];
+        let one = under.settled.as_ref().filter(|_| under.later.is_empty());
+        one.filter(|image| image.len == len).cloned()
+    };
+    (0..held.digests.len()).map(piece).collect()
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of
@@ -1170,7 +1208,9 @@ pub(crate) trait Medium {
 /// The first piece a reading found to hold no image the record admits: `write` is the completed write over the
 /// piece, or the later write where none stands under it, `len` is the piece's extent, the most bytes an image
 /// the record admits for it holds, and `given` is the count of those bytes the medium gave, below `len` for a
-/// short read and `len` for a piece that read whole with other bytes.
+/// short read and `len` for a piece that read whole with other bytes. A completed write that the read at a
+/// landed hold found lost ([`Replay::lost`]) is stated the same way: by that write, its piece and the piece's
+/// length as `given`, since the wrapper's read gave the piece whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) write: u64,
@@ -2022,7 +2062,10 @@ impl Report {
     /// order, do not hold the digests a read of their piece leaves or go past its last, where the
     /// line does not state the record as the replay gives it ([`Report::states`]), and for a reading that
     /// left something unread ([`Report::fact`]): kept reads that are fewer than the plan's pieces among
-    /// them, since the line's counts are then short of the record's.
+    /// them, since the line's counts are then short of the record's. The comparison shows nothing of a
+    /// completed write that the read at a landed hold found lost, which the trip record keeps and the
+    /// medium no longer shows: [`Report::verdict`] states that piece ahead of these facts, and a line
+    /// that states it as failed is, by this function alone, a line the comparison does not hold.
     pub(crate) fn judged(&self, checked: &Start, replay: &Replay) -> Option<&'static str> {
         let shown = compared_with(&replay.plan, &self.observed.seen);
         self.judged_by(checked, replay, &shown)
@@ -2079,10 +2122,17 @@ impl Report {
     /// over `replay`, the check's own replay of the writes record the report states, and the trip record
     /// of `dir`, or `None` where the reading stands whole and the held unit read as its hold requires.
     /// It is the one composition of the check's codes for a report whose record replays: the check
-    /// prints what it gives. It runs the comparison of the plan with the kept reads once, and reads the
-    /// trip record once, and only where the reading's own facts leave the verdict to the unit.
+    /// prints what it gives. It reads the trip record once and runs the comparison of the plan with the
+    /// kept reads once.
     ///
-    /// The reading's facts come first ([`Report::judged`]), and where they pass, the held unit's fact
+    /// A report of another run, cycle or start reads [`UNREAD`]. Then the read at a landed hold is held
+    /// to the record: [`UNSTORED`] where the trip record the check takes states, for a piece under which
+    /// the record states one completed write ahead of the held write, another old image than that
+    /// write's ([`Replay::lost`]), whatever the report's line states and whatever the unit reads as,
+    /// whole as the held write's among it. The check derives that from the trip record and its own
+    /// replay, and takes the report's failed piece for it on no word.
+    ///
+    /// The reading's facts come next ([`Report::judged`]), and where they pass, the held unit's fact
     /// stands ([`Report::unit`]). One failure of the completed writes is the held unit's: where the
     /// reading's fact is [`UNSTORED`] and the unit's is [`UNHELD`], the verdict is [`UNHELD`] where the
     /// comparison fails by the unit alone ([`Report::fails_by`]). A unit over a settled piece that reads
@@ -2095,12 +2145,19 @@ impl Report {
         dir: &Path,
         replay: &Replay,
     ) -> Option<&'static str> {
+        if self.by != *checked {
+            return Some(UNREAD);
+        }
+        let trip = tripped(dir, replay);
+        let taken = trip.as_ref().ok().and_then(Option::as_ref);
+        if taken.is_some_and(|trip| replay.lost(trip).is_some()) {
+            return Some(UNSTORED);
+        }
         let shown = compared_with(&replay.plan, &self.observed.seen);
         let read = self.judged_by(checked, replay, &shown);
         if !matches!(read, None | Some(UNSTORED)) {
             return read;
         }
-        let trip = tripped(dir, replay);
         let unit = self.unit(&trip);
         match (read, unit, trip) {
             (None, unit, _) => unit,
@@ -2302,6 +2359,10 @@ pub(crate) struct Replay {
     /// states at the hold's range, which has no terminal. `None` for a kept hold, whose write has no line,
     /// and for a record that states no hold.
     pub(crate) landed: Option<Vec<String>>,
+    /// For a landed hold, what the writes ahead of the held write left at each piece of its range, in the
+    /// device's order, where the record states it as one image ([`stood_under`]); `None` at a piece it
+    /// states no one image of. Empty for a kept hold and for a record that states no hold.
+    pub(crate) stood: Vec<Option<Settled>>,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper
@@ -2330,6 +2391,27 @@ impl Replay {
         let at = |part: &[Judged]| part.binary_search_by_key(&start, |piece| piece.start).ok();
         let behind = || Some(at(self.touched())? + self.compared);
         at(self.judged()).or_else(behind)
+    }
+
+    /// `lost` is the first piece of the unit of `trip`, the trip record of the landed hold the record
+    /// states ([`held_to`]), that the read at the hold found to hold other bytes than the one completed
+    /// write the record states there ahead of the held write ([`Replay::stood`]): that write's bytes
+    /// were lost ahead of the hold. The held write then landed over the piece, so a later read of the
+    /// medium gives the held write's bytes and shows nothing of the loss; the trip record's old image
+    /// is what keeps it. The piece is stated as one that read whole with other bytes. `None` for a kept
+    /// hold, whose unit the medium still holds as it stood and the plan's comparison judges, and where
+    /// each piece the record states one image of read as that image at the hold.
+    fn lost(&self, trip: &Trip) -> Option<Failed> {
+        let differs = |(stood, old): (&Option<Settled>, &String)| {
+            let stood = stood.as_ref().filter(|stood| stood.sha256 != *old)?;
+            Some(Failed {
+                write: stood.write,
+                start: stood.start,
+                len: stood.len,
+                given: stood.len,
+            })
+        };
+        self.stood.iter().zip(&trip.old).find_map(differs)
     }
 }
 
@@ -2601,6 +2683,8 @@ pub(crate) struct Under<'u> {
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
 /// for nothing, and one that does not replay leaves a report that states why. The report's counts and its
 /// failed piece are the comparison of the record's plan with the reads the road kept ([`compared_with`]);
+/// where that comparison fails no piece, the failed piece is the completed write that the read at a landed
+/// hold found lost, by the trip record and the record alone ([`Replay::lost`]);
 /// the road's own word is taken for the reason its reads ended, and for nothing else. The file holds the
 /// report's line and those reads behind it ([`Report::filed`]).
 ///
@@ -2663,6 +2747,11 @@ pub(crate) fn taken(
             // read, leave the reading unmade. The pieces it did read stay in the report.
             let held = match trip {
                 Ok(Some(trip)) => {
+                    // A completed write that the read at a landed hold found lost is a failed piece of
+                    // this reading, whatever the unit reads as behind the held write's landing.
+                    if observed.failed.is_none() {
+                        observed.failed = replay.lost(&trip);
+                    }
                     let read = Unit::read(&trip, beyond);
                     if !read.as_ref().is_some_and(Unit::entire) {
                         observed.unread.get_or_insert(UNSEEN.to_owned());
