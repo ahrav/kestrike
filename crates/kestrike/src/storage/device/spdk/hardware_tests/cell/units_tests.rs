@@ -3565,7 +3565,7 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
         "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
     );
     let what = "a replacement over another directory";
-    assert_eq!(outcome, Err(refused), "{what}");
+    assert_eq!(outcome, Err(refused.clone()), "{what}");
     let read_twice = [&list, &read, &stop, &pause, &list, &read, &pause, &list];
     assert_eq!(log, read_twice.map(String::clone), "{what}");
 
@@ -3598,6 +3598,37 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let (read_other, stop_other) = (format!("read {other}"), format!("stop {other}"));
     let both = [&list, &read_other, &stop_other, &read, &stop, &pause, &list];
     assert_eq!(log, both.map(String::clone), "{what}");
+
+    let (outcome, log) = ended(
+        &[&[&named, &other], &[]],
+        &[(&named, own.as_str()), (&other, own.as_str())],
+    );
+    let what = "a not-loaded answer ahead of another unit of its listing";
+    assert_eq!(outcome, Ok(true), "{what}");
+    let ahead = [&list, &read, &stop, &read_other, &stop_other, &pause, &list];
+    assert_eq!(log, ahead.map(String::clone), "{what}");
+
+    let launches = [
+        (&other, own.as_str()),
+        (&named, own.as_str()),
+        (&named, foreign.as_str()),
+    ];
+    let (outcome, log) = ended(&[&[&other, &named], &[&named], &[&named]], &launches);
+    let what = "the not-loaded name listed again behind the other unit's end";
+    assert_eq!(outcome, Err(refused), "{what}");
+    let again = [
+        &list,
+        &read_other,
+        &stop_other,
+        &read,
+        &stop,
+        &pause,
+        &list,
+        &read,
+        &pause,
+        &list,
+    ];
+    assert_eq!(log, again.map(String::clone), "{what}");
 }
 #[test]
 fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_shows() {

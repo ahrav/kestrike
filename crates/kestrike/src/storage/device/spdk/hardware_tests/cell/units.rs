@@ -904,8 +904,8 @@ pub(crate) fn awaited_by(
 ///
 /// # Errors
 ///
-/// `ended` returns an error that names each recorded unit and its reason. A listing error, a stop request's error,
-/// a row that names no unit and a listing at or past `limit_us` return an error as well.
+/// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
+/// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
