@@ -401,7 +401,8 @@ impl Fleet<'_> {
                 return false;
             };
             let next = receipt.request.generation.get() == record.generation.get() + 1;
-            let named = (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
+            let named =
+                (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
             next && named && !receipt.held
         })
     }

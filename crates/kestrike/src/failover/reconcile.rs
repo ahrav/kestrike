@@ -45,7 +45,8 @@
 //!   caller detaches an ended entry only with a [`Detachable`], which a read showing the entry ended with no pair
 //!   makes. The caller detaches an instance that lists again after its entry's gone mark only with a [`Relisted`],
 //!   which a read showing the host's latest entry gone and no attach or ended entry bound to its instance makes
-//!   (DETACH-RELISTED).
+//!   (DETACH-RELISTED). [`Reconciler::displacement`] supplies the [`Displacement`] witness for FLIP-FENCE, which
+//!   ties attachment evidence from a loss flip's displaced active volume to the receipt's request and attempt.
 //! - GONE-AFTER-CLEAN-LISTINGS: [`Reconciler::release_attach`] records an ended entry gone only for two listings at
 //!   least the settle time apart, both at least the settle time after the caller's last attach or detach request for
 //!   the instance, both omitting it; a gone entry's host may attach again (ATTACH-AFTER-GONE). The caller meets the
@@ -407,6 +408,7 @@ impl Relisted {
     }
 }
 
+/// A volume record entry as its `AttachmentEvent`'s `(host, seq, instance)`.
 pub type BoundEntry = (Host, u32, Option<InstanceId>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1368,6 +1370,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
+    /// FLIP-FENCE: the witness ties attachment evidence from the displaced active volume to a specific request and
+    /// attempt.
     pub fn displacement(
         &mut self,
         shard: Shard,
@@ -2206,12 +2210,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.flip_of(shard, target)
     }
 
-    /// Flips the shard as [`Reconciler::flip`] does when the shard record names `spare` as the shard's spare.
+    /// FLIP-FENCE: `flip_to` applies [`Reconciler::flip`] to `fence.witness.shard` when the shard and listings
+    /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare, and
+    /// `fenced` must admit the fence. The active volume record that `flip_read` reads must hold the witness's
+    /// entries, ahead of the first write.
     ///
     /// # Errors
     ///
-    /// When the shard record matches `target` but names another spare or none, `flip_to` returns
-    /// [`ReconcileError::Conflict`]. Other errors follow [`Reconciler::flip`].
+    /// `flip_to` returns [`ReconcileError::Stale`] when `record.generation <= witness.target.generation` and
+    /// `Target::of(record) != witness.target`, and [`ReconcileError::Conflict`] for another active volume or spare,
+    /// or a fence `fenced` refuses.
     pub fn flip_to(
         &mut self,
         _gate: &StandbyGate,
@@ -2415,6 +2423,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
+        // FLIP-FENCE: `flip_read` returns `ReconcileError::Conflict` before the first write if the active volume's
+        // bound entries differ from `witness.entries`.
         if fence.is_some_and(|witness| bound_entries(active.value()) != witness.entries) {
             return Err(ReconcileError::Conflict);
         }
@@ -3279,7 +3289,9 @@ fn fenced(fence: &Fence<'_>) -> bool {
     };
     let empty = |listed: &DisplacedListing<'_>| listed.listing.instances.is_empty();
     let (at, later) = (first.listing.at, second.listing.at);
-    [first, second].into_iter().all(|listed| own(listed) && empty(listed))
+    [first, second]
+        .into_iter()
+        .all(|listed| own(listed) && empty(listed))
         && settled(fence.timing, at, later)
 }
 

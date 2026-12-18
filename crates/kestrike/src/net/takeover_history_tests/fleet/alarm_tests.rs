@@ -778,11 +778,12 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
-/// The lone volume loss fires its stated set: the zone loop judges s3's volume lost (`volume-lost`), and the owner's
-/// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`). Under
-/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
-/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing, and the shard with no live owner and no blocker reads silent.
+/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's
+/// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`), and the shard
+/// has no live owner for longer than six statuses while the flip waits for the lost volume's detach to settle
+/// (`shard-silent`). Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and
+/// `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume
+/// healthy, so `volume-lost` reads missing.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -793,7 +794,7 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]");
+    assert_eq!(listed, "missing [\"volume-lost\"] extra []");
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds

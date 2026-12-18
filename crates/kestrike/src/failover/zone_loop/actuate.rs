@@ -315,6 +315,7 @@ pub enum Reason {
     /// The replacement volume's attachment listing shows another instance or a second attachment of its attaching
     /// host's instance, or, for a replacement the shard record names spare, no attachment of that instance; or the
     /// replacement's record reads retired, as after an earlier rejection.
+    /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record.
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
@@ -1088,9 +1089,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let kept = !self.rejected.contains_key(&made);
                 let requests = held.record.spare.is_none();
                 let landed = landed(view, held, made) == Some(true);
-                let named = (held.record.spare).is_some_and(|(spare, host)| {
-                    spare == made && attacher == Some(host)
-                });
+                let named = (held.record.spare)
+                    .is_some_and(|(spare, host)| spare == made && attacher == Some(host));
                 let displaced = view.listing(held.record.active);
                 let fences = named && landed && displaced.is_none_or(|ids| !ids.is_empty());
                 admitted && available && live && kept && ((requests && !landed) || fences)

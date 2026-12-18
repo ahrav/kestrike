@@ -121,7 +121,9 @@
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
-//!   later generation raises a step conflict.
+//!   later generation raises a step conflict. The flip's precondition is its fence (FLIP-FENCE in
+//!   `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence` kept for the receipt's
+//!   attempt.
 //! - ABANDON-ENTRY: `abandon` follows this tick's listing of the created volume as lost under an unheld receipt, a
 //!   receipt read in the same step equal to the survey's, and the retirement of that volume by
 //!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it and otherwise retires
@@ -172,7 +174,7 @@
 //! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
 //!   on that volume's record and left the record at or past active, so the retirement's check of that name holds
 //!   and it reads no receipt. It writes the volume's
-//!   retired state and the settling shard write; the volume stays attached.
+//!   retired state and the settling shard write.
 //! - SUPERSEDED-RECEIPT: a receipt of an earlier request that still reads `Issued`, or records a created volume the
 //!   shard names in no role and whose record is short of retired, refuses the start of a later replacement with a
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
@@ -972,12 +974,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// Flips `shard` to its verified `spare` and retires the `displaced` volume.
+    /// Flips `shard` to its verified `spare` behind the loss flip's fence and retires the `displaced` volume.
     /// Because the flip makes the spare's host the shard's owner, the flip defers the ownership write and waits for
     /// `Attacher` while `ZoneLoop::moving` holds that host (SERVED in `zone_loop::deploy`).
     /// A rebuilt gate holds each host under a move outside the deploy gate until the move's `HostMoved`
     /// ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)), and `Moves::Unknown` holds every host.
     /// The check gates only this loop's shard-record write, using the loop's reading of host moves.
+    /// FLIP-FENCE: Each graceful detach requires one call of the budget, and the flip's write follows
+    /// `Fenced::Settled` alone, through `Reconciler::flip_to` with both kept listings.
     fn promote(
         &mut self,
         gate: &StandbyGate,

@@ -230,13 +230,24 @@ fn the_flip_guard_stands_behind_its_callers_past_stale_and_spare_checks() {
             let exact = crate::storage::store_tests::target_now(&store, sid());
             let generation = ShardGeneration::new(exact.generation.get() + 1).unwrap();
             let namespace = record().namespace;
-            let request = crate::failover::loss::Request { namespace, shard: sid(), generation };
+            let request = crate::failover::loss::Request {
+                namespace,
+                shard: sid(),
+                generation,
+            };
             let spare = (vol("vol-0b"), host(SPARE));
             let place = (record().active, spare);
             let witness = Displacement::forged((sid(), exact), (request, 1), place, Vec::new());
             let listings = witness.emptied([1, 2]);
-            let timing = Settle { requested: 0, settle: 1 };
-            let fence = Fence { witness: &witness, listings: &listings, timing };
+            let timing = Settle {
+                requested: 0,
+                settle: 1,
+            };
+            let fence = Fence {
+                witness: &witness,
+                listings: &listings,
+                timing,
+            };
             let to = recorded(&recorder).flip_to(&gate, fence);
             assert_eq!(to, Err(ReconcileError::Conflict), "{case}");
             assert!(only_shard_read(&recorder), "{case}");

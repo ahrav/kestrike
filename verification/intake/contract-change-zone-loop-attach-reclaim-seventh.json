@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim names the loss flip's fence as the one detach outside the reclaim steps. The fence takes a Displacement (failover/reconcile.rs) in place of a Detachable or a Relisted, names the displaced active volume and one instance an entry of its record binds, and keeps its request time in reclaim's per-volume, per-instance map (failover/zone_loop/reclaim.rs), so DETACH-LISTED spaces the repeat requests of both senders and RECORD-SETTLED holds a new attach entry of the pair behind the fence's request. The detach guard (failover/zone_loop_tests/detach_guard.rs) admits the fence's one call in the gated ZoneLoop::promote beside the reclaim step's call and the gated actuation step's call of it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"and the one other detach, a loss flip's fence\". failover::zone_loop::tests::replace::fence::an_unknown_detach_reply_waits_and_repeats_its_request_after_the_settle_time asserts that the fence's repeat request follows its unknown first request by detach_settle_us exactly; failover::zone_loop::tests::replace::fence::the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings asserts one request for each bound instance in each settle period while the listing shows them; failover::zone_loop::tests::replace::fence::a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again asserts the repeat of a relisted instance; and failover::zone_loop::tests::detach_guard::each_planted_detach_outside_the_gated_actuation_fails_the_rule plants the fence's call outside promote, a promote with no gate and a promote with no call, each with its finding."
+  }
+}

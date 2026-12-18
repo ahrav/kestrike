@@ -443,6 +443,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// FLIP-FENCE: `fence` checks both the fresh attachment listing and the survey listing for `witness.volume()`. A
+    /// parseable identifier outside `witness`'s bindings alarms `Foreign`. A bound instance listed in
+    /// either listing drops the kept listing and returns `Listed`, whose `due` holds the distinct bound instances of
+    /// the fresh listing whose detach is due. A failed fresh read takes the `Unlisted` path immediately. After the
+    /// `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
+    /// `Unlisted` preserves `fencing.kept`. A clean listing taken `detach_settle_us` after the last request's return
+    /// becomes the first kept listing, and one taken `detach_settle_us` after that returns `Settled`.
+    /// When `from_us` is set, the overdue deadline is `from_us.max(floor).saturating_add(bound)`, with `bound` the
+    /// saturating product `settle_us.saturating_mul(FENCE_PERIODS)`. At or after that deadline, the `Unlisted` path
+    /// alarms `Fence` and `Listed` sets `overdue` to `true`.
     pub(super) fn fence(
         &mut self,
         tick: &mut Tick<'_>,
@@ -455,7 +465,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let floor = tick.started_us.saturating_add(tick_us);
         let at = tick.surveyed_us;
         let bound = settle_us.saturating_mul(FENCE_PERIODS);
-        let fencing = self.fences.entry(shard).or_insert_with(|| Fencing::of(witness));
+        let fencing = self
+            .fences
+            .entry(shard)
+            .or_insert_with(|| Fencing::of(witness));
         if !fencing.fences(witness) {
             *fencing = Fencing::of(witness);
         }
@@ -528,7 +541,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     fn fence_requested(&self, witness: &Displacement, floor: u64) -> Option<u64> {
         let volume = witness.volume();
-        let own = self.fences.get(&witness.shard()).and_then(|fencing| fencing.last);
+        let own = self
+            .fences
+            .get(&witness.shard())
+            .and_then(|fencing| fencing.last);
         let detaches = (witness.entries().iter())
             .filter_map(|&(_, _, instance)| self.detached.get(&(volume, instance?)).copied());
         let sent = own.into_iter().chain(detaches).map(|sent| sent.returned_us);
@@ -561,7 +577,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn fence_overdue(&self, shard: Shard, held: &ShardRecords, at: u64) -> bool {
         let config = self.bounds.config();
         let bound = config.detach_settle_us.saturating_mul(FENCE_PERIODS);
-        let fencing = self.fences.get(&shard).filter(|fencing| fencing.stands(held));
+        let fencing = self
+            .fences
+            .get(&shard)
+            .filter(|fencing| fencing.stands(held));
         let from = fencing.and_then(|fencing| fencing.from_us);
         from.is_some_and(|from| at >= from.saturating_add(bound))
     }

@@ -1334,6 +1334,7 @@ pub(crate) struct HostActor {
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
+    pub(super) held_volumes: Vec<(u32, VolumeId)>,
     pub(super) log: MemLog,
 }
 
@@ -1474,6 +1475,8 @@ pub(crate) struct HostLog {
     /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
     /// by, covers the list.
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
+    /// `held_volume[i]` identifies the volume of `held[i]`.
+    pub(crate) held_volume: Vec<VolumeId>,
 }
 
 /// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
@@ -1527,6 +1530,7 @@ impl core::fmt::Debug for HostLog {
             parked_published,
             role_changes,
             dropped_targets: _,
+            held_volume: _,
         } = self;
         f.debug_struct("HostLog")
             .field("nominations", nominations)
@@ -3785,6 +3789,7 @@ impl<'c> Fleet<'c> {
         host.probes.clear();
         host.published.clear();
         host.held.clear();
+        host.held_volumes.clear();
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
@@ -3824,6 +3829,7 @@ impl<'c> Fleet<'c> {
                 probes: Vec::new(),
                 published: Vec::new(),
                 held: Vec::new(),
+                held_volumes: Vec::new(),
                 log: MemLog::default(),
             })
             .collect();
@@ -4096,13 +4102,19 @@ impl<'c> Fleet<'c> {
                         .filter(|entry| entry.phase == Some(OwnerPhase::Held))
                         .collect();
                     let shards = held.iter().map(|entry| entry.shard.get()).collect();
-                    let before = std::mem::replace(&mut self.hosts[member].held, shards);
+                    self.hosts[member].held = shards;
+                    let volumes = held
+                        .iter()
+                        .map(|entry| (entry.shard.get(), entry.volume))
+                        .collect();
+                    let before = std::mem::replace(&mut self.hosts[member].held_volumes, volumes);
                     for entry in held
                         .into_iter()
-                        .filter(|entry| !before.contains(&entry.shard.get()))
+                        .filter(|entry| !before.contains(&(entry.shard.get(), entry.volume)))
                     {
                         let round = self.round - self.host_start;
                         self.log.held.push((round, host, entry.shard.get()));
+                        self.log.held_volume.push(entry.volume);
                         let r = entry.recovery;
                         self.log
                             .held_recovery

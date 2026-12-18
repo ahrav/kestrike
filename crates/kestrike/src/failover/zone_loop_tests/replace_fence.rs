@@ -11,9 +11,9 @@ use crate::storage::store::Key;
 use super::super::actuate::{Cell, plant_record, shard};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
-use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, peer, receipt, record_of};
 use super::super::turns::replace_of;
 use super::super::world::{DetachFault, Event};
+use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, peer, receipt, record_of};
 
 const SETTLE_US: u64 = 300 * S;
 const TICK_US: u64 = 10 * S;
@@ -116,20 +116,45 @@ fn the_fence_detaches_each_bound_instance_and_flips_once_behind_two_settled_list
     assert_eq!(verdict(&first), Some(Verdict::Wait(Reason::Settling)));
     let replaced = first.step.and_then(|step| step.replaced);
     assert_eq!(replaced, Some(Replaced::Fenced(DetachReply::Accepted)));
-    assert!(first.detaches.iter().all(|&(volume, _)| volume == lost.active));
-    let sent = first.detaches.iter().map(|&(_, instance)| instance).collect();
+    assert!(
+        first
+            .detaches
+            .iter()
+            .all(|&(volume, _)| volume == lost.active)
+    );
+    let sent = first
+        .detaches
+        .iter()
+        .map(|&(_, instance)| instance)
+        .collect();
     assert_eq!(sorted(sent), sorted(bound));
     assert!(!flipped(&cell, &lost));
     let returned = first.at + TICK_US;
     let turns = turns_to_flip(&mut cell, &lost);
     let (last, waits) = turns.split_last().unwrap();
     for waited in waits {
-        assert_eq!(verdict(waited), Some(Verdict::Wait(Reason::Settling)), "{}", waited.at);
+        assert_eq!(
+            verdict(waited),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{}",
+            waited.at
+        );
         assert!(waited.detaches.is_empty(), "{}", waited.at);
     }
-    assert_eq!(last.step.and_then(|step| step.replaced), Some(Replaced::Flipped));
-    assert!(last.at >= returned + 2 * SETTLE_US, "{} {returned}", last.at);
-    assert!(last.at < returned + 2 * SETTLE_US + TICK_US, "{} {returned}", last.at);
+    assert_eq!(
+        last.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(
+        last.at >= returned + 2 * SETTLE_US,
+        "{} {returned}",
+        last.at
+    );
+    assert!(
+        last.at < returned + 2 * SETTLE_US + TICK_US,
+        "{} {returned}",
+        last.at
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -147,7 +172,10 @@ fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_li
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let at = kept(&mut cell);
         let world = &mut cell.fixture.world;
-        let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+        let row = world
+            .volumes
+            .iter_mut()
+            .find(|row| row.volume == lost.active);
         match unread {
             Unread::Empty => row.unwrap().attachments.push(String::new()),
             Unread::Malformed => row.unwrap().attachments.push("i-0BAD".to_owned()),
@@ -157,17 +185,28 @@ fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_li
         }
         for _ in 0..SETTLE_US / TICK_US {
             let held = turn(&mut cell);
-            assert_eq!(verdict(&held), Some(Verdict::Wait(Reason::Unlisted)), "{unread:?}");
+            assert_eq!(
+                verdict(&held),
+                Some(Verdict::Wait(Reason::Unlisted)),
+                "{unread:?}"
+            );
             assert!(held.detaches.is_empty(), "{unread:?}");
             assert!(!flipped(&cell, &lost), "{unread:?}");
         }
         assert_eq!(cell.zone.fence_kept(shard(1)), Some(at), "{unread:?}");
         let world = &mut cell.fixture.world;
         world.faults.unlisted.clear();
-        let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+        let row = world
+            .volumes
+            .iter_mut()
+            .find(|row| row.volume == lost.active);
         row.unwrap().attachments.clear();
         let flip = turn(&mut cell);
-        assert_eq!(flip.step.and_then(|step| step.replaced), Some(Replaced::Flipped), "{unread:?}");
+        assert_eq!(
+            flip.step.and_then(|step| step.replaced),
+            Some(Replaced::Flipped),
+            "{unread:?}"
+        );
         generation_once(&cell, &lost);
     }
 }
@@ -179,7 +218,12 @@ fn an_instance_no_entry_binds_alarms_foreign_with_no_detach_and_no_flip() {
     cell.fixture.world.attach(lost.active, foreign);
     for _ in 0..4 * SETTLE_US / TICK_US {
         let alarmed = turn(&mut cell);
-        assert_eq!(verdict(&alarmed), Some(Verdict::Alarm(Reason::Foreign)), "{}", alarmed.at);
+        assert_eq!(
+            verdict(&alarmed),
+            Some(Verdict::Alarm(Reason::Foreign)),
+            "{}",
+            alarmed.at
+        );
         assert!(alarmed.detaches.is_empty(), "{}", alarmed.at);
         assert!(!flipped(&cell, &lost));
     }
@@ -208,7 +252,12 @@ fn an_unknown_detach_reply_waits_and_repeats_its_request_after_the_settle_time()
         if !waited.detaches.is_empty() {
             repeat = Some(waited);
         } else {
-            assert_eq!(verdict(&waited), Some(Verdict::Wait(Reason::Settling)), "{}", waited.at);
+            assert_eq!(
+                verdict(&waited),
+                Some(Verdict::Wait(Reason::Settling)),
+                "{}",
+                waited.at
+            );
         }
     }
     let repeat = repeat.unwrap();
@@ -232,7 +281,10 @@ fn a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again()
     assert_eq!(cell.zone.fence_kept(shard(1)), None);
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= relisted.at + TICK_US + 2 * SETTLE_US, "{flip_at} {at}");
+    assert!(
+        flip_at >= relisted.at + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {at}"
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -250,7 +302,10 @@ fn a_restarted_loop_takes_one_tick_after_its_first_survey_as_the_fence_s_last_re
     let started = cell.now_us;
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= started + TICK_US + 2 * SETTLE_US, "{flip_at} {started}");
+    assert!(
+        flip_at >= started + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {started}"
+    );
     assert!(flip_at > unrestarted, "the restart postpones the flip");
     generation_once(&cell, &lost);
     cell.clean();
@@ -264,7 +319,11 @@ fn a_second_loop_sends_its_own_detaches_and_the_shard_flips_once() {
     let (hook, after) = (Hook::default(), After::default());
     let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
     let gate = StandbyGate::qualified();
-    cell.fixture.world.faults.detach.extend([DetachFault::Lingers; 2]);
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .extend([DetachFault::Lingers; 2]);
     let mut sent = [0, 0];
     for _ in 0..FLIP_TICKS {
         let from = cell.fixture.world.events().len();
@@ -273,7 +332,10 @@ fn a_second_loop_sends_its_own_detaches_and_the_shard_flips_once() {
         let world = &mut cell.fixture.world;
         second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
         let detached = |event: &Event| matches!(event, Event::Detach(..));
-        sent[1] += cell.fixture.world.events()[from..].iter().filter(|e| detached(e)).count();
+        sent[1] += cell.fixture.world.events()[from..]
+            .iter()
+            .filter(|e| detached(e))
+            .count();
         sent[0] += turn(&mut cell).detaches.len();
         if flipped(&cell, &lost) {
             break;
@@ -303,7 +365,11 @@ fn a_hold_latched_behind_the_fence_writes_no_flip_until_its_release() {
     assert!(latched.unwrap().value().held);
     for _ in 0..2 * SETTLE_US / TICK_US {
         let held = turn(&mut cell);
-        assert_eq!(verdict(&held), None, "the plan holds no step of a held receipt");
+        assert_eq!(
+            verdict(&held),
+            None,
+            "the plan holds no step of a held receipt"
+        );
         assert!(held.detaches.is_empty());
         assert!(!flipped(&cell, &lost));
     }
@@ -373,14 +439,19 @@ fn a_loss_that_stops_reading_confirmed_waits_with_its_fence_kept_and_alarms_at_t
 }
 
 #[test]
-fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings() {
+fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings()
+{
     let Fenced {
         mut cell,
         lost,
         bound,
         ..
     } = fenced_zone();
-    cell.fixture.world.faults.detach.extend([DetachFault::Lingers; 64]);
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .extend([DetachFault::Lingers; 64]);
     let first = turn(&mut cell);
     assert_eq!(first.detaches.len(), bound.len());
     let limit = first.at + TICK_US + 3 * SETTLE_US;
@@ -410,10 +481,19 @@ fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_b
     let turns = turns_to_flip(&mut cell, &lost);
     let (flip, waits) = turns.split_last().unwrap();
     for waited in waits {
-        assert_eq!(verdict(waited), Some(Verdict::Wait(Reason::Settling)), "{}", waited.at);
+        assert_eq!(
+            verdict(waited),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{}",
+            waited.at
+        );
     }
     assert!(flip.at >= force + SETTLE_US, "{} {force}", flip.at);
-    assert!(flip.at >= last + TICK_US + 2 * SETTLE_US, "{} {last}", flip.at);
+    assert!(
+        flip.at >= last + TICK_US + 2 * SETTLE_US,
+        "{} {last}",
+        flip.at
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -440,7 +520,9 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         Key::Replacement(shard(1)),
     ];
     let gate = StandbyGate::qualified();
-    let witness = peer(&cell).displacement(shard(1), target, named, &[]).unwrap();
+    let witness = peer(&cell)
+        .displacement(shard(1), target, named, &[])
+        .unwrap();
     let timing = Settle {
         requested: 0,
         settle: SETTLE_US,
@@ -457,12 +539,66 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         instances: &held,
     };
     let cases: [(&str, [DisplacedListing<'_>; 2], Settle); 6] = [
-        ("another volume", [DisplacedListing { volume: other, ..first }, second], timing),
-        ("another attempt", [DisplacedListing { attempt: 2, ..first }, second], timing),
-        ("an attachment listed", [DisplacedListing { listing: listed, ..first }, second], timing),
-        ("listings too close", [first, DisplacedListing { listing: early, ..second }], timing),
-        ("a listing too early", [first, second], Settle { requested: 1, ..timing }),
-        ("no settle time", [first, second], Settle { requested: 0, settle: 0 }),
+        (
+            "another volume",
+            [
+                DisplacedListing {
+                    volume: other,
+                    ..first
+                },
+                second,
+            ],
+            timing,
+        ),
+        (
+            "another attempt",
+            [
+                DisplacedListing {
+                    attempt: 2,
+                    ..first
+                },
+                second,
+            ],
+            timing,
+        ),
+        (
+            "an attachment listed",
+            [
+                DisplacedListing {
+                    listing: listed,
+                    ..first
+                },
+                second,
+            ],
+            timing,
+        ),
+        (
+            "listings too close",
+            [
+                first,
+                DisplacedListing {
+                    listing: early,
+                    ..second
+                },
+            ],
+            timing,
+        ),
+        (
+            "a listing too early",
+            [first, second],
+            Settle {
+                requested: 1,
+                ..timing
+            },
+        ),
+        (
+            "no settle time",
+            [first, second],
+            Settle {
+                requested: 0,
+                settle: 0,
+            },
+        ),
     ];
     let before = versions(&cell, &keys);
     for (case, listings, timing) in cases {
@@ -499,7 +635,11 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         assert_eq!(versions(&cell, &keys), before, "{case}");
     }
     plant_record(&cell, lost.active, |held| {
-        let event = held.events.iter_mut().find(|e| e.kind == EventKind::Attach).unwrap();
+        let event = held
+            .events
+            .iter_mut()
+            .find(|e| e.kind == EventKind::Attach)
+            .unwrap();
         event.instance = Some(instance(9));
     });
     let planted = versions(&cell, &keys);
@@ -512,14 +652,19 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     let refused = peer(&cell).flip_to(&gate, fence);
     assert_eq!(refused, Err(ReconcileError::Conflict), "an entry moved");
     assert_eq!(versions(&cell, &keys), planted, "an entry moved");
-    let witness = peer(&cell).displacement(shard(1), target, named, &[]).unwrap();
+    let witness = peer(&cell)
+        .displacement(shard(1), target, named, &[])
+        .unwrap();
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let fence = Fence {
         witness: &witness,
         listings: &listings,
         timing,
     };
-    assert!(matches!(peer(&cell).flip_to(&gate, fence), Ok(Flip::Flipped(_))));
+    assert!(matches!(
+        peer(&cell).flip_to(&gate, fence),
+        Ok(Flip::Flipped(_))
+    ));
     assert_eq!(cell.shard(1).active, spare);
     let _ = (Phase::Open, TICK_US);
 }

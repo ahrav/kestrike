@@ -5,13 +5,13 @@ use crate::failover::loss::{CreateError, Decision, Health, Phase, Provider, Rece
 use crate::failover::reconcile::{
     Fence, Flip, OperatorRelease, ReconcileError, Reconciler, Settle, StandbyGate,
 };
-use crate::failover::retire::Target;
 use crate::failover::records::{
     EventKind, Host, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::controls::slot as at;
 use crate::failover::report::status::{CREATES, Create, DECISIONS, Decided};
+use crate::failover::retire::Target;
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::config::ZoneConfig;
@@ -1003,7 +1003,11 @@ pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(reconciler_client(cell.store()))
 }
 
-pub(super) fn peer_flip(cell: &Cell, target: Target, spare: (VolumeId, Host)) -> Result<Flip, ReconcileError> {
+pub(super) fn peer_flip(
+    cell: &Cell,
+    target: Target,
+    spare: (VolumeId, Host),
+) -> Result<Flip, ReconcileError> {
     let mut peer = peer(cell);
     let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
         .map(|entry| Peer {
@@ -1013,8 +1017,15 @@ pub(super) fn peer_flip(cell: &Cell, target: Target, spare: (VolumeId, Host)) ->
         .collect();
     let witness = peer.displacement(shard(1), target, spare, &peers)?;
     let listings = witness.emptied([S, 2 * S]);
-    let timing = Settle { requested: 0, settle: S };
-    let fence = Fence { witness: &witness, listings: &listings, timing };
+    let timing = Settle {
+        requested: 0,
+        settle: S,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
     peer.flip_to(&StandbyGate::qualified(), fence)
 }
 
@@ -7130,7 +7141,9 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     };
     assert_eq!(seen, clean, "the run without the crash");
     assert_eq!(record_of(&control, lost.active).state, VolumeState::Retired);
-    control.run_until(FLIP_TICKS, |cell| cell.shard(2).generation > lost.other.generation);
+    control.run_until(FLIP_TICKS, |cell| {
+        cell.shard(2).generation > lost.other.generation
+    });
     assert!(control.shard(2).generation > lost.other.generation);
     let unheld = part_of(&mut control).receipts[held_at];
 
@@ -7181,7 +7194,9 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     );
     let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), latched.request);
     assert!(released.unwrap().value().released);
-    cell.run_until(FLIP_TICKS, |cell| cell.shard(2).generation > lost.other.generation);
+    cell.run_until(FLIP_TICKS, |cell| {
+        cell.shard(2).generation > lost.other.generation
+    });
     assert_eq!(
         cell.shard(2).generation.get(),
         lost.other.generation.get() + 1

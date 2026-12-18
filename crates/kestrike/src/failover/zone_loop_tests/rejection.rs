@@ -17,8 +17,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    FLIP_TICKS, attached, fail_next_write_to, flipped, issued_at, lost_zone, named, open_with, peer,
-    receipt, record_of, recorded,
+    FLIP_TICKS, attached, fail_next_write_to, flipped, issued_at, lost_zone, named, open_with,
+    peer, receipt, record_of, recorded,
 };
 use super::spend::{foreign_instance, third_replacement_recorded};
 use super::turns::{recorded_third, replace_of, sent, two_attaches_requesting};
