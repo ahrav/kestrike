@@ -2051,8 +2051,9 @@ impl<'w> Serving<'w> {
         self.open_suffix_under(records, suffix_bounds())
     }
 
-    /// [`Serving::open_suffix`] under `bounds` in the place of the world's ([`suffix_bounds`]): the reservation spans
-    /// `bounds.step` blocks.
+    /// [`Serving::open_suffix`] under `bounds` in the place of the world's ([`suffix_bounds`]). `bounds.step` is the
+    /// width in blocks that the opener asks of a new reservation, which it cuts at the last LSN; a recorded suffix
+    /// of the tenure's session is reused at its recorded width, and `bounds.step` is not applied to it.
     fn open_suffix_under(
         &self,
         records: &Shared,
