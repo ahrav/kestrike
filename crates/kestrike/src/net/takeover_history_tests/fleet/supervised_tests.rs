@@ -145,9 +145,13 @@ fn planted(plant: Plant) -> Report {
     report
 }
 
-/// Asserts that `report` fails by `rule` at the killed shard on H0: the Starting-order oracle names the rule, the
-/// credit is that failure, and every verdict the scenario judges passes. The oracle names the first rule a log
-/// breaks, so each control also repairs its planted entries and requires that the oracle then passes the log.
+/// Asserts that `report` fails by `rule` at the killed shard on H0, and by that rule alone: the Starting-order
+/// oracle names the rule, the credit is that failure, every verdict the scenario judges passes, and no verdict
+/// fails ([`Report::failures`]). The credit returns the oracle's failure ahead of a failed verdict, and the kill
+/// scenario judges neither the settle verdict nor the census cap, so a run may leave either undecided here; one
+/// that fails either broke a second rule, less the settle failure a failed prober premise excuses. The oracle
+/// names the first rule a log breaks, so each control also repairs its planted entries and requires that the
+/// oracle then passes the log.
 fn fails_by(report: &Report, rule: &'static str) {
     let Some(Verdict::Fail(failed, at)) = starting_order(report) else {
         panic!("the oracle passes: {}", report.summary());
@@ -160,6 +164,11 @@ fn fails_by(report: &Report, rule: &'static str) {
             assert_eq!(*verdict, Verdict::Pass, "{name}");
         }
     }
+    let beside: Vec<&Verdict> = report.failures().collect();
+    assert!(
+        beside.is_empty(),
+        "a verdict fails beside the rule: {beside:?}"
+    );
 }
 
 /// Control: under [`Plant::EarlyStart`] the supervisor of the killed owner leaves the hand-over of the final
@@ -187,6 +196,50 @@ fn control_a_successor_that_starts_inside_its_predecessor_s_hand_over_fails_hand
     });
     assert_eq!(repaired, None);
     assert_eq!(starting_order(&passing(&Config::supervised_kill(1))), None);
+}
+
+/// The text of the assertion [`fails_by`] fails `report` with, or `None` where it holds the report to `rule`.
+fn refused_by(report: &Report, rule: &'static str) -> Option<String> {
+    let check = std::panic::AssertUnwindSafe(|| fails_by(report, rule));
+    let unwound = std::panic::catch_unwind(check).err()?;
+    let text = unwound.downcast_ref::<String>().cloned();
+    Some(text.expect("the assertion's text"))
+}
+
+/// The controls hold a planted run to its rule alone, over every failed verdict ([`Report::failures`]). The run
+/// under [`Plant::EarlyStart`] on root 1 passes the check as it ran, with its settle verdict and its census cap
+/// set unrun, and with its settle verdict failed under [`oracles::UNSETTLED`] in a report whose prober premise
+/// failed, the one failed verdict the credit does not read. The same settle failure in a report whose premise
+/// held is refused, and so is a failed census cap. Neither of those two edits moves what the check read before
+/// it: the oracle's rule, the credit, which returns the oracle's failure first, and the verdicts the kill
+/// scenario judges, which are neither of the two.
+#[test]
+fn a_planted_kill_run_with_a_failed_verdict_beside_its_rule_is_refused_as_that_rule_alone() {
+    let report = planted(Plant::EarlyStart);
+    assert_eq!(refused_by(&report, HAND_OVER_FIRST), None);
+    for name in ["settle or blocker", "census cap"] {
+        assert!(!report.config.scenario.judges(name), "{name}");
+    }
+    let mut undecided = report.clone();
+    undecided.verdicts.settles = Verdict::Unrun(oracles::NO_SETTLE);
+    undecided.verdicts.census = Some(Verdict::Unrun(oracles::NO_RESERVATION));
+    assert_eq!(refused_by(&undecided, HAND_OVER_FIRST), None);
+    let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
+    let mut excused = report.clone();
+    excused.verdicts.settles = unsettled.clone();
+    excused.recon.premise_failed = true;
+    assert_eq!(refused_by(&excused, HAND_OVER_FIRST), None);
+    let mut held = excused.clone();
+    held.recon.premise_failed = false;
+    let capped = Verdict::Fail(oracles::OVER_CAP, "zone 1".into());
+    let mut over = report.clone();
+    over.verdicts.census = Some(capped.clone());
+    for (edited, failed) in [(held, unsettled), (over, capped)] {
+        assert_eq!(starting_order(&edited), starting_order(&report));
+        assert_eq!(edited.credit(), report.credit());
+        let text = format!("a verdict fails beside the rule: {:?}", [&failed]);
+        assert_eq!(refused_by(&edited, HAND_OVER_FIRST), Some(text));
+    }
 }
 
 /// Control: under [`Plant::ReusedIncarnation`] the rerun of the killed owner publishes with its predecessor's
