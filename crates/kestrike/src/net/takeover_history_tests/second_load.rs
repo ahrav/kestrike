@@ -39,9 +39,12 @@
 //!   and the units of C's reserved blocks keep their bytes as in `Unwritten`.
 //!
 //! In every arm the history claims the record on the lost entry's payload unit by its header's own checks, under
-//! the record configuration of the harness's volume, and requires the key and the session which that header names
-//! and, behind the header, the object's bytes under the header's checksum of them: the fill's record under C's
-//! session, and in the control the entry's own under tenure A's.
+//! the record configuration of the harness's volume, and requires the key and the session which that header names:
+//! the fill's under C's session, and in the control the entry's own under tenure A's. It then holds that header, by
+//! the checks of a read in a read's order, to the one first extent of an object of this harness's one size, one unit
+//! long, and requires behind the header the object's bytes under the verified header's checksum of them. In
+//! `Removed` the insert that C's suffix holds on the media names the identity which that header names, whole: its
+//! key, its allocation word, its session and its cache version.
 //!
 //! The two fill arms are the ends of C in which no entry of C's suffix claims the unit at D's replay: the insert
 //! never reached the media, or a whole removal excludes it (FRONTIER of `storage::recovery::delta_replay`). Between
@@ -65,9 +68,9 @@
 //! `IntegrityError`, and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no
 //! byte as the one outcome `Missing`. A lookup that finds no entry also ends `Missing`, and the owner counts a
 //! false positive only for a first header that names another key, so the case holds that count around the GET: it
-//! rises by one where the GET ends `Missing` and stays where the GET ends otherwise. Every object of this harness
-//! has one size, so the fill's header passes the checks ahead of its key. In the control the same GET returns the
-//! entry's exact bytes.
+//! rises by one where the GET ends `Missing` and stays where the GET ends otherwise. The history verifies the fill's
+//! header on the media as a first extent of this harness's one object size, so at D's read it passes the checks
+//! ahead of its key. In the control the same GET returns the entry's exact bytes.
 //!
 //! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
 //! C's allocator's free set over the payload units of the cut's objects, D's allocator's hold of the lost entry's
@@ -80,7 +83,9 @@
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::owner_fixture::units_free;
-use crate::storage::record::HeaderMismatch;
+use crate::storage::record::{
+    ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, verify_header,
+};
 use crate::storage::warm_sim::{
     PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
 };
@@ -331,12 +336,16 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 /// - when the store's record names other suffixes than C's one;
 /// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
 ///   session or, in the control, the object's own under A's: when the unit's record header fails a check of its
-///   own under the volume's record configuration or names another key or session, and when the bytes behind the
-///   header are other than the object's or fail the header's checksum of them;
+///   own under the volume's record configuration or names another key or session, when the header fails a read's
+///   check of it as the first extent, one unit long, of an object with this harness's metadata and body lengths,
+///   and when the bytes behind the header are other than the object's or fail the verified header's checksum of
+///   them;
 /// - when, in `Unwritten` or in the control, a unit that C's suffix reserves for a block holds other bytes behind
 ///   C's end than ahead of C's tenure;
 /// - when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in `Removed`, the
 ///   fill's insert on that unit and the filled entry's removal for an invalidation, each in a block of its own;
+/// - when, in `Removed`, that insert names another identity than the record header on the asked object's payload
+///   unit names, in its key, its allocation word, its session or its cache version;
 /// - when D's load ends other than open with no failed and no unread unit, no damage named and 50 entries
 ///   installed;
 /// - when D's report of C's suffix holds other counts than the arm's, one unflushed tail in every arm but `Removed`
@@ -380,14 +389,29 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, names object {written}'s key \
          and its writer's session"
     );
-    let start = claimed.layout.header_bytes();
+    // Every record of this harness is the one first extent of an object of one size, one unit long. The header is
+    // held to that extent by the checks a read makes, in a read's order. The identity it is held to is its own,
+    // whose key and session the comparison above fixed, with its writer's session as the reader's.
+    let lengths = (METADATA, BODY as u32);
+    let first_extent = ExpectedHeader {
+        identity: claimed.identity,
+        reader: session,
+        position: ExtentPosition::FIRST,
+        len_units: 1,
+        lengths: Some(lengths),
+    };
+    let verified = verify_header(crc, &config, &unit, &first_extent).unwrap_or_else(|mismatch| {
+        panic!(
+            "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, fails a read's check of it \
+             as the first extent, one unit long, of an object of this harness's lengths: {mismatch:?}"
+        )
+    });
+    let start = config.layout(lengths.0, lengths.1).header_bytes();
     let body = unit.get(start..start + payload.len());
     assert!(
-        body.is_some_and(
-            |body| body == payload && claimed.verified.verify_chunk(crc, 0, body).is_ok()
-        ),
+        body.is_some_and(|body| body == payload && verified.verify_chunk(crc, 0, body).is_ok()),
         "{arm:?}: behind its header, unit {held}, object {asked}'s payload unit, holds object {written}'s bytes \
-         under the header's checksum of them"
+         under the verified header's checksum of them"
     );
     if arm != Arm::Removed {
         let rewritten: Vec<u64> = (suffix.start..suffix.end)
@@ -424,6 +448,22 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         "{arm:?}: the whole blocks of C's suffix on the media are the arm's, none or in `Removed` the fill's \
          insert on unit {held} and its removal, each with its LSN: {whole:?}"
     );
+    // Only `Removed` leaves a whole block, and its first block holds the one insert.
+    if let [(_, insert), ..] = &whole[..]
+        && let [SuffixRecord::Insert(entry)] = &insert[..]
+    {
+        let inserted = RecordIdentity {
+            key: entry.key,
+            allocation: entry.allocation,
+            session: entry.session,
+            version: entry.version,
+        };
+        assert_eq!(
+            inserted, claimed.identity,
+            "{arm:?}: the insert of C's suffix names the identity that the record header on unit {held} names, \
+             whole: its key, its allocation word, its session and its cache version"
+        );
+    }
     // A load certifies a suffix through the blocks it read whole and replayed: here to the LSN past the removal.
     let certified: Vec<(u64, u64)> = match (arm, whole.last()) {
         (Arm::Removed, Some(&(removal, _))) => vec![(suffix.session, removal + 1)],
