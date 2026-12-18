@@ -668,8 +668,12 @@ each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 failed write sends each of them
 SIGTERM, whatever stop signal went to it before. Where the kernel refuses a
 stop signal or that SIGTERM, the
-tool writes one line that names the signal, the command and the error, makes
-that send no second time and waits for the command as before. One command it
+tool makes that send no second time and waits for the command as before. It
+tries one line for the refused send, which names the signal, the command and
+the error: the line goes to standard error in pieces, each where the stream
+takes data at once, and where the stream takes none, or a write fails, the
+line or its rest is dropped, so a run's output can lack the line of a send
+that the kernel refused. One command it
 does not wait for in that way: a command that stops under a trace, whose stop
 the kernel reports to the tool's wait as a status that is no end. The tool
 sends that command SIGKILL and waits for its end with a blocking wait, in
