@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 
-use crate::paths::tests::{Scratch, shared_above};
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -23,7 +23,11 @@ struct Kept(PathBuf, (u64, u64));
 impl Kept {
     fn new() -> Self {
         let parent = scratch_root().canonicalize().unwrap();
-        assert!(shared_above(&parent).is_empty());
+        assert!(
+            kestrike_tools::ownership::shared_directories(&parent)
+                .unwrap()
+                .is_empty()
+        );
         let mut made = ManuallyDrop::new(Scratch::within(&parent, "tenure-writer-replay"));
         let path = std::mem::take(&mut made.0);
         let status = path.symlink_metadata().unwrap();
