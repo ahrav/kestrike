@@ -58,7 +58,10 @@ jobs:
       # cannot hide changed lines with `-diff` while binaries keep their marker.
       # The diff's base is the merge base of the head and the tip of the base
       # branch, which the step reads once a run, since the event's base commit
-      # can lag that branch.
+      # can lag that branch. The step ends ahead of that read where the branch's
+      # name is empty or holds a character outside letters, digits, `.`, `_`,
+      # `-` and `/`: the endpoint and the client read `#`, `%` and braces in
+      # their argument as more than a name.
       # A failure here ends the job before any review is posted; an empty diff
       # is a valid input.
       - name: Diff of the reviewed commits
@@ -68,6 +71,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          case "$BASE_REF" in
+            '' | *[!A-Za-z0-9._/-]*) echo "the base branch's name is empty or holds a character outside letters, digits, '.', '_', '-' and '/'" >&2; exit 1 ;;
+          esac
           base_tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)
           merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_tip...$HEAD_SHA" --jq .merge_base_commit.sha)
           printf 'base tip %s, merge base %s\n' "$base_tip" "$merge_base"
@@ -80,8 +86,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/review"
           printf '%s\n' "$base_tip" > "$RUNNER_TEMP/review/base-tip"
           printf '%s\n' "$merge_base" > "$RUNNER_TEMP/review/merge-base"
-          git diff --stat "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/review/pr.diffstat"
-          git diff "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/review/pr.diff"
+          git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat"
+          git diff "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diff"
 
       # Both listings paginate; the API returns 30 comments per page. Anyone can
       # comment on a pull request of a public repository, so the model is given

@@ -606,11 +606,13 @@ fn a_step_outside_the_committed_frame_is_refused() {
     );
 }
 
-/// One run reads one base. A compare by the ref's name and a second call of the reference endpoint
-/// each ask the code host for the tip again, and a body without the tip's file leaves the run's base
+/// One run reads one base for its diff. A compare by the ref's name and a second call of the reference
+/// endpoint each ask the code host for the tip again, a read of the tip through another endpoint is
+/// no read of the branch by its full name, and a body without the tip's file leaves the run's base
 /// unwritten. Each further line reads another commit as the base, the event's base commit or the
 /// default branch's commit at the event, or takes another way to the merge base than the compare; its
-/// row expects the refusal to name that line's text alone.
+/// row expects the refusal to name that line's refused text alone. A comment above the next step that
+/// names such a text runs nothing, and the check accepts it.
 #[test]
 fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
     let once = "the body reads the tip of the base ref once and compares that id with the head";
@@ -622,10 +624,11 @@ fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
         &[
             (&[("compare/$base_tip...", "compare/$BASE_REF...")], once),
             (&[(read, &again)], once),
+            (&[("git/ref/heads/$BASE_REF", "branches/$BASE_REF")], once),
             (&[(written, "")], "the body writes base-tip"),
         ],
     );
-    let other = "the step reads a base of the event or takes another way to the merge base";
+    let other = "the body reads a base of the event or takes another way to the merge base";
     let further = [
         ("base_tip=${base_tip:-$BASE_SHA}", "BASE_SHA"),
         (
@@ -644,6 +647,48 @@ fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
         let said = format!("{other}: [{named:?}]");
         refuses(generated_diff, &[(&[(read, &body)], &said)]);
     }
+    let next = "      - name: Existing review comments\n";
+    let noted = format!("      # GITHUB_SHA and BASE_SHA can lag the base branch.\n{next}");
+    let committed = Workflow::read();
+    generated_diff(&Workflow::of(changed(&committed.text, &[(next, &noted)])));
+}
+
+/// The reference endpoint and the client read `#`, `%` and braces in their argument as more than a
+/// name, so the body ends on a name of the base ref that is empty or holds a character outside
+/// letters, digits, `.`, `_`, `-` and `/`, ahead of its first read of the code host. A body without the
+/// refusal, one that refuses behind the tip's read, and one whose set of characters takes `#` are each
+/// refused. Without its `--`, either diff would have git read a revision as a path where the head
+/// holds a file of that name.
+#[test]
+fn a_body_that_passes_any_name_to_the_endpoint_or_a_revision_as_a_path_is_refused() {
+    let named = "the body ends on a name of the base ref that the endpoint could read as more than a \
+                 name, ahead of its first read of the code host";
+    let refusal = "          case \"$BASE_REF\" in\n            '' | *[!A-Za-z0-9._/-]*) echo \"the base branch's name is empty or holds a character outside letters, digits, '.', '_', '-' and '/'\" >&2; exit 1 ;;\n          esac\n";
+    let read = "          base_tip=$(gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha)\n";
+    let behind = format!("{read}{refusal}");
+    let separated = "each diff ends its revisions with `--`";
+    refuses(
+        generated_diff,
+        &[
+            (&[(refusal, "")], named),
+            (&[(refusal, ""), (read, &behind)], named),
+            (&[("[!A-Za-z0-9._/-]", "[!A-Za-z0-9._/#-]")], named),
+            (
+                &[(
+                    "\"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diffstat\"",
+                    "\"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diffstat\"",
+                )],
+                separated,
+            ),
+            (
+                &[(
+                    "\"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"",
+                    "\"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diff\"",
+                )],
+                "the body diffs the merge base against the head",
+            ),
+        ],
+    );
 }
 
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
@@ -861,7 +906,7 @@ fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
 /// A comment line among a step's keys is text of the step, and the shell reads the body alone.
 #[test]
 fn a_required_command_in_a_comment_outside_the_body_is_refused() {
-    let diff = "git diff \"$merge_base\" \"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diff\"";
+    let diff = "git diff \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"";
     let no_diff = format!("true\n\n      # {diff}");
     refuses(
         generated_diff,
@@ -909,8 +954,8 @@ fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
         generated_diff,
         &[(
             &[(
-                "          git diff \"$merge_base\" \"$HEAD_SHA\" > ",
-                "          # git diff \"$merge_base\" \"$HEAD_SHA\" > ",
+                "          git diff \"$merge_base\" \"$HEAD_SHA\" -- > ",
+                "          # git diff \"$merge_base\" \"$HEAD_SHA\" -- > ",
             )],
             "the body diffs the merge base against the head",
         )],

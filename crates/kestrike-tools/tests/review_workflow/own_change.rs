@@ -14,20 +14,23 @@ use crate::restart::{bounded, executable};
 
 use super::children::{LIMIT, decoded, first, on_path};
 use super::workflow::{BASE_REF, REPO, Workflow, only};
-use super::{Scratch, directory, read, shell_text};
+use super::{Scratch, directory, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
 /// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
 /// the branch whose whole name is `<name>`, and for `api repos/<repository>/compare/<base>...<head>
-/// --jq .merge_base_commit.sha` the merge base of the two commits. For any other arguments it names
-/// them on standard error and exits 1.
+/// --jq .merge_base_commit.sha` the merge base of the two commits. It takes the call by its four
+/// arguments, the endpoint and the filter each whole. For any other arguments it names them on
+/// standard error and exits 1.
 const GH: &str = "#!/bin/sh\n\
 refused() { echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }\n\
 [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
-case \"$2 $4\" in\n\
-  \"repos/$GITHUB_REPOSITORY/git/ref/heads/\"*' .object.sha')\n\
+case \"$2\" in\n\
+  \"repos/$GITHUB_REPOSITORY/git/ref/heads/\"*)\n\
+    [ \"$4\" = .object.sha ] || refused \"$@\"\n\
     git -C \"$HISTORY\" show-ref --verify --hash \"refs/heads/${2#*/git/ref/heads/}\" ;;\n\
-  \"repos/$GITHUB_REPOSITORY/compare/\"*...*' .merge_base_commit.sha')\n\
+  \"repos/$GITHUB_REPOSITORY/compare/\"*...*)\n\
+    [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"\n\
     pair=${2#*/compare/}\n\
     git -C \"$HISTORY\" merge-base \"${pair%%...*}\" \"${pair#*...}\" ;;\n\
   *) refused \"$@\" ;;\n\
@@ -74,9 +77,12 @@ fn history() -> History {
 struct Review(Scratch);
 
 impl Review {
-    /// `held` reads the file `name` of the review directory.
+    /// `held` reads the file `name` of the review directory as it is written, with no line ending
+    /// changed: the format step passes the text of `merge-base` on to git less its last line feed.
     fn held(&self, name: &str) -> String {
-        read(&self.0.path().join("review").join(name))
+        let path = self.0.path().join("review").join(name);
+        let text = std::fs::read_to_string(&path);
+        text.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
     /// `files` returns the paths that the stat names and the paths that the patch names, each in the
@@ -112,16 +118,18 @@ fn committed_body() -> String {
 }
 
 /// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
-/// does, and runs the committed body of the diff step there as `bash --noprofile --norc -eo pipefail
-/// -c <body>`, with the `gh` stand-in first on `PATH` and the step's variables set for an event whose
-/// base commit is `event_base` and whose base ref is `BASE_REF`. The child gets `PATH`, the Git
-/// variables of the history's repository, the step's variables and `HISTORY` for the stand-in, and no
-/// other variable of the test process.
+/// does, and writes an empty file named `base`, the commit id the arm's diff starts from, at the
+/// checkout's top, as a head that holds a path of that name leaves one: git takes a revision that is
+/// also a file's name only ahead of `--`. It then runs the committed body of the diff step there as
+/// `bash --noprofile --norc -eo pipefail -c <body>`, with the `gh` stand-in first on `PATH` and the
+/// step's variables set for an event whose base commit is `event_base` and whose base ref is
+/// `BASE_REF`. The child gets `PATH`, the Git variables of the history's repository, the step's
+/// variables and `HISTORY` for the stand-in, and no other variable of the test process.
 ///
 /// # Panics
 ///
 /// `reviewed` panics where the checkout cannot be made or the body exits with another status than 0.
-fn reviewed(history: &History, head: &str) -> Review {
+fn reviewed(history: &History, head: &str, base: &str) -> Review {
     let scratch = Scratch::new();
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -140,6 +148,7 @@ fn reviewed(history: &History, head: &str) -> Review {
     repository.git(&["-C", &at, "remote", "add", "origin", &origin]);
     repository.git(&["-C", &at, "fetch", "-q", "--depth=1", "origin", head]);
     repository.git(&["-C", &at, "checkout", "-q", "--detach", "FETCH_HEAD"]);
+    write(&checkout.join(base), "");
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
         let kept = name.as_encoded_bytes().starts_with(b"GIT_");
@@ -166,47 +175,67 @@ fn reviewed(history: &History, head: &str) -> Review {
     Review(scratch)
 }
 
+/// `written` returns the standard output of `git args` in the history as git wrote it, with nothing
+/// trimmed.
+///
+/// # Panics
+///
+/// git does not start, fails, or writes bytes outside UTF-8.
+fn written(repository: &Repository, args: &[&str]) -> String {
+    let output = repository.command("git").args(args).output();
+    let output = output.expect("git starts");
+    let failure = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {args:?}: {failure}");
+    String::from_utf8(output.stdout).expect("git writes UTF-8")
+}
+
 /// The base branch's tip holds the landed commit, so for the head that merged it the merge base is
 /// that commit and the diff holds the head's own file alone; from the event's base commit the diff
 /// would hold `landed.txt` as well. For the head that merged nothing the merge base with the tip is
 /// the one with the event's base commit, and the stat and the patch are the ones git gives from it.
+/// Each arm first holds the files that the stat and the patch name, then the stat and the patch byte
+/// for byte to git's own diff in the history from the arm's merge base, so a patch of headers alone
+/// is refused, and then each id file to its id and one line feed.
 #[test]
 fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_base() {
     let history = history();
-    let own = || vec!["head.txt".to_owned()];
-    let ids = |review: &Review| [review.held("base-tip"), review.held("merge-base")];
-    let line = |id: &str| format!("{id}\n");
-
-    let review = reviewed(&history, &history.merged);
-    assert_eq!(
-        review.files(),
-        [own(), own()],
-        "the files of the stat and of the patch for the head that merged the landed commit"
-    );
-    assert_eq!(
-        ids(&review),
-        [line(&history.tip), line(&history.landed)],
-        "the tip of the base branch and the merge base, for the head that merged the landed commit"
-    );
-
-    let review = reviewed(&history, &history.alone);
     let repository = &history.repository;
+    let own = || vec!["head.txt".to_owned()];
     let event_merge_base = repository.git(&["merge-base", &history.event_base, &history.alone]);
-    assert_eq!(review.files(), [own(), own()]);
-    for (file, mut diff) in [
-        ("pr.diffstat", vec!["diff", "--stat"]),
-        ("pr.diff", vec!["diff"]),
-    ] {
-        diff.extend([event_merge_base.as_str(), history.alone.as_str()]);
+    let arms = [
+        (
+            &history.merged,
+            &history.landed,
+            "the head that merged the landed commit",
+        ),
+        (
+            &history.alone,
+            &event_merge_base,
+            "the head that merged nothing",
+        ),
+    ];
+    for (head, base, arm) in arms {
+        let review = reviewed(&history, head, base);
         assert_eq!(
-            review.held(file).trim(),
-            repository.git(&diff),
-            "{file} for the head that merged nothing, against git's diff from the event's merge base"
+            review.files(),
+            [own(), own()],
+            "the files of the stat and of the patch for {arm}"
+        );
+        for (file, options) in [
+            ("pr.diffstat", &["diff", "--stat"][..]),
+            ("pr.diff", &["diff"][..]),
+        ] {
+            let diff = [options, &[base.as_str(), head.as_str()]].concat();
+            assert_eq!(
+                review.held(file),
+                written(repository, &diff),
+                "{file} for {arm}, against git's diff from the merge base {base}"
+            );
+        }
+        assert_eq!(
+            [review.held("base-tip"), review.held("merge-base")],
+            [format!("{}\n", history.tip), format!("{base}\n")],
+            "the tip of the base branch and the merge base, for {arm}"
         );
     }
-    assert_eq!(
-        ids(&review),
-        [line(&history.tip), line(&event_merge_base)],
-        "the tip of the base branch and the merge base, for the head that merged nothing"
-    );
 }

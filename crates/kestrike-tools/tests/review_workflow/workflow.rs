@@ -25,6 +25,7 @@ pub const REPO: &str = "ahrav/kestrike";
 pub const NUMBER: &str = "574";
 pub const HEAD_SHA: &str = "414eae0afb864a912c79455ca4c85341214c507e";
 pub const HEAD_SHA_EXPR: &str = "${{ github.event.pull_request.head.sha }}";
+#[cfg(target_os = "linux")]
 pub const BASE_REF: &str = "main";
 pub const BASE_REF_EXPR: &str = "${{ github.event.pull_request.base.ref }}";
 pub const STABLE: &str = "1.99.0";

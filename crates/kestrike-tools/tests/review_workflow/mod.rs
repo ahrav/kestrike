@@ -545,7 +545,7 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "7cafe0fef43bfd61d2dc4ef043b214ec290ad36880ca05d9ae69465f291f6b84";
+const DIFF_BODY: &str = "4f8e14520422c79e0000ee80e3676704c72bd26ddfc9c85bf396b7db8ef04d8c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
@@ -598,8 +598,8 @@ fn held_prompt(workflow: &Workflow) {
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
 /// workflow diffs the merge base against the event's head with git and fails on a failed command. The
 /// event's base commit can lag the base branch, so the step reads that branch's tip once, by the
-/// branch's full name, and every base of the run descends from that one id: the compare takes the
-/// merge base from it, and the step writes both ids under the review directory.
+/// branch's full name, and every base of the run's diff descends from that one id: the compare takes
+/// the merge base from it, and the step writes both ids under the review directory.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
     generated_diff(&Workflow::read());
@@ -610,6 +610,15 @@ fn generated_diff(workflow: &Workflow) {
     assert!(step.contains(&format!("BASE_REF: {BASE_REF_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
     let body = commands(&step);
+    // The reference endpoint and the client read `#`, `%` and braces in their argument as more than a
+    // name, so no such name reaches a call: the refusal stands ahead of the body's first read.
+    let refusal = "          case \"$BASE_REF\" in\n            '' | *[!A-Za-z0-9._/-]*) echo \"the base branch's name is empty or holds a character outside letters, digits, '.', '_', '-' and '/'\" >&2; exit 1 ;;\n          esac\n";
+    let refused = body.find(refusal);
+    assert!(
+        refused.is_some() && refused < body.find("gh api"),
+        "the body ends on a name of the base ref that the endpoint could read as more than a name, \
+         ahead of its first read of the code host: {body}"
+    );
     let tip =
         r#"base_tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)"#;
     let compare = r#"merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_tip...$HEAD_SHA" --jq .merge_base_commit.sha)"#;
@@ -623,7 +632,8 @@ fn generated_diff(workflow: &Workflow) {
     }
     // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
     // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
-    // base.
+    // base. The search reads the body's commands: the frame holds the step's keys, and a comment runs
+    // nothing, so one that names such a text above the next step is no read.
     let other = [
         "BASE_SHA",
         "base.sha",
@@ -633,21 +643,28 @@ fn generated_diff(workflow: &Workflow) {
     ];
     let named: Vec<&str> = other
         .into_iter()
-        .filter(|text| step.contains(text))
+        .filter(|text| body.contains(text))
         .collect();
     assert!(
         named.is_empty(),
-        "the step reads a base of the event or takes another way to the merge base: {named:?}"
+        "the body reads a base of the event or takes another way to the merge base: {named:?}"
     );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
     // An empty diff is a valid input, so the step's exit status alone judges it.
     let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
     assert!(compiled(attributes).is_match(&body), "{body}");
-    let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" > "\$RUNNER_TEMP/review/pr\.diff""#;
+    let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" -- > "\$RUNNER_TEMP/review/pr\.diff""#;
     assert!(
         compiled(diff).is_match(&body),
         "the body diffs the merge base against the head: {body}"
+    );
+    // Behind `--` git reads no revision as a path, whatever file the head holds under a commit's id.
+    let stat =
+        r#"git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
+    assert!(
+        body.contains(stat) && body.matches("git diff ").count() == 2,
+        "each diff ends its revisions with `--`: {body}"
     );
     assert!(body.contains("set -euo pipefail"));
     assert!(!step.contains("--text"));
@@ -712,8 +729,8 @@ fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
     let calls = [
         vec!["fetch", "--depth=1", "origin", merge_base],
         vec!["rev-parse", "--git-path", "info"],
-        vec!["diff", "--stat", merge_base, head],
-        vec!["diff", merge_base, head],
+        vec!["diff", "--stat", merge_base, head, "--"],
+        vec!["diff", merge_base, head, "--"],
     ];
     calls
         .into_iter()
@@ -732,12 +749,56 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// `diff_requests` returns the lines the `gh` stand-in records for the two calls that the diff step's
+/// body makes, in the body's order: the reference of the base ref by its full name, then the compare
+/// of `BASE_TIP` and `HEAD_SHA`, each a call of four arguments.
+#[cfg(target_os = "linux")]
+fn diff_requests() -> [String; 2] {
+    use children::BASE_TIP;
+    let (branch, filter) = (workflow::BASE_REF, ".merge_base_commit.sha");
+    [
+        format!("4 api repos/{REPO}/git/ref/heads/{branch} --jq .object.sha"),
+        format!("4 api repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA} --jq {filter}"),
+    ]
+}
+
+/// `rewritten` returns `body` with its one line that starts with `start` replaced by `to` of that line.
+///
+/// # Panics
+///
+/// No line of `body` starts with `start`, or several do.
+#[cfg(target_os = "linux")]
+fn rewritten(body: &str, start: &str, to: impl Fn(&str) -> String) -> String {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let live = lines.iter().filter(|line| line.starts_with(start)).count();
+    assert_eq!(live, 1, "one line starts with {start:?}: {body}");
+    let made: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            if line.starts_with(start) {
+                to(line)
+            } else {
+                (*line).to_owned()
+            }
+        })
+        .collect();
+    made.join("\n")
+}
+
+/// The start of the body's line that reads the tip of the base ref.
+#[cfg(target_os = "linux")]
+const TIP_READ: &str = "base_tip=$(gh api ";
+
 /// The `gh` stand-in prints `BASE_TIP` for the reference of the base branch and `MERGE_BASE` for the
 /// compare of that tip and `HEAD_SHA`, three distinct commit ids, so the body's `git` calls name the
 /// merge base only where the compare took its base from the first answer and they pass on the second.
+/// The stand-in's record holds the body's requests as they ran: the tip's read once, then the compare.
 /// The body's standard output is its one line for the job's log, which names both ids.
 /// A second run prefixes the body with a shell comment quoting the last `git diff` and substitutes
 /// `$base_tip` for `$merge_base` in that command. Its record names `BASE_TIP` in the last call alone.
+/// A third run puts the line of the tip's read in a loop of two rounds. Its text still names the
+/// reference endpoint once, and its record of requests holds the read twice, so the record counts the
+/// reads that ran.
 ///
 /// The control run starts a fixed script whose `git` calls and output carry the token and its header
 /// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
@@ -759,6 +820,12 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
         result.stdout,
         format!("base tip {BASE_TIP}, merge base {MERGE_BASE}\n"),
         "the body's one line for the job's log names both ids"
+    );
+    let [tip, compare] = diff_requests();
+    assert_eq!(
+        transcript.requests,
+        [tip.clone(), compare.clone()],
+        "the body asks the code host for the tip once and then for the compare of that id and the head"
     );
     let calls = transcript.complete();
     let expected = diff_calls(MERGE_BASE, HEAD_SHA);
@@ -798,14 +865,14 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
 
-    let diff = r#"git diff "$merge_base" "$HEAD_SHA" > "#;
+    let diff = r#"git diff "$merge_base" "$HEAD_SHA" -- > "#;
     let quoting = format!("# {diff}/dev/null\n{body}");
     let live = quoting.split('\n').filter(|line| line.starts_with(diff));
     assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
     let made: Vec<String> = quoting
         .split('\n')
         .map(|line| match line.strip_prefix(diff) {
-            Some(rest) => format!(r#"git diff "$base_tip" "$HEAD_SHA" > {rest}"#),
+            Some(rest) => format!(r#"git diff "$base_tip" "$HEAD_SHA" -- > {rest}"#),
             None => line.to_owned(),
         })
         .collect();
@@ -817,6 +884,18 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
         recorded(&transcript.complete()),
         moved,
         "the record of a body whose last call names the tip of the base branch"
+    );
+
+    let twice = rewritten(&body, TIP_READ, |line| {
+        format!("for _ in 1 2; do {line}; done")
+    });
+    assert_eq!(twice.matches("gh api").count(), 2, "{twice}");
+    let (again, transcript) = fetch(&twice, token);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    assert_eq!(
+        transcript.requests,
+        [tip.clone(), tip, compare],
+        "the requests of a body that runs its one line of the tip's read twice"
     );
 
     let shown = format!(
@@ -831,6 +910,125 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(
         control.stdout.contains(token) && control.stdout.contains(auth),
         "{control:?}"
+    );
+}
+
+/// What one run of a body through [`children::fetch`] left: its status, the requests the `gh` stand-in
+/// recorded, the arguments of each `git` call, and both output streams.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct End {
+    code: Option<i32>,
+    requests: Vec<String>,
+    git: Vec<Vec<String>>,
+    stdout: String,
+    stderr: String,
+}
+
+/// `ended` runs `body` behind the line `first` and returns what the run left. A run that started no
+/// `git` call has no record of one.
+#[cfg(target_os = "linux")]
+fn ended(first: &str, body: &str) -> End {
+    let (run, transcript) = children::fetch(&format!("{first}\n{body}"), "token");
+    let git = match transcript.started {
+        0 => Vec::new(),
+        _ => recorded(&transcript.complete()),
+    };
+    End {
+        code: run.code,
+        requests: transcript.requests,
+        git,
+        stdout: run.stdout,
+        stderr: run.stderr,
+    }
+}
+
+/// A failed read of the tip, a failed compare and a failed fetch each end the step with the failed
+/// call's status, before a review is posted. Each row has a stand-in fail one call of the committed
+/// body behind its answer or its record, so that call's status alone ends the body: the code host gets
+/// no further request, `git` starts no further call, and the body's line for the log stands only where
+/// both ids were read. In the last run the tip's read passes over its status with `|| true`; that body
+/// goes on to both diffs and exits 0, so the first row's expectations fail on a body that swallows the
+/// status of the read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_step() {
+    use children::{BASE_TIP, MERGE_BASE};
+    let body = diff_body(&Workflow::read());
+    let [tip, compare] = diff_requests();
+    let calls = diff_calls(MERGE_BASE, HEAD_SHA);
+    let logged = format!("base tip {BASE_TIP}, merge base {MERGE_BASE}\n");
+    let both = vec![tip.clone(), compare];
+    let rows = [
+        ("export GH_FAILS=1", vec![tip], Vec::new(), String::new()),
+        ("export GH_FAILS=2", both.clone(), Vec::new(), String::new()),
+        (
+            "export GIT_FAILS=fetch",
+            both.clone(),
+            calls[..1].to_vec(),
+            logged.clone(),
+        ),
+    ];
+    for (failure, requests, git, stdout) in rows {
+        let failed = End {
+            code: Some(1),
+            requests,
+            git,
+            stdout,
+            stderr: String::new(),
+        };
+        assert_eq!(ended(failure, &body), failed, "under `{failure}`");
+    }
+    let swallowed = rewritten(&body, TIP_READ, |line| format!("{line} || true"));
+    let ran_on = End {
+        code: Some(0),
+        requests: both,
+        git: calls,
+        stdout: logged,
+        stderr: String::new(),
+    };
+    assert_eq!(
+        ended("export GH_FAILS=1", &swallowed),
+        ran_on,
+        "a body that passes over the status of the tip's read runs on to both diffs"
+    );
+}
+
+/// The body ends on a name of the base ref that is empty or holds a character outside letters, digits,
+/// `.`, `_`, `-` and `/`, with the rule on standard error and before any request: the endpoint would
+/// cut a name at `#`, read `%` as an escape, and the client would fill `{repo}` in. A name of every
+/// kind of character the rule takes passes the refusal and reaches the stand-in, which knows no such
+/// branch and refuses the one request by its own line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_request() {
+    let body = diff_body(&Workflow::read());
+    let rule = "the base branch's name is empty or holds a character outside letters, digits, '.', \
+                '_', '-' and '/'\n";
+    let refused = |stderr: String, requests: Vec<String>| End {
+        code: Some(1),
+        requests,
+        git: Vec::new(),
+        stdout: String::new(),
+        stderr,
+    };
+    for name in ["release#2/{repo}", "rel%41", "release 2", ""] {
+        let named = format!("BASE_REF='{name}'");
+        assert_eq!(
+            ended(&named, &body),
+            refused(rule.to_owned(), Vec::new()),
+            "under `{named}`"
+        );
+    }
+    let taken = "Release/v1.2_x-y";
+    let asked = format!("api repos/{REPO}/git/ref/heads/{taken} --jq .object.sha");
+    assert_eq!(
+        ended(&format!("BASE_REF='{taken}'"), &body),
+        refused(
+            format!("gh: the stand-in answers no call of: {asked}\n"),
+            vec![format!("4 {asked}")]
+        ),
+        "a name of letters, digits, `.`, `_`, `-` and `/` reaches the code host"
     );
 }
 

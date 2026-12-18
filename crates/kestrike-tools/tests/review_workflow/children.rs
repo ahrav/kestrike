@@ -32,18 +32,27 @@ pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
-/// The `gh` stand-in answers by its arguments, joined with spaces: `BASE_TIP` for the reference of the
-/// branch `BASE_REF` by its full name, `MERGE_BASE` for the compare of `BASE_TIP` and `HEAD_SHA`, each
-/// with the filter the diff step passes. For any other arguments it names them on standard error and
-/// exits 1.
+/// The `gh` stand-in first appends one line to `$GH_CALLS`: the count of its arguments, a space and the
+/// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
+/// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
+/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
+/// `HEAD_SHA` with the filter `.merge_base_commit.sha`. For any other arguments it names them on
+/// standard error and exits 1. Where `$GH_FAILS` is the count of the lines of `$GH_CALLS`, the call
+/// prints its answer and exits 1, so a body that passes over that status goes on with a usable id.
 fn gh() -> String {
     format!(
         "#!/bin/sh\n\
-         case \"$*\" in\n\
-         'api repos/{REPO}/git/ref/heads/{BASE_REF} --jq .object.sha') printf '%s\\n' {BASE_TIP} ;;\n\
-         'api repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA} --jq .merge_base_commit.sha') printf '%s\\n' {MERGE_BASE} ;;\n\
-         *) echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1 ;;\n\
-         esac\n"
+         printf '%s %s\\n' \"$#\" \"$*\" >> \"$GH_CALLS\" || exit 1\n\
+         refused() {{ echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }}\n\
+         [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
+         case \"$2\" in\n\
+         'repos/{REPO}/git/ref/heads/{BASE_REF}')\n\
+         [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} ;;\n\
+         'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}')\n\
+         [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} ;;\n\
+         *) refused \"$@\" ;;\n\
+         esac\n\
+         [ \"${{GH_FAILS-}}\" != \"$(( $(wc -l < \"$GH_CALLS\") ))\" ] || exit 1\n"
     )
 }
 
@@ -55,7 +64,8 @@ fn gh() -> String {
 /// with `>|` to permit replacement under `noclobber`, and appends the record with one `cat` under
 /// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
 /// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
-/// arguments. It prints `$GIT_INFO` for `rev-parse`.
+/// arguments. It prints `$GIT_INFO` for `rev-parse`. Where `$GIT_FAILS` is its first argument, it exits
+/// 1 behind its record.
 const GIT: &str = "#!/bin/sh\n\
 printf x >> \"$GIT_CALLS.started\" || exit 1\n\
 own=\"$GIT_CALLS.$$\"\n\
@@ -69,7 +79,8 @@ printf 'call\\nargs %s\\nconfig %s\\nend\\n' \"$args\" \"$config\" >| \"$own.rec
 flock \"$GIT_CALLS.lock\" cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
 rm -f -- \"$own.config\" \"$own.args\" \"$own.hex\" \"$own.record\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
-if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
+if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n\
+[ \"${GIT_FAILS-}\" != \"$1\" ] || exit 1\n";
 
 /// The `python3` stand-in takes the validator's path from its own: a child that finds it on `PATH`
 /// starts it as `<root>/bin/python3`, and the validator is `<root>/chaos/tools/validate_contract.py`.
@@ -217,6 +228,8 @@ pub fn calls(record: &[u8]) -> Vec<Call> {
 pub struct Transcript {
     pub record: Result<Vec<u8>, String>,
     pub started: usize,
+    /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
+    pub requests: Vec<String>,
 }
 
 impl Transcript {
@@ -256,10 +269,12 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 }
 
 /// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
-/// `gh` and `git` stand-ins first on `PATH`. The child gets the test process's environment less each
-/// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request and
-/// `GH_TOKEN` to `token`. A record that was never created reads as the error of its read, and a
-/// missing file of starts as no start.
+/// `gh` and `git` stand-ins first on `PATH`. The child gets `PATH`, the variables of the workflow's
+/// step set to one pull request, `GH_TOKEN` as `token`, the stand-ins' `GH_CALLS`, `GIT_CALLS` and
+/// `GIT_INFO`, and no other variable of the test process: noninteractive `bash` runs the file a caller's
+/// `BASH_ENV` names whatever its options, and a caller's `GIT_CONFIG_*` would stand in the record. A
+/// record of `git` that was never created reads as the error of its read, a missing file of starts as
+/// no start, and a missing record of `gh` as no request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     let scratch = Scratch::new();
     let root = scratch.path();
@@ -273,16 +288,12 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     first(&binaries, &path, "gh");
     first(&binaries, &path, "git");
     let record = root.join("git-calls");
+    let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
     command
         .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", body])
-        .current_dir(root);
-    for (name, _) in std::env::vars_os() {
-        if name.as_encoded_bytes().starts_with(b"GIT_CONFIG_") {
-            command.env_remove(name);
-        }
-    }
-    command
+        .current_dir(root)
+        .env_clear()
         .env("PATH", path)
         .env("GH_TOKEN", token)
         .env("GITHUB_REPOSITORY", REPO)
@@ -290,9 +301,15 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
         .env("BASE_REF", BASE_REF)
         .env("HEAD_SHA", HEAD_SHA)
         .env("RUNNER_TEMP", root)
+        .env("GH_CALLS", &asked)
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
     let run = decoded(bounded(command, LIMIT));
+    let requests = match fs::read_to_string(&asked) {
+        Ok(lines) => lines.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", asked.display()),
+    };
     let recorded = fs::read(&record);
     let recorded = recorded.map_err(|error| format!("{}: {error}", record.display()));
     let marks = root.join("git-calls.started");
@@ -304,6 +321,7 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     let transcript = Transcript {
         record: recorded,
         started,
+        requests,
     };
     (run, transcript)
 }
