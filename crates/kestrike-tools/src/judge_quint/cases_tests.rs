@@ -1138,6 +1138,15 @@ fn stopped(exit: &str, results: Option<(&str, &str)>) -> Object {
     row
 }
 
+/// One row of the stopped runs: what it shows, the runner's exit, the run's results as
+/// [`stopped`] takes them, and the refusal's code, completion and sentence.
+type Stopped<'a> = (
+    &'a str,
+    &'a str,
+    Option<(&'a str, &'a str)>,
+    (u64, &'a str, &'a str),
+);
+
 /// A run that was interrupted or that failed is held to the judged revision wherever its runner
 /// wrote `results.json`: results of another revision are the tool failure of a run of mixed
 /// commits, ahead of the incomplete refusal and of the mismatch, so no judgment of such a run
@@ -1152,7 +1161,7 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
     let interrupted = "the run was interrupted (exit 124)";
     let failed = "the runner exited 1: it refused made-a by its outcome: its outcome";
     let unrecorded = "the runner exited 1 before recording a case outcome";
-    let rows: [(&str, &str, Option<(&str, &str)>, (u64, &str, &str)); 8] = [
+    let rows: [Stopped<'_>; 8] = [
         (
             "an interrupted run with results of another revision",
             "124",
