@@ -859,7 +859,10 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
 /// built by hand: two tenures that each activate the cut and restore one entry. A report of one install for each
 /// passes; two installs in the second load's report fail at its row; two in both fail at the first load's row; and
 /// one failed unit in the first load's report, with no damage row, fails at that load's row by the failed-units
-/// leg where the second load's installs match, and behind the second load's installs where they do not. A note
+/// leg where the second load's installs match, and behind the second load's installs where they do not. With
+/// both loads' installs matching, one failed unit in the second load's report alone fails at the second load's
+/// row by the failed-units leg. With the second load's `Activate` row taken out of the rows, the judgment stops
+/// for want of that note's one row, ahead of the first load's installed count, which is one too many. A note
 /// whose `Activate` row stands off the noted index is judged where the row stands. With two rows of its tenure
 /// and cut, one of them at the noted index or neither, and with no row of its tenure, the judgment stops for want
 /// of the note's one row. A
@@ -918,6 +921,31 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
         failed(1, FAILED_UNITS),
         "the first load's failed units behind the installs of both"
     );
+    (
+        loads[0].report.warm.failed_units,
+        loads[1].report.warm.failed_units,
+    ) = (0, 1);
+    assert_eq!(
+        judge(&events, &loads),
+        failed(3, FAILED_UNITS),
+        "the second load's failed units alone"
+    );
+    // The later note alone lacks its one `Activate` row, and the earlier load counts one install too many.
+    let unrowed = [
+        Event::Cut { cut: CUT },
+        activate(earlier),
+        restore(earlier),
+        restore(later),
+    ];
+    let mut loads = [note(earlier, 1), note(later, 3)];
+    loads[0].report.warm.installed = 2;
+    loads[1].report.warm.installed = 1;
+    let stop = refusal(|| {
+        let _ = judge(&unrowed, &loads);
+    });
+    let named = format!("{NO_ROW}: {later:?} of {CUT:?}");
+    let ahead = "the later note's missing row ahead of the earlier load's installs";
+    assert!(stop.starts_with(&named), "{ahead}: {stop}");
     let mut loads = [note(earlier, 1), note(later, 3)];
     loads[0].retired = u64::MAX;
     loads[1].report.warm.installed = 1;
