@@ -1764,9 +1764,10 @@ impl<D: Disk> Holding<D> {
 }
 
 /// Each state holds its own write among a tenure's writes, by the layout's regions and the writes ahead of
-/// it, and once that hold's line stands the record takes no line. The tenure writes the units 0, 8, 4, 21,
+/// it, and once that hold's line stands the record takes no line. The tenure writes the units 0, 8, 1, 21,
 /// 32, 44, 36, 12, 20 and 21 in that order, a write on each side of each region's edge: the first root
-/// slot, the activation record just past the root area, the other root slot, the delta region's first
+/// slot, the activation record just past the root area, the other root slot, one block behind the first,
+/// the delta region's first
 /// unit behind no fill, the payload's first unit, a later payload unit, one below it, a checkpoint slot's
 /// unit, the last unit below the delta region, and the delta region's first unit behind the fill. The
 /// table states which of them each state holds and whether it keeps it. A kept write has no line of its
@@ -1783,7 +1784,7 @@ impl<D: Disk> Holding<D> {
 /// buffer holds what it lent.
 #[test]
 fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
-    let order = [0_u64, 8, 4, 21, 32, 44, 36, 12, 20, 21];
+    let order = [0_u64, 8, 1, 21, 32, 44, 36, 12, 20, 21];
     let held_at = [
         (Instant::ActivationWrite, 1, true),
         (Instant::RootSlotWrite, 0, true),
@@ -2340,17 +2341,13 @@ fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_tol
         );
         assert_eq!(case.trip(), None, "{first:?}: no hold at the first slot");
         // SAFETY: as above.
-        unsafe { case.held.submit_write(token(3), units(4, 1), memory(2)) }.unwrap();
+        unsafe { case.held.submit_write(token(3), units(1, 1), memory(2)) }.unwrap();
         assert_eq!(case.picked(), [0_u64; 0], "{first:?}: the second slot's");
         let held = case.trip().map(|trip| (trip.start, trip.kept));
-        assert_eq!(held, Some((4 * UNIT, false)), "{first:?}");
+        assert_eq!(held, Some((UNIT, false)), "{first:?}");
         let lines = case.lines();
         let last = &lines.last().expect("the hold's line")["held"];
-        assert_eq!(
-            last["start"].as_u64(),
-            Some(4 * UNIT),
-            "{first:?}: {lines:?}"
-        );
+        assert_eq!(last["start"].as_u64(), Some(UNIT), "{first:?}: {lines:?}");
         assert_eq!(case.parks.get(), 1, "{first:?}");
         case.stopped();
     }
@@ -2995,7 +2992,51 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             "a root slot's write past the root area",
             stated(Instant::RootSlotWrite, 7 * UNIT, 2 * UNIT),
         ),
+        (
+            "a root slot's block at another byte than 0 or its own length",
+            stated(Instant::RootSlotLanded, 4 * UNIT, UNIT),
+        ),
+        (
+            "a root slot's block of more than the widest root unit",
+            stated(Instant::RootSlotWrite, 0, 5 * UNIT),
+        ),
+        (
+            "a suffix block inside the root area",
+            stated(Instant::SuffixWrite, 2 * UNIT, UNIT),
+        ),
+        (
+            "a landed suffix block at the activation record's unit",
+            stated(Instant::SuffixLanded, 8 * UNIT, UNIT),
+        ),
+        (
+            "a segment inside the root area",
+            stated(Instant::SegmentWrite, 2 * UNIT, 4 * UNIT),
+        ),
+        (
+            "a landed segment at the activation record's unit",
+            stated(Instant::SegmentLanded, 8 * UNIT, UNIT),
+        ),
+        (
+            "a header inside the root area",
+            stated(Instant::HeaderWrite, 0, UNIT),
+        ),
+        (
+            "a landed header that starts in the root area",
+            stated(Instant::HeaderLanded, 7 * UNIT, 4 * UNIT),
+        ),
     ];
+    // The shapes the rows stand beside: each state's write at a place the state's name admits.
+    let shaped = [
+        stated(Instant::RootSlotWrite, 0, UNIT),
+        stated(Instant::RootSlotLanded, UNIT, UNIT),
+        stated(Instant::RootSlotLanded, 4 * UNIT, 4 * UNIT),
+        stated(Instant::SuffixLanded, 9 * UNIT, UNIT),
+        stated(Instant::SegmentLanded, 9 * UNIT, 4 * UNIT),
+        stated(Instant::HeaderWrite, 9 * UNIT, UNIT),
+    ];
+    for trip in shaped {
+        assert_eq!(Trip::parse(&trip.line()), Some(trip.clone()), "{trip:?}");
+    }
     for (what, trip) in rows {
         let line = trip.line();
         assert_eq!(Trip::parse(&line), None, "{what}");
@@ -3075,6 +3116,50 @@ fn a_write_of_another_shape_than_its_state_s_passes_on_ahead_of_the_hold() {
     let held = case.trip().map(|trip| (trip.start, trip.len));
     assert_eq!(held, Some((24 * UNIT, UNIT as u32)));
     case.stopped();
+}
+
+/// A write that starts in the root area and crosses its end is no root slot's write, and leaves the
+/// first slot's write still to come. Ahead of the slots the tenure writes two units at unit 7, the root
+/// area's last unit and the activation record's. Under `root-slot-write` the write of the first slot's
+/// block, at byte 0, is then held: counted as the tenure's first root write, the crossing write would
+/// leave the state with no write to hold. Under `root-slot-landed` the first slot's block passes on and
+/// the other slot's, one block behind it, is held: counted, the crossing write would have the first
+/// slot's block held as the other slot's.
+#[test]
+fn a_write_across_the_root_area_s_end_is_no_slot_s_write_and_leaves_the_first_slot_to_come() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize, count: u32| buffers[at].range(count * UNIT as u32).unwrap();
+    for instant in [Instant::RootSlotWrite, Instant::RootSlotLanded] {
+        let name = instant.name();
+        let mut case = holding(instant);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let across = unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) };
+        assert_eq!(across, Ok(()), "{name}: the write across the area's end");
+        assert_eq!(case.picked(), [1], "{name}");
+        assert_eq!(case.trip(), None, "{name}: no hold at the crossing write");
+        // SAFETY: as above.
+        let first = unsafe { case.held.submit_write(token(2), units(0, 1), memory(1, 1)) };
+        if instant.keeps() {
+            assert!(first.is_err(), "{name}: the first slot's block is kept");
+            let held = case.trip().map(|trip| (trip.start, trip.kept));
+            assert_eq!(held, Some((0, true)), "{name}");
+            case.stopped();
+            continue;
+        }
+        assert_eq!(first, Ok(()), "{name}: the first slot's block passes on");
+        assert_eq!(case.picked(), [2], "{name}");
+        assert_eq!(case.trip(), None, "{name}: no hold at the first slot");
+        // SAFETY: as above.
+        let other = unsafe { case.held.submit_write(token(3), units(1, 1), memory(2, 1)) };
+        assert_eq!(other, Ok(()), "{name}: the other slot's block passes on");
+        assert_eq!(case.picked(), [0_u64; 0], "{name}: its completion");
+        let held = case.trip().map(|trip| (trip.start, trip.kept));
+        assert_eq!(held, Some((UNIT, false)), "{name}");
+        case.stopped();
+    }
 }
 
 /// No hold stands whose trip record its readers could not read. With the record's bound below the trip

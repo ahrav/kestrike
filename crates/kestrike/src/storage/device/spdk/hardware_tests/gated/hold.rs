@@ -91,7 +91,9 @@ use super::owner::{Gated, Inside, Tenured};
 use super::reading::{Attached, Owed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
-use crate::failover::records::{ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, ROOT_UNITS};
+use crate::failover::records::{
+    ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
+};
 use crate::storage::device::BlockWrite;
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
@@ -848,8 +850,8 @@ pub(crate) struct Hold {
     /// hold a write the hold's count lacks ([`UNWOUND`]). The write the hold would take passes on behind
     /// an `unheld` line that states the reason.
     void: Option<&'static str>,
-    /// The start of the first write into the root area that a driver of the tenure took, and the start of
-    /// the last payload write one took.
+    /// The start of the first write of a root slot's shape that a driver of the tenure took, and the
+    /// start of the last payload write one took.
     first_root: Option<u64>,
     filled: Option<u64>,
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
@@ -864,21 +866,26 @@ pub(crate) struct Hold {
 }
 
 /// Whether the range `(start, len)` is the shape of the write the state `instant` names, as far as the
-/// state's name tells it with no layout: the activation record is one unit at its unit, a suffix block is
-/// one unit, and a root slot's write lies inside the root area. A segment's and a header's write are of
-/// any length. The hold takes no write of another shape, and no reader takes a trip record of one.
+/// state's name tells it with no layout. The activation record is one unit at its unit. A root slot's
+/// write is one block of the persistence unit, of at most [`MAX_ROOT_UNIT`] bytes: slot A's at byte 0,
+/// and slot B's behind it, at the byte of its own length. A write of a fill starts at or past
+/// [`FIRST_SLOT_UNIT`], behind the root area and the activation record's unit, where the checkpoint
+/// slots, the delta region and the payload stand; a suffix block is one unit there, and a segment's and
+/// a header's write are of any length. The hold takes no write of another shape, and no reader takes a
+/// trip record of one.
 fn shaped(instant: Instant, (start, len): (u64, u32)) -> bool {
-    let unit = IO_UNIT as u64;
+    let (unit, len) = (IO_UNIT as u64, u64::from(len));
+    let filled = start >= FIRST_SLOT_UNIT * unit;
     match instant {
-        Instant::ActivationWrite => (start, u64::from(len)) == (ACTIVATION_UNIT * unit, unit),
+        Instant::ActivationWrite => (start, len) == (ACTIVATION_UNIT * unit, unit),
         Instant::RootSlotWrite | Instant::RootSlotLanded => {
-            start + u64::from(len) <= ROOT_UNITS * unit
+            len <= MAX_ROOT_UNIT && (start == 0 || start == len)
         }
-        Instant::SuffixWrite | Instant::SuffixLanded => u64::from(len) == unit,
+        Instant::SuffixWrite | Instant::SuffixLanded => filled && len == unit,
         Instant::SegmentWrite
         | Instant::SegmentLanded
         | Instant::HeaderWrite
-        | Instant::HeaderLanded => true,
+        | Instant::HeaderLanded => filled,
     }
 }
 
@@ -886,8 +893,8 @@ impl Hold {
     /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
     /// the hold's instant names, by the writes a driver took ahead of it ([`Hold::passed`]) and the shape
     /// of the state's write ([`shaped`]). The activation record is the
-    /// write at its unit. `root-slot-write` takes the first write into the root area. `root-slot-landed`
-    /// takes the first write into the root area that starts elsewhere than the first one a driver took,
+    /// write at its unit. `root-slot-write` takes the first write of a root slot's shape. `root-slot-landed`
+    /// takes the first write of that shape that starts elsewhere than the first one a driver took,
     /// which is the other slot's: a first slot's write that the cache submits again at its start, behind
     /// a refusal or a failed completion, is not the second slot's. The segment's take the tenure's first
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
@@ -899,13 +906,12 @@ impl Hold {
             return false;
         }
         let (start, end) = (range.0, range.0 + u64::from(range.1));
-        let unit = IO_UNIT as u64;
-        let (root, payload) = (start < ROOT_UNITS * unit, start >= self.payload);
+        let payload = start >= self.payload;
         let (first, filled) = (self.first_root, self.filled);
         let named = match self.of.instant {
             Instant::ActivationWrite => true,
-            Instant::RootSlotWrite => root && first.is_none(),
-            Instant::RootSlotLanded => root && first.is_some_and(|first| first != start),
+            Instant::RootSlotWrite => first.is_none(),
+            Instant::RootSlotLanded => first.is_some_and(|first| first != start),
             Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
             Instant::HeaderWrite | Instant::HeaderLanded => {
                 payload && filled.is_some_and(|last| start < last)
@@ -917,13 +923,17 @@ impl Hold {
         named && shaped(self.of.instant, range)
     }
 
-    /// `passed` counts the write at `start` among the writes ahead of the hold's. The wrapper calls it once
+    /// `passed` counts the write of `range`, its start and its length, among the writes ahead of the
+    /// hold's. The wrapper calls it once
     /// a driver took the write's submit: a write the driver refused reached no device, and counts for
     /// nothing. A write whose submit unwound may be with the driver or not and is not counted: the
-    /// wrapper voids the arming there.
-    fn passed(&mut self, start: u64) {
-        let unit = IO_UNIT as u64;
-        if start < ROOT_UNITS * unit {
+    /// wrapper voids the arming there. The first root slot's write is the first of a root slot's shape
+    /// ([`shaped`]), the shape [`Hold::takes`] holds a root state's write to: a write of another shape
+    /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
+    /// and leaves the first slot's still to come.
+    fn passed(&mut self, range: (u64, u32)) {
+        let start = range.0;
+        if shaped(Instant::RootSlotWrite, range) {
             self.first_root.get_or_insert(start);
         }
         if start >= self.payload {
@@ -1597,7 +1607,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             // The driver took the write: it counts among the writes ahead of a hold that is still armed.
             Ok(()) => {
                 if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed(device.start());
+                    hold.passed((device.start(), device.byte_len()));
                 }
             }
             Err(refusal) => {

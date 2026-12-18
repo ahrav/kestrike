@@ -300,8 +300,8 @@ it:
 | State | The held write | Withheld | Must read |
 | --- | --- | --- | --- |
 | `activation-write` | the write at the activation record's unit, unit 8 | the write | old |
-| `root-slot-write` | the tenure's first write into the root area, units 0 to 7 | the write | old |
-| `root-slot-landed` | the tenure's first write into the root area that starts elsewhere than the first one the driver took: the other slot's | its completion | new |
+| `root-slot-write` | the tenure's first write of a root slot's shape: one block of at most 16,384 bytes at byte 0, the first slot's, or at the byte of its own length, the other slot's | the write | old |
+| `root-slot-landed` | the tenure's first write of that shape that starts elsewhere than the first one the driver took: the other slot's | its completion | new |
 | `segment-write`, `segment-landed` | the tenure's first payload write, which is a later segment of a fill's record: a fill submits its first buffer, which holds the header, last | the write; its completion | old; new |
 | `header-write`, `header-landed` | the first payload write that starts below the payload write before it: a fill's header segment, its last data write and its lowest start | the write; its completion | old; new |
 | `suffix-write`, `suffix-landed` | the first write into the delta region behind a payload write: the first suffix block behind a fill | the write; its completion | old; new |
@@ -349,8 +349,13 @@ that passes on behind a read at the hold that failed is submitted as it came and
 the device, which the wrapper hands on unchanged. A status of the read at the hold, a deposing one among
 them, does not latch the record: what the device answers the write reaches the owner by that write's
 completion, as it would with no wrapper. The hold
-takes a write only in the shape of its state's: the activation record is one unit at unit 8, a suffix block
-is one unit inside the delta region, and a root slot's write lies inside the root area. A write
+takes a write only in the shape of its state's, as far as the state's name tells it with no layout: the
+activation record is one unit at unit 8; a root slot's write is one block of at most 16,384 bytes at byte 0
+or at the byte of its own length; and a write of a fill's state, a segment's, a header's and a suffix
+block's, starts at or past unit 9, behind the root area and the activation record's unit, a suffix block
+being one unit inside the delta region. A write of another shape passes on and is none of the writes the
+root states count: a write that starts in the root area and crosses its end is no slot's write, and leaves
+the first slot's still to come. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
 a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
@@ -381,7 +386,10 @@ record and records and holds nothing; under `control`, and with no instant, noth
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
 refused inputs: `start` and the owner exit 2. These refusals stand under a named instant alone: a command
 that names no instant, or runs under `control`, reads neither record. A trip record's line is taken only
-where its range is one a device command names, in the shape of its state's write, with one digest for each
+where its range is one a device command names, in the shape of its state's write as the wrapper holds it
+(one unit at unit 8 for the activation record; one block of at most 16,384 bytes at byte 0 or at the byte
+of its own length for a root slot; a start at or past unit 9 for the six states of a fill, and one unit for
+a suffix block), with one digest for each
 piece of the range in `old` and in `new`, and with the `kept` of its instant.
 
 Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
