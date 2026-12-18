@@ -3676,6 +3676,7 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
 }
 
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;
+const WHOLE_WRITTEN: &str = r#""payload_writes":{"load":{"commands":536,"members":536},"refill":{"commands":536,"members":536},"restart":{"commands":402,"members":402},"saturation":{"commands":0,"members":0},"steady":{"commands":134,"members":134}},"#;
 
 #[test]
 fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase_beside_its_other_members()
@@ -3700,7 +3701,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -3980,4 +3981,41 @@ line as `{form}`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.\n"
     );
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+}
+
+#[test]
+fn a_load_whose_segments_wait_together_records_more_members_than_payload_commands() {
+    let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":65536,"table_depth":8,"metadata_commands":1,"write_join":65536}"#;
+    let mut joined = super::phases_tests::planned(16 * 1024);
+    joined.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (ran_joined, _) = ran(&joined, &scratch);
+    assert!(ran_joined.cut.is_none(), "{:?}", ran_joined.cut);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran_joined),
+        released(),
+        judge,
+        provenance(),
+    );
+    let load = &end.record["payload_writes"]["load"];
+    let count = |member: &str| load[member].as_u64().unwrap();
+    let (commands, members) = (count("commands"), count("members"));
+    assert!(commands > 0 && members > commands, "{load}");
+    let mut single = super::phases_tests::planned(16 * 1024);
+    single.shape.record = Some(
+        super::shape::Record::parse(text.replace(r#","write_join":65536"#, "").as_bytes()).unwrap(),
+    );
+    let single = ran(&single, &Scratch::new()).0.written_in("load");
+    assert_eq!(
+        single.commands, single.members,
+        "a join size of 0 issues one member a command"
+    );
+    assert!(
+        commands < single.commands,
+        "{commands} joined commands, {} single",
+        single.commands
+    );
 }

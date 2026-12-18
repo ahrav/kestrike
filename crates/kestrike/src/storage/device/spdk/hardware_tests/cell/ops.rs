@@ -70,6 +70,13 @@ impl Drained {
     }
 }
 
+/// `Written` counts payload write commands the volume submitted and members those commands carried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) commands: u64,
+    pub(crate) members: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -268,6 +275,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
     drained: Drained,
+    begun: Written,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -304,6 +312,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
         let (volume, marks) = tenure.parts();
+        let report = volume.report();
+        let begun = Written {
+            commands: report.writes_submitted,
+            members: report.write_members,
+        };
         Some(Self {
             rig,
             storage,
@@ -316,6 +329,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
+            begun,
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -361,6 +375,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     pub(crate) fn drained(&self) -> Drained {
         self.drained
+    }
+
+    pub(crate) fn written(&self) -> Written {
+        let report = self.volume.report();
+        Written {
+            commands: report.writes_submitted.saturating_sub(self.begun.commands),
+            members: report.write_members.saturating_sub(self.begun.members),
+        }
     }
 
     fn retire(&mut self) -> bool {

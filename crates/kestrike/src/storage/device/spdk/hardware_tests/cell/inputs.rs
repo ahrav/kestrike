@@ -280,6 +280,9 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
+RECORD counts under payload_writes, for each of the five phases, the payload write commands the volume submitted
+in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
+0 for both.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no

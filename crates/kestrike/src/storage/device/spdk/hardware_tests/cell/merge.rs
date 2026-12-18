@@ -595,6 +595,31 @@ struct Drained {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Carried {
+    commands: u64,
+    members: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Written {
+    load: Keyed<Carried>,
+    steady: Keyed<Carried>,
+    saturation: Keyed<Carried>,
+    restart: Keyed<Carried>,
+    refill: Keyed<Carried>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Shaped {
     read_ops: u32,
     read_commands: u32,
@@ -692,6 +717,7 @@ struct Record {
     hugepages: Option<Keyed<Pages>>,
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
+    payload_writes: Keyed<Written>,
     #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
