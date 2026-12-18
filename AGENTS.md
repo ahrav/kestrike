@@ -40,7 +40,26 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  code point above U+007E as an escape, and one final line feed. It holds
+  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  change to the catalog, or a merge that touched it, run `check` on the
+  changed file first. `check` holds the order and the layout byte for byte:
+  it names the first record out of order or the first line that differs, and
+  its refusal prints one line of `jq`,
+  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+  Run that line only where the refusal of that same file prints it: write its
+  output into a separate new file that takes the catalog's place once `jq` has
+  exited 0, never onto its own input and with no option that sorts keys, and
+  run `check` again behind the replacement. Where `check` refuses a value
+  with no line (a member that a record holds twice, a number, or a lone
+  surrogate), repair it by hand in the changed text and run no `jq` on it:
+  `jq` keeps the last of two members of one name and exits 0. Beyond such a
+  repair, lay no part of the file out by hand.
+  Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a

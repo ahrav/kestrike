@@ -57,7 +57,7 @@ pub(super) struct Loaded<'a> {
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
 
-pub(super) const RULES: [Rule; 17] = [
+pub(super) const RULES: &[Rule] = &[
     registry_causes,
     miri_classes,
     put_census,
@@ -75,6 +75,7 @@ pub(super) const RULES: [Rule; 17] = [
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
+    super::catalog_form::catalog_form,
 ];
 
 pub(super) fn command(
@@ -177,7 +178,11 @@ fn rust_source(path: &Path) -> Result<String, Error> {
     }
 }
 
-fn read(path: &Path) -> Result<String, Error> {
+/// `read` opens `path` once with `O_NOFOLLOW` and returns the bytes of a regular file as the UTF-8
+/// they are, with no change to a line ending. It returns an `Error::Fault` that names `path` where
+/// the open, the status or the read fails, the opened entry is no regular file, it holds more than
+/// `READ_BYTES` bytes or it is no UTF-8.
+pub(super) fn read(path: &Path) -> Result<String, Error> {
     let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut file = fs::File::options()
         .read(true)
