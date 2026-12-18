@@ -15,7 +15,7 @@ use kestrike_tools::text::newlines;
 
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
-use crate::scratch_support::executable_on;
+use crate::scratch_support::{executable_on, scratch_root};
 
 use super::workflow::{BASE_REF, HEAD_SHA, REPO};
 use super::{Scratch, directory, write};
@@ -277,7 +277,13 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 /// record of `git` that was never created reads as the error of its read, a missing file of starts as
 /// no start, and a missing record of `gh` as no request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
-    let scratch = Scratch::new();
+    fetch_under(scratch_root(), body, token)
+}
+
+/// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
+/// in its environment and its working directory, as the file system holds them.
+pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
+    let scratch = Scratch::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -342,7 +348,12 @@ pub enum Claim {
 /// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
 /// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
 pub fn tree(claim: Claim) -> Scratch {
-    let scratch = Scratch::new();
+    tree_under(scratch_root(), claim)
+}
+
+/// `tree_under` is [`tree`] with the scratch tree under `root`.
+pub fn tree_under(root: &Path, claim: Claim) -> Scratch {
+    let scratch = Scratch::under(root);
     let root = scratch.path();
     directory(&root.join("chaos/tools"));
     write(&root.join("chaos/tools/validate_contract.py"), "");

@@ -1103,17 +1103,33 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
     );
 }
 
+/// The stand-in's record holds each argument and each `GIT_CONFIG_` value as its bytes, a carriage
+/// return, a line feed, an empty word and a byte outside UTF-8 among them. The third line runs the
+/// stand-in under a `bash` with `noclobber` and compares, inside the child, what it prints for
+/// `rev-parse` with `GIT_INFO` and one line feed; the child then prints a fixed mark. `GIT_INFO` is
+/// a path of the scratch tree and can hold a byte outside UTF-8, and the case reads the child's
+/// output as text.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_records_each_value_whole() {
-    use children::{Call, fetch};
-    let body = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' '' $'\\xff'\n\
-        LC_ALL=C.UTF-8 env 'GIT_CONFIG_x-y=1' $'GIT_CONFIG_Z=\\xff' git two\n\
-        bash -C -o errexit -o pipefail -o posix \"${PATH%%:*}/git\" rev-parse --git-path info\n\
-        git || true\n";
-    let (run, transcript) = fetch(body, "token");
+    whole_values_under(scratch_root());
+}
+
+/// `whole_values_under` runs the case of the stand-in's record with its scratch tree under `root`.
+#[cfg(target_os = "linux")]
+fn whole_values_under(root: &Path) {
+    use children::{Call, fetch_under};
+    let mark = "rev-parse printed the info directory and one line feed";
+    let body = format!(
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' '' $'\\xff'\n\
+         LC_ALL=C.UTF-8 env 'GIT_CONFIG_x-y=1' $'GIT_CONFIG_Z=\\xff' git two\n\
+         printed=$(bash -C -o errexit -o pipefail -o posix \"${{PATH%%:*}}/git\" rev-parse --git-path info; echo .)\n\
+         [ \"$printed\" = \"$GIT_INFO\"$'\\n'. ] && echo '{mark}'\n\
+         git || true\n"
+    );
+    let (run, transcript) = fetch_under(root, &body, "token");
     assert_eq!(run.code, Some(0), "{run:?}");
-    assert!(run.stdout.ends_with("/info\n"), "{run:?}");
+    assert_eq!(run.stdout, format!("{mark}\n"), "{run:?}");
     let argv = |words: &[&[u8]]| words.iter().map(|word| word.to_vec()).collect();
     let config = |entries: &[(&[u8], &[u8])]| {
         entries
@@ -1173,10 +1189,19 @@ fn the_git_stand_in_keeps_concurrent_records_whole() {
 
 /// When the second call's `PATH` lacks `grep` or `od`, the stand-in exits 1 before recording the call,
 /// so the record holds the first call while the starts count two; the transcript refuses the run whether
-/// the step fails or `|| true` hides the failure.
+/// the step fails or `|| true` hides the failure. The shell's line on the missing program names the
+/// stand-in by its path, which is the scratch tree's and can hold a byte outside UTF-8, so the body
+/// drops that call's standard error.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
+    unread_environment_under(scratch_root());
+}
+
+/// `unread_environment_under` runs the case of the withheld programs with each scratch tree under
+/// `root`.
+#[cfg(target_os = "linux")]
+fn unread_environment_under(root: &Path) {
     let rows = [
         ("grep", "", 1),
         ("grep", " || true", 0),
@@ -1190,9 +1215,9 @@ fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
                 "mkdir tools\n\
                  for tool in od tr grep rm cat flock; do [ \"$tool\" = {withheld} ] || ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
                  git first\n\
-                 PATH=\"${{PATH%%:*}}:$PWD/tools\" git second{tail}\n"
+                 PATH=\"${{PATH%%:*}}:$PWD/tools\" git second 2> /dev/null{tail}\n"
             );
-            let (run, transcript) = children::fetch(&body, "token");
+            let (run, transcript) = children::fetch_under(root, &body, "token");
             let record = transcript.record.as_deref().unwrap_or_default();
             let argv: Vec<Vec<Vec<u8>>> = children::calls(record)
                 .into_iter()
@@ -1243,6 +1268,40 @@ fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
     let path = children::on_path(Path::new("/scratch/ab/bin"));
     let first = std::env::split_paths(&path).next();
     assert_eq!(first.as_deref(), Some(Path::new("/scratch/ab/bin")));
+}
+
+/// `outside_utf8` makes under `own` a directory of mode 0700 whose name holds a byte outside UTF-8 and
+/// a link `tmp` to it, and returns the link, which resolves to a path that is no text.
+#[cfg(target_os = "linux")]
+fn outside_utf8(own: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let named = own.join(std::ffi::OsStr::from_bytes(b"private-\xff"));
+    crate::pre_push_checks::push::directory(&named, 0o700);
+    let link = own.join("tmp");
+    std::os::unix::fs::symlink(&named, &link)
+        .unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+    link
+}
+
+/// Cargo's spelling of the scratch root can be text where the root it resolves to is none:
+/// `target/tmp` may be a link to a directory named outside UTF-8, and [`checked`] returns the
+/// resolved path. Through such a link the case on real git, the two cases of the `git` stand-in that
+/// meet a path of their tree and the case of the render's environment run to their assertions: a
+/// path of the tree reaches git and each child as the file system holds it, and no case reads one as
+/// text.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
+    let own = Scratch::new();
+    let link = outside_utf8(own.path());
+    assert!(
+        checked(&link).to_str().is_none(),
+        "the root that the link resolves to is no text"
+    );
+    own_change::own_change_under(&link);
+    whole_values_under(&link);
+    unread_environment_under(&link);
+    render_environment_under(&link);
 }
 
 /// GitHub returns 30 comments a page, so a finding past the first page would be posted again on a later
@@ -1844,7 +1903,8 @@ fn the_python3_stand_in_runs_the_validator_alone() {
 }
 
 /// A render's child starts with `PATH` and `FAIL` and no variable of the test process: the script
-/// prints the environment its shell started with, one entry a line, from `/proc/$$/environ`. An
+/// writes the environment its shell started with, one entry a line, from `/proc/$$/environ` to the
+/// file `started` of the tree, which the case reads as bytes, since `PATH` holds the tree's path. An
 /// exported function of the test process named for a program of the render would stand in that
 /// listing; `bash` runs such a function ahead of the stand-in of that name on `PATH`. The first
 /// assertion compares names alone, so where it fails it prints the names of the test process's
@@ -1852,18 +1912,30 @@ fn the_python3_stand_in_runs_the_validator_alone() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_render_starts_its_child_with_path_and_fail_alone() {
-    use children::{Claim, on_path, render, tree};
-    let scratch = tree(Claim::Plain);
+    render_environment_under(scratch_root());
+}
+
+/// `render_environment_under` runs the case of the render's environment with its tree under `root`.
+#[cfg(target_os = "linux")]
+fn render_environment_under(root: &Path) {
+    use children::{Claim, on_path, render, tree_under};
+    let scratch = tree_under(root, Claim::Plain);
     let path = on_path(&scratch.path().join("bin"));
-    let path = path.to_str().expect("the child's PATH is UTF-8");
-    let done = render(&scratch, "tr '\\0' '\\n' < \"/proc/$$/environ\"", true);
+    let script = "tr '\\0' '\\n' < \"/proc/$$/environ\" > started";
+    let done = render(&scratch, script, true);
     assert_eq!(done.code, Some(0), "{}", done.stderr);
-    let entry = |line| str::split_once(line, '=').unwrap_or((line, ""));
-    let mut started: Vec<(&str, &str)> = done.stdout.lines().map(entry).collect();
+    let listing = fs::read(scratch.path().join("started")).expect("the child's listing reads");
+    let lines = listing.split(|&byte| byte == b'\n');
+    let mut started: Vec<&[u8]> = lines.filter(|line| !line.is_empty()).collect();
     started.sort_unstable();
-    let names: Vec<&str> = started.iter().map(|&(name, _)| name).collect();
+    let name = |line: &&[u8]| {
+        let end = line.iter().position(|&byte| byte == b'=');
+        String::from_utf8_lossy(&line[..end.unwrap_or(line.len())]).into_owned()
+    };
+    let names: Vec<String> = started.iter().map(name).collect();
     assert_eq!(names, ["FAIL", "PATH"], "the child's variables");
-    assert_eq!(started, [("FAIL", "1"), ("PATH", path)]);
+    let path = [b"PATH=", path.as_encoded_bytes()].concat();
+    assert_eq!(started, [b"FAIL=1".as_slice(), path.as_slice()]);
 }
 
 #[test]

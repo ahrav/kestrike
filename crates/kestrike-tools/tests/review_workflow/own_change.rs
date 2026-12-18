@@ -13,7 +13,7 @@ use crate::pre_push_checks::repository::Repository;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
-use super::children::{LIMIT, decoded, first, on_path};
+use super::children::{LIMIT, first, on_path};
 use super::workflow::{BASE_REF, REPO, Workflow, only};
 use super::{Scratch, directory, shell_text, write};
 
@@ -52,8 +52,9 @@ struct History {
     merged: String,
 }
 
-fn history() -> History {
-    let root = super::checked(scratch_root());
+/// `history` builds the scratch history under `root` as [`super::checked`] returns it.
+fn history(root: &Path) -> History {
+    let root = super::checked(root);
     let repository = Repository::under(&root, "review-own-change");
     let event_base = repository.commit(&[("base.txt", "base\n")]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
@@ -122,8 +123,20 @@ fn committed_body() -> String {
     shell_text(&step.join("\n"))
 }
 
+/// `git_in` runs `git args paths` in `directory` with the history's environment and fails the case
+/// unless it passes. A path goes to git as an `OsStr`, as the file system holds it, so a name
+/// outside UTF-8 reaches git whole.
+fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Path]) {
+    let mut command = repository.command("git");
+    command.current_dir(directory).args(args).args(paths);
+    let output = command.output().expect("git starts");
+    let failure = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {args:?} {paths:?}: {failure}");
+}
+
 /// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
-/// does, and writes an empty file named with the landed commit's id at the checkout's top, as a head
+/// does, in a scratch directory under `root`, and writes an empty file named with the landed
+/// commit's id at the checkout's top, as a head
 /// that holds a path of that name leaves one: git refuses a revision that is also a file's name
 /// unless `--` stands behind the revisions. That id is the commit the diff starts from for the head
 /// that merged it, and no revision of the diff for the head that merged nothing. It then runs the
@@ -131,13 +144,15 @@ fn committed_body() -> String {
 /// `bash --noprofile --norc -eo pipefail -c <body>`, with the `gh` stand-in first on `PATH` and the
 /// step's variables set for an event whose base commit is `event_base` and whose base ref is
 /// `BASE_REF`. The child gets `PATH`, the Git variables of the history's repository, the step's
-/// variables and `HISTORY` for the stand-in, and no other variable of the test process.
+/// variables and `HISTORY` for the stand-in, and no other variable of the test process. Git's fetch
+/// names its origin on standard error, so the child's standard error is read as text only for the
+/// message of a failed run, a byte outside UTF-8 as U+FFFD.
 ///
 /// # Panics
 ///
 /// `reviewed` panics where the checkout cannot be made or the body exits with another status than 0.
-fn reviewed(history: &History, head: &str) -> Review {
-    let scratch = Scratch::new();
+fn reviewed(root: &Path, history: &History, head: &str) -> Review {
+    let scratch = Scratch::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -146,15 +161,15 @@ fn reviewed(history: &History, head: &str) -> Review {
     first(&binaries, &path, "gh");
     let repository = &history.repository;
     let checkout = root.join("checkout");
-    let text = |path: &Path| path.to_str().map(str::to_owned);
-    let origin = text(&repository.top).expect("the history's path is UTF-8");
-    let at = text(&checkout).expect("the checkout's path is UTF-8");
-    repository.git(&["init", "-q", "--template=", &at]);
+    let (init, remote) = (["init", "-q", "--template="], ["remote", "add", "origin"]);
+    git_in(repository, root, &init, &[&checkout]);
     // The step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
-    repository.git(&["-C", &at, "remote", "add", "origin", &origin]);
-    repository.git(&["-C", &at, "fetch", "-q", "--depth=1", "origin", head]);
-    repository.git(&["-C", &at, "checkout", "-q", "--detach", "FETCH_HEAD"]);
+    git_in(repository, &checkout, &remote, &[&repository.top]);
+    let fetch = ["fetch", "-q", "--depth=1", "origin", head];
+    git_in(repository, &checkout, &fetch, &[]);
+    let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];
+    git_in(repository, &checkout, &detach, &[]);
     write(&checkout.join(&history.landed), "");
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
@@ -177,8 +192,9 @@ fn reviewed(history: &History, head: &str) -> Review {
         .env("HEAD_SHA", head)
         .env("RUNNER_TEMP", root)
         .env("HISTORY", &repository.top);
-    let run = decoded(bounded(command, LIMIT));
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let run = bounded(command, LIMIT);
+    let failure = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{failure}");
     Review(scratch)
 }
 
@@ -205,7 +221,13 @@ fn written(repository: &Repository, args: &[&str]) -> String {
 /// is refused, and then each id file to its id and one line feed.
 #[test]
 fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_base() {
-    let history = history();
+    own_change_under(scratch_root());
+}
+
+/// `own_change_under` runs both arms of the case on real git with the history and each checkout
+/// under `root`.
+pub fn own_change_under(root: &Path) {
+    let history = history(root);
     let repository = &history.repository;
     let own = || vec!["head.txt".to_owned()];
     let event_merge_base = repository.git(&["merge-base", &history.event_base, &history.alone]);
@@ -222,7 +244,7 @@ fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_ba
         ),
     ];
     for (head, base, arm) in arms {
-        let review = reviewed(&history, head);
+        let review = reviewed(root, &history, head);
         assert_eq!(
             review.files(),
             [own(), own()],
