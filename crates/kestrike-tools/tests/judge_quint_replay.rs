@@ -181,8 +181,6 @@ struct Fixture {
 
 #[derive(Clone, Debug)]
 struct Document {
-    /// The SHA-256 of the registry at the recorded commit.
-    registry: String,
     fixture: Fixture,
     /// The files of a row's directory, by the row's name.
     files: HashMap<String, Vec<Value>>,
@@ -615,12 +613,7 @@ fn document(text: &str) -> Result<Document, String> {
     if let Some(row) = rows.iter().find(|row| !files.contains_key(&row.name)) {
         return Err(format!("the document holds no files of {}", row.name));
     }
-    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
     Ok(Document {
-        registry: text_of(
-            member(registry, "sha256", "the head's registry")?,
-            "the digest",
-        )?,
         fixture: fixture_of(member(whole, "fixture", "the document")?)?,
         files,
         rows,
@@ -1274,7 +1267,7 @@ impl Drop for Scratch {
     }
 }
 
-fn shard_of(name: &str) -> usize {
+pub(crate) fn shard_of(name: &str) -> usize {
     let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
     usize::from(hexdigest(name.as_bytes()).ends_with(odd))
 }
@@ -1297,11 +1290,7 @@ fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
     }
     let invariant = f.invariant.as_deref().is_some_and(|text| !text.is_empty());
     let plain = f.command == Form::Tlc && invariant && !f.lasso;
-    assert!(
-        plain && f.after.is_none() && f.depth.is_none(),
-        "{}: no evidence of this form",
-        f.name
-    );
+    assert!(plain, "{}: no evidence of this form", f.name);
     let steps = f.recipe.len() + 1;
     let explored = "states left on queue\nThe depth of the complete state graph search is";
     if f.expected == Expected::Ok {
@@ -1310,7 +1299,11 @@ fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
             _ => None,
         };
         let distinct = distinct.unwrap_or_else(|| panic!("{}: the registry pins no count", f.name));
-        let depth = if f.recipe.is_empty() { 5 } else { steps };
+        let depth = match &f.depth {
+            Some(declared) => declared.as_str().to_owned(),
+            None if f.recipe.is_empty() => "5".to_owned(),
+            None => steps.to_string(),
+        };
         let log = format!(
             "{distinct} states generated, {distinct} distinct states found, 0 {explored} {depth}\n\
              Model checking completed. No error has been found.\n[ok] No violation found\n"
@@ -1411,6 +1404,22 @@ struct Added<'a> {
     is: Tally,
 }
 
+/// The rows of one replayed document share one `Prepared` value.
+struct Prepared<'a> {
+    fixture: Fixture,
+    added: Added<'a>,
+}
+
+fn prepared(frozen: &Fixture) -> Prepared<'_> {
+    let fixture = enlarged(frozen);
+    let added = Added {
+        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
+        was: tally(frozen),
+        is: tally(&fixture),
+    };
+    Prepared { fixture, added }
+}
+
 /// For a credited document, `names` must match the case names in `born().cases`. Any other document
 /// must leave `names` empty.
 fn listed(mut names: Vec<String>, credited: bool) -> Result<usize, String> {
@@ -1498,7 +1507,10 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
     if gone > 0 {
         let count = member(document, "executions", "the receipt")?;
         let count = count_of(count, "the receipt's executions")?;
-        document.insert("executions", Value::Integer((count - gone).into()));
+        let count = count.checked_sub(gone).ok_or_else(|| {
+            format!("the receipt's executions {count} is below the {gone} listed cases removed")
+        })?;
+        document.insert("executions", Value::Integer(count.into()));
     }
     for part in ["receipt", "report"] {
         if let Some(Value::Object(part)) = document.get_mut(part) {
@@ -1509,46 +1521,54 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
 }
 
 fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<String, String> {
-    let Ok(Value::Object(mut whole)) = json::parse(raw) else {
+    let Ok(mut document @ Value::Object(_)) = json::parse(raw) else {
         return Ok(raw.to_owned());
     };
     let layouts: [fn(&Value) -> String; 2] = [json::line_sorted, |value| {
         json::indented_by_nonfinite(value, 2)
     }];
-    let written = |whole: &Object, layout: fn(&Value) -> String| {
-        format!("{}\n", layout(&Value::Object(whole.clone())))
-    };
+    let written =
+        |document: &Value, layout: fn(&Value) -> String| format!("{}\n", layout(document));
     let found = layouts
         .into_iter()
-        .find(|layout| written(&whole, *layout) == raw);
+        .find(|layout| written(&document, *layout) == raw);
     let Some(layout) = found else {
         return Err(format!(
             "{part} parses to a document the tool's writers write otherwise"
         ));
     };
+    let Value::Object(whole) = &mut document else {
+        unreachable!("the parse above gave an object");
+    };
     if outcomes {
-        kept(&mut whole, added)?;
+        kept(whole, added)?;
     } else if part.ends_with("quint-shards.json") {
-        moved(&mut whole, &added.is, &added.was)?;
+        moved(whole, &added.is, &added.was)?;
     } else {
-        settled_in(&mut whole, added)?;
+        settled_in(whole, added)?;
     }
-    Ok(written(&whole, layout))
+    Ok(written(&document, layout))
 }
 
+/// `without` returns `raw` unchanged where it lacks a final `\n`. Otherwise it removes the
+/// `mark`-delimited items that `gone` names and keeps the remaining items' order and bytes and the
+/// final `\n`. It refuses a listing that holds an item of `gone` twice or lacks one.
 fn without(raw: &str, mark: &str, gone: &[String]) -> Result<String, String> {
     let Some(body) = raw.strip_suffix('\n') else {
         return Ok(raw.to_owned());
     };
-    let items: Vec<&str> = body.split(mark).collect();
-    let listed = |item: &&str| gone.iter().any(|gone| gone == item);
-    let kept: Vec<&str> = items.iter().copied().filter(|item| !listed(item)).collect();
-    if items.len() - kept.len() != gone.len() {
-        return Err(format!(
-            "the listing holds {} of the {} listed lines",
-            items.len() - kept.len(),
-            gone.len()
-        ));
+    let wanted: BTreeSet<&str> = gone.iter().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    let mut kept = Vec::new();
+    for item in body.split(mark) {
+        if !wanted.contains(item) {
+            kept.push(item);
+        } else if !seen.insert(item) {
+            return Err(format!("the listing repeats the listed line {item}"));
+        }
+    }
+    if let Some(missing) = wanted.difference(&seen).next() {
+        return Err(format!("the listing lacks the listed line {missing}"));
     }
     Ok(format!("{}\n", kept.join(mark)))
 }
@@ -1662,14 +1682,12 @@ fn rostered(fixture: &Fixture) -> Result<(), String> {
     }
 }
 
-fn started(row: &Row, document: &Document) -> Given {
-    let frozen = &document.fixture;
-    let fixture = &enlarged(frozen);
-    let added = Added {
-        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
-        was: tally(frozen),
-        is: tally(fixture),
-    };
+/// `prepared.fixture` holds, beside the recorded cases, those of the families listed in
+/// `tests/quint_starts/born_in_rust.json`, so `judge-quint` runs on evidence of both.
+/// When [`historical`] succeeds, `started` normalizes the output it mapped to the recorded form.
+/// If [`historical`] returns a fault, `started` records it and normalizes the unmapped output.
+fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
+    let (fixture, added) = (&prepared.fixture, &prepared.added);
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -1695,7 +1713,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
     };
     for (name, text) in &row.derived {
-        let text = expanded(&manifest(text, &added), scratch, fixture);
+        let text = expanded(&manifest(text, added), scratch, fixture);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1709,7 +1727,7 @@ fn started(row: &Row, document: &Document) -> Given {
     let mut faults = Vec::new();
     let mut text = |bytes: &[u8], part: &str| {
         let raw = String::from_utf8_lossy(bytes);
-        let mapped = historical(row, part, succeeded, &raw, &added).unwrap_or_else(|fault| {
+        let mapped = historical(row, part, succeeded, &raw, added).unwrap_or_else(|fault| {
             faults.push(fault);
             raw.into_owned()
         });
@@ -2077,6 +2095,7 @@ fn replayed(
     if rows.is_empty() {
         return Err(format!("no row of {word} ran"));
     }
+    let shared = prepared(&document.fixture);
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
@@ -2085,7 +2104,7 @@ fn replayed(
             let Some(row) = rows.get(at) else {
                 return found;
             };
-            found.push((at, differences(row, &started(row, document))));
+            found.push((at, differences(row, &started(row, document, &shared))));
         }
     };
     let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
@@ -2105,21 +2124,13 @@ fn replayed(
     })
 }
 
-/// `settled` replays every row of `word` and fails with each difference. The failure also says
-/// whether the checkout's registry differs from the recorded one, since every row but an argument
-/// fault rests on the registry's cases.
 fn settled(word: &str) {
     let document = recorded();
     let replayed =
         replayed(&document, word, &|_| true).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let moved = if checkout_digest(REGISTRY) == document.registry {
-        ""
-    } else {
-        "\nthe checkout's verification/quint/expected.json differs from the recorded registry"
-    };
     assert!(
         replayed.differences.is_empty(),
-        "{} differences over {} rows of {word}:\n{}{moved}",
+        "{} differences over {} rows of {word}:\n{}",
         replayed.differences.len(),
         replayed.executed,
         replayed.differences.join("\n")
@@ -2208,7 +2219,7 @@ fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
     );
 }
 
-fn text() -> String {
+pub(crate) fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
     let text = fs::read_to_string(path).expect("the recorded document reads");
     assert_eq!(hexdigest(text.as_bytes()), RECORDED_SHA256, "{RECORDED}");
@@ -2723,6 +2734,126 @@ fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
 }
 
 #[test]
+fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
+    let document = recorded();
+    let frozen = &document.fixture;
+    let added = prepared(frozen).added;
+    let names: Vec<String> = born().cases.iter().map(|case| case.name.clone()).collect();
+    let Some(first) = names.first() else {
+        return;
+    };
+    let held = frozen.cases[0].name.as_str();
+
+    assert_ne!(added.was[0], added.is[0], "shard 0 holds a listed case");
+    let shards = |count: usize, logs: &str| {
+        let mut entry = Object::new();
+        entry.insert("cases", Value::Integer(count.into()));
+        entry.insert("case_logs_sha256", Value::String(logs.into()));
+        let mut shards = Object::new();
+        shards.insert("quint-shard-0-1", Value::Object(entry));
+        shards
+    };
+    let (was, is) = (&added.was[0], &added.is[0]);
+    for (count, logs) in [(was.0, was.1.as_str()), (is.0 + 1, &is.1), (is.0, "0")] {
+        let refusal = moved(&mut shards(count, logs), &added.is, &added.was)
+            .expect_err("another tally than the enlarged one is refused");
+        let of = "quint-shard-0-1 holds ";
+        assert!(
+            refusal.starts_with(of) && refusal.contains(", and its evidence "),
+            "{refusal}"
+        );
+    }
+    let mut whole = shards(is.0, &is.1);
+    assert_eq!(moved(&mut whole, &added.is, &added.was), Ok(()));
+    assert_eq!(whole, shards(was.0, &was.1));
+
+    let cases = |listed: &[String]| {
+        let mut cases = Object::new();
+        cases.insert(held, Value::Null);
+        for name in listed {
+            cases.insert(name.as_str(), Value::Null);
+        }
+        cases
+    };
+    let refusal = kept(&mut cases(&names[1..]), &added)
+        .expect_err("a credited set without one listed case is refused");
+    assert!(
+        refusal.starts_with("the cases beside the fixture's are "),
+        "{refusal}"
+    );
+    let mut whole = cases(&names);
+    assert_eq!(kept(&mut whole, &added), Ok(names.len()));
+    assert_eq!(whole, cases(&[]));
+
+    let plain: fn(&str) -> String = str::to_owned;
+    let pin: fn(&str) -> String = |name| format!("    \"{name}\": {{\"distinct\": 1}}");
+    for (mark, line) in [("\n", plain), (",\n", pin)] {
+        let gone: Vec<String> = names.iter().map(|name| line(name)).collect();
+        let recorded = frozen.cases[..3].iter().map(|case| line(&case.name));
+        let recorded: Vec<String> = recorded.collect();
+        let (head, tail) = recorded.split_at(1);
+        let listing = |parts: &[&[String]]| format!("{}\n", parts.concat().join(mark));
+        assert_eq!(
+            without(&listing(&[head, &gone, tail]), mark, &gone),
+            Ok(listing(&[&recorded]))
+        );
+        assert_eq!(
+            without(&listing(&[head, &gone[1..], tail]), mark, &gone),
+            Err(format!("the listing lacks the listed line {}", gone[0]))
+        );
+        let (twice, rest) = ([&gone[..1], &gone[..1]].concat(), &gone[1..]);
+        let short = &rest[..rest.len().saturating_sub(1)];
+        assert_eq!(
+            without(&listing(&[head, &twice, short, tail]), mark, &gone),
+            Err(format!("the listing repeats the listed line {}", gone[0]))
+        );
+    }
+
+    assert_eq!(
+        settled_text("{ \"credited\": false }\n", "stdout", false, &added),
+        Err("stdout parses to a document the tool's writers write otherwise".into())
+    );
+    let written = "{\"credited\": false}\n";
+    assert_eq!(
+        settled_text(written, "stdout", false, &added),
+        Ok(written.to_owned())
+    );
+
+    let row = document.rows.iter().find(|row| row.word == "judge");
+    let row = row.expect("the document holds a row of judge");
+    assert_eq!(
+        historical(row, "stderr", false, &format!("{first} failed\n"), &added),
+        Err(format!("stderr names the listed case {first}"))
+    );
+    let recorded = format!("{held} failed\n");
+    assert_eq!(
+        historical(row, "stderr", false, &recorded, &added),
+        Ok(recorded.clone())
+    );
+
+    let receipt = |listed: &[String], executions: usize| {
+        let executed = [held].into_iter().chain(listed.iter().map(String::as_str));
+        let executed = executed.map(|name| Value::String(name.into()));
+        let mut receipt = Object::new();
+        receipt.insert("executed", Value::Array(executed.collect()));
+        receipt.insert("executions", Value::Integer(executions.into()));
+        receipt
+    };
+    for executions in [0, names.len() - 1] {
+        assert_eq!(
+            settled_in(&mut receipt(&names, executions), &added),
+            Err(format!(
+                "the receipt's executions {executions} is below the {} listed cases removed",
+                names.len()
+            ))
+        );
+    }
+    let mut whole = receipt(&names, names.len() + 1);
+    assert_eq!(settled_in(&mut whole, &added), Ok(()));
+    assert_eq!(whole, receipt(&[], 1));
+}
+
+#[test]
 fn each_retired_row_stands_in_the_document() {
     let document = recorded();
     let words = |name: &str| -> Vec<String> {
@@ -2913,6 +3044,7 @@ fn at_frozen_evidence(
     row: &Row,
     frozen: &Fixture,
     document: &Document,
+    prepared: &Prepared,
     moved: &[(String, usize, usize)],
 ) -> Given {
     let logs: Vec<(String, String)> = (0..2)
@@ -2929,7 +3061,7 @@ fn at_frozen_evidence(
             *text = text.replace(frozen.as_str(), lengthened);
         }
     }
-    let mut given = started(&declared, document);
+    let mut given = started(&declared, document, prepared);
     let frozen_form = |text: &str| {
         let mut text = at_frozen_length(text, moved);
         for (frozen, lengthened) in &logs {
@@ -2991,13 +3123,14 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                         .expect("the document holds the row")
                 })
                 .collect();
+            let shared = prepared(&document.fixture);
             let next = AtomicUsize::new(0);
             let work = || {
                 let mut found = Vec::new();
                 while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
                     found.extend(differences(
                         row,
-                        &at_frozen_evidence(row, &frozen.fixture, &document, &moved),
+                        &at_frozen_evidence(row, &frozen.fixture, &document, &shared, &moved),
                     ));
                 }
                 found
