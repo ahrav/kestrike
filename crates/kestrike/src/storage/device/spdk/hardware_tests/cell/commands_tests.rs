@@ -2382,7 +2382,6 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
 /// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
-    use super::binding::RecordStep;
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2402,7 +2401,7 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
-                if step == RecordStep::Link {
+                if step == super::owner_tests::link_step() {
                     std::fs::write(&staging, b"another writer's file").unwrap();
                     std::fs::remove_file(&target).unwrap();
                     if other {
@@ -10669,7 +10668,7 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
         ),
         (
             "the staging name links another file",
-            RecordStep::Link,
+            super::owner_tests::link_step(),
             1,
             "AlreadyExists",
             "cell-ready.1.tmp",
