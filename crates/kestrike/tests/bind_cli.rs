@@ -72,6 +72,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "identity: unverifiable what=processes",
         "identity: unverifiable what=canary",
     ];
+    let rules = [
+        "`patch` with nothing on the host: a bind records it in the mappings file,",
+        "`vfio_iommu_type1` for one, needs no line, and a module the manifest",
+        "mappings file holds the mappings that line prints: the bind writes it",
+    ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
         for (ahead, behind) in [
@@ -97,7 +102,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             );
             assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            for fragment in forms.iter().chain(&synopsis) {
+            for fragment in forms.iter().chain(&synopsis).chain(&rules) {
                 assert!(stdout.contains(fragment), "{args:?}: {fragment}");
             }
             assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");

@@ -345,6 +345,8 @@ mod wc_loaded_tests;
 #[cfg(test)]
 mod wc_manifest_link_tests;
 #[cfg(test)]
+mod wc_manifest_scope_tests;
+#[cfg(test)]
 mod wc_module_digest_tests;
 #[cfg(test)]
 mod wc_module_srcversion_tests;
