@@ -547,7 +547,10 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 /// at that `execve` and the kernel reports the stop to the parent's wait: a status that is neither
 /// a code nor a signal that ended the command. The command writes its process id to a pipe of the
 /// case first. [`ended`] returns the fault of a wait, and a wait for that id then finds no child:
-/// the tool killed the command and read its end. A wait that takes the stop for the command's end
+/// the tool killed the command and read its end. That last wait looks at the children of the case's
+/// own thread alone, which started the command: the id is free once the tool has read the
+/// command's end, and a child of another case's thread can hold it by then. A wait that takes the
+/// stop for the command's end
 /// panics where it reads the status.
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
@@ -583,7 +586,9 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     );
     let mut status = 0;
     // SAFETY: `waitpid` writes at most one status through the pointer, which names a live `c_int`.
-    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+    // `__WNOTHREAD` holds the wait to the children of this thread, so it reads no status of a
+    // child that another thread started.
+    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG | libc::__WNOTHREAD) };
     assert_eq!(
         (waited, io::Error::last_os_error().raw_os_error()),
         (-1, Some(libc::ECHILD)),
