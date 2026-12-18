@@ -4,11 +4,13 @@
 //! its tree removed hands its value to [`Scratch::removed`], which returns the removal's error. A
 //! value keeps the path its directory was made at until [`Scratch::disowned`] takes it, and a
 //! value whose path was taken removes nothing. A case that acts on its directory by hand under a
-//! live value, by a removal, a rename or a replacement, calls [`Scratch::disowned`] ahead of its
-//! first act. A case that is done with its value hands it to one of the two consuming entries,
-//! which take the path through `disowned`: [`Scratch::removed`] where its own tree still stands
-//! at the made path and is to go, and [`Scratch::released`] where the case has renamed or
-//! replaced its directory.
+//! live value, by a removal, a rename or a replacement, gives the path up ahead of its first act,
+//! by one of two entries and not by both: through [`Scratch::released`], which consumes the
+//! value, where it needs the value no more, or through [`Scratch::disowned`], which leaves the
+//! value in place to read. Behind `disowned` the value goes to neither consuming entry, each of
+//! which panics where the path was taken. A case whose own tree still stands at the made path
+//! and is to go hands its value to [`Scratch::removed`]. A type of a suite that removes its
+//! directory itself takes the path through `released` at the making.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
@@ -66,12 +68,14 @@ use super::SHARED;
 /// consuming entries. On drop a value removes by that path, whatever a holder writes into `.0`,
 /// and a value whose path was taken removes nothing.
 ///
-/// The rule for a holder: one that acts on its directory by hand under a live value calls
-/// [`Scratch::disowned`] ahead of its first act, and one that is done with its value hands it in.
-/// A removal goes through [`Scratch::removed`], which removes the tree and returns the removal's
-/// error. A holder that has renamed its directory away hands the value to [`Scratch::released`],
-/// which gives the path up with no removal. A directory that stands at a name given up through
-/// any of the three is not removed by this value.
+/// The rule for a holder: one that acts on its directory by hand under a live value gives the
+/// path up ahead of its first act, through [`Scratch::released`], which consumes the value, or
+/// through [`Scratch::disowned`], which leaves it in place to read. The two are alternatives: a
+/// value given up through `disowned` goes to neither consuming entry afterward, since each
+/// panics where the path was taken. A removal of a tree that still stands at the made path goes
+/// through [`Scratch::removed`], which removes the tree and returns the removal's error. A
+/// directory that stands at a name given up through any of the three is not removed by this
+/// value.
 ///
 /// What the rule does not show: a value holds no descriptor of its directory, since cases count
 /// the descriptors their process holds at or under a scratch, so a removal by the made path does
@@ -356,14 +360,24 @@ impl Scratch {
     ///
     /// `removed` returns the error of the tree's removal, of the kind `NotFound` where no entry
     /// stands at the path.
+    ///
+    /// # Panics
+    ///
+    /// `removed` panics where [`Scratch::disowned`] took the path ahead of it.
     pub(crate) fn removed(self) -> io::Result<()> {
         fs::remove_dir_all(self.released())
     }
 
     /// `released` gives the directory up with no removal and returns the path it was made at. It
     /// consumes the value, so no drop removes by that path: whatever stands there stays. A case
-    /// that has renamed its directory away hands its value in here, ahead of anything else it
-    /// does, and removes the renamed tree itself or with the scratch it moved the tree into.
+    /// that renames or replaces its directory by hand, and needs the value no more, hands its
+    /// value in here ahead of that act, and removes the tree itself or with the scratch it moves
+    /// the tree into. A type of a suite that removes its directory itself takes the path here
+    /// at the making, and its own drop is then the directory's one removal.
+    ///
+    /// # Panics
+    ///
+    /// `released` panics where [`Scratch::disowned`] took the path ahead of it.
     pub(crate) fn released(mut self) -> PathBuf {
         let made = self.disowned();
         made.expect("a value keeps the path its directory was made at until an entry takes it")
