@@ -2440,7 +2440,10 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
 /// I/O qpair allocated. The case reads the extended identifier by Get Features, sets the fixed test identifier by
 /// Set Features and reads it again, then stops and detaches the controller before it judges: the set must
 /// complete with a success status and the second read must return the identifier set. What the first read
-/// returns is reported and not judged. Each `observe:` line prints the answer it names, a failure included.
+/// returns is reported, and judged in one thing: it must not be the test identifier, since a controller that
+/// held it before the set shows nothing by returning it behind the set. A first read that ends in a timeout or
+/// a failed admin poll keeps its request, so the set is then refused with no command sent and the case fails at
+/// the set's judgment. Each `observe:` line prints the answer it names, a failure included.
 ///
 /// The case sends no reservation command and no read or write of the medium. The controller keeps the test
 /// identifier until its reset, so no qualification profile attaches the same attachment in the same boot.

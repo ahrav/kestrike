@@ -180,7 +180,9 @@ impl std::fmt::Display for SpdkAttachError {
 /// Features or the Get Features of an install on a withheld attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostIdFailure {
-    /// SPDK refused the submit with this result.
+    /// SPDK refused the submit with this result. A Host Identifier command on a driver that is not running, or
+    /// that holds another admin command of its own, is refused with `-ENXIO` ahead of SPDK, with no command
+    /// sent.
     Submit(i32),
     /// An admin poll failed with this result.
     Poll(i32),
@@ -987,10 +989,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// # Errors
     ///
     /// `Unready(Unready::Install(_))` with the mappings checks' refusal,
-    /// `Authority(AdmissionError::Binding)` for another entry than `entry`, a refusal of
+    /// `Authority(AdmissionError::Binding)` for another entry than `entry` and for an entry whose kind sends no
+    /// host identifier, which the withheld attach refuses ahead of its connect, a refusal of
     /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
     /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
-    /// controller whose registers read CC.EN or CSTS.RDY clear or that left the running state;
+    /// controller whose registers read CC.EN or CSTS.RDY clear or that left the running state behind the
+    /// confirming Get Features. A controller that fails under the Set Features turns the driver gone, and the
+    /// Get Features is then refused ahead of SPDK: that install answers `HostIdUnconfirmed` with
+    /// `Submit(-ENXIO)`, and no command was sent for it.
     /// `Unready(Unready::Reservations(_))` with `NotVerified` for the registration.
     pub(super) fn install(
         &mut self,
@@ -1788,7 +1794,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
         if let LogPage::Outstanding(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
-            // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request and the staging cell, and the driver holds no reference into either.
+            // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request, a kept Host Identifier request and the staging cell, and the driver holds no reference into any of them.
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
             if rc < 0 {
                 self.failed(ControllerEvent::Reset, Some(-rc));
@@ -1907,8 +1913,8 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Detaches the stopped controller after the registration that leased it
     /// was undone. When `N::detach` returns zero, `detach` removes the driver's
     /// address from the process's attached set, releases the device lock and
-    /// drops the driver, and that drop frees the staging slots and any
-    /// log-page request.
+    /// drops the driver, and that drop frees the staging slots, any
+    /// log-page request and a kept Host Identifier request.
     ///
     /// # Errors
     ///
@@ -2576,7 +2582,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         match self.state {
             State::Stopped | State::Detached => return QuiesceStatus::Stopped,
             State::Running | State::Gone(_) => {
-                // SAFETY: starts the controller disable; callbacks reach only the staging cell and the outstanding log-page request.
+                // SAFETY: starts the controller disable; callbacks reach only the staging cell, the outstanding log-page request and a kept Host Identifier request, each of which stays allocated until the detach.
                 let rc = unsafe { N::disconnect(self.ctrlr.as_ptr()) };
                 self.state = State::Stopping;
                 return disconnect_outcome(rc);
@@ -2635,7 +2641,11 @@ const EXTENDED_HOST_ID: u32 = 1;
 ///
 /// # Safety
 ///
-/// The contract of [`confirm_host_id`], with `set` in place of its identifier.
+/// `ctrlr` is connected and polled only on this thread, `request` is live and no other admin command of the
+/// driver is outstanding. During these polls SPDK writes `request`, its payload and its status through
+/// `admin_done`, and, where the caller registered the driver's timeout callback, the staging cell; the caller
+/// holds no reference into either across the call. No callback SPDK runs inside these polls fails, resets or
+/// disconnects `ctrlr`.
 unsafe fn host_id_request<N: Native>(
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     set: bool,

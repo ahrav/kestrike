@@ -407,7 +407,11 @@ fn a_fresh_install_ahead_of_the_persisted_record_refuses_at_the_admission_and_se
 }
 
 /// The changed binding: a mappings file rewritten behind the attach, to another device entry or as another boot's,
-/// refuses the install by the check the standing connect runs, ahead of every command.
+/// refuses the install ahead of every command. The rows of another entry pass the admission, which holds the
+/// volume alone, and the install's own read of the file, and refuse where the install holds the entry it read
+/// to the one the attach connected for; the row of another boot refuses inside the restart's admission. The
+/// refusal of the install's own read of the file has a case of its own, over an authority formed before the
+/// file changed.
 #[test]
 fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_the_driver_back_withheld()
  {
