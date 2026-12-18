@@ -347,21 +347,25 @@ fn run_directory(artifacts: &Path) -> Result<OsString, Fault> {
     Ok(run.file_name())
 }
 
-/// `stream` is the bytes of the stream `stream` of the one attempt in the run directory `run`
+/// `stream` is the text of the stream `stream` of the one attempt in the run directory `run`
 /// under `artifacts`, read as the reproducer's own reader takes it, by the stream's name,
 /// through the verifier's bounded reader, by its name below `artifacts` with no link followed,
-/// the run directory's own name among the names that are no link.
+/// the run directory's own name among the names that are no link. Each line break of the text
+/// is one line feed, by [`newlines`]: a carriage return with its line feed and a lone carriage
+/// return alike. [`failed`] reads its outcome lines and [`stored`] searches the test's own
+/// lines in this one parting, so a line of the harness is the same line to both.
 ///
 /// # Errors
 ///
 /// The stream is no regular file, stands behind a link, or holds more than [`STREAM_LIMIT`]
-/// bytes or more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
+/// bytes or, in that parting, more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
 /// reads, and the run leaves no receipt.
-fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<Vec<u8>, Fault> {
+fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> {
     let name = Path::new(run).join(format!("attempt-1.{stream}"));
     let output = read_once(artifacts, &name, STREAM_LIMIT)?;
+    let output = newlines(String::from_utf8_lossy(&output).into_owned());
     let most = LINE_BOUNDS.0;
-    if output.iter().filter(|byte| **byte == b'\n').count() > most {
+    if output.bytes().filter(|byte| *byte == b'\n').count() > most {
         let name = name.display();
         return Err(refusal(format!("{name}: it holds more than {most} lines")));
     }
@@ -388,8 +392,7 @@ fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<Vec<u8>, Fault>
 /// receipt.
 fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
     let run = run_directory(artifacts)?;
-    let output = stream(artifacts, &run, STREAMS[0])?;
-    let output = Text::from(newlines(String::from_utf8_lossy(&output).into_owned()));
+    let output = Text::from(stream(artifacts, &run, STREAMS[0])?);
     let most = LINE_BOUNDS.0;
     if output.line_ranges().count() > most {
         return Err(refusal(format!(
@@ -461,7 +464,7 @@ fn stored(
     let longest = LINE_BOUNDS.1;
     for name in STREAMS {
         let output = stream(artifacts, &run, name)?;
-        let kept = unframed(&output, &Text::from(test), name);
+        let kept = unframed(output.as_bytes(), &Text::from(test), name);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
                 .any(|part| part == expect.as_bytes())
