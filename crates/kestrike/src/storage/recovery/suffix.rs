@@ -192,9 +192,10 @@ pub struct SuffixLog {
     /// Whether the store's record names a checkpoint or a suffix of another tenure, whose replay this tenure cannot
     /// count: set by [`inherits`](Self::inherits).
     inherited: bool,
-    /// The units of the entries this tenure's warm load omitted, which a later load of the stored record counts
-    /// again: set by [`omits`](Self::omits), and returned to zero by [`inherits`](Self::inherits) at a record that
-    /// names a checkpoint and suffixes of this tenure alone.
+    /// The charge for the units this tenure's warm conversion omitted, set by [`omits`](Self::omits) without
+    /// tracking which entries a later replay keeps, and cleared by [`inherits`](Self::inherits) when told of a
+    /// named checkpoint and no checkpoint or suffix of another tenure while the tenure's set has no slot
+    /// still fenced from the tenure's start.
     omitted_units: u64,
     session: u64,
     /// The tenure's first LSN, the open block's, the reserved end and the capacity.

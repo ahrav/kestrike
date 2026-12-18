@@ -68,10 +68,13 @@ pub enum FillPublishError {
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
     /// (`SuffixLog::past_entry_cap`); nothing was recorded or published.
-    /// A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, also
-    /// refuses here a fill that would take a later load of its record past the unit capacity, the pool's payload
-    /// units less its reserve, by the entries its own warm load omitted (`SuffixLog::past_unit_capacity`): the
-    /// stored record still names those entries, a later load counts their units again, and every tenure of a volume
+    /// At the unit check a tenure can also refuse a fill that requires recording. If its log is open and the
+    /// charge for its conversion omissions is positive, the check adds the charge to the projected membership
+    /// unit count and refuses on overflow or a sum above the pool's payload units less its reserve
+    /// (`SuffixLog::past_unit_capacity`). A later replay may keep the omitted entries. The log can still charge
+    /// them after the tenure publishes its own checkpoint, until it learns of a record naming a checkpoint
+    /// of this tenure and no foreign suffix while the tenure's set has no slot still fenced from the
+    /// tenure's start. The bound assumes every tenure that can write or read a volume's retained history
     /// runs one unit capacity (ONE-UNIT-CAPACITY of `storage::recovery::suffix`). Such a tenure can refuse a fill
     /// that its allocator could place; the refusal stands ahead of the suffix record, the index publication and the
     /// acknowledgment, with nothing recorded or published.
