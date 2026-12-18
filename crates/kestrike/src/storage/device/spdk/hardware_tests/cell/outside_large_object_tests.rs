@@ -79,6 +79,8 @@ thread_local! {
 
 const WEEK3_SECOND: u32 = 14 * 86_400;
 
+const GAP_SECONDS: [u32; 7] = [10, 60, 300, 1800, 3600, 21_600, 86_400];
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Life {
     lifetime_seconds: u64,
@@ -123,6 +125,10 @@ struct Lived {
     again_expired: u64,
     rewritten: u64,
     touched: u64,
+    fresh_hit_by: [u64; 8],
+    fresh_lost_by: [u64; 8],
+    again_hit_by: [u64; 8],
+    again_lost_by: [u64; 8],
 }
 
 impl Lived {
@@ -147,6 +153,10 @@ impl Lived {
             again_expired: 0,
             rewritten: 0,
             touched: 0,
+            fresh_hit_by: [0; 8],
+            fresh_lost_by: [0; 8],
+            again_hit_by: [0; 8],
+            again_lost_by: [0; 8],
         }
     }
 }
@@ -2486,7 +2496,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let from = (replay.from as usize).min(requests.len());
     let mut open = replay.open;
     let mut filled_at: HashMap<u64, u32> = HashMap::new();
-    let mut stood: HashSet<u64> = HashSet::new();
+    let mut stood: HashMap<u64, u32> = HashMap::new();
+    let mut fresh: HashMap<u64, u32> = HashMap::new();
+    let waited = |tick: u32, since: u32| GAP_SECONDS.partition_point(|&bound| bound < tick - since);
     let mut marked = false;
     let lived_line = |run: &Run<'_>, tallies: &[Tally; 2], at: usize, second: u32, mark: &str| {
         let sum = |of: fn(&Tally) -> u64| of(&tallies[0]) + of(&tallies[1]);
@@ -2496,7 +2508,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         };
         let lived = run.lived;
         println!(
-            "RS {name} life at={at} second={second} requests={} hits={} fills={} fill_units={} unfilled={} refused={} written={} free_units={} renewed={} renewed_units={} miss_first={} miss_expired={} miss_evicted={} expired={} sweep_visits={} most_sweep={} sweep_calls={} evicted={} evicted_gone={} evicted_fresh={} maintain_calls={} maintain_nanos={} again_hit={} again_lost={} again_expired={} rewritten={} touched={} residents={residents} standing_gone={gone} mark={mark}",
+            "RS {name} life at={at} second={second} requests={} hits={} fills={} fill_units={} unfilled={} refused={} written={} free_units={} renewed={} renewed_units={} miss_first={} miss_expired={} miss_evicted={} expired={} sweep_visits={} most_sweep={} sweep_calls={} evicted={} evicted_gone={} evicted_fresh={} maintain_calls={} maintain_nanos={} again_hit={} again_lost={} again_expired={} rewritten={} touched={} fresh_hit_by={} fresh_lost_by={} again_hit_by={} again_lost_by={} residents={residents} standing_gone={gone} mark={mark}",
             sum(|half| half.requests),
             sum(|half| half.hits),
             sum(|half| half.fills),
@@ -2524,6 +2536,10 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             lived.again_expired,
             lived.rewritten,
             lived.touched,
+            joined(lived.fresh_hit_by.iter()),
+            joined(lived.fresh_lost_by.iter()),
+            joined(lived.again_hit_by.iter()),
+            joined(lived.again_lost_by.iter()),
         );
     };
     for (at, &(key, class)) in requests.iter().enumerate().skip(from) {
@@ -2582,8 +2598,12 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             };
             match run.one(&mut ops, get) {
                 Outcome::Hit => {
-                    if stood.remove(&key) {
+                    if let Some(since) = stood.remove(&key) {
                         run.lived.again_hit += 1;
+                        run.lived.again_hit_by[waited(tick, since)] += 1;
+                    }
+                    if let Some(since) = fresh.remove(&key) {
+                        run.lived.fresh_hit_by[waited(tick, since)] += 1;
                     }
                     tally.hits += 1;
                     tally.hit_units += units;
@@ -2617,9 +2637,10 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 }
                 Outcome::Miss if outside_deadline::take_renewed() > 0 => {
                     run.lived.miss_expired += 1;
-                    if stood.remove(&key) {
+                    if stood.remove(&key).is_some() {
                         run.lived.again_expired += 1;
                     }
+                    fresh.remove(&key);
                     if life.rewrite {
                         run.take();
                         let invalidate = Request {
@@ -2635,12 +2656,16 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                         run.lived.renewed += 1;
                         run.lived.renewed_units += units;
                         filled_at.insert(key, tick);
-                        stood.insert(key);
+                        stood.insert(key, tick);
                     }
                 }
                 Outcome::Miss => {
-                    if stood.remove(&key) {
+                    if let Some(since) = stood.remove(&key) {
                         run.lived.again_lost += 1;
+                        run.lived.again_lost_by[waited(tick, since)] += 1;
+                    }
+                    if let Some(since) = fresh.remove(&key) {
+                        run.lived.fresh_lost_by[waited(tick, since)] += 1;
                     }
                     if clocked {
                         let field = match filled_at.get(&key) {
@@ -2760,9 +2785,10 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                     tally.large.0 += u64::from(units > 32);
                     if clocked {
                         filled_at.insert(key, tick);
+                        fresh.insert(key, tick);
                     }
                     if rewriting {
-                        stood.insert(key);
+                        stood.insert(key, tick);
                         if life.touch {
                             let touch = Request {
                                 op: Op::Get,
@@ -3966,4 +3992,30 @@ fn outside_probe_a_lifetime_fills_a_held_key_again_each_span_and_a_renewal_write
         "{touched_lived:?}"
     );
     assert_eq!(rewritten_lived.touched, 0, "{rewritten_lived:?}");
+    let at = GAP_SECONDS.partition_point(|&bound| bound < 100);
+    let by = |lived: &Lived| {
+        (
+            lived.fresh_hit_by[at],
+            lived.fresh_hit_by.iter().sum::<u64>(),
+            lived.fresh_lost_by.iter().sum::<u64>(),
+            lived.again_hit_by[at],
+            lived.again_lost_by.iter().sum::<u64>(),
+        )
+    };
+    assert_eq!(by(&none_lived), (keys, keys, 0, 0, 0), "{none_lived:?}");
+    assert_eq!(
+        by(&timed_lived),
+        (4 * keys, 4 * keys, 0, 0, 0),
+        "{timed_lived:?}"
+    );
+    assert_eq!(
+        by(&renewed_lived),
+        (keys, keys, 0, 3 * keys, 0),
+        "{renewed_lived:?}"
+    );
+    assert_eq!(
+        by(&rewritten_lived),
+        (4 * keys, 4 * keys, 0, 3 * keys, 0),
+        "{rewritten_lived:?}"
+    );
 }
