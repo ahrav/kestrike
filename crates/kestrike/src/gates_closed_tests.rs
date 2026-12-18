@@ -1493,8 +1493,7 @@ fn default_build(source: &str) -> Vec<&str> {
 /// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
 /// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end
 /// ([`stripped_end`]), with a `;` directly behind a braced group. A range that reader gives no end is kept
-/// whole, its attributes included, and so is the rest of an item whose `where` clause holds two bounds: the
-/// reading errs toward a finding.
+/// whole, its attributes included: the reading errs toward a finding.
 fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
     let tokens = tokens(source);
     let mut kept = Vec::new();
@@ -1526,8 +1525,11 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 
 /// The end, exclusive, of the range that a stripped attribute ahead of `tokens[from]` leaves out, as the chaos
 /// guard reads one ([`item_end`]): the range ends inside the list or block that holds the attribute, so a
-/// stripped field or arm takes no item behind its list with it. Two ranges have no end and are kept: one that
-/// reader flags, which reaches its block's end past an open `<`; and one that passes a `|` outside its own
+/// stripped field or arm takes no item behind its list with it. That reader ends an item at the first comma of
+/// its `where` clause, which rustfmt writes behind a single bound as well; such an item ends here at the close
+/// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. Three ranges
+/// have no end and are kept: one that reader flags, which reaches its block's end past an open `<`; an item
+/// whose `where` clause holds a comma and no body follows; and one that passes a `|` outside its own
 /// brackets. Such a `|` can close a closure's parameter list, and the range of a closure's last parameter
 /// would then hold the closure's body, which every build compiles. A stripped statement or constant that
 /// holds a closure, an alternative of a pattern or a bitwise or outside brackets is kept by the same reading.
@@ -1536,15 +1538,24 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
         return None;
     };
     let mut level = 0usize;
-    let barred = tokens[from..end].iter().any(|token| {
-        match *token {
+    let outside = |token: &&&str| {
+        match **token {
             "(" | "[" | "{" => level += 1,
             ")" | "]" | "}" => level = level.saturating_sub(1),
             _ => {}
         }
-        *token == "|" && level == 0
-    });
-    (!barred).then_some(end)
+        level == 0
+    };
+    let outer: Vec<&str> = (tokens[from..end].iter().filter(outside))
+        .copied()
+        .collect();
+    if outer.contains(&"|") {
+        return None;
+    }
+    if outer.contains(&"where") && tokens[end - 1] == "," {
+        return body_of(tokens, end).map(|open| closing(tokens, open) + 1);
+    }
+    Some(end)
 }
 
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
@@ -2515,15 +2526,35 @@ fn each_planted_opening_fails_its_own_clause() {
 
 /// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
 /// lab-only function whose body holds a closure is left out whole, since the `|` of its closure stands inside
-/// the body's braces.
+/// the body's braces; and a lab-only function, a lab-only `impl` and a test-only type, each with a `where`
+/// clause of one bound as rustfmt writes it, are left out through the close of their bodies, which name a lab
+/// item or the fixture.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
     const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
-    let forms = [(
-        STORE,
-        CLIENT,
-        "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme| lab_client(lock, nvme);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
-    )];
+    const FIXTURE_CLOCK: &str = "#[cfg(test)]\npub(crate) struct ScriptedClock(";
+    let forms = [
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme| lab_client(lock, nvme);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nfn spare<L>(lock: L)\nwhere\n    L: Send,\n{\n    drop((lock, lab_client));\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nimpl<L> Spare for L\nwhere\n    L: Send,\n{\n    fn spare(&self) {\n        drop(lab_client);\n    }\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(test)]\nstruct Held<T>\nwhere\n    T: Send,\n{\n    clock: ScriptedClock,\n    held: T,\n}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+        ),
+    ];
     let mut files = tree().clone();
     for (path, from, to) in forms {
         let original = files[path].clone();
@@ -2895,7 +2926,8 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
 /// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
 /// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
 /// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
-/// that only a lab build compiles change none.
+/// that only a lab build compiles change none, and neither does a lab-only function with a `where` clause of
+/// one bound or of two, as rustfmt writes them.
 #[test]
 fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     const ENTERS: &str = "fn main() -> ExitCode {\n";
@@ -2950,6 +2982,16 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
         (
             ENTERS,
             "fn main() -> ExitCode {\n    #[cfg(all(unix, kestrike_lab))]\n    {\n        return serve::run();\n    }\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nfn run<D>(dataplane: D) -> ExitCode\nwhere\n    D: Send,\n{\n    drop(dataplane);\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nfn run<D, S>(dataplane: D, store: S) -> ExitCode\nwhere\n    D: Send,\n    S: Send,\n{\n    drop((dataplane, store));\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
             true,
         ),
     ];
