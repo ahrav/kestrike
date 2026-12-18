@@ -457,7 +457,7 @@ fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_st
 
 /// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the words the module holds: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order.
 #[test]
-fn negative_control_a_pin_table_with_a_missing_or_a_doubled_row_fails_at_its_state() {
+fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_its_state() {
     let row = |reader: i64, era: i64| {
         let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
         serde_json::json!([number(reader), number(era)])
