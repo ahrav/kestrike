@@ -1382,8 +1382,7 @@ fn a_command_of_one_kind_is_rooted_among_the_targets_of_that_kind_alone() {
 /// beside a binary whose tests are off, and under a `--test` command, which builds no
 /// binary. A test target and a binary of one key that both build a test executable are two
 /// targets, whatever the binary's table sets.
-/// A `[[test]]` table's own `harness` is the test tables' reader's to answer, of either
-/// type, and a binary that Cargo infers with no table has no setting. A `harness` of a
+/// A binary that Cargo infers with no table has no setting. A `harness` of a
 /// `[[bin]]` table that is no boolean is a fault that names the table, for a target of any
 /// key, since Cargo builds no target of such a manifest.
 #[test]
@@ -1393,7 +1392,6 @@ fn a_binary_runs_its_own_harness_by_the_bin_table_that_roots_it_alone() {
     let source = || Rooting::Source("src/probe.rs".to_owned());
     let alone: &[&str] = &["src/probe.rs"];
     let both: &[&str] = &["src/probe.rs", "tests/probe.rs"];
-    let test = |members: &str| format!("{OPEN}\n[[test]]\nname = \"probe\"\n{members}");
     let main: &[&str] = &["src/main.rs"];
     let rows = [
         (
@@ -1429,20 +1427,6 @@ fn a_binary_runs_its_own_harness_by_the_bin_table_that_roots_it_alone() {
             probe("harness = false\n"),
             both,
             Kind::Test,
-            Rooting::Tests,
-            false,
-        ),
-        (
-            test("harness = false\n"),
-            FLAT,
-            Kind::Every,
-            Rooting::Tests,
-            false,
-        ),
-        (
-            test("harness = \"off\"\n"),
-            FLAT,
-            Kind::Every,
             Rooting::Tests,
             false,
         ),
@@ -1507,4 +1491,91 @@ fn a_test_table_whose_tests_are_off_roots_its_target_for_a_test_command_alone() 
     let both = ["src/probe.rs", "tests/probe.rs"];
     let found = selected(&beside, &both, "probe", Kind::Every);
     assert_eq!(found, Ok(source()));
+}
+
+/// A target runs its own harness by the table that roots it for the asked kind, whatever
+/// kind of table that is: the `[lib]` table for the library, under a command of no kind and
+/// under `--lib`, and a `[[test]]` table for its test target, under a command of no kind and
+/// under `--test`. With the harness on, with no `harness` member or with no table, libtest
+/// runs the target. A table that does not root the target sets nothing for it: a `[[test]]`
+/// table with `test = false` and `harness = false` leaves the binary or the library of its
+/// key a libtest target for a command of no kind, and roots the target, with its own
+/// setting, for the `--test` command that names it; and the library's setting is no setting
+/// of a test target of its key. A `harness` of the `[lib]` table that is no boolean is the
+/// fault of a `[[bin]]` table's, with `[lib]` named; a `[[test]]` table's is the refusal of
+/// the test tables' reader, in that reader's words, behind every fault of the manifest's
+/// other tables.
+#[test]
+fn a_target_runs_its_own_harness_by_the_table_that_roots_it_whatever_its_kind() {
+    let library: &[&str] = &["src/lib.rs"];
+    let lib = |members: &str| format!("{OPEN}\n[lib]\n{members}");
+    for kind in [Kind::Every, Kind::Library] {
+        let found = harnessed(&lib("harness = false\n"), library, "far", kind);
+        assert_eq!(found, Ok((Rooting::First, true)), "{kind:?}");
+        for libtest in [lib("harness = true\n"), lib(""), OPEN.to_owned()] {
+            let found = harnessed(&libtest, library, "far", kind);
+            assert_eq!(found, Ok((Rooting::First, false)), "{libtest} {kind:?}");
+        }
+    }
+    let test = |members: &str| format!("{OPEN}\n[[test]]\nname = \"probe\"\n{members}");
+    for kind in [Kind::Every, Kind::Test] {
+        let found = harnessed(&test("harness = false\n"), FLAT, "probe", kind);
+        assert_eq!(found, Ok((Rooting::Tests, true)), "{kind:?}");
+        for libtest in [test("harness = true\n"), test(""), OPEN.to_owned()] {
+            let found = harnessed(&libtest, FLAT, "probe", kind);
+            assert_eq!(found, Ok((Rooting::Tests, false)), "{libtest} {kind:?}");
+        }
+    }
+
+    let aside = |name: &str| {
+        let members = "path = \"src/unit.rs\"\ntest = false\nharness = false\n";
+        format!("{OPEN}\n[[test]]\nname = \"{name}\"\n{members}")
+    };
+    let source = |file: &str| Rooting::Source(format!("src/{file}"));
+    let beside = format!("{}{}", aside("probe"), table("bin", "\"src/probe.rs\""));
+    let files: &[&str] = &["src/probe.rs", "src/unit.rs"];
+    let found = harnessed(&beside, files, "probe", Kind::Every);
+    assert_eq!(found, Ok((source("probe.rs"), false)));
+    let found = harnessed(&beside, files, "probe", Kind::Test);
+    assert_eq!(found, Ok((source("unit.rs"), true)));
+    let files: &[&str] = &["src/lib.rs", "src/unit.rs"];
+    for kind in [Kind::Every, Kind::Library] {
+        let found = harnessed(&aside("far"), files, "far", kind);
+        assert_eq!(found, Ok((Rooting::First, false)), "{kind:?}");
+    }
+    let found = harnessed(&aside("far"), files, "far", Kind::Test);
+    assert_eq!(found, Ok((source("unit.rs"), true)));
+    let own = format!(
+        "{}\n[lib]\nharness = false\n",
+        aside("far").replace("harness", "doc")
+    );
+    let found = harnessed(&own, files, "far", Kind::Every);
+    assert_eq!(found, Ok((Rooting::First, true)));
+    let found = harnessed(&own, files, "far", Kind::Test);
+    assert_eq!(found, Ok((source("unit.rs"), false)));
+
+    let tail = |shown: &str| {
+        format!("crates/far/Cargo.toml: the {shown} holds a harness that is no boolean")
+    };
+    for (target, files) in [("far", library), ("probe", FLAT)] {
+        let fault = harnessed(&lib("harness = \"false\"\n"), files, target, Kind::Every);
+        let fault = fault.unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        assert!(reason.ends_with(&tail("[lib] table")), "{reason}");
+        assert!(!reason.starts_with("unreadable input "), "{reason}");
+    }
+    let untyped = test("harness = \"off\"\n");
+    for (target, files) in [("probe", FLAT), ("far", library)] {
+        let fault = harnessed(&untyped, files, target, Kind::Every).unwrap_err();
+        assert_eq!(fault.class(), "Refusal", "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        assert!(reason.starts_with("unreadable input "), "{reason}");
+        assert!(reason.ends_with(&tail("[[test]] table probe")), "{reason}");
+    }
+    let first = format!("{untyped}\n[[bin]]\nname = \"tool\"\nharness = 0\n");
+    let fault = harnessed(&first, FLAT, "probe", Kind::Every).unwrap_err();
+    assert_eq!(fault.class(), "ValueError", "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(reason.ends_with(&tail("[[bin]] table tool")), "{reason}");
 }

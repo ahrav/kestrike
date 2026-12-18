@@ -25,7 +25,7 @@ use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{self, custom_harnesses, runs_custom_harness, selection_of};
+use crate::selector::selection_of;
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -243,7 +243,6 @@ pub(super) struct Catalog<'a> {
     tests: HashMap<Item, bool>,
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
-    harnesses: HashMap<String, BTreeSet<Text>>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
@@ -274,7 +273,6 @@ impl<'a> Catalog<'a> {
             texts: HashMap::new(),
             tests: HashMap::new(),
             rooted: HashMap::new(),
-            harnesses: HashMap::new(),
             cases: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
@@ -574,29 +572,6 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    /// Whether the manifest of `krate` declares `target` as a test target with
-    /// `harness = false`, by the selector's reading of the manifest, read once a crate. A
-    /// target is named by its executable key, the table's name with `_` for each `-`, as the
-    /// rooting finds its table.
-    ///
-    /// # Errors
-    ///
-    /// The selector's refusal or fault for a manifest it cannot read.
-    fn custom(&mut self, krate: &str, target: &str) -> Result<bool, Fault> {
-        if !self.harnesses.contains_key(krate) {
-            let found =
-                custom_harnesses(self.top, &Text::from(krate)).map_err(|error| match error {
-                    selector::Error::Refused(refusal) => {
-                        Fault::new("Refusal", refusal.reason().clone())
-                    }
-                    selector::Error::Fault(sentence) => Fault::new("RuntimeError", sentence),
-                })?;
-            self.harnesses.insert(krate.to_owned(), found);
-        }
-        let custom = &self.harnesses[krate];
-        Ok(runs_custom_harness(custom, &Text::from(target)))
-    }
-
     /// `case_problem` returns why `test` names no case of the target of `krate` whose root
     /// `origin` names, a target that runs its own harness, or `None` where the table of cases
     /// in that root holds the case: the entry itself, and not the same spelling elsewhere in
@@ -659,8 +634,8 @@ impl<'a> Catalog<'a> {
         held.map(String::len).sum()
     }
 
-    /// `scoped` returns why the library of `krate` has no root to read, or `None` where the
-    /// crate's manifest roots its library at `src/lib.rs`. `krate` is the crate that a lane
+    /// `scoped` returns whether the library of `krate`, rooted at `src/lib.rs`, runs its own
+    /// harness, or why it has no root to read. `krate` is the crate that a lane
     /// that runs one library names, or the package that the `kani` checker's declaration
     /// names: that file is the one both queries of such a lane's citation read, and the one
     /// a `kani` control is read from. The library is asked as the command's `--lib` builds
@@ -669,27 +644,27 @@ impl<'a> Catalog<'a> {
     ///
     /// # Errors
     ///
-    /// `scoped` propagates [`rooting`] faults, among them a crate without a manifest.
-    fn scoped(&mut self, krate: &Text) -> Result<Option<Text>, Fault> {
+    /// `scoped` propagates [`rooting_and_harness`] faults, among them a crate with no manifest.
+    fn scoped(&mut self, krate: &Text) -> Result<Result<bool, Text>, Fault> {
         let Some(name) = krate.to_str() else {
-            return Ok(Some(Text::from("that crate's name names no directory")));
+            return Ok(Err(Text::from("that crate's name names no directory")));
         };
         let target = name.replace('-', "_");
         let key = (name.to_owned(), target, Kind::Library);
-        let rooting = match self.rooted.get(&key) {
-            Some((rooting, _)) => rooting.clone(),
+        let (rooting, custom) = match self.rooted.get(&key) {
+            Some(rooted) => rooted.clone(),
             None => {
                 let rooted = rooting_and_harness(self.top, name, &key.1, key.2)?;
                 self.rooted.insert(key.clone(), rooted.clone());
-                rooted.0
+                rooted
             }
         };
         Ok(match rooting {
-            Rooting::First => None,
+            Rooting::First => Ok(custom),
             other => {
                 let words = other.cited_refusal(name, &key.1);
                 let none = || format!("the manifest of {name} roots no library at src/lib.rs");
-                Some(Text::from(words.unwrap_or_else(none)))
+                Err(Text::from(words.unwrap_or_else(none)))
             }
         })
     }
@@ -759,14 +734,15 @@ impl<'a> Catalog<'a> {
         Ok(declared)
     }
 
-    /// `origin` returns where the sources of `place` are read from, by [`rooting`]: the one root
+    /// `origin` returns where the sources of `place` are read from, by
+    /// [`rooting_and_harness`]: the one root
     /// of its target, for a holder's place, for a place that a committed list of a target
     /// that is no holder gives a test, of another crate or of the holder's own, and for the
     /// place that the entry of a lane names. That root is
     /// the crate's library file, its binary root, `tests/<target>.rs` where the manifest builds
-    /// the target there, or the file directly in `src` that the target's table names. For any
-    /// target the manifest declares with `harness = false`, a binary by its own `[[bin]]`
-    /// table and a holder among them, cited ids
+    /// the target there, or the file directly in `src` that the target's table names. For a
+    /// target whose rooting table sets `harness = false`, the library's, a binary's or a test
+    /// target's, and a holder among them, cited ids
     /// identify case strings, and `origin` asks the target's root for its
     /// table of cases ([`Read::Cases`]). Every other place is refused with
     /// [`Rooting::cited_refusal`]'s message.
@@ -783,9 +759,9 @@ impl<'a> Catalog<'a> {
     ///
     /// # Errors
     ///
-    /// `origin` propagates [`rooting`] faults when a manifest read fails, when the manifest is
-    /// no TOML package declaration, or when a crate or target names no directory entry, and
-    /// the selector's refusal or fault for a manifest whose test tables it cannot read.
+    /// `origin` propagates the faults of [`rooting_and_harness`]: a manifest read that fails,
+    /// a manifest that is no TOML package declaration or holds a `harness` member that is no
+    /// boolean, and a crate or a target that names no directory entry.
     fn origin(&mut self, place: Place<'_>, lane: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
@@ -796,7 +772,7 @@ impl<'a> Catalog<'a> {
             Kind::Every
         };
         let key = (krate.to_owned(), target.to_owned(), kind);
-        let (rooting, binary) = match self.rooted.get(&key) {
+        let (rooting, custom) = match self.rooted.get(&key) {
             Some(rooted) => rooted.clone(),
             None => {
                 let rooted = rooting_and_harness(self.top, krate, target, kind)?;
@@ -805,9 +781,8 @@ impl<'a> Catalog<'a> {
             }
         };
         // A target that runs its own harness lists cases by strings of its own and holds no
-        // test function under a cited id, so its root is asked for its table of cases. A test
-        // target is one by the test tables of its key, a binary by the table that roots it.
-        let custom = self.custom(krate, target)? || binary;
+        // test function under a cited id, so its root is asked for its table of cases. A
+        // target is one by the table that roots it, and by no other table of its key.
         let read = |origin| {
             if custom {
                 Read::Cases(origin)
@@ -1068,9 +1043,15 @@ impl Catalog<'_> {
                 return Ok(Some(text!(*test, lane)));
             }
             Resolved::Library(Some(krate)) => {
-                if let Some(reason) = self.scoped(krate)? {
-                    let lane = text!(" is cited by a lane that runs the library of ", *krate);
-                    return Ok(Some(text!(*test, lane, ", and ", reason)));
+                let lane = text!(" is cited by a lane that runs the library of ", *krate);
+                let custom = match self.scoped(krate)? {
+                    Ok(custom) => custom,
+                    Err(reason) => return Ok(Some(text!(*test, lane, ", and ", reason))),
+                };
+                // A library that runs its own harness is asked for its table of cases.
+                if custom {
+                    let problem = self.case_problem(test, krate, Origin::Library, builds)?;
+                    return Ok(problem.map(|words| text!(*test, lane, ", and ", words)));
                 }
                 let declared = self.declares_test(test, krate, Origin::Library, builds)?;
                 return Ok(
@@ -1187,7 +1168,7 @@ impl Catalog<'_> {
                 let Some(package) = package else {
                     return Ok(Some(Text::default()));
                 };
-                if self.scoped(&package)?.is_some() {
+                if self.scoped(&package)?.is_err() {
                     return Ok(Some(Text::default()));
                 }
                 return self
@@ -1196,12 +1177,11 @@ impl Catalog<'_> {
             }
             Resolved::Library(None) => return Ok(None),
             Resolved::Library(Some(krate)) => {
-                if self.scoped(krate)?.is_some() {
-                    return Ok(None);
-                }
-                return self
-                    .item_text(test, krate, Origin::Library, builds)
-                    .map(Some);
+                return Ok(match self.scoped(krate)? {
+                    Ok(false) => Some(self.item_text(test, krate, Origin::Library, builds)?),
+                    Ok(true) => Some(Text::default()),
+                    Err(_) => None,
+                });
             }
             Resolved::Shared(..) | Resolved::Foreign(_) | Resolved::NoLibrary(_) => {
                 return Ok(None);
@@ -1226,6 +1206,7 @@ impl Catalog<'_> {
         let (place, lane) = match resolved {
             Resolved::Holder(place) | Resolved::Target(place) => (*place, false),
             Resolved::Lane(place) => (*place, true),
+            Resolved::Library(Some(krate)) => return Ok(matches!(self.scoped(krate)?, Ok(true))),
             _ => return Ok(false),
         };
         Ok(matches!(self.origin(place, lane)?, Read::Cases(_)))

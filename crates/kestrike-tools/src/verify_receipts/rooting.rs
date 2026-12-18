@@ -3,9 +3,9 @@
 //! whose name, with `_` for each `-`, is the target's, or the file Cargo infers for it. The
 //! library, each such table and each inferred file is a candidate, and a target is rooted
 //! where exactly one candidate is eligible and unclaimed. A declaration the readers take no
-//! root from is a refusal with its reason, and no file is guessed for it. The `[[bin]]` table
-//! that roots a target also says whether its test executable runs libtest or the binary's
-//! own `main`, and a `harness` member of any `[[bin]]` table that is no boolean is a fault.
+//! root from is a refusal with its reason, and no file is guessed for it. The table that roots
+//! a target also says whether its test executable runs libtest or the target's own `main`, and
+//! a `harness` member of `[lib]`, a `[[test]]` or a `[[bin]]` table that is no boolean is a fault.
 
 use std::fs;
 use std::path::Path;
@@ -85,8 +85,8 @@ struct Table {
     name: String,
     path: Written,
     tested: Option<bool>,
-    /// A `[[bin]]` table sets `harness = false`: Cargo builds its test executable without
-    /// libtest, and that executable runs the binary's own `main` and no `#[test]` function.
+    /// The table sets `harness = false`: Cargo builds its test executable without libtest,
+    /// and that executable runs the target's own `main` and no `#[test]` function.
     custom: bool,
 }
 
@@ -109,6 +109,8 @@ struct Library {
     name: Option<String>,
     path: Written,
     table: bool,
+    /// The `[lib]` table sets `harness = false`, with the effect [`Table::custom`] states.
+    custom: bool,
 }
 
 struct Declared {
@@ -123,6 +125,9 @@ struct Declared {
     /// The first clause [`featured`] returns for a `[[test]]` or `[[bin]]` table whose name,
     /// with `_` for each `-`, equals the target.
     gated: Option<String>,
+    /// The sentence for the first `[[test]]` table whose `harness` member is no boolean, which
+    /// [`rooting_and_harness`] gives as the refusal of the test tables' reader.
+    untyped: Option<String>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
@@ -142,6 +147,16 @@ fn written(table: &DeTable<'_>) -> Written {
         None => Written::Absent,
         Some(DeValue::String(path)) => Written::Text(path.to_string()),
         Some(_) => Written::Untyped,
+    }
+}
+
+/// `harnessed` returns whether `table`, which `shown` names, sets `harness = false`, or the
+/// sentence that names the table where its `harness` member is no boolean.
+fn harnessed(table: &DeTable<'_>, shown: &str) -> Result<bool, String> {
+    match member(table, "harness") {
+        None => Ok(false),
+        Some(DeValue::Boolean(on)) => Ok(!*on),
+        Some(_) => Err(format!("the {shown} holds a harness that is no boolean")),
     }
 }
 
@@ -189,16 +204,18 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             name: None,
             path: Written::Absent,
             table: false,
+            custom: false,
         }),
         Some(DeValue::Table(library)) => Some(Library {
             name: string(library, "name", "lib.name")?,
             path: written(library),
             table: true,
+            custom: harnessed(library, "[lib] table")?,
         }),
         Some(_) => return Err("lib is no table".to_owned()),
     };
     let mut found = Vec::new();
-    let mut gated = None;
+    let (mut gated, mut untyped) = (None, None);
     for kind in ["test", "bin"] {
         let unread = || format!("{kind} is no array of tables");
         let items = match member(tables, kind) {
@@ -218,15 +235,14 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 Some(DeValue::Boolean(on)) => Some(*on),
                 Some(_) => None,
             };
-            // The reader of the test tables answers for the harness of a `[[test]]` table.
-            let custom = match member(table, "harness") {
-                Some(DeValue::Boolean(on)) => kind == "bin" && !*on,
-                Some(_) if kind == "bin" => {
-                    return Err(format!(
-                        "the [[bin]] table {name} holds a harness that is no boolean"
-                    ));
+            // The untyped `harness` of a `[[test]]` table is the refusal of the test tables'
+            // reader, which stands behind every fault of this read.
+            let custom = match harnessed(table, &format!("[[{kind}]] table {name}")) {
+                Err(words) if kind == "test" => {
+                    untyped.get_or_insert(words);
+                    false
                 }
-                _ => false,
+                custom => custom?,
             };
             if gated.is_none() && name.replace('-', "_") == target {
                 let counted = kind == "test" || tested != Some(false);
@@ -248,6 +264,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         tables: found,
         autobins,
         gated,
+        untyped,
     })
 }
 
@@ -600,7 +617,7 @@ struct Candidate {
     /// The command of one kind that builds the candidate's test executable: `--lib` for
     /// the library, `--test` for an integration target, and none for a binary.
     selected: Option<Kind>,
-    /// The candidate is a `[[bin]]` table that sets `harness = false`.
+    /// The table that declares the candidate sets `harness = false`.
     custom: bool,
 }
 
@@ -766,6 +783,7 @@ fn candidates(
     let mut found = Vec::new();
     let package = listed.package;
     let selected = Some(Kind::Library);
+    let custom = matches!(&declared.library, Some(library) if library.custom);
     if names_library(krate, target) {
         let rooting = match library(declared, target) {
             Rooting::First if !ownership::is_file(&package.join("src/lib.rs"))? => {
@@ -785,7 +803,7 @@ fn candidates(
                     shown,
                     rooting,
                     selected,
-                    custom: false,
+                    custom,
                 });
             }
             _ => {}
@@ -797,7 +815,7 @@ fn candidates(
             shown,
             rooting,
             selected,
-            custom: false,
+            custom,
         });
     }
     found.extend(tabled(declared, listed, target, kind)?);
@@ -870,7 +888,9 @@ fn candidates(
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
 /// table with no `name`, or holds a
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
-/// target's `name` or the `harness` of a `[[bin]]` table with the wrong TOML type; and a
+/// target's `name` or the `harness` of `[lib]` or of a `[[bin]]` table with the wrong TOML
+/// type; a `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
+/// tables' reader, where the `harness` of a `[[test]]` table is no boolean; and a
 /// `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
 pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Result<Rooting, Fault> {
@@ -878,11 +898,11 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Resu
 }
 
 /// `rooting_and_harness` returns [`rooting`]'s answer for `target` and whether the target
-/// runs its own harness by the table that roots it: the one candidate is a `[[bin]]` table
-/// with `harness = false`. The setting is the rooting table's alone. A `[[bin]]` table
-/// changes no answer for a test target or a library of its key, a binary that Cargo infers
-/// with no table has no setting, and the reader of the test tables answers for a `[[test]]`
-/// table.
+/// runs its own harness by the table that roots it: the one candidate is the library, a
+/// `[[test]]` table or a `[[bin]]` table, and its own table sets `harness = false`. The
+/// setting is the rooting table's alone. A table changes no answer for a target of its key
+/// that another table or the library roots, also where the build sets the table itself
+/// aside, and a target that Cargo infers with no table has no setting.
 ///
 /// # Errors
 ///
@@ -903,6 +923,10 @@ pub(super) fn rooting_and_harness(
             Fault::new("RuntimeError", words)
         })?
         .map_err(|words| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))?;
+    if let Some(words) = &declared.untyped {
+        let words = text!("unreadable input ", manifest, ": ", words);
+        return Err(Fault::new("Refusal", words));
+    }
     if let Some(clause) = &declared.gated {
         return Ok((Rooting::Unread(clause.clone()), false));
     }

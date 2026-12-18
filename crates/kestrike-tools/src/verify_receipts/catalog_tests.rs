@@ -3708,6 +3708,178 @@ fn a_cited_test_of_a_test_target_whose_tests_are_off_has_no_target_for_a_command
     }
 }
 
+/// The inventory of the cases on the harness of a library: the crate `far` lists a test and
+/// a case for its library, beside the holder's crate `k`.
+const LIBRARY_LISTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"far": {"tests": ["phantom", "held::runs"]}}, "ignored": {}}}}"#;
+
+/// The refusals of one workspace record under [`LIBRARY_LISTED`] that cites `tests` with
+/// `controls`, or the fault that ends its judgment. The manifest of `far` holds `tables`,
+/// its library holds `root`, and its file `src/unit.rs` a test `phantom` of another body.
+fn of_the_library(
+    tables: &str,
+    root: &str,
+    tests: &[&str],
+    controls: &[String],
+) -> Result<Vec<(String, String)>, Fault> {
+    let manifest = format!("[package]\nname = \"far\"\n\n{tables}");
+    let sources = [
+        ROOTED_SOURCES[0],
+        ROOTED_SOURCES[1],
+        ("crates/far/Cargo.toml", manifest.as_str()),
+        ("crates/far/src/lib.rs", root),
+        (
+            "crates/far/src/unit.rs",
+            "#[test]\nfn phantom() {\n    assert!(unit())\n}\n",
+        ),
+    ];
+    let inventory = json::parse(LIBRARY_LISTED).unwrap();
+    let found = judging(&sources, &inventory, &[cites("a", tests, controls)])?;
+    Ok(of_record(&found, "a"))
+}
+
+/// An inventory whose lanes' entries place their tests in the crate `far`: the `miri` entry
+/// in its library, and the qualified lane `nightly` in the target whose name stands in the
+/// place of `TARGET`.
+const HARNESS_LANES: &str = r#"{"baseline": "b1", "loom": {},
+  "miri": {"crate": "far", "tests": ["phantom", "held::runs"], "ignored": []},
+  "qualified": {
+    "nightly": {"crate": "far", "target": "TARGET", "rows": [{"tests": ["phantom", "held::runs"]}]}},
+  "ordinary": {"far": {"targets": ["far", "probe"], "ignored": {}}}}"#;
+
+/// The refusals of the one record of the lane `job` that cites `test` with `controls` under
+/// [`HARNESS_LANES`], whose lane `nightly` names `target`, in a checkout whose crate `far`
+/// holds `tables` in its manifest and each of `files`.
+fn by_a_lane_of_far(
+    target: &str,
+    tables: &str,
+    files: &[(&str, &str)],
+    job: &str,
+    test: &str,
+    controls: &[String],
+) -> Vec<(String, String)> {
+    let manifest = format!("[package]\nname = \"far\"\n\n{tables}");
+    let mut sources = vec![("crates/far/Cargo.toml", manifest.as_str())];
+    sources.extend_from_slice(files);
+    let inventory = HARNESS_LANES.replace("TARGET", target);
+    by_a_lane(&inventory, &sources, &["nightly"], job, &[test], controls)
+}
+
+/// A table that does not root a target sets no harness for it. A `[[test]]` table with
+/// `test = false` and `harness = false` builds no test executable for a command that names
+/// no kind, so the binary of its key, or the library of its key, is the one target of that
+/// key and a libtest executable: its `#[test]` function is admitted with its control, and a
+/// case of a table in its root, which libtest never runs, is refused as no test function.
+/// A `--test` command builds the test table it names, whatever its `test` member says: for
+/// a lane whose entry names that target, the table roots it and its root is asked for its
+/// table of cases.
+#[test]
+fn a_table_that_roots_no_target_sets_no_harness_for_the_target_of_its_key() {
+    let aside = |name: &str| {
+        let members = "path = \"src/unit.rs\"\ntest = false\nharness = false\n\n";
+        format!("[[test]]\nname = \"{name}\"\n{members}")
+    };
+    let held = [control("phantom", "assert!(holds())")];
+    let function = |target: &str| {
+        let place = format!(
+            "held::runs is no #[test] fn under its module path in the target {target} of the \
+             far sources"
+        );
+        Ok(vec![("nonexistent-test".to_owned(), place)])
+    };
+    let binary = "[[bin]]\nname = \"probe\"\npath = \"src/probe.rs\"\n";
+    let beside = format!("{}{binary}", aside("probe"));
+    let found = probed(&beside, PHANTOM_TABLE_ROOT, &["held::runs"], &[]);
+    assert_eq!(found, function("probe"));
+    let found = probed(&beside, PHANTOM_TABLE_ROOT, &["phantom"], &held);
+    assert_eq!(found, Ok(Vec::new()));
+    let library = aside("far");
+    let found = of_the_library(&library, PHANTOM_TABLE_ROOT, &["held::runs"], &[]);
+    assert_eq!(found, function("far"));
+    let found = of_the_library(&library, PHANTOM_TABLE_ROOT, &["phantom"], &held);
+    assert_eq!(found, Ok(Vec::new()));
+
+    let files = [
+        ("crates/far/src/lib.rs", "pub fn helper() {}\n"),
+        ("crates/far/src/probe.rs", PHANTOM_ROOT),
+        ("crates/far/src/unit.rs", PHANTOM_TABLE_ROOT),
+    ];
+    let found = by_a_lane_of_far("probe", &beside, &files, "nightly", "held::runs", &[]);
+    assert_eq!(found, []);
+    let uncased = "phantom is listed for the target probe of crate far, and the table of cases \
+                   in its root holds no such case";
+    let uncased = ("nonexistent-test".to_owned(), uncased.to_owned());
+    let found = by_a_lane_of_far("probe", &beside, &files, "nightly", "phantom", &[]);
+    assert_eq!(found, [uncased]);
+}
+
+/// A library whose `[lib]` table sets `harness = false` runs its own `main` as its test
+/// executable, and libtest runs no function of it. A citation of its `#[test]` function
+/// `phantom`, with a control whose violation the function holds, is refused in the words of
+/// a test target with its harness off, at the place of a required target and at the place
+/// of a lane that runs that crate's library, by the lane's own command and by a qualified
+/// lane's entry: the library's root is asked for its table of cases, and the function
+/// establishes no case. Where the root holds a table that its `main` passes to a call, the
+/// table's case is admitted and the function beside it is no case of it. The same library
+/// with its harness on, with no `harness` member or with no `[lib]` table is a libtest
+/// target whose function is admitted. A `harness` of the `[lib]` table that is no boolean
+/// ends the judgment with a fault that names the table.
+#[test]
+fn a_cited_test_of_a_library_that_runs_its_own_harness_is_asked_of_its_table_of_cases() {
+    let guarded =
+        "#[cfg(test)]\nfn main() {}\n\n#[test]\nfn phantom() {\n    assert!(holds())\n}\n";
+    let off = "[lib]\nharness = false\n";
+    let held = [control("phantom", "assert!(holds())")];
+    let unbound = "control phantom is on a case of a target that runs its own harness, and no \
+                   reader binds a case to the function that runs it";
+    let unbound = ("missing-violation".to_owned(), unbound.to_owned());
+    let absent = |head: &str, words: &str| {
+        let reason = format!("phantom is {head}, and {words}");
+        ("nonexistent-test".to_owned(), reason)
+    };
+    let tableless = "its root declares no one table `const CASES`";
+    let uncased = "the table of cases in its root holds no such case";
+    let libtest = ["", "[lib]\n", "[lib]\nharness = true\n"];
+
+    let listed = "listed for the target far of crate far";
+    let refused = absent(listed, tableless);
+    let found = of_the_library(off, guarded, &["phantom"], &held);
+    assert_eq!(found, Ok(vec![refused.clone(), refused, unbound.clone()]));
+    for tables in libtest {
+        let found = of_the_library(tables, guarded, &["phantom"], &held);
+        assert_eq!(found, Ok(Vec::new()), "{tables:?}");
+    }
+    let found = of_the_library(off, PHANTOM_TABLE_ROOT, &["held::runs"], &[]);
+    assert_eq!(found, Ok(Vec::new()));
+    let found = of_the_library(off, PHANTOM_TABLE_ROOT, &["phantom"], &[]);
+    assert_eq!(found, Ok(vec![absent(listed, uncased)]));
+    let untyped = "[lib]\nharness = \"false\"\n";
+    let fault = of_the_library(untyped, guarded, &["phantom"], &held).unwrap_err();
+    assert_eq!(fault.class(), "ValueError", "{fault}");
+    let tail = "crates/far/Cargo.toml: the [lib] table holds a harness that is no boolean";
+    assert!(fault.to_string().ends_with(tail), "{fault}");
+
+    let by = |tables: &str, root: &'static str, job: &str, test: &str, controls: &[String]| {
+        let files = [("crates/far/src/lib.rs", root)];
+        by_a_lane_of_far("far", tables, &files, job, test, controls)
+    };
+    let lane = "cited by a lane that runs the library of far";
+    for (job, head) in [("miri", lane), ("nightly", listed)] {
+        let refused = absent(head, tableless);
+        let found = by(off, guarded, job, "phantom", &held);
+        assert_eq!(found, [refused.clone(), refused, unbound.clone()], "{job}");
+        for tables in libtest {
+            let found = by(tables, guarded, job, "phantom", &held);
+            assert_eq!(found, [], "{job} {tables:?}");
+        }
+        let found = by(off, PHANTOM_TABLE_ROOT, job, "held::runs", &[]);
+        assert_eq!(found, [], "{job}");
+        let found = by(off, PHANTOM_TABLE_ROOT, job, "phantom", &[]);
+        assert_eq!(found, [absent(head, uncased)], "{job}");
+    }
+}
+
 /// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists
 /// one case for each of four targets that run their own harness.
 const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
