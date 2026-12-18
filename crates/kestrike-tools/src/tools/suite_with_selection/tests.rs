@@ -152,6 +152,26 @@ fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
     assert_eq!(fs::read_to_string(&decoy).unwrap(), other);
 }
 
+/// The file that the entry opens for appending waits at a write, as a program's standard error
+/// does. The entry makes that open with `O_NONBLOCK`, so that it waits for no reader, and takes the
+/// flag off the opened file: the file's status flags hold `O_APPEND` and no `O_NONBLOCK`. An open
+/// that keeps the flag hands a program a standard error whose writes to a full pipe fail.
+#[test]
+fn the_file_the_entry_opens_for_appending_holds_no_nonblocking_flag() {
+    let scratch = Scratch::new("suite-appended-flags");
+    let errors = scratch.0.join("stream.err");
+    fs::write(&errors, "").unwrap();
+    let opened = appended(&errors).expect("the stream's file opens for appending");
+    // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value, and `opened` keeps it open.
+    let flags = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", io::Error::last_os_error());
+    assert_eq!(
+        flags & (libc::O_APPEND | libc::O_NONBLOCK),
+        libc::O_APPEND,
+        "{flags:#o}"
+    );
+}
+
 /// A work file is read through the descriptor it was made with, whatever stands at its name by
 /// then. The case makes a work file as the tool makes one, under a name that holds no entry, and
 /// writes a line to it. [`read_of`] reads that line where the file has been moved to another name and
