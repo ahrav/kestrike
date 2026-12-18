@@ -146,12 +146,13 @@ for the runner and judge contracts.
 
 ### Writing replay traces
 
-The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
-`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
-`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
-`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
-`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
-`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
+`creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
+`escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
+`grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
+`pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
+`register_fixtures`, `settle_fixtures`, `visit_fixtures` and
+`watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -2307,6 +2308,126 @@ the cursor already passed, releasing a live entry before the hook, and, on
 `cxT1`'s recipe, a load that admits nothing and raises no alarm and a load
 that installs each entry under another incarnation (both judged by
 `LoadRetains`). These are finite checks at the stated bounds.
+
+### Replay against a live storage
+
+`crates/kestrike/src/storage/capture_replay_fixtures` holds four directed
+traces of the unchanged model, 43 steps together, one for each recipe the
+unchanged model takes in the capture family's declaration: `reuse` (13 steps,
+the recipe of `cxT1`), `boundExcluded` (9, `capture-bind-start-publish-scan`),
+`overflow` (10, `capture-overflow`) and `visited` (11, the schedule of the
+cursor mutant).
+Each carries its recipe, its step count and the model's SHA-256, and none is
+seeded. `capture_fixtures` writes them.
+
+`crates/kestrike/src/storage/capture_replay_tests.rs` drives a heap `Storage`
+of the model's shape, three slots over four payload units with the one-unit
+reserve, and its capture pass through every recorded step. `bind` points the
+claim cursor at the slot and completes a reservation, `publish` publishes the
+bound owner, `start` starts a pass with a side list of two entries, `remove`
+is the exact removal, `release` certifies once and services until the slot
+returns, `scan` visits one slot, `complete` takes the side list and finishes
+the pass, `crash` keeps the checkpoint's entries through an encode and a
+decode and drops the storage, and `load` is the batch guard, `guarded_load`,
+over those entries. `bind`, `remove`, `release` and `complete` are several
+calls where the model takes one step: a `bind` points the claim cursor,
+reserves, marks the write and completes, and the test removal makes the exact
+removal and records the retirement. The replay makes them back to back, no
+trace places another step between them, and the comparison follows the last
+call. `crash`
+runs no cache code: the encoding is the test build's JSON of the entries, and
+the checkpoint image's own encoding lies outside the replay.
+
+While the storage stands, at the initial state and after each of the 37 steps
+that are neither a `crash` nor a `load`, the replay compares the live, bound
+and retiring entries by slot, the free units through a map from each model
+unit to the extent its reservation took, the free and owned counts of the raw
+ledger, the insert clock, `t0`, the cursor and the side list's length while a
+pass is in flight and not abandoned, the entries emitted so far, at `complete`
+the side list's entries, the abandonment and the checkpoint. An abandoned pass
+refuses the replay's reads of its cursor and side list. Its finish returns the
+entries it still holds, but no committed trace finishes an abandoned pass: at
+the one abandoned state, state 10 of `overflow`, the model's cursor value,
+side-list length and two side entries are not compared. The slots, free units,
+ledger counts, insert clock, abandonment, emitted entries and checkpoint are
+compared there, and `t0` is compared with the start's reading. The storage
+holds no checkpoint:
+the model's stands against the
+entries the scans emitted joined by the replay with the side list `complete`
+took, and the host's own join of a cut lies outside the replay. At the three
+`crash` and three `load` steps no storage stands: the replay compares the
+decoded checkpoint, and at `load` the guard's verdict and the entries it
+admits. A mismatch names the trace, the state's index and the component.
+Wherever the replay compares an entry by value, its insertion step stands
+against the slot word read just after publication for that model id, or
+against zero where no word is recorded. A
+resident slot's tables must hold the entry its reservation took. A value
+outside the model's own domains agrees with nothing: an entry of the live,
+bound and retiring sets whose slot is none of the three or which a second of
+those entries also names, a free unit that is none of the four, a key that
+does not fit the storage key's byte, and a recipe entry that names a slot or
+a unit outside them. A reservation or a completion the storage refuses at a
+`bind` is that state's mismatch. The
+pass itself gives `t0` while it is in flight and not abandoned; at every other
+state while the storage stands the replay uses its reading of the insert clock
+at the `start`, or zero before the first `start`, since `batch(1)` gives no
+`t0` when the pass is abandoned or no pass is in flight. The model's `phase` is read
+through the cursor alone, which no pass gives outside `capture`, its `alarm`
+at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
+Two mappings stand between the model's sets and a slot's words: a completed
+owner's slot reads resident with a zero step word ahead of its publication,
+and a removal clears the step word where the model's retiring entry keeps its
+insertion step, which stands against the step word its publication gave. A slot's incarnation is compared with the one its reservation
+took, which the model does not name. No step of the four traces disagrees.
+
+Together the traces take each of the nine choices of `step`: `bind` 7 times,
+`publish` 7, `start` 4, `remove` 5, `release` 2, `scan` 9, `complete` 3,
+`crash` 3 and `load` 3. Of the removes three save, one overflows the side
+list and one is of a slot the cursor passed. They do not reach the install of
+a load, so the model's `bound`, `free` and ledger after `load` stand against
+no storage, as its sets, `free` and ledger after `crash` do; a step after
+`load`; or a `remove` with no pass in flight, of a member published after the
+start, or after the abandonment. One scan of the nine emits, from slot 0; no
+emitted set, no side list compared by its entries and no checkpoint holds two
+entries, so the guard judges no pair and its refusal is not reached; and no
+slot is bound twice. No trace completes a pass the storage would publish: on
+each of the three that complete, the membership changes behind the start with
+no suffix record, by a removal of a member of the snapshot on `reuse` and
+`visited` and by a publication on `boundExcluded`, so the storage holds the
+pass released and refuses a unit of its cut, which the replay requires ahead
+of each `complete`. The publication proof, which refuses a cut across a
+change the suffix did not record, a stage's unit writes and the journal lie
+outside the model and the replay.
+
+A driver that drops a `scan` or a `release` fails at that state, each of
+thirty-two edits to a recorded state, made alone, fails its trace at the state
+it changes (among them an entry moved from the bound set to the live set and
+from the live set to the bound set, a side entry at `complete` replaced by the
+state's live entry, an insertion step changed in a retiring, an emitted, a
+saved, a checkpoint and an admitted entry, a slot that the live and the
+retiring set both name, and a slot, a free unit and a key outside the
+model's),
+two recipe entries of `reuse` that name their recorded action with another
+slot or unit each fail at the driver's reading that refuses it (`release(1)`
+at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
+the unit map's guard at `bind`), a recipe entry that names a slot or a unit
+outside the model's is refused as `recipe`, a trace of another model text is
+refused as
+`fixture model digest`, and a trace whose recorded step count is not its
+recipe's length, or whose state count is not one more than that length, as
+`fixture steps`. Which of the two readings of `t0` the comparison takes
+while a pass is in flight has no committed control: the two are equal on
+every committed trace, and one mutant run, committed nowhere, failed by
+`reuse: state 3: t0`. Two more readings rest on a mutant run each, committed
+nowhere, since only a fault of the storage separates them: the entry a
+resident slot's tables hold, which a key stored one slot low failed by
+`reuse: state 6: slot 1`, and a reservation the storage refuses at a `bind`,
+which a reservation refused two units short of the longest free run failed by
+`overflow: state 5: bind reserve PayloadFull`. The `capture-replay` case
+makes the traces again with `capture_fixtures`, requires each to equal its
+committed fixture byte for byte and replays them, so a changed model fails
+it. The replay is a simulation result: it shows agreement on these four
+schedules and is exhaustive over no bound of the model or of the code.
 
 ## Preservation model
 
