@@ -1492,11 +1492,13 @@ impl World {
     ///
     /// In the order the checks run:
     ///
-    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds and groups the history. Its
+    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
     ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
-    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
-    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and two groups'
-    ///   accounts of one activation that name different tenures.
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); and a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]).
+    /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
+    ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
+    ///   groups' accounts.
     /// - Behind the verdicts of the oracle and of the ownership monitor, when a noted load lacks what the legs
     ///   judge it by, with the sentence that names the lack ([`report_match::judge`]).
     /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
