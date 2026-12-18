@@ -117,7 +117,7 @@ use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
 use crate::storage::recovery::session_at;
 use crate::storage::store::Key as StoreKey;
-use crate::storage::store::sim::Shared;
+use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Client, Read, Store, WatermarkLog};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -218,19 +218,23 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
     })
 }
 
-/// Where the stored record of the tenure that ran over `storage` places `key(n)`, decoded from the media: the
-/// entry of that full key among the rows of the checkpoint the store's record names and the inserts of the
-/// tenure's suffix that a replay reads ([`landed_suffix`]). `None` when neither holds the key. The record names a
-/// key of a history at most once, in an entry of one extent.
+/// Where the stored record `record` of the tenure that ran over `storage` places `key(n)`, decoded from the media:
+/// the entry of that full key among the rows of the checkpoint `record` names and the inserts of the tenure's
+/// suffix that a replay reads ([`landed_suffix`]). `None` when neither holds the key. The record names a key of a
+/// history at most once, in an entry of one extent.
+///
+/// `record` is one version of the store's record, which the caller read once: its cut, its suffix and its
+/// checkpoint are read from that value alone, as a replay takes all three from the one record it mints its warm
+/// source from. A cut of one version beside the checkpoint of another names a key twice or not at all where no
+/// version of the record does.
 fn stored(
     storage: &Storage<TestPlatform>,
-    (records, medium): (&Shared, &Media),
+    (record, medium): (&ShardRecord, &Media),
     n: u8,
 ) -> Option<Located> {
     // `landed_suffix` holds the premise on the layout, which the decode of the checkpoint's rows reads as well.
-    let landed = landed_suffix(storage, (records, medium));
-    let named = (restart_tests::shard_now(records).checkpoint)
-        .expect("premise: the record names a checkpoint");
+    let landed = landed_suffix(storage, (record, medium));
+    let named = (record.checkpoint).expect("premise: the record names a checkpoint");
     let rows = super::super::sim_tests::checkpoint_entries(storage, medium, (shard(), named));
     let inserts = landed.into_iter().filter_map(|record| match record {
         Record::Insert(entry) | Record::Replace { new: entry, .. } => Some(entry),
@@ -245,21 +249,20 @@ fn stored(
     Some(place_of(storage, &entry))
 }
 
-/// The records of the suffix of the tenure that ran over `storage` that a replay of the store's record reads,
-/// decoded from the media: those of the landed blocks of the record's last suffix, the tenure's own, from the
-/// record's cut, where it lies past the suffix's start, to the tenure's durable prefix. A replay reads no block
-/// below the cut, whose changes the named checkpoint holds, so a key that the checkpoint took in from such a
-/// block stands in its row alone. No row of the checkpoint is among the records.
+/// The records of the suffix of the tenure that ran over `storage` that a replay of `record`, one version of the
+/// store's record, reads, decoded from the media: those of the landed blocks of the record's last suffix, the
+/// tenure's own, from the record's cut, where it lies past the suffix's start, to the tenure's durable prefix. A
+/// replay reads no block below the cut, whose changes the named checkpoint holds, so a key that the checkpoint
+/// took in from such a block stands in its row alone. No row of the checkpoint is among the records.
 fn landed_suffix(
     storage: &Storage<TestPlatform>,
-    (records, medium): (&Shared, &Media),
+    (record, medium): (&ShardRecord, &Media),
 ) -> Vec<Record> {
     assert_eq!(
         layout(),
         super::super::sim_tests::layout(),
         "premise: the history runs under the layout the fixture's decoders read"
     );
-    let record = restart_tests::shard_now(records);
     let own = *(record.ancestry.as_slice().last()).expect("premise: the record names a suffix");
     let (log, durable) = storage
         .with_suffix(|log| (log.recorded(), log.durable()))
@@ -2233,8 +2236,10 @@ fn capacity_history(
         "premise: the first tenure acknowledged the fill of key {absent}"
     );
     let mut judged: Vec<u8> = kept.into_iter().filter(|&n| n != absent).collect();
+    // One read of the first tenure's record serves the premise on the misread block and the place of the absent
+    // entry.
+    let record = restart_tests::shard_now(&records);
     if misread > 0 {
-        let record = restart_tests::shard_now(&records);
         let suffix =
             *(record.ancestry.as_slice().last()).expect("premise: the record names a suffix");
         let unit = first_block() as usize;
@@ -2250,7 +2255,7 @@ fn capacity_history(
              the first tenure's suffix, whose one record is the insert of key {absent}: {block:?}"
         );
     }
-    let absent = stored(&storage, (&records, &medium), absent).expect(
+    let absent = stored(&storage, (&record, &medium), absent).expect(
         "premise: the first tenure's stored record names the key the second tenure's load leaves out",
     );
     assert_eq!(
@@ -2272,7 +2277,7 @@ fn capacity_history(
          key the first tenure acknowledged"
     );
     let (recorded, placed) = (membership(&storage).2, located(&storage, WIDE_KEY));
-    let landed = landed_suffix(&storage, world);
+    let landed = landed_suffix(&storage, (&restart_tests::shard_now(&records), &medium));
     let written = match landed.as_slice() {
         [Record::Insert(entry)] if entry.key == key(WIDE_KEY) => Ok(place_of(&storage, entry)),
         _ => Err(landed),
@@ -2512,14 +2517,12 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
     judge_served(&seen, (49, 0));
 }
 
-/// The stored record of a tenure whose second checkpoint took a key in names that key once, where the tenure's
-/// pool holds it. The tenure publishes a checkpoint of three fills, fills key 4 through its suffix, starts a
-/// second pass, fills key 5 while the pass is in flight and publishes the pass. The record's cut then lies past
-/// the block that holds the insert of key 4, and the second checkpoint holds key 4 in a row. A replay reads the
-/// suffix from the cut, so it meets key 4 in that row alone; a reading from the suffix's start would count the
-/// key twice.
-#[test]
-fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
+/// The tenure of the histories of two checkpoints, over the fixture's storage under an entry cap of 82: it
+/// publishes a checkpoint of three fills, fills key 4 through its suffix, starts a second pass, fills key 5 while
+/// the pass is in flight and publishes the pass. Returns the tenure's storage, the store's records and the media.
+/// The helper asserts that the five fills are acknowledged. It leaves the entry cap of 82 set, under which the
+/// fixture's decoders read the media, and its caller restores the cap of 41.
+fn two_checkpoint_tenure() -> (Storage<TestPlatform>, Shared, Media) {
     ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
     let storage = storage(1);
     let plan = First {
@@ -2533,6 +2536,18 @@ fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
         [1, 2, 3, 4, 5],
         "premise: the five fills are acknowledged"
     );
+    (storage, records, medium)
+}
+
+/// The stored record of a tenure whose second checkpoint took a key in names that key once, where the tenure's
+/// pool holds it. The tenure publishes a checkpoint of three fills, fills key 4 through its suffix, starts a
+/// second pass, fills key 5 while the pass is in flight and publishes the pass. The record's cut then lies past
+/// the block that holds the insert of key 4, and the second checkpoint holds key 4 in a row. A replay reads the
+/// suffix from the cut, so it meets key 4 in that row alone; a reading from the suffix's start would count the
+/// key twice.
+#[test]
+fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
+    let (storage, records, medium) = two_checkpoint_tenure();
     let record = restart_tests::shard_now(&records);
     let own = *(record.ancestry.as_slice().last()).expect("premise: the record names a suffix");
     assert!(
@@ -2548,13 +2563,55 @@ fn the_stored_record_names_a_key_its_second_checkpoint_took_in_once() {
         matches!(below.as_slice(), [Record::Insert(entry)] if entry.key == key(4)),
         "premise: the blocks below the cut hold one record, the insert of key 4: {below:?}"
     );
-    for n in kept {
+    for n in 1..=5 {
         let held = located(&storage, n);
         assert!(held.is_some(), "premise: the tenure's pool holds key {n}");
         assert_eq!(
-            stored(&storage, (&records, &medium), n),
+            stored(&storage, (&record, &medium), n),
             held,
             "the stored record names key {n} once, in the slot and the units the tenure's pool holds it in"
+        );
+    }
+    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+}
+
+/// A reading of the stored record takes the cut, the suffix and the checkpoint from one version of the record.
+/// Behind the second publication of the tenure of two checkpoints, the store double answers one read with the
+/// version ahead of that publication, as a read that misses the commit does. The sampled version names the first
+/// checkpoint, whose rows hold keys 1 to 3, at a cut that is not past the suffix's start, so a replay of it reads
+/// the inserts of keys 4 and 5 from the suffix: it names each of the five keys once, key 4 in its insert, where
+/// the tenure's pool holds it. The current version names key 4 in a row of the second checkpoint. A reading that
+/// took the cut from the sampled version and the checkpoint from a later read of the store would count key 4
+/// twice, in that row and in the insert, and one that took them the other way round would find it nowhere.
+#[test]
+fn a_record_sampled_ahead_of_the_second_publication_names_the_suffix_key_once() {
+    let (storage, records, medium) = two_checkpoint_tenure();
+    let current = restart_tests::shard_now(&records);
+    records.schedule(Arm::StaleCurrentRead);
+    let sampled = restart_tests::shard_now(&records);
+    let own =
+        *(sampled.ancestry.as_slice().last()).expect("premise: the sampled record names a suffix");
+    assert!(
+        sampled.checkpoint.is_some()
+            && sampled.checkpoint != current.checkpoint
+            && sampled.cut <= own.start
+            && own.start < current.cut,
+        "premise: the armed read returns the version ahead of the second publication, which names the first \
+         checkpoint at a cut that is not past the suffix's start, where the current version's cut is: {sampled:?} \
+         beside {current:?}"
+    );
+    assert_eq!(
+        restart_tests::shard_now(&records),
+        current,
+        "premise: the read behind the armed one returns the current version"
+    );
+    for n in 1..=5 {
+        let held = located(&storage, n);
+        assert!(held.is_some(), "premise: the tenure's pool holds key {n}");
+        assert_eq!(
+            stored(&storage, (&sampled, &medium), n),
+            held,
+            "the sampled record names key {n} once, in the slot and the units the tenure's pool holds it in"
         );
     }
     ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
