@@ -318,9 +318,10 @@ impl Workflow {
     /// `frame` skips blank lines and comments and trims trailing spaces. It returns every other line
     /// ahead of `jobs:`, at any indentation: the keys under `on:` with their values and the entries
     /// of `concurrency:` stand there. From `jobs:` on it returns unindented lines and lines indented
-    /// one to nine spaces. A six-space line under the job's `if: >-`, `permissions:` or `env:` line
-    /// enters the frame only if it starts with `      - `. [`Self::condition`] reads the condition;
-    /// [`Self::job_mapping`] reads the mapping entries.
+    /// one to nine spaces. A six-space line under the job's `permissions:` or `env:` line, or under
+    /// its `if: >-` line while that line's scalar is open, enters the frame only if it starts with
+    /// `      - `. [`Self::condition`] reads the condition; [`Self::job_mapping`] reads the mapping
+    /// entries.
     ///
     /// From `jobs:` on, a line of the frame that ends `: |` or `: >-` opens a block scalar, which
     /// holds the lines indented deeper than it. A blank line stays in the scalar, and a comment
@@ -342,7 +343,11 @@ impl Workflow {
                 continue;
             }
             let line = rstrip(line);
-            let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
+            let read = match job_key {
+                "    if: >-" => scalar.is_some(),
+                "    permissions:" | "    env:" => true,
+                _ => false,
+            };
             let framed = match depth {
                 0 => true,
                 _ if at < jobs => true,

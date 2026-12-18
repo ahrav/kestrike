@@ -1004,6 +1004,16 @@ fn a_required_command_in_a_comment_outside_the_body_is_refused() {
     );
 }
 
+/// A comment indented no deeper than the job's `if: >-` ends the condition's scalar, and
+/// [`Workflow::condition`] stops at it. A six-space line behind that comment, ahead of `runs-on:`,
+/// is therefore no line of the condition, and the frame holds it.
+#[test]
+fn a_line_behind_the_comment_that_ends_the_condition_is_refused() {
+    let runner = "    runs-on: ubuntu-24.04\n";
+    let behind = format!("    # note\n      || github.event.action == 'closed'\n{runner}");
+    refuses(isolated_runner, &[(&[(runner, &behind)], FRAMED)]);
+}
+
 /// A comment indented no deeper than the key of a block scalar ends the scalar. A ten-space line
 /// behind the comment block above the next step therefore stands in no body, where no search of a
 /// body reads it. The frame holds that line, whatever its text.
