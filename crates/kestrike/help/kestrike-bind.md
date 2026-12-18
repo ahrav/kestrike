@@ -410,6 +410,13 @@ two lines or without them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
 `--state-dir`, or a file the approving deployment installs again.
 
+A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
+link stands at `<state-dir>/mappings`, and reads neither its contents nor
+the boot that wrote it. A reboot empties a state directory under `/run` or
+`/var/run`, whose contents the host discards at each boot; a state
+directory elsewhere keeps the record of the earlier boot through a reboot,
+and a release of that record refuses as `Mappings(Boot)`.
+
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: `Binder::release` applies the running
 binary's kernel and VFIO checks to the running host against the manifest
