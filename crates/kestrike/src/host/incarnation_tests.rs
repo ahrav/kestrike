@@ -41,7 +41,7 @@ use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
 use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
 use crate::host::serve::tests::{
-    Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
+    Wire, attachment, earlier_format, endpoint, host_over, inline, paced, turns, warm_volume_with,
 };
 use crate::host::serve::{
     Attachment, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
@@ -289,6 +289,7 @@ struct Drive<'d> {
     /// The recorder calls `requesting`, when set, with the one-based request number before forwarding each store
     /// request from the incarnation's client.
     requesting: Option<crate::storage::store::sim::Step>,
+    pace: Option<(u64, u64)>,
 }
 
 impl Drive<'_> {
@@ -331,6 +332,7 @@ impl Drive<'_> {
             ended: None,
             run: run(2),
             requesting: None,
+            pace: None,
         }
     }
 }
@@ -435,6 +437,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         ended,
         run: publishes,
         requesting,
+        pace,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -671,7 +674,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             }
             exit.clone()
         });
-        let mut ticks = turns(&control);
+        let mut ticks: Box<dyn FnMut() -> u64> = match pace {
+            Some((step, polls)) => Box::new(paced(&control, step, polls)),
+            None => Box::new(turns(&control)),
+        };
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             readings += 1;

@@ -236,12 +236,18 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
 
 /// A turn clock that ticks `control`'s device once per owner poll and fails the test past 4,000 polls.
 pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
+    paced(control, 100, 4_000)
+}
+
+/// Each successful owner poll ticks `control`'s device once and advances the clock reading by `step` microseconds.
+/// The clock panics before ticking when the one-based poll count reaches or exceeds `polls`.
+pub(crate) fn paced(control: &SimControl, step: u64, polls: u64) -> impl FnMut() -> u64 {
     let turn = Cell::new(0_u64);
     move || {
         turn.set(turn.get() + 1);
-        assert!(turn.get() < 4_000, "the bootstrap never ended");
+        assert!(turn.get() < polls, "the bootstrap never ended");
         control.tick(64);
-        turn.get() * 100
+        turn.get() * step
     }
 }
 

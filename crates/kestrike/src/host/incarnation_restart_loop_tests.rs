@@ -67,6 +67,7 @@ struct Read {
     phases: Vec<Phase>,
     bumps_us: Vec<u64>,
     nominations_us: Vec<u64>,
+    statuses_us: Vec<(u64, Phase)>,
 }
 
 struct Hosting {
@@ -143,6 +144,7 @@ impl Hosting {
         let read = &mut self.read;
         read.turns += 1;
         for status in &statuses {
+            read.statuses_us.push((self.now, status.phase));
             if !read.phases.contains(&status.phase) {
                 read.phases.push(status.phase);
             }
@@ -220,10 +222,15 @@ struct Looped {
     waits: Option<Role>,
 }
 
+type DeviceStep = Box<dyn FnMut(u32, &SimControl)>;
+
 #[derive(Default)]
 struct Laid {
     requesting: Option<crate::storage::store::sim::Step>,
     reading: Option<Box<dyn FnMut(u32)>>,
+    /// `watching` calls `device` before `hosting.turn()` on each turn-clock reading.
+    device: Option<DeviceStep>,
+    pace: Option<(u64, u64)>,
 }
 
 type Lay<'l> = dyn FnMut(&World, &Rc<RefCell<Hosting>>, usize) -> Laid + 'l;
@@ -233,9 +240,13 @@ fn watching(
     core: &Rc<RefCell<Core>>,
     unwinds: bool,
     mut laid: Option<Box<dyn FnMut(u32)>>,
+    mut device: Option<DeviceStep>,
 ) -> Reading {
     let (hosting, core) = (Rc::clone(hosting), Rc::clone(core));
-    Box::new(move |reading, _, _| {
+    Box::new(move |reading, control, _| {
+        if let Some(device) = device.as_mut() {
+            device(reading, control);
+        }
         let statuses = hosting.borrow_mut().turn();
         for status in statuses {
             let _ = core.borrow_mut().step(Supervised::status(&status));
@@ -333,8 +344,9 @@ fn looping_under<R>(
         let plain = Drive {
             run: (PID, incarnation),
             ended,
-            reading: watching(&hosting, &core, unwinds, laid.reading),
+            reading: watching(&hosting, &core, unwinds, laid.reading, laid.device),
             requesting: laid.requesting,
+            pace: laid.pace,
             ..Drive::plain()
         };
         let acting = match fault {
@@ -345,11 +357,13 @@ fn looping_under<R>(
         let drive = match acting {
             Fault::Serves => {
                 let mut turns = 0;
+                let step = plain.pace.map_or(100, |(step, _)| step);
                 Drive {
                     entered: true,
-                    // A status each second of the agents' clock, which steps `H` where the turn clock steps 100.
+                    // Each turn advances the agents' clock by `H` and the turn clock by `step`. `status_us`
+                    // expresses the agents' `STATUS_US` interval in turn-clock units.
                     serving: Serving {
-                        status_us: Some(STATUS_US / 10),
+                        status_us: Some(STATUS_US * step / H),
                         ..linked()
                     },
                     hooked: Some(Box::new(move |_| {

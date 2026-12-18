@@ -328,6 +328,7 @@ fn taking_under(fault: Fault, at: At, (policy, span_us): (Policy, u64), mode: Tr
                     on_reading(start);
                 }
             })),
+            ..Laid::default()
         }
     };
     let (run, (end, read)) = looping_under(fault, policy, DECLARED, &mut lay, |world, hosting| {
@@ -589,3 +590,6 @@ fn a_loop_whose_bumps_fall_closer_than_five_detector_windows_is_never_nominated(
     assert_eq!(taken.tries, 0);
     opened("a backoff of four windows", &taken, None);
 }
+
+#[path = "incarnation_long_recovery_tests.rs"]
+mod long;
