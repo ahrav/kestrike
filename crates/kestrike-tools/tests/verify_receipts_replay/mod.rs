@@ -97,6 +97,9 @@ fn an_altered_admit_verdict_fails_the_command_line_replay() {
 /// How the admission's `saved-join-only` notice opens on standard error.
 const NOTICE: &str = "verify-receipts: saved-join-only: ";
 
+/// How the line of a crash opens on standard error.
+const CRASH: &str = "verify-receipts: crash: ";
+
 /// The admission prints the `saved-join-only` notice, and lists the records under that name in
 /// its report, exactly while the workflow's `evidence-quint` upload lists no shards directory.
 /// The checkout is the pointer cases' fixture, whose one Quint record is the binder's, with
@@ -104,7 +107,10 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 /// Under the fixture's workflow, whose upload lists the directory, the run prints no such
 /// notice and its report lists no record. With the upload's one listed path replaced by the
 /// join's report, the run prints one notice line that counts the one record and its report
-/// lists that record, under the same exit status.
+/// lists that record, under the same exit status. Under either upload, a `blocked` mapping that
+/// names a case the declaration does not list ends the run at exit 2 with the crash line of
+/// the lane's validation and no report of the records, so the command holds the mapping to
+/// that validation whether or not the upload lists the directory.
 #[test]
 fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_shards_directory() {
     let (scratch, _removed) = CommandLine.scratch();
@@ -112,12 +118,18 @@ fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_sha
     fs::create_dir(&top).expect("the checkout's directory is made");
     pointer::fixture(&top);
     let read = |path: &str| fs::read_to_string(top.join(path)).expect("the planted file reads");
-    let Ok(json::Value::Object(mut declared)) = json::parse(&read(pointer::EXPECTED)) else {
+    let Ok(json::Value::Object(declared)) = json::parse(&read(pointer::EXPECTED)) else {
         panic!("the Quint declaration is an object");
     };
-    declared.insert("blocked", json::Value::Object(json::Object::new()));
-    let declared = json::line(&json::Value::Object(declared));
-    pointer::write(&top, pointer::EXPECTED, &declared);
+    let declare = |blocked: &str| {
+        let mut declared = declared.clone();
+        declared.insert(
+            "blocked",
+            json::parse(blocked).expect("the mapping is JSON"),
+        );
+        let declared = json::line(&json::Value::Object(declared));
+        pointer::write(&top, pointer::EXPECTED, &declared);
+    };
     let admitted = || {
         let environ = [("PATH".into(), "/usr/bin:/bin".into())];
         let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
@@ -127,10 +139,16 @@ fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_sha
             panic!("the run prints a report: {stdout} {stderr}");
         };
         let listed = report.get("saved-join-only").map(json::line);
-        let notices = stderr.lines().filter(|line| line.starts_with(NOTICE));
-        (code, listed, notices.map(str::to_owned).collect::<Vec<_>>())
+        let said = stderr
+            .lines()
+            .filter(|line| line.starts_with(NOTICE) || line.starts_with(CRASH));
+        (code, listed, said.map(str::to_owned).collect::<Vec<_>>())
     };
+    declare("{}");
     assert_eq!(admitted(), (0, Some("[]".to_owned()), Vec::new()));
+    let crash = format!("{CRASH}the blocked mapping names an undeclared case or empty gate");
+    declare(r#"{"binder-no-such-case": "an external gate"}"#);
+    assert_eq!(admitted(), (2, None, vec![crash.clone()]));
     let workflow = read(pointer::WORKFLOW);
     let shards = "            ${{ env.EVIDENCE }}/shards\n";
     let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
@@ -139,6 +157,8 @@ fn admit_prints_the_saved_join_only_notice_exactly_while_the_upload_lists_no_sha
         "the fixture's upload lists the directory"
     );
     pointer::write(&top, pointer::WORKFLOW, &unlisted);
+    assert_eq!(admitted(), (2, None, vec![crash]));
+    declare("{}");
     let notice = format!(
         "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
     );
