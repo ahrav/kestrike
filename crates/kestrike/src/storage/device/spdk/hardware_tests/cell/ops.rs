@@ -170,6 +170,7 @@ impl Pattern {
         let (head, rest) = bytes.split_at(take);
         let mut equal = head == &self.word[self.used..self.used + take];
         self.used += take;
+        debug_assert!(rest.is_empty() || self.used == self.word.len());
         let (words, tail) = rest.as_chunks::<8>();
         let mut different = 0;
         for word in words {

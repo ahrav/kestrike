@@ -1234,30 +1234,15 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let longer = content(6, 3, 1, 72);
     let (bytes, behind) = longer.split_at(61);
-    let verdicts = |object: &[u8], ends: &[usize]| {
-        let mut pattern = Pattern::new(6, 3, 1);
-        let (mut start, mut refused) = (0, Vec::new());
-        for (piece, &end) in ends.iter().enumerate() {
-            if !pattern.matches(&object[start..end]) {
-                refused.push(piece);
-            }
-            start = end;
-        }
-        (refused, pattern.matches(behind))
-    };
-    let differing = |object: &[u8], ends: &[usize]| {
-        let starts = std::iter::once(0).chain(ends.iter().copied());
-        let pieces = starts.zip(ends.iter().copied()).enumerate();
-        let differ =
-            |&(_, (start, end)): &(usize, (usize, usize))| object[start..end] != bytes[start..end];
-        pieces.filter(differ).map(|(piece, _)| piece).collect()
-    };
     let mut objects = vec![bytes.to_vec()];
     for at in 0..bytes.len() {
-        let mut changed = bytes.to_vec();
-        changed[at] ^= 1;
-        objects.push(changed);
+        for flip in [0x01, 0x80] {
+            let mut changed = bytes.to_vec();
+            changed[at] ^= flip;
+            objects.push(changed);
+        }
     }
+    assert_ne!(bytes[..8], bytes[8..16]);
     let mut swapped = bytes.to_vec();
     swapped[..16].rotate_left(8);
     objects.push(swapped);
@@ -1271,8 +1256,18 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     }
     for (at, object) in objects.iter().enumerate() {
         for ends in &splits {
-            let expected = (differing(object, ends), true);
-            assert_eq!(verdicts(object, ends), expected, "object {at} {ends:?}");
+            let mut pattern = Pattern::new(6, 3, 1);
+            let mut start = 0;
+            for &end in ends {
+                let piece = &object[start..end];
+                let allocations = crate::instrument::allocations();
+                let matched = pattern.matches(piece);
+                assert_eq!(crate::instrument::allocations(), allocations, "allocated");
+                let equal = *piece == bytes[start..end];
+                assert_eq!(matched, equal, "object {at} {ends:?} piece {start}..{end}");
+                start = end;
+            }
+            assert!(pattern.matches(behind), "object {at} {ends:?}");
         }
     }
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
@@ -1310,9 +1305,10 @@ impl<O: Ops> Ops for Counted<'_, O> {
 /// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
-    use super::timed::{Bounds, Ends, Mode, Row, run};
+    use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
     const BOUND: u64 = 64;
+    const LOAD_POLLS: u64 = 2251;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1320,7 +1316,7 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
         class(48, 241_011),
         class(0, 8076),
     ];
-    let request = |op: Op, key: u64| Request {
+    let in_turn = |op: Op, key: u64| Request {
         op,
         key,
         version: 1,
@@ -1329,13 +1325,13 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let rows = |op: Op| -> Vec<Row> {
         let row = |key| Row {
             offset_us: None,
-            request: request(op, key),
+            request: in_turn(op, key),
         };
         (0..FILLS).map(row).collect()
     };
     let unit = crate::storage::IO_UNIT;
     let per_fill = |key: u64| {
-        let staged = classes[request(Op::Fill, key).class].staged();
+        let staged = classes[in_turn(Op::Fill, key).class].staged();
         (staged + unit).next_multiple_of(unit) as u64
     };
     let headroom: u64 = 24 << 20;
@@ -1356,16 +1352,17 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
     let mut counted = Counted { ops, polls: &polls };
-    let mut load = |op: Op, phase: &'static str| {
+    let mut load = |op: Op, outcome: Outcome| {
+        let begin = polls.get();
         let bounds = Bounds {
             concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
-            cut_us: polls.get() + FILLS * BOUND,
+            cut_us: begin + FILLS * BOUND,
             cut: "limit",
-            phase,
+            phase: op.word(),
             filling: false,
             ends: Ends::AtPoll,
         };
-        let mut ends = Vec::new();
+        let mut samples = Vec::new();
         let ran = run(
             &mut counted,
             &mut || Some(polls.get()),
@@ -1373,23 +1370,23 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
             Mode::Closed,
             bounds,
             &mut |sample| {
-                ends.push((sample.op, sample.outcome, sample.end_us - sample.start_us));
+                samples.push(sample);
                 Ok(())
             },
         );
-        assert!(ran.is_ok(), "{phase}: {ran:?}");
-        assert_eq!(ends.len(), FILLS as usize, "{phase}");
-        ends
+        assert!(ran.is_ok(), "{op:?}: {ran:?}");
+        let ended = |sample: &&Sample| (sample.op, sample.outcome) != (op, outcome);
+        let other: Vec<&Sample> = samples.iter().filter(ended).collect();
+        assert!(other.is_empty(), "{other:?}");
+        assert_eq!(samples.len(), FILLS as usize, "{op:?}");
+        (samples, polls.get() - begin)
     };
-    let filled = load(Op::Fill, "load");
-    let unacked = (filled.iter()).filter(|&&end| (end.0, end.1) != (Op::Fill, Outcome::Acked));
-    assert_eq!(unacked.count(), 0);
-    let longest = filled.iter().map(|&(.., polls)| polls).max();
-    let longest = longest.expect("a fill");
-    assert!(longest <= BOUND, "{longest} polls");
-    let read = load(Op::Get, "read");
-    let unread = (read.iter()).filter(|&&end| (end.0, end.1) != (Op::Get, Outcome::Hit));
-    assert_eq!(unread.count(), 0);
+    let (filled, spent) = load(Op::Fill, Outcome::Acked);
+    assert!(spent <= LOAD_POLLS, "the load took {spent} polls");
+    let waited = filled.iter().map(|sample| sample.end_us - sample.start_us);
+    let waited = waited.max().expect("a fill");
+    assert!(waited <= BOUND, "{waited} polls");
+    load(Op::Get, Outcome::Hit);
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.
