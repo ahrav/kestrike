@@ -1421,10 +1421,13 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
     let class = |(piece, seen): (&Judged, &Seen)| {
         let reads = |image: Option<&Settled>| image.is_some_and(|image| seen.holds(image));
         let (stood, landed) = (reads(piece.settled.as_ref()), reads(piece.later.first()));
-        match (stood, landed, trip.kept) {
-            (true, _, true) | (true, false, false) => old,
-            (_, true, _) => new,
-            _ => torn,
+        match (stood, landed) {
+            // The piece's two images are one: it reads as the image its hold requires.
+            (true, true) if trip.kept => old,
+            (true, true) => new,
+            (true, false) => old,
+            (false, true) => new,
+            (false, false) => torn,
         }
     };
     // Each read is of the next piece of the unit that lies at its start.
