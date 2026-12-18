@@ -1225,7 +1225,7 @@ fn a_binding_the_displaced_record_gains_during_the_fence_keeps_the_bound_s_start
         if !gained && cell.now_us >= first.at + SETTLE_US {
             plant_record(&cell, lost.active, |held| {
                 let attach = held.events.iter().find(|e| e.kind == EventKind::Attach);
-                let mut event = attach.unwrap().clone();
+                let mut event = *attach.unwrap();
                 event.seq = held.next;
                 held.next += 1;
                 event.host = crate::failover::sim::host(9);
