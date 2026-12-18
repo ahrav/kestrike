@@ -36,24 +36,15 @@ static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The ordered pins of a workflow.
-pub(super) type Pins = Vec<(String, String)>;
+pub(crate) type Pins = Vec<(String, String)>;
 
-/// `workflow_pins` reads the pins of the workflow's top-level `env` block in `copy`, the text before its
-/// first `\njobs:`, bare or in matched quotes, a later line of a name taking its value; it returns those of
-/// [`PINS`] in that order.
-///
-/// # Errors
-///
-/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`], and a failure for a workflow that
-/// cannot be read as UTF-8.
-pub(super) fn workflow_pins(copy: &Path) -> Result<Pins, Halt> {
-    let path = copy.join(".github/workflows/agent-checks.yml");
-    let text =
-        read_text(&path).map_err(|error| Halt::failed(format!("{}: {error}", path.display())))?;
-    let block = text
-        .split_once("\njobs:")
-        .map_or(text.as_str(), |(block, _)| block);
-    let mut pins: Vec<(String, String)> = Vec::new();
+/// `scalars` reads the scalars of the top-level `env` block of the workflow `text`, the text before its
+/// first `\njobs:`: each name with its value, bare or in matched quotes, a later line of a name taking
+/// its value, in the order of the names' first lines. A name whose line holds its value in another form,
+/// with an unmatched quote or with white space outside quotes, is none it returns.
+pub(crate) fn scalars(text: &str) -> Pins {
+    let block = text.split_once("\njobs:").map_or(text, |(block, _)| block);
+    let mut pins: Pins = Vec::new();
     for found in PIN_LINE.captures_iter(block) {
         let value = (2..=4)
             .find_map(|group| found.get(group))
@@ -64,6 +55,21 @@ pub(super) fn workflow_pins(copy: &Path) -> Result<Pins, Halt> {
             None => pins.push((name.to_owned(), value.to_owned())),
         }
     }
+    pins
+}
+
+/// `workflow_pins` reads the pins of the workflow's top-level `env` block in `copy`, as [`scalars`] reads
+/// that block; it returns those of [`PINS`] in that order.
+///
+/// # Errors
+///
+/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`], and a failure for a workflow that
+/// cannot be read as UTF-8.
+pub(super) fn workflow_pins(copy: &Path) -> Result<Pins, Halt> {
+    let path = copy.join(".github/workflows/agent-checks.yml");
+    let text =
+        read_text(&path).map_err(|error| Halt::failed(format!("{}: {error}", path.display())))?;
+    let pins = scalars(&text);
     let get = |name: &str| {
         pins.iter()
             .find(|(held, _)| held == name)

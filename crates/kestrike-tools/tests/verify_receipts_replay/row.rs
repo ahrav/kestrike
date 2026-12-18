@@ -46,6 +46,32 @@ const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification
 /// executable reads, and the line that fails the first row's test with the row's text.
 const OLD: &str = "fetch_add(1, Ordering::Relaxed)";
 const NEW: &str = "fetch_add(2, Ordering::Relaxed)";
+const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+/// The `env` block of the fixture's workflow: the lane's pins that are values, and a place of
+/// the workflow's own host.
+const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
+/// What the caller's environment holds beside the fixture's own under a value of
+/// `ROW_STANDIN`: under `caller-pins` a toolchain and a version of the native install that the
+/// workflow does not state, and a place of the caller's host; under `startup-file` the
+/// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
+/// under `lock-path` the path of a lock file outside every scratch copy.
+const CALLER: [(&str, &str, &str); 6] = [
+    ("caller-pins", "STABLE", "0.0.0"),
+    ("caller-pins", "SPDK_VERSION", "0.0.0"),
+    ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
+    ("startup-file", "BASH_ENV", "{work}/startup.sh"),
+    ("startup-file", "ENV", "{work}/startup.sh"),
+    (
+        "lock-path",
+        "CARGO_RESOLVER_LOCKFILE_PATH",
+        "{work}/Cargo.lock",
+    ),
+];
+/// The start-up file of the caller's shell: a shell that runs it leaves a file in the
+/// receipts' directory and exports the caller's step summary, which no child of the command
+/// may hold.
+const STARTUP: &str =
+    ": > '{out}/a-child-ran-the-start-up-file'\nexport GITHUB_STEP_SUMMARY='{work}/summary.md'\n";
 
 /// `row` is one row of the fixture's ledger: its id, the words of its judge behind the ledger's
 /// path, its strength, its assumptions as a JSON array, and its mutant's old and new text.
@@ -181,7 +207,11 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// copy under the case's temporary directory, the home directory, the evidence directory and
 /// a temporary directory of its own beside it, the home and the temporary directory open to
 /// their owner alone, the workflow's count of Cargo's jobs and of
-/// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
+/// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=caller-pins` it requires each
+/// pin of the fixture's workflow as the workflow states it, where a pin of another value leaves
+/// a file in the receipts' directory that names the pin and the value, and the caller's place
+/// of the native install; a lane that holds the path of a lock file in its environment leaves
+/// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
@@ -204,7 +234,19 @@ case "${1-}:${ROW_STANDIN-}" in
     [ "$(stat -c %a "$HOME")" = 700 ] && [ "$(stat -c %a "$TMPDIR")" = 700 ] || exit 1
     case "$PWD" in */tmp/verify-receipts-row-*/tree) ;; *) exit 1 ;; esac
     [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ "${RUST_TEST_THREADS-}" = 4 ] || exit 1
+    if [ "${ROW_STANDIN-}" = caller-pins ]; then
+      for pin in STABLE=1.99.0 NIGHTLY=nightly-2026-07-27 SPDK_VERSION=25.5.1 DPDK_VERSION=25.03.0 \
+        SPDK_COMMIT=44b23be7 DPDK_COMMIT=cf36799c; do
+        eval "held=\${${pin%%=*}-}"
+        [ "$held" = "${pin#*=}" ] && continue
+        : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-${pin%%=*}-as-$held"
+        exit 1
+      done
+      [ "${SPDK_PKG_CONFIG_PATH-}" = /caller/pkgconfig ] || exit 1
+    fi
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
+    [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-the-path-of-a-lock-file"
     [ -z "$(git status --porcelain)" ] || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
@@ -244,8 +286,17 @@ exec "$git" "$@"
 /// build that requires the build directory beside that tree, fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
-/// that directory to its one receipt shows that no rerun was built.
+/// that directory to its one receipt shows that no rerun was built. Started in a scratch copy
+/// with the name of a shell's start-up file or the path of a lock file in its environment, it
+/// leaves a file in the receipts' directory that says which.
 const CARGO: &str = r#"#!/bin/sh
+case "$PWD" in
+  */tmp/verify-receipts-row-*/tree)
+    [ -z "${BASH_ENV-}${ENV-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
+    [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
+esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
   metadata)
@@ -273,7 +324,10 @@ esac
 /// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
 /// every test with the row's text; 11 fails the first unit's test with the row's text behind
 /// more output than the command reads of one stream; 12 fails it with the row's text behind
-/// an empty commit that it adds to the copy. The stand-in Cargo keeps 7.
+/// an empty commit that it adds to the copy. At 13 and 14 it is a harness of the target's own
+/// that runs a second test beside the one it is asked for: at 13 the first unit's test passes
+/// and the other fails with the row's text, and at 14 the first unit's test fails with the
+/// row's text and the other passes. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -289,6 +343,13 @@ failed() {
   printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s\n" "$id" "$PWD" "$1"
   printf 'note: run with %s\n\n\n' "${2-\`RUST_BACKTRACE=1\` environment variable to display a backtrace}"
   printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
+  exit 101
+}
+harness() {
+  printf '\nrunning 2 tests\ntest %s ... ok\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n\n' "$1" "$2" "$2"
+  printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$2" "$PWD"
+  printf 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n'
+  printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$2"
   exit 101
 }
 step=$(sed -n 's/.*fetch_add(\([0-9]*\), Ordering::Relaxed).*/\1/p' src/lib.rs)
@@ -307,6 +368,8 @@ case "$step:$id" in
     git -c user.name=test -c user.email=test@example.invalid \
       commit -q --allow-empty -m "a commit during the rerun" || exit 9
     failed "the counter moved by 2" ;;
+  13:unit::one) harness "$id" unit::other ;;
+  14:unit::one) harness unit::other "$id" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -372,7 +435,8 @@ struct Case {
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
     /// temporary directory, `shared-receipts` the receipts' directory, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index.
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. A value that
+    /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -461,6 +525,12 @@ fn built(
     let script = "scripts/rust-lane.sh";
     let declared = fs::read_to_string(beneath(top, script, true)).expect("the lane script reads");
     write(script, &(declared + LANE));
+    let jobs = fs::read_to_string(beneath(top, WORKFLOW, true)).expect("the workflow reads");
+    assert_eq!(jobs.matches("\njobs:\n").count(), 1, "the workflow's jobs");
+    write(
+        WORKFLOW,
+        &jobs.replace("\njobs:\n", &format!("\n{PINS}jobs:\n")),
+    );
     write(LEDGER, &ledger(case.mutant));
     write(STATEMENT, "unit one holds\n");
     for (path, text) in PROJECTS {
@@ -494,7 +564,8 @@ fn built(
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
 /// directory and a temporary directory of the case's own, a step summary named in the work
 /// directory, which no run writes, and a workflow run's id that names a place in the receipts'
-/// directory, where no rerun may make its run directory.
+/// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
+/// lists for the case's stand-in value.
 fn ran(case: &Case) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
@@ -621,6 +692,11 @@ fn ran(case: &Case) -> Ran {
             .replace("{git}", &path(&git_directory))
             .replace("{work}", &path(&work))
     };
+    planted(
+        &work,
+        "startup.sh",
+        Value::String(placed(STARTUP).as_str().into()),
+    );
     let receipt = out.join("r.json");
     if case.receipt == RECEIPT {
         fs::write(&receipt, EARLIER).expect("the stale receipt is written");
@@ -653,6 +729,10 @@ fn ran(case: &Case) -> Ran {
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
     }
+    let held = CALLER
+        .iter()
+        .filter(|(standin, ..)| *standin == case.standin);
+    environ.extend(held.map(|(_, name, value)| (name.into(), placed(value).into())));
     if case.standin == "empty-evidence" {
         environ.push(("EVIDENCE".into(), OsString::new()));
     } else if case.standin == "named-work-tree" {
@@ -898,6 +978,10 @@ const SECOND_RAN: &[Edit] = &[
         "finished in 0.01s\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\n\nrunning 1 test\ntest it::binds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
     ),
 ];
+/// The workflow without its pin of DPDK's commit, and with its pin of the nightly toolchain
+/// behind a quote that nothing closes.
+const NO_PIN: &[Edit] = &[(WORKFLOW, "  DPDK_COMMIT: cf36799c\n", "")];
+const OPEN_PIN: &[Edit] = &[(WORKFLOW, "\"nightly-2026-07-27\"", "\"nightly-2026-07-27")];
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
@@ -1276,6 +1360,34 @@ const SCRATCH: &[Case] = &[
         shows: "an interrupted run: a signal recorded by the end of the judgment ends the run as incomplete, not as the verdict it interrupted; exit 3",
         stored: false, standin: "interrupt-removal", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a caller whose environment holds other pins than the judged commit's workflow",
+        shows: "the lane's own recipe: the lane runs under the toolchains and the versions of the native install that the judged commit's workflow states, whatever the caller's environment holds under those names, and under the caller's place of the install",
+        stored: false, standin: "caller-pins", said: CREDITED, ..GOOD },
+    Case { name: "a workflow that states no pin of DPDK's commit",
+        shows: "the lane's own recipe: a pin the judged commit's workflow lacks is no value the caller's environment supplies; exit 2 ahead of the lane's run, which would leave its trace",
+        committed: NO_PIN, stored: false, standin: "trace",
+        said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no DPDK_COMMIT", ..REFUSED },
+    Case { name: "a workflow that states a pin behind a quote that nothing closes",
+        shows: "the lane's own recipe: a pin in a form the workflow's reader does not take is refused as a pin the workflow lacks; exit 2 ahead of the lane's run",
+        committed: OPEN_PIN, stored: false, standin: "trace",
+        said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no NIGHTLY", ..REFUSED },
+    Case { name: "a caller whose shell names a start-up file, with no stored lane run",
+        shows: "the lane's own recipe: the lane's script is run by a Bash that is not interactive, which runs the file BASH_ENV names ahead of the script's first line; no child of the lane inherits the name, so none runs the caller's file, which would give the lane the caller's step summary back",
+        stored: false, standin: "startup-file", said: CREDITED, ..GOOD },
+    Case { name: "a caller whose shell names a start-up file, under --mutant",
+        shows: "the mutant: the children of a rerun inherit the name of no start-up file",
+        standin: "startup-file", said: REJECTION, ..REJECTED },
+    Case { name: "a caller whose environment names a lock file outside the copy",
+        shows: "one full commit: neither the lane's child nor a rerun's Cargo holds the path of another lock file than its copy's, from which Cargo would resolve the dependencies of a build that a receipt names by the judged commit",
+        stored: false, standin: "lock-path", said: REJECTION, ..REJECTED },
+    Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
+        shows: "RW3: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
+        said: "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed", ..UNJUDGED },
+    Case { name: "the selected test alone failed in a harness that ran a second test",
+        shows: "the mutant: a failed attempt whose outcomes name the selected test, and no other, as failed is that test's rejection as before",
+        mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

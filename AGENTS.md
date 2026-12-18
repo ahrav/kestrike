@@ -157,8 +157,12 @@ block device.
   lane's whole time. A scratch copy stands under `TMPDIR`, which names a
   directory that the caller alone controls: one that another user owns or
   can write, a plain `/tmp` among them, is exit 2. The recipe takes the
-  lane's pins of the toolchains and of the native install from the caller's
-  environment. It exits 0 for a credited row, 1 for a mismatch, 3 for
+  lane's pins that are values from the judged commit's workflow, over what
+  the caller's environment holds under their names: the toolchains `STABLE`
+  and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
+  `DPDK_COMMIT` of the native install; a workflow that states one of them in
+  no form the reader takes is exit 2. The pins that are places of a host stay
+  the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
