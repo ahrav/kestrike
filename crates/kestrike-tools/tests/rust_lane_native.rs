@@ -244,7 +244,7 @@ fn stand_in_pkg_config(lane: &Lane) {
 /// caller puts `native/header-digest.sh` in place.
 fn bare_crate(lane: &Lane) -> PathBuf {
     let krate = lane.path("crates/spdk-sys");
-    made(&krate.join("native"));
+    made(&krate.join("native/patches"));
     copied(&top().join(INSTALL), &krate.join("native/install.sh"));
     made(&lane.path("scripts"));
     linked(
@@ -320,6 +320,15 @@ fn removed(directory: &Path) {
     }
 }
 
+fn set_digest<T: AsRef<str>>(patches: &[(&str, T)]) -> String {
+    let line = |(name, contents): &(&str, T)| {
+        let digest = hexdigest(contents.as_ref().as_bytes());
+        format!("{digest}  patches/{name}\n")
+    };
+    let listing: String = patches.iter().map(line).collect();
+    hexdigest(listing.as_bytes())
+}
+
 /// The one patch a build case writes under `native/patches/` as `0001-fix.patch`.
 const PATCH: &str = "--- a\n+++ b\n";
 
@@ -347,6 +356,16 @@ fn preflight_in(
     machine: &str,
     lineage: &str,
     patches: Option<&[(&str, &str)]>,
+) -> (Run, PathBuf, PathBuf) {
+    preflight_under(lane, machine, lineage, patches, &[])
+}
+
+fn preflight_under(
+    lane: &Lane,
+    machine: &str,
+    lineage: &str,
+    patches: Option<&[(&str, &str)]>,
+    pins: &[(&str, &str)],
 ) -> (Run, PathBuf, PathBuf) {
     let root = lane.path("root");
     let evidence = lane.path("evidence");
@@ -378,7 +397,9 @@ fn preflight_in(
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["preflight"]);
     command
         .env("STUB_EXIT", "0")
-        .env("GITHUB_OUTPUT", lane.path("github-output"));
+        .env("STUB_ENV_DUMP", lane.path("cargo-env"))
+        .env("GITHUB_OUTPUT", lane.path("github-output"))
+        .envs(pins.iter().copied());
     (lane.run_within(command, PREFLIGHT), record, evidence)
 }
 
@@ -396,14 +417,59 @@ fn refused(step: &Run, reason: &str) {
     assert!(step.stderr.contains(reason), "{reason}: {}", step.stderr);
 }
 
-/// A record without a lineage gives `preflight` the lineage `unrecorded` in `native.txt` and in
-/// the summary. A record whose lineage is the pinned `Source` line and what `measure` prints of
-/// the install passes the lineage check, and `preflight` reports the record's SHA-256 as the
-/// lineage. A lineage stale in an archive, a source commit, a compiler, a configuration or the
-/// build inputs, and a root that holds a patch the measured lineage lacks, end `preflight` with
-/// exit 1 and `records a lineage this install does not measure`; on the patch-set row the measured
-/// `Patches` line is the SHA-256 of the two `sha256sum` lines of `0001-fix.patch` and
-/// `0002-fix.patch`, in that order, so a digest of the first file alone differs from it.
+/// The `Patches` line completes the record lineage after the pinned `Source` line.
+fn inputs_of(measurement: &str) -> String {
+    let lines = measurement.lines();
+    let inputs = lines.filter(|line| line.starts_with("Patches: "));
+    inputs.map(|line| format!("{line}\n")).collect()
+}
+
+/// `rebuilt` changes the archive digest while preserving the install's lineage.
+fn rebuilt(lane: &Lane, archive: &Path) {
+    let (source, object) = (lane.path("y.c"), lane.path("y.o"));
+    written(&source, "int y;\n");
+    compiled(lane, &source, &object);
+    let words = [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()];
+    ran("ar", &words, Some(&lane.path("tmp")));
+}
+
+/// The lane exports the digest of `measurement`'s `Archive: ` rows as `SPDK_SYS_ARCHIVES`.
+fn linked_digest(measurement: &str) -> String {
+    let rows = measurement
+        .lines()
+        .filter(|line| line.starts_with("Archive: "));
+    let rows: String = rows.map(|row| format!("{row}\n")).collect();
+    assert!(!rows.is_empty(), "{measurement}");
+    hexdigest(rows.as_bytes())
+}
+
+struct Measured {
+    lane: Lane,
+    machine: String,
+    measure: String,
+    lineage: String,
+}
+
+fn measured_install(archives: &[&str]) -> Measured {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, archives);
+    stand_in_pkg_config(&lane);
+    recorded_inputs(&install);
+    let measure = lineage_of(&lane, &install, &top().join(INSTALL));
+    let (spdk, dpdk) = (pin(&lane, "SPDK_COMMIT"), pin(&lane, "DPDK_COMMIT"));
+    let lineage = format!("Source: SPDK {spdk} DPDK {dpdk}\n{}", inputs_of(&measure));
+    Measured {
+        lane,
+        machine: machine(),
+        measure,
+        lineage,
+    }
+}
+
+const ONE_BUILD: &str =
+    "holds a Build inputs, Compilers, Configure or Archive line, which measures one build";
+
 #[test]
 fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measure() {
     let lane = Lane::new();
@@ -422,10 +488,19 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     let measure = lineage_of(&lane, &install, &top().join(INSTALL));
     let spdk = pin(&lane, "SPDK_COMMIT");
     let dpdk = pin(&lane, "DPDK_COMMIT");
-    let lineage = format!("Source: SPDK {spdk} DPDK {dpdk}\n{measure}");
+    let lineage = format!("Source: SPDK {spdk} DPDK {dpdk}\n{}", inputs_of(&measure));
     let inputs = bytes(&install.join("share/spdk-sys/build-inputs.txt"));
     let line = format!("Build inputs: {}\n", hexdigest(&inputs));
     assert!(measure.contains(&line), "{measure}");
+    let held = lineage.lines().zip(["Source: ", "Patches: "]);
+    let held: Vec<bool> = held
+        .map(|(line, prefix)| line.starts_with(prefix))
+        .collect();
+    assert_eq!(
+        (lineage.lines().count(), held),
+        (2, vec![true, true]),
+        "{lineage}"
+    );
     let (step, record, evidence) = preflight_in(&lane, &machine, &lineage, None);
     let failure = kept(&evidence.join("failure.txt"), &step, "matching");
     assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
@@ -433,56 +508,239 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     let native = kept(&evidence.join("native.txt"), &step, "matching");
     let line = format!("- install record lineage {digest}");
     assert!(native.contains(&line), "{native}");
-    let archive = lineage
-        .split("Archive: ")
-        .nth(1)
-        .expect("the lineage names an archive");
-    let archive: String = archive.chars().take(8).collect();
+    let archives = hexdigest(&bytes(&evidence.join("native-archives.txt")));
+    rebuilt(&lane, &lane.path("install/lib/librte_eal.a"));
+    let (step, _, evidence) = preflight_in(&lane, &machine, &lineage, None);
+    let failure = kept(&evidence.join("failure.txt"), &step, "rebuilt");
+    assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
+    let native = kept(&evidence.join("native.txt"), &step, "rebuilt");
+    assert!(native.contains(&line), "{native}");
+    let other = hexdigest(&bytes(&evidence.join("native-archives.txt")));
+    assert_ne!(other, archives, "the rebuilt archive hashes as the first");
+    removed(&lane.path("install/share"));
+    let (step, _, evidence) = preflight_in(&lane, &machine, &lineage, None);
+    let failure = kept(&evidence.join("failure.txt"), &step, "built by hand");
+    assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
+    let native = kept(&evidence.join("native.txt"), &step, "built by hand");
+    assert!(native.contains(&line), "{native}");
+    let measured = |prefix: &str| {
+        let found = measure.lines().find(|line| line.starts_with(prefix));
+        format!(
+            "{lineage}{}\n",
+            found.expect("the measurement holds the line")
+        )
+    };
+    let stale = "records a lineage this install does not measure";
     let rows = [
-        (
-            "an archive",
-            lineage.replacen(&archive, "00000000", 1),
-            None,
-        ),
         (
             "a source commit",
             lineage.replace(&spdk, &"0".repeat(40)),
             None,
+            stale,
         ),
         (
-            "a compiler",
-            lineage.replace("Compilers: ", "Compilers: other;"),
+            "a build inputs line",
+            measured("Build inputs: "),
             None,
+            ONE_BUILD,
         ),
         (
-            "a configuration",
-            lineage.replacen("Configure: ", "Configure: 0", 1),
-            None,
+            "the patch set",
+            lineage.clone(),
+            Some(&PATCH_SET[..]),
+            stale,
         ),
         (
-            "the build inputs",
-            lineage.replacen("Build inputs: ", "Build inputs: 0", 1),
+            "a repeated patches line",
+            format!("{lineage}{}", inputs_of(&measure)),
             None,
+            stale,
         ),
-        ("the patch set", lineage.clone(), Some(&PATCH_SET[..])),
+        ("a compilers line", measured("Compilers: "), None, ONE_BUILD),
+        ("a configure line", measured("Configure: "), None, ONE_BUILD),
+        ("an archive line", measured("Archive: "), None, ONE_BUILD),
     ];
-    let listing: String = PATCH_SET
-        .iter()
-        .map(|(name, text)| format!("{}  patches/{name}\n", hexdigest(text.as_bytes())))
-        .collect();
-    let patches = format!("Patches: {}", hexdigest(listing.as_bytes()));
-    for (stale, text, patch) in rows {
+    let patches = format!("Patches: {}", set_digest(&PATCH_SET[..]));
+    for (row, text, patch, refusal) in rows {
         let (step, _, evidence) = preflight_in(&lane, &machine, &text, patch);
-        assert_eq!(step.code, Some(1), "{stale}: {}", step.stderr);
-        let failure = kept(&evidence.join("failure.txt"), &step, stale);
-        let refusal = "records a lineage this install does not measure";
-        assert!(failure.contains(refusal), "{stale}: {failure}");
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, row);
+        assert!(failure.contains(refusal), "{row}: {failure}");
         if patch.is_some() {
-            let measured = kept(&evidence.join("native-lineage.txt"), &step, stale);
+            let measured = kept(&evidence.join("native-lineage.txt"), &step, row);
             let line = measured.lines().find(|line| line.starts_with("Patches: "));
-            assert_eq!(line, Some(patches.as_str()), "{stale}: {measured}");
+            assert_eq!(line, Some(patches.as_str()), "{row}: {measured}");
         }
     }
+}
+
+#[test]
+fn preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_among_them() {
+    let set = measured_install(&[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let exported = |row: &str, linked: &str| {
+        let (step, _, evidence) = preflight_in(lane, machine, lineage, None);
+        let failure = kept(&evidence.join("failure.txt"), &step, row);
+        assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
+        let started = read(&lane.path("cargo-env"));
+        let exported = format!("SPDK_SYS_ARCHIVES={linked}\n");
+        assert!(
+            started.contains(&exported),
+            "{row}: the lane's cargo starts without the digest {linked} of the measured Archive \
+             rows: {started}"
+        );
+        hexdigest(&bytes(&evidence.join("native-archives.txt")))
+    };
+    let linked = linked_digest(&set.measure);
+    let archives = exported("as measured", &linked);
+    let install = lane.path("install");
+    rebuilt(lane, &install.join("lib/libisal.a"));
+    let bundled = linked_digest(&lineage_of(lane, &install, &top().join(INSTALL)));
+    assert_ne!(bundled, linked, "the rebuilt libisal.a hashes as the first");
+    let listed = exported("a rebuilt bundled archive", &bundled);
+    assert_eq!(listed, archives, "native-archives.txt lists libisal.a");
+    rebuilt(lane, &install.join("lib/librte_eal.a"));
+    let relinked = linked_digest(&lineage_of(lane, &install, &top().join(INSTALL)));
+    assert_ne!(
+        relinked, bundled,
+        "the rebuilt librte_eal.a hashes as before"
+    );
+    let listed = exported("a rebuilt DPDK archive", &relinked);
+    assert_ne!(
+        listed, archives,
+        "native-archives.txt lists no librte_eal.a"
+    );
+}
+
+#[test]
+fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let inputs = set
+        .measure
+        .lines()
+        .find(|line| line.starts_with("Build inputs: "));
+    let inputs = inputs.expect("the measurement holds its build inputs");
+    let behind = format!("{lineage}Note: n\r{inputs}\n");
+    let (step, _, evidence) = preflight_in(lane, machine, &behind, None);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = kept(&evidence.join("failure.txt"), &step, "a measurement field");
+    assert!(failure.contains(ONE_BUILD), "{failure}");
+    let behind = lineage.replacen("Patches: ", "Note: n\rPatches: ", 1);
+    assert_ne!(&behind, lineage, "{lineage}");
+    let (step, record, evidence) = preflight_in(lane, machine, &behind, None);
+    let failure = kept(&evidence.join("failure.txt"), &step, "a lineage field");
+    assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
+    let native = kept(&evidence.join("native.txt"), &step, "a lineage field");
+    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+    assert!(native.contains(&line), "{native}");
+}
+
+#[test]
+fn preflight_refuses_a_record_that_holds_a_nul_byte() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let notes = "Note: n\n".repeat(16 * 1024);
+    let rows = [
+        (
+            "a NUL in the Source line",
+            lineage.replacen("Source: SPDK ", "Source: SPDK \0", 1),
+        ),
+        (
+            "a NUL in the Patches line",
+            lineage.replacen("Patches: ", "Patches: \0", 1),
+        ),
+        (
+            "a NUL behind 128 KiB of notes",
+            format!("{notes}Note: \0\n{lineage}"),
+        ),
+    ];
+    for (row, text) in rows {
+        assert_eq!(text.matches('\0').count(), 1, "{row}: {text:?}");
+        let (step, record, evidence) = preflight_in(lane, machine, &text, None);
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, row);
+        let named = record
+            .strip_prefix(lane.path("root"))
+            .expect("the record stands under the root");
+        let reason = format!("{} holds a NUL byte", named.display());
+        assert!(failure.contains(&reason), "{row}: {failure}");
+        assert!(
+            absent(&evidence.join("native.txt")),
+            "{row}: the lane named the record's lineage"
+        );
+        let (step, record, evidence) = preflight_in(lane, machine, &text.replace('\0', ""), None);
+        let native = kept(&evidence.join("native.txt"), &step, row);
+        let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+        assert!(native.contains(&line), "{row}: {native}");
+    }
+}
+
+#[test]
+fn preflight_ends_at_a_count_of_the_record_s_nul_bytes_that_fails() {
+    let set = measured_install(&ARCHIVES);
+    let failing = concat!(
+        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
+        "case \"$*\" in '-cd \\0') exit 2 ;; esac\nexec tr \"$@\"\n",
+    );
+    executable(&set.lane.bin().join("tr"), failing);
+    let (step, record, evidence) = preflight_in(&set.lane, &set.machine, &set.lineage, None);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = kept(&evidence.join("failure.txt"), &step, "a failed count");
+    let named = record
+        .strip_prefix(set.lane.path("root"))
+        .expect("the record stands under the root");
+    let reason = format!("reading {} failed", named.display());
+    assert!(failure.contains(&reason), "{failure}");
+    assert!(
+        absent(&evidence.join("native.txt")),
+        "the lane named the record's lineage"
+    );
+}
+
+#[test]
+fn preflight_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let absolute = lane.path("pkgconfig");
+    let absolute = absolute.to_str().expect("the scratch path is UTF-8");
+    for value in [
+        "pkgconfig".to_owned(),
+        format!("{absolute}:pkgconfig"),
+        format!("{absolute}:"),
+        String::new(),
+    ] {
+        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_str())];
+        let (step, _, evidence) = preflight_under(lane, machine, lineage, None, &metadata);
+        assert_eq!(step.code, Some(1), "{value:?}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, &value);
+        let reason = format!(
+            "SPDK_PKG_CONFIG_PATH is `{value}`; each of its entries must be an absolute path"
+        );
+        assert!(failure.contains(&reason), "{value:?}: {failure}");
+        assert!(
+            absent(&evidence.join("pkg-config.txt")),
+            "{value:?}: the lane started pkg-config"
+        );
+    }
+}
+
+#[test]
+fn preflight_ends_at_a_read_of_the_record_s_lineage_that_fails() {
+    let set = measured_install(&ARCHIVES);
+    let failing = concat!(
+        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
+        "case \"$*\" in *'(Source|Patches): '*) exit 2 ;; esac\nexec grep \"$@\"\n",
+    );
+    executable(&set.lane.bin().join("grep"), failing);
+    let (step, record, evidence) = preflight_in(&set.lane, &set.machine, &set.lineage, None);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = kept(&evidence.join("failure.txt"), &step, "a failed read");
+    let named = record
+        .strip_prefix(set.lane.path("root"))
+        .expect("the record stands under the root");
+    let reason = format!("reading {} failed", named.display());
+    assert!(failure.contains(&reason), "{failure}");
 }
 
 /// `build` starts `configure` and `make` under a cleared environment, so the stand-in
@@ -529,6 +787,11 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
             "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
             "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
             "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
+            "[ \"$3\" != apply ] || {{ patch=${{!#}}; ",
+            "[ -z \"${{STUB_PATCH:-}}\" ] || echo changed >> \"$STUB_PATCH\"; ",
+            "[ \"${{patch##*/}}\" != \"${{STUB_UNAPPLIED:-}}\" ] || ",
+            "{{ echo 'patch does not apply' >&2; exit 1; }}; ",
+            "(cd \"$2\" && cat \"$patch\") >> \"${{STUB_APPLIED:-/dev/null}}\"; exit; }}\n",
             "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
             "*) echo {spdk} ;; esac; }}\n",
         ),
@@ -557,6 +820,128 @@ fn plain(path: &Path) -> bool {
     !["//", "/./", "/../"]
         .iter()
         .any(|form| spelled.contains(form))
+}
+
+const FAILING_MKTEMP: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "if [ -d \"$STUB_PREFIX/lib\" ]; then\n",
+    "  echo call >> \"$STUB_COUNT\"\n",
+    "  [ \"$(wc -l < \"$STUB_COUNT\")\" -ne \"$STUB_FAILS\" ] || ",
+    "{ echo 'mktemp: the stand-in makes no entry' >&2; exit 1; }\n",
+    "fi\n",
+    "PATH=${PATH#*:} exec mktemp \"$@\"\n",
+);
+
+const CUT_CAT: &str = concat!(
+    "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
+    "case ${1-} in */build.txt | */record) head -c 20 -- \"$1\"; exit 1 ;; esac\n",
+    "exec cat \"$@\"\n",
+);
+
+fn stand_in(lane: &Lane, name: &str, program: &str, script: &str, behind: &[PathBuf]) -> OsString {
+    let directory = lane.path(name);
+    made(&directory);
+    executable(&directory.join(program), script);
+    let own = own_path();
+    let ahead = std::iter::once(directory).chain(behind.iter().cloned());
+    std::env::join_paths(ahead.chain(std::env::split_paths(&own))).expect("no entry holds a colon")
+}
+
+struct Rig {
+    krate: PathBuf,
+    record: PathBuf,
+    install: PathBuf,
+    staged: PathBuf,
+    resolved: PathBuf,
+    used: PathBuf,
+    scratch: PathBuf,
+    spdk: String,
+    dpdk: String,
+    machine: String,
+}
+
+impl Rig {
+    fn new(lane: &Lane) -> Self {
+        let install = lane.path("install");
+        stand_in_install(lane, &install, &ARCHIVES);
+        stand_in_pkg_config(lane);
+        let staged = lane.path("staged");
+        // `install.sh build` takes a prefix that is absent or empty; the stand-in `make install` copies
+        // the staged files into it.
+        fs::rename(&install, &staged)
+            .unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+        let (spdk, dpdk) = build_stand_ins(lane, CONFIGURE, MAKE);
+        let krate = scratch_crate(lane);
+        let machine = machine();
+        let record = stub_record(&krate, &machine);
+        written(&record, record_head(&machine, HEADER_DIGEST));
+        let scratch = lane.path("build-tmp");
+        made(&scratch);
+        let resolved = fs::canonicalize(lane.dir())
+            .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+            .join("install");
+        let used = if plain(&install) {
+            install.clone()
+        } else {
+            resolved.clone()
+        };
+        Self {
+            krate,
+            record,
+            install,
+            staged,
+            resolved,
+            used,
+            scratch,
+            spdk,
+            dpdk,
+            machine,
+        }
+    }
+
+    fn started(&self, lane: &Lane, mut command: Command, env: &[(&str, &OsStr)]) -> Run {
+        command
+            .arg(&self.install)
+            .arg("--target-arch=stub")
+            .env("SPDK_PKG_CONFIG_PATH", self.used.join("lib/pkgconfig"))
+            .env("TMPDIR", &self.scratch)
+            .env("STUB_PREFIX", &self.install)
+            .envs(env.iter().copied());
+        lane.run(command)
+    }
+
+    fn build(&self, lane: &Lane, env: &[(&str, &OsStr)]) -> Run {
+        let mut command = lane.command("bash");
+        command
+            .arg(self.krate.join("native/install.sh"))
+            .arg("build");
+        self.started(lane, command, env)
+    }
+
+    fn build_on(&self, lane: &Lane, register: &Path) -> Run {
+        let mut command = lane.command("bash");
+        let bound = r#"source "$0" normalize && MIDR_EL1=$1 && shift && build "$@""#;
+        command
+            .args(["-c", bound])
+            .arg(self.krate.join("native/install.sh"))
+            .arg(register);
+        self.started(lane, command, &[])
+    }
+
+    fn listed(&self) -> bool {
+        in_list(&self.install) && in_list(&self.resolved)
+    }
+
+    fn refused_for_its_path(&self, lane: &Lane) -> bool {
+        if self.listed() {
+            return false;
+        }
+        let step = self.build(lane, &[]);
+        assert_eq!(step.code, Some(1), "{}", step.stderr);
+        let reason = " holds the byte `";
+        assert!(step.stderr.contains(reason), "{}", step.stderr);
+        true
+    }
 }
 
 /// `install.sh build` exits nonzero on a failed clone and 0 on a successful one, and both runs
@@ -681,11 +1066,12 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     assert!(recorded.contains(&source), "{recorded}");
     let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
-    assert!(recorded.contains(&digest), "{recorded}");
+    assert!(!recorded.contains("Build inputs: "), "{recorded}");
     let listing = format!("{}  patches/0001-fix.patch\n", hexdigest(PATCH.as_bytes()));
     let patches = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
     assert!(recorded.contains(&patches), "{recorded}");
     let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.contains(&digest), "{built}");
     assert!(built.contains(&patches), "{built}");
     for (file, name) in [
         (&outside, "build.txt"),
@@ -943,11 +1329,7 @@ impl<'lane> Patched<'lane> {
 /// The `Patches` line `measure` prints for `patches`, as name and text in the order of the
 /// names: the SHA-256 of their `sha256sum` lines.
 fn patches_line(patches: &[(&str, String)]) -> String {
-    let listing: String = patches
-        .iter()
-        .map(|(name, text)| format!("{}  patches/{name}\n", hexdigest(text.as_bytes())))
-        .collect();
-    format!("Patches: {}\n", hexdigest(listing.as_bytes()))
+    format!("Patches: {}\n", set_digest(patches))
 }
 
 /// `install.sh build`, started by its relative path under a `CDPATH` that names a second checkout,
@@ -1119,7 +1501,7 @@ fn a_patch_set_the_script_cannot_list_or_hash_refuses_the_measure_and_the_build(
     mode(0o700);
     if closed {
         refused(&measured, unread, "measure of a directory of mode 0");
-        let unlisted = "native/patches cannot be read as a patch set";
+        let unlisted = "native-install: native/patches cannot be listed: ";
         refused(&built, unlisted, "build of a directory of mode 0");
         assert!(
             absent(&patched.seen),
@@ -1330,7 +1712,9 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
         "{recorded}"
     );
     let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
-    assert!(recorded.contains(&digest), "{recorded}");
+    let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.contains(&digest), "{built}");
+    assert!(!recorded.contains("Build inputs: "), "{recorded}");
     // The second build installs into an empty directory through the same link. `measure` starts
     // `paste` once the build has copied its stage and compared PREFIX for the last time, and the
     // stand-in points the link at the first install before it starts the `paste` behind the
@@ -1440,57 +1824,359 @@ fn the_controlled_build_refuses_a_patch_set_that_changed_behind_its_apply() {
     assert_eq!(read(&patch), format!("{PATCH}+later\n"));
 }
 
-/// `install.sh record` exits 1 on an install without `build.txt`, on a `build.txt` whose
-/// measurement differs from the install's, and on a record whose header digest differs from the
-/// digest of the install's headers. On a digest mismatch, `install.sh record` reports both
-/// digests and preserves the record's lineage. On a record whose target line and header digest
-/// are the install's it exits 0 and writes the record's head, the `Source` line of `build.txt`
-/// and the install's measurement in place of the old lineage. It exits 1 on a record whose target
-/// line names another `-march` or a flag between the include root and `-include`. The first refusal
-/// leaves no entry at `share/spdk-sys` under the install, and each refusal leaves the record's
-/// bytes as they were. `install.sh record` rejects a `build.txt` whose `Compilers` line, first
-/// `Archive` digest or `Build inputs` digest differs from the install's measurement.
 #[test]
-fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
+fn a_second_build_of_the_same_inputs_in_another_tree_keeps_the_record_of_the_first() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if rig.refused_for_its_path(&lane) {
+        return;
+    }
+    let receipt = rig.install.join("share/spdk-sys/build.txt");
+    let step = rig.build(&lane, &[]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let (first, recorded) = (read(&receipt), read(&rig.record));
+    let lineage: Vec<&str> = recorded.lines().skip(3).collect();
+    let prefixes = ["Source: ", "Patches: "];
+    assert_eq!(lineage.len(), prefixes.len(), "{recorded}");
+    for (line, prefix) in lineage.iter().zip(prefixes) {
+        assert!(line.starts_with(prefix), "{recorded}");
+    }
+    removed(&rig.install);
+    rebuilt(&lane, &rig.staged.join("lib/librte_eal.a"));
+    let other = lane.path("build-tmp-other");
+    made(&other);
+    let step = rig.build(&lane, &[("TMPDIR", other.as_os_str())]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let second = read(&receipt);
+    let differing: Vec<(&str, &str)> = first
+        .lines()
+        .zip(second.lines())
+        .filter(|(one, other)| one != other)
+        .collect();
+    assert_eq!(differing.len(), 1, "{first}{second}");
+    let (one, other) = differing[0];
+    assert!(one.starts_with("Archive: "), "{one}");
+    assert!(other.ends_with("  librte_eal.a"), "{other}");
+    assert_eq!(first.lines().count(), second.lines().count());
+    assert_eq!(read(&rig.record), recorded);
+}
+
+#[test]
+fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if rig.refused_for_its_path(&lane) {
+        return;
+    }
+    written(&rig.krate.join("native/patches/0001-fix.patch"), PATCH);
+    let share = rig.install.join("share/spdk-sys");
+    let register = lane.path("midr_el1");
+    let built = |midr: &str| {
+        removed(&rig.install);
+        written(&register, midr);
+        let step = rig.build_on(&lane, &register);
+        assert_eq!(step.code, Some(0), "{midr}: {}", step.stderr);
+        let inputs = read(&share.join("build-inputs.txt"));
+        (read(&share.join("build.txt")), inputs, read(&rig.record))
+    };
+    let (receipt, inputs, recorded) = built("0x00000000410fd4f1\n");
+    let platform = " -Dplatform=v2\n";
+    assert!(!inputs.contains(platform), "{inputs}");
+    let lineage: Vec<&str> = recorded.lines().skip(3).collect();
+    let one_patch = [("0001-fix.patch", PATCH)];
+    let patches = format!("Patches: {}", set_digest(&one_patch));
+    let source = format!("Source: SPDK {} DPDK {}", rig.spdk, rig.dpdk);
+    assert_eq!(lineage, [source.as_str(), patches.as_str()], "{recorded}");
+    let (other_receipt, other_inputs, other_recorded) = built("0x00000000410fd841\n");
+    let flags = format!("make DPDKBUILD_FLAGS=-Denable_driver_sdk=true{platform}");
+    assert_eq!(other_inputs.matches(&flags).count(), 1, "{other_inputs}");
+    let differing: Vec<(&str, &str)> = receipt
+        .lines()
+        .zip(other_receipt.lines())
+        .filter(|(one, other)| one != other)
+        .collect();
+    let digest = |inputs: &str| format!("Build inputs: {}", hexdigest(inputs.as_bytes()));
+    let (one, other) = (digest(&inputs), digest(&other_inputs));
+    assert_eq!(differing, [(one.as_str(), other.as_str())], "{receipt}");
+    assert_eq!(receipt.lines().count(), other_receipt.lines().count());
+    assert_eq!(other_recorded, recorded);
+    let built = other_recorded.lines().skip(3);
+    let built: String = built.map(|line| format!("{line}\n")).collect();
+    assert_eq!(built.lines().count(), 2, "{other_recorded}");
+    let pins = [
+        ("SPDK_COMMIT", rig.spdk.as_str()),
+        ("DPDK_COMMIT", rig.dpdk.as_str()),
+    ];
+    let (step, record, evidence) =
+        preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);
+    let failure = kept(&evidence.join("failure.txt"), &step, "part 0xd84");
+    assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
+    let native = kept(&evidence.join("native.txt"), &step, "part 0xd84");
+    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+    assert!(native.contains(&line), "{native}");
+    let measured = lineage_of(&lane, &rig.install, &rig.krate.join("native/install.sh"));
+    assert!(measured.contains(&format!("{other}\n")), "{measured}");
+}
+
+#[test]
+fn the_controlled_build_records_the_patch_set_it_applied() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if rig.refused_for_its_path(&lane) {
+        return;
+    }
+    let patches = rig.krate.join("native/patches");
+    let names = ["0001-first.patch", "0002-second.patch"];
+    let lay = || {
+        for name in names {
+            written(&patches.join(name), name);
+        }
+    };
+    lay();
+    let digest = set_digest(&names.map(|name| (name, name)));
+    let applied = lane.path("applied");
+    let record = bytes(&rig.record);
+    let build_txt = rig.install.join("share/spdk-sys/build.txt");
+    let entry = patches.join("0003-entry.patch");
+    made(&entry);
+    let step = rig.build(&lane, &[("STUB_APPLIED", applied.as_os_str())]);
+    refused(
+        &step,
+        "native-install: native/patches/0003-entry.patch cannot be hashed: the entry is no regular \
+         file",
+    );
+    assert!(absent(&applied), "the refused build applied a patch");
+    assert!(absent(&rig.install), "the refused build installed");
+    fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    let step = rig.build(
+        &lane,
+        &[
+            ("STUB_UNAPPLIED", OsStr::new(names[1])),
+            ("STUB_APPLIED", applied.as_os_str()),
+        ],
+    );
+    refused(&step, "/0002-second.patch: patch does not apply");
+    let named = step.stderr.contains("native-install: git -C ");
+    assert!(named, "the refusal names no git command: {}", step.stderr);
+    assert_eq!(read(&applied), names[0], "git apply read other bytes");
+    assert!(absent(&rig.install), "the refused build installed");
+    fs::remove_file(&applied).unwrap_or_else(|error| panic!("{}: {error}", applied.display()));
+    let first = patches.join(names[0]);
+    let step = rig.build(
+        &lane,
+        &[
+            ("STUB_PATCH", first.as_os_str()),
+            ("STUB_APPLIED", applied.as_os_str()),
+        ],
+    );
+    refused(
+        &step,
+        "native/patches holds other patches than the build applied",
+    );
+    assert_ne!(read(&first), names[0], "the stand-in git changed no patch");
+    assert_eq!(read(&applied), names.concat(), "git apply read other bytes");
+    assert!(absent(&build_txt), "the refused build wrote build.txt");
+    let kept = bytes(&rig.record) == record;
+    assert!(kept, "the refused build changed the record");
+    removed(&rig.install);
+    fs::remove_file(&applied).unwrap_or_else(|error| panic!("{}: {error}", applied.display()));
+    lay();
+    let step = rig.build(&lane, &[("STUB_APPLIED", applied.as_os_str())]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(read(&applied), names.concat(), "git apply read other bytes");
+    let line = format!("Patches: {digest}\n");
+    for path in [&rig.record, &build_txt] {
+        let text = read(path);
+        assert!(text.contains(&line), "{}: {text}", path.display());
+    }
+}
+
+#[test]
+fn measure_refuses_a_failed_read_of_the_build_inputs() {
     let lane = Lane::new();
     let install = lane.path("install");
     stand_in_install(&lane, &install, &ARCHIVES);
-    stand_in_pkg_config(&lane);
     let krate = scratch_crate(&lane);
-    let machine = machine();
-    let record = stub_record(&krate, &machine);
-    let head = record_head(&machine, HEADER_DIGEST);
-    let old = "Source: SPDK old DPDK old\n";
-    let gone = format!("Archive: {}  libgone.a\n", "9".repeat(64));
-    written(&record, format!("{head}{old}{gone}"));
     let script = krate.join("native/install.sh");
-    let run = || {
-        let mut command = lane.command("bash");
+    recorded_inputs(&install);
+    let recorded = lineage_of(&lane, &install, &script);
+    assert!(!recorded.contains("Build inputs: stale"), "{recorded}");
+    let failing = "#!/usr/bin/env bash\nPATH=${PATH#*:} tr \"$@\"\nexit 1\n";
+    let failing = stand_in(&lane, "failing-tr", "tr", failing, &[]);
+    let failing = failing.to_str().expect("PATH is UTF-8");
+    let step = measured(&lane, &install, &script, &[("PATH", failing)]);
+    refused(&step, "/share/spdk-sys/build-inputs.txt failed");
+    assert_eq!(step.stdout, "", "a failed read of the build inputs");
+}
+
+#[test]
+fn the_controlled_build_refuses_where_an_allocation_behind_its_install_fails() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if rig.refused_for_its_path(&lane) {
+        return;
+    }
+    let record = bytes(&rig.record);
+    let count = lane.path("mktemp-calls");
+    let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[lane.bin()]);
+    let build_txt = rig.install.join("share/spdk-sys/build.txt");
+    let unmade = "mktemp: the stand-in makes no entry";
+    for (fails, reason, built) in [
+        (1, unmade, false),
+        (2, unmade, false),
+        (3, "install.sh: making a scratch directory", true),
+        (4, unmade, true),
+    ] {
+        let step = rig.build(
+            &lane,
+            &[
+                ("PATH", failing.as_os_str()),
+                ("STUB_COUNT", count.as_os_str()),
+                ("STUB_FAILS", OsStr::new(&fails.to_string())),
+            ],
+        );
+        refused(&step, reason);
+        assert_eq!(read(&count), "call\n".repeat(fails), "call {fails}");
+        assert_eq!(!absent(&build_txt), built, "call {fails}");
+        let kept = bytes(&rig.record) == record;
+        assert!(kept, "call {fails}: the refused build changed the record");
+        removed(&rig.install);
+        fs::remove_file(&count).unwrap_or_else(|error| panic!("{}: {error}", count.display()));
+    }
+}
+
+#[test]
+fn the_controlled_build_leaves_no_receipt_behind_a_copy_that_fails_midway() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if rig.refused_for_its_path(&lane) {
+        return;
+    }
+    let record = bytes(&rig.record);
+    let cut = stand_in(&lane, "cut-cat", "cat", CUT_CAT, &[lane.bin()]);
+    let step = rig.build(&lane, &[("PATH", cut.as_os_str())]);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let share = rig.install.join("share/spdk-sys");
+    assert!(
+        !absent(&share.join("build-inputs.txt")),
+        "the build reached no write of its receipt: {}",
+        step.stderr
+    );
+    assert!(
+        absent(&share.join("build.txt")),
+        "the copy that failed midway left a receipt: {}",
+        step.stderr
+    );
+    let kept = bytes(&rig.record) == record;
+    assert!(kept, "the failed build changed the record");
+}
+
+struct Recorder {
+    lane: Lane,
+    krate: PathBuf,
+    record: PathBuf,
+    head: String,
+    install: PathBuf,
+    script: PathBuf,
+}
+
+const OLD: &str = "Source: SPDK old DPDK old\n";
+
+impl Recorder {
+    fn new() -> Self {
+        let lane = Lane::new();
+        let install = lane.path("install");
+        stand_in_install(&lane, &install, &ARCHIVES);
+        stand_in_pkg_config(&lane);
+        let krate = scratch_crate(&lane);
+        let machine = machine();
+        let record = stub_record(&krate, &machine);
+        let head = record_head(&machine, HEADER_DIGEST);
+        written(&record, format!("{head}{OLD}{}", Self::gone()));
+        let script = krate.join("native/install.sh");
+        Self {
+            lane,
+            krate,
+            record,
+            head,
+            install,
+            script,
+        }
+    }
+
+    fn gone() -> String {
+        format!("Archive: {}  libgone.a\n", "9".repeat(64))
+    }
+
+    fn run(&self, path: Option<&OsStr>) -> Run {
+        let mut command = self.lane.command("bash");
         command
-            .arg(&script)
+            .arg(&self.script)
             .arg("record")
-            .arg(&install)
-            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"));
-        lane.run(command)
-    };
-    let refused_keeping = |reason: &str| {
-        let before = bytes(&record);
-        refused(&run(), reason);
-        let after = bytes(&record);
+            .arg(&self.install)
+            .env("SPDK_PKG_CONFIG_PATH", self.install.join("lib/pkgconfig"));
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        self.lane.run(command)
+    }
+
+    #[track_caller]
+    fn refused_keeping(&self, reason: &str) {
+        let before = bytes(&self.record);
+        refused(&self.run(None), reason);
+        let after = bytes(&self.record);
         assert!(after == before, "{reason}: the refusal changed the record");
-    };
-    refused_keeping("only the controlled build writes a lineage");
+    }
+
+    fn source(&self) -> String {
+        let text = read(&self.script);
+        let pinned = |name: &str| {
+            let pattern =
+                Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
+            let found = pattern.captures(&text);
+            found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
+        };
+        format!(
+            "Source: SPDK {} DPDK {}",
+            pinned("SPDK_COMMIT"),
+            pinned("DPDK_COMMIT")
+        )
+    }
+
+    fn build(&self) -> PathBuf {
+        self.install.join("share/spdk-sys/build.txt")
+    }
+
+    fn receipt(&self) -> String {
+        recorded_inputs(&self.install);
+        let measure = lineage_of(&self.lane, &self.install, &self.script);
+        written(&self.build(), format!("{}\n{measure}", self.source()));
+        measure
+    }
+
+    fn generated(&self) -> Vec<OsString> {
+        entries(&self.krate.join("src/generated"))
+    }
+}
+
+#[test]
+fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
+    let recorder = Recorder::new();
+    let (record, head, install) = (&recorder.record, &recorder.head, &recorder.install);
+    let (lane, krate, script) = (&recorder.lane, &recorder.krate, &recorder.script);
+    let gone = Recorder::gone();
+    recorder.refused_keeping("only the controlled build writes a lineage");
     let share = install.join("share/spdk-sys");
     assert!(
         absent(&share),
         "the refused record made {}",
         share.display()
     );
-    recorded_inputs(&install);
-    let made_inputs = !absent(&share);
+    let measure = recorder.receipt();
+    let made_inputs = !absent(&share.join("build-inputs.txt"));
     assert!(made_inputs, "recorded_inputs made no {}", share.display());
-    let measure = lineage_of(&lane, &install, &script);
-    let build = install.join("share/spdk-sys/build.txt");
+    let build = recorder.build();
     let archive = measure
         .split("Archive: ")
         .nth(1)
@@ -1508,56 +2194,56 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         measure.replacen(&archive[..64], &flipped(archive), 1),
         measure.replacen(&inputs[..64], &flipped(inputs), 1),
     ];
+    let source = recorder.source();
     let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
-    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     for other in others {
         assert_ne!(other, measure, "the row changes the measurement");
-        written(&build, format!("{source}{other}"));
-        refused_keeping("measures other than its controlled build");
+        written(&build, format!("{source}\n{other}"));
+        recorder.refused_keeping("measures other than its controlled build");
     }
     for unpinned in [
-        "Source: SPDK a DPDK b\n".to_owned(),
+        "Source: SPDK a DPDK b".to_owned(),
         source.replace(&dpdk, &"0".repeat(40)),
         source.replace(&spdk, &"0".repeat(40)),
         source.replace(" DPDK ", "  DPDK "),
     ] {
         assert_ne!(unpinned, source, "the row changes the Source line");
-        written(&build, format!("{unpinned}{measure}"));
+        written(&build, format!("{unpinned}\n{measure}"));
         let reason = format!("not the pinned SPDK {spdk} and DPDK {dpdk}");
-        refused_keeping(&reason);
+        recorder.refused_keeping(&reason);
     }
-    written(&build, format!("{source}{measure}"));
+    written(&build, format!("{source}\n{measure}"));
     let digest = "1".repeat(64);
     written(
-        &record,
-        format!("{}{old}", head.replace(HEADER_DIGEST, &digest)),
+        record,
+        format!("{}{OLD}", head.replace(HEADER_DIGEST, &digest)),
     );
     let reason = format!(
         "records headers with digest {digest}, and this install's headers digest {HEADER_DIGEST}; \
          run regenerate.sh against this install, then install.sh record"
     );
-    refused_keeping(&reason);
-    let kept = read(&record);
+    recorder.refused_keeping(&reason);
+    let kept = read(record);
     assert!(
-        kept.contains(old),
+        kept.contains(OLD),
         "the refused record lost its lineage: {kept}"
     );
-    written(&record, format!("{head}{old}{gone}"));
+    written(record, format!("{head}{OLD}{gone}"));
     // `record` requires the checkout's record path to name a regular file directly.
     let aside = krate.join("src/generated/aside");
-    fs::rename(&record, &aside).unwrap_or_else(|error| panic!("{}: {error}", aside.display()));
-    linked(&aside, &record);
+    fs::rename(record, &aside).unwrap_or_else(|error| panic!("{}: {error}", aside.display()));
+    linked(&aside, record);
     let before = bytes(&aside);
     refused(
-        &run(),
+        &recorder.run(None),
         "is a link; record rewrites a regular file of this checkout",
     );
     assert!(
         bytes(&aside) == before,
         "the refusal wrote through the link"
     );
-    removed(&record);
-    fs::rename(&aside, &record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    removed(record);
+    fs::rename(&aside, record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
     // The stand-in digest lists the variables it starts under and then answers by `ANSWER`.
     let digest_script = krate.join("native/header-digest.sh");
     let reached = lane.path("digest-environment");
@@ -1570,9 +2256,9 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     executable(&digest_script, &listing);
     let mut command = lane.command("bash");
     command
-        .arg(&script)
+        .arg(script)
         .arg("record")
-        .arg(&install)
+        .arg(install)
         .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
         .env("ANSWER", "0")
         .env("CPATH", lane.path("elsewhere"))
@@ -1588,72 +2274,248 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         outside.is_empty() && reached.iter().any(|name| name == "PATH"),
         "the header digest started under {outside:?} beside the tool's KEPT: {reached:?}"
     );
-    written(&record, format!("{head}{old}{gone}"));
+    written(record, format!("{head}{OLD}{gone}"));
     let upper = "A".repeat(64);
     for answer in ["", "2222", upper.as_str()] {
         let script = format!("#!/usr/bin/env bash\necho '{answer}'\n");
         executable(&digest_script, &script);
-        refused_keeping("which is no SHA-256 digest");
+        recorder.refused_keeping("which is no SHA-256 digest");
     }
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&digest_script, &digest);
     // Replacing the record preserves its original bytes at `second`.
     let second = lane.path("second-name");
-    fs::hard_link(&record, &second).unwrap_or_else(|error| panic!("{}: {error}", second.display()));
-    let step = run();
+    fs::hard_link(record, &second).unwrap_or_else(|error| panic!("{}: {error}", second.display()));
+    let step = recorder.run(None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let rewritten = read(&record);
-    assert_eq!(rewritten, format!("{head}{source}{measure}"));
+    let rewritten = read(record);
+    let lineage = format!("{source}\n{}", inputs_of(&measure));
+    assert_eq!(rewritten, format!("{head}{lineage}"));
     assert_eq!(
         read(&second),
-        format!("{head}{old}{gone}"),
+        format!("{head}{OLD}{gone}"),
         "record wrote through the record's second hard link"
     );
     assert_eq!(
-        entries(&krate.join("src/generated")),
+        recorder.generated(),
         [OsString::from("installs")],
         "record left its temporary file"
     );
-    let digest = hexdigest(&bytes(&install.join("lib/librte_eal.a")));
-    let line = format!("Archive: {digest}  librte_eal.a\n");
-    assert!(rewritten.contains(&line), "{rewritten}");
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let again = read(record);
+    assert_eq!(again, rewritten, "a second record changes the bytes");
+    for one_build in ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "] {
+        assert!(measure.contains(one_build), "{measure}");
+        let kept = rewritten.contains(one_build);
+        assert!(!kept, "the record holds a `{one_build}` line: {rewritten}");
+    }
     let appended = rewritten.contains("libgone.a");
     assert!(!appended, "the record keeps the old lineage: {rewritten}");
-    written(&record, head.replace("-march=stub", "-march=other"));
-    refused_keeping("-march=other -mrtm -Inative`, not this install's");
+    written(record, head.replace("-march=stub", "-march=other"));
+    recorder.refused_keeping("-march=other -mrtm -Inative`, not this install's");
     let between = "-I/elsewhere/include -DNDEBUG -include";
     written(
-        &record,
+        record,
         head.replace("-I/elsewhere/include -include", between),
     );
     let reason = "-DNDEBUG -include rte_config.h -march=stub -mrtm -Inative`, not this install's";
-    refused_keeping(reason);
+    recorder.refused_keeping(reason);
 }
 
 #[test]
-fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
-    if rustix::process::geteuid().is_root() {
-        eprintln!(
-            "skipped: this user can write the root directory, where a measure with no scratch \
-             directory writes its files"
-        );
-        return;
+fn record_refuses_a_receipt_cut_of_its_last_line_feed() {
+    let recorder = Recorder::new();
+    let measure = recorder.receipt();
+    let cut = format!("{}\n{}", recorder.source(), measure.trim_end());
+    assert_eq!(format!("{cut}\n"), read(&recorder.build()));
+    written(&recorder.build(), cut);
+    recorder.refused_keeping("measures other than its controlled build");
+}
+
+#[test]
+fn record_refuses_a_receipt_whose_source_line_is_other_than_the_pinned_commits() {
+    let recorder = Recorder::new();
+    let measure = recorder.receipt();
+    written(
+        &recorder.build(),
+        format!("Source: SPDK a DPDK b\n{measure}"),
+    );
+    recorder.refused_keeping(&format!(
+        "names `Source: SPDK a DPDK b`, not the pinned SPDK {} and DPDK {}",
+        script_pin("SPDK_COMMIT"),
+        script_pin("DPDK_COMMIT")
+    ));
+}
+
+#[test]
+fn record_refuses_a_record_that_holds_a_field_behind_a_carriage_return() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    for ahead in ["Note: n", "Source: SPDK old DPDK old", "Patches: old"] {
+        let kept = format!("{}{ahead}\r{}", recorder.head, Recorder::gone());
+        written(&recorder.record, kept);
+        recorder.refused_keeping("field behind a carriage return, where its readers start a line");
     }
+}
+
+#[test]
+fn record_keeps_each_line_of_a_record_that_holds_a_nul_byte() {
+    let recorder = Recorder::new();
+    let measure = recorder.receipt();
+    let patches = measure
+        .lines()
+        .next()
+        .expect("the measurement holds a line");
+    let notes = format!(
+        "{}Note: \0\n{}",
+        "Note: n\n".repeat(16 * 1024),
+        "Note: m\n".repeat(1024)
+    );
+    written(
+        &recorder.record,
+        format!("{}{notes}{OLD}{}", recorder.head, Recorder::gone()),
+    );
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let expected = format!("{}{notes}{}\n{patches}\n", recorder.head, recorder.source());
+    assert!(
+        bytes(&recorder.record) == expected.as_bytes(),
+        "the record lost a line behind its NUL byte"
+    );
+}
+
+#[test]
+fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let behind = [recorder.lane.bin()];
+    let cut = stand_in(&recorder.lane, "cut-cat", "cat", CUT_CAT, &behind);
+    let before = bytes(&recorder.record);
+    let step = recorder.run(Some(&cut));
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let after = bytes(&recorder.record);
+    assert!(
+        after == before,
+        "a copy that fails midway changed the record: {}",
+        step.stderr
+    );
+    assert_eq!(
+        recorder.generated(),
+        [OsString::from("installs")],
+        "the failed write left a file"
+    );
+}
+
+#[test]
+fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let record = &recorder.record;
+    let replaced = fs::Permissions::from_mode(0o640);
+    fs::set_permissions(record, replaced).expect("the record takes a mode");
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
+    let written = fs::metadata(record).expect("the record stands");
+    assert_eq!(written.permissions().mode() & 0o7777, 0o640);
+}
+
+#[test]
+fn a_second_record_of_the_same_lineage_leaves_the_record_unwritten() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let record = &recorder.record;
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let written = bytes(record);
+    let day = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+    let opened = fs::File::options().write(true).open(record);
+    let opened = opened.unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    opened.set_modified(day).expect("the record takes a time");
+    drop(opened);
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(
+        bytes(record) == written,
+        "a second record changes the bytes"
+    );
+    let kept = fs::metadata(record).and_then(|entry| entry.modified());
+    assert_eq!(
+        kept.expect("the record has a time"),
+        day,
+        "a second record of the same lineage wrote the record again"
+    );
+}
+
+#[test]
+fn measure_refuses_an_archive_entry_that_is_no_regular_file() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let script = krate.join("native/install.sh");
+    let lib = install.join("lib");
+    for (name, fifo) in [("libspdk_fifo.a", true), ("librte_dir.a", false)] {
+        let entry = lib.join(name);
+        match fifo {
+            true => drop(ran("mkfifo", &[entry.as_os_str()], None)),
+            false => made(&entry),
+        }
+        let step = measured(&lane, &install, &script, &[]);
+        assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{name}");
+        let reason = format!(
+            "native-install: {} cannot be hashed: the entry is no regular file",
+            entry.display()
+        );
+        assert!(step.stderr.contains(&reason), "{name}: {}", step.stderr);
+        let gone = match fifo {
+            true => fs::remove_file(&entry),
+            false => fs::remove_dir(&entry),
+        };
+        gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    }
+}
+
+#[test]
+fn measure_escapes_an_archive_s_name_in_its_row_and_refuses_a_name_with_a_carriage_return() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let script = krate.join("native/install.sh");
+    let lib = install.join("lib");
+    let escaped = lib.join("librte_b\\s.a");
+    copied(&lib.join("librte_eal.a"), &escaped);
+    let step = measured(&lane, &install, &script, &[]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let row = format!(
+        "Archive: \\{}  librte_b\\\\s.a\n",
+        hexdigest(&bytes(&escaped))
+    );
+    assert!(step.stdout.contains(&row), "{}", step.stdout);
+    fs::remove_file(&escaped).unwrap_or_else(|error| panic!("{}: {error}", escaped.display()));
+    let returned = lib.join("librte_c\rr.a");
+    copied(&lib.join("librte_eal.a"), &returned);
+    let step = measured(&lane, &install, &script, &[]);
+    assert_eq!(step.code, Some(1), "{}", step.stdout);
+    assert_eq!(step.stdout, "");
+    let reason = "holds the entry `librte_c\\rr.a`, whose name holds a carriage return";
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
+}
+
+#[test]
+fn record_stops_at_a_failed_scratch_step_of_its_own() {
     let lane = Lane::new();
     stand_in_install(&lane, &lane.path("install"), &ARCHIVES);
     stand_in_pkg_config(&lane);
     let stand_in = format!(
         concat!(
             "#!/usr/bin/env bash\n",
-            "[ \"${{1-}}\" = -d ] || exec {real} \"$@\"\n",
-            "if [ -e \"$RECORD_MADE_ITS_DIRECTORY\" ]; then\n",
-            "  [ \"$MEASURE_STEP\" != fails ] || {{ echo 'mktemp: the stand-in makes no second directory' >&2; exit 1; }}\n",
-            "  exec {real} \"$@\"\n",
-            "fi\n",
-            ": > \"$RECORD_MADE_ITS_DIRECTORY\"\n",
-            "made=$({real} \"$@\") || exit\n",
-            "[ \"$MEASURE_STEP\" != refused ] || chmod 0775 \"$TMPDIR\" || exit\n",
-            "echo \"$made\"\n",
+            "[ \"${{1-}}\" != -d ] || : > \"$RECORD_MADE_ITS_DIRECTORY\"\n",
+            "exec {real} \"$@\"\n",
         ),
         real = shell_word(&executable_on("mktemp", &own_path())),
     );
@@ -1672,11 +2534,11 @@ fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
         &install.join("share/spdk-sys/build.txt"),
         format!("{source}{measure}"),
     );
-    let run = |measure_step: &str, mode: u32| {
+    let run = |row: &str, mode: u32| {
         written(&record, &head);
-        let parent = lane.path(&format!("scratch-{measure_step}"));
+        let parent = lane.path(&format!("scratch-{row}"));
         directory(&parent, mode);
-        let marker = lane.path(&format!("made-{measure_step}"));
+        let marker = lane.path(&format!("made-{row}"));
         let mut command = lane.command("bash");
         command
             .arg(&script)
@@ -1684,55 +2546,34 @@ fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
             .arg(&install)
             .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
             .env("TMPDIR", &parent)
-            .env("RECORD_MADE_ITS_DIRECTORY", &marker)
-            .env("MEASURE_STEP", measure_step);
+            .env("RECORD_MADE_ITS_DIRECTORY", &marker);
         let step = lane.run(command);
         assert_eq!(
             entries(&parent),
             Vec::<OsString>::new(),
-            "{measure_step}: record left an entry in its scratch parent: {}",
+            "{row}: record left an entry in its scratch parent: {}",
             step.stderr
         );
         (step, parent, marker.exists())
     };
-    let (step, _, made_its_directory) = run("runs", 0o700);
+    let (step, _, made_its_directory) = run("admitted", 0o700);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(made_its_directory, "record started no mktemp -d");
-    assert_eq!(read(&record), format!("{head}{source}{measure}"));
-    for (measure_step, mode, makes_its_directory) in [
-        ("unreached", 0o775, false),
-        ("refused", 0o700, true),
-        ("fails", 0o700, true),
-    ] {
-        let (step, parent, made_its_directory) = run(measure_step, mode);
-        let line = if measure_step == "fails" {
-            "mktemp: the stand-in makes no second directory".to_owned()
-        } else {
-            format!(
-                "native-install: the scratch directory {} is writable by its group or by other \
-                 users and has no sticky bit",
-                parent.display()
-            )
-        };
-        refused(&step, &line);
-        assert_eq!(
-            made_its_directory, makes_its_directory,
-            "{measure_step}: whether record started mktemp -d: {}",
-            step.stderr
-        );
-        for behind in ["hashing the archives", "/digests", "/archives"] {
-            assert!(
-                !step.stderr.contains(behind),
-                "{measure_step}: measure went on to {behind}: {}",
-                step.stderr
-            );
-        }
-        assert_eq!(
-            read(&record),
-            head,
-            "{measure_step}: the refusal changed the record"
-        );
-    }
+    let lineage = format!("{source}{}", inputs_of(&measure));
+    assert_eq!(read(&record), format!("{head}{lineage}"));
+    let (step, parent, made_its_directory) = run("refused", 0o775);
+    let line = format!(
+        "native-install: the scratch directory {} is writable by its group or by other users \
+         and has no sticky bit",
+        parent.display()
+    );
+    refused(&step, &line);
+    assert!(
+        !made_its_directory,
+        "record started mktemp -d behind the refusal: {}",
+        step.stderr
+    );
+    assert_eq!(read(&record), head, "the refusal changed the record");
 }
 
 fn mode_of(path: &Path) -> u32 {
@@ -2052,8 +2893,7 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
 /// option and make variable stands on a line of its own, extra leading lines and a missing final
 /// line feed included. It prints `stale` where the file lacks any one of its lines, carries a
 /// trailing space on its first option or ends its lines with CRLF, and `unrecorded` where the file
-/// is absent. A `measure` whose `BASH_ENV` defines `trap` as a no-op function leaves its tree in
-/// `lane.path("tmp")`, the `TMPDIR` of its start.
+/// is absent.
 #[test]
 fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let lane = Lane::new();
@@ -2115,20 +2955,94 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let step = measured(&lane, &install, &script, &[]);
     let line = "\nBuild inputs: unrecorded\n";
     assert!(step.stdout.contains(line), "{}", step.stdout);
-    let hook = lane.path("no-trap.sh");
-    written(&hook, "trap() { :; }\n");
-    let hook = hook.to_str().expect("the hook path is UTF-8");
-    let tmp = lane.path("tmp");
     let none: Vec<OsString> = Vec::new();
-    assert_eq!(entries(&tmp), none, "the lane's tmp holds an earlier tree");
-    let untrapped = [("BASH_ENV", "$STUB_HOOK"), ("STUB_HOOK", hook)];
-    let step = measured(&lane, &install, &script, &untrapped);
+    let left = entries(&lane.path("tmp"));
+    assert_eq!(left, none, "measure left an entry in its TMPDIR");
+}
+
+/// `measure` prints `Patches: ` followed by the digest of the `sha256sum` listing in the C locale's
+/// name order. `measure` exits with status 1 and empty stdout if any listed patch is not a regular
+/// file.
+#[test]
+fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let patches = krate.join("native/patches");
+    written(&patches.join("0002-readable.patch"), PATCH);
+    let script = krate.join("native/install.sh");
+    let step = measured(&lane, &install, &script, &[]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let left = entries(&tmp);
-    assert!(
-        !left.is_empty(),
-        "the untrapped measure left no tree in the lane's tmp"
+    let readable = ("0002-readable.patch", PATCH);
+    let line = format!("Patches: {}\n", set_digest(&[readable]));
+    assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+    let step = measured(&lane, &install, &script, &[("CDPATH", ".")]);
+    assert_eq!(step.code, Some(0), "an inherited CDPATH: {}", step.stderr);
+    let same = step.stdout.starts_with(&line);
+    assert!(same, "an inherited CDPATH: {}", step.stdout);
+    let physical = fs::canonicalize(&krate)
+        .unwrap_or_else(|error| panic!("{}: {error}", krate.display()))
+        .join("native/patches");
+    let unread = format!(
+        "install.sh: reading the patch set under {} failed",
+        physical.display()
     );
+    let unhashed = |name: &str, row: &str| {
+        let step = measured(&lane, &install, &script, &[]);
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{row}");
+        let reason = format!(
+            "native-install: {}/{name} cannot be hashed: ",
+            physical.display()
+        );
+        assert!(step.stderr.contains(&reason), "{row}: {}", step.stderr);
+        assert!(step.stderr.contains(&unread), "{row}: {}", step.stderr);
+        step.stderr
+    };
+    for name in ["0001-entry.patch", "0003-entry.patch"] {
+        let entry = patches.join(name);
+        for fifo in [false, true] {
+            match fifo {
+                true => drop(ran("mkfifo", &[entry.as_os_str()], None)),
+                false => made(&entry),
+            }
+            let row = format!("{name} {fifo}");
+            let stderr = unhashed(name, &row);
+            let reason = "the entry is no regular file";
+            assert!(stderr.contains(reason), "{row}: {stderr}");
+            let gone = match fifo {
+                true => fs::remove_file(&entry),
+                false => fs::remove_dir(&entry),
+            };
+            gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+        }
+    }
+    let link = patches.join("0001-link.patch");
+    linked(Path::new("absent"), &link);
+    unhashed("0001-link.patch", "a link to no entry");
+    fs::remove_file(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+    let spaced = ["-extra.patch", "0004 spaced.patch"];
+    for name in spaced {
+        written(&patches.join(name), name);
+    }
+    let step = measured(&lane, &install, &script, &[("LC_ALL", "en_US.UTF-8")]);
+    assert_eq!(step.code, Some(0), "named patches: {}", step.stderr);
+    let ordered = [(spaced[0], spaced[0]), readable, (spaced[1], spaced[1])];
+    let line = format!("Patches: {}\n", set_digest(&ordered));
+    assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+    removed(&patches);
+    for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
+        if let Some(contents) = layout {
+            written(&patches, contents);
+        }
+        let step = measured(&lane, &install, &script, &[]);
+        assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{name}");
+        let reason = format!("native-install: {} cannot be listed: ", physical.display());
+        assert!(step.stderr.contains(&reason), "{name}: {}", step.stderr);
+        assert!(step.stderr.contains(&unread), "{name}: {}", step.stderr);
+    }
 }
 
 /// The flags the relocatable `pkg-config` prints behind an install's include root: the forced
@@ -2351,7 +3265,8 @@ fn relocated(lane: &Lane, krate: PathBuf) -> Relocated {
 impl Relocated {
     /// `records_at_both_prefixes` runs `install.sh record` over the first install and then over
     /// the second, each against the first's record without a lineage. It panics unless each run
-    /// exits 0 and leaves the record as its head and that install's `build.txt`.
+    /// exits 0 and leaves the record equal to its head followed by `source()` and
+    /// `inputs_of(&build)`, where `build` contains that install's `build.txt`.
     fn records_at_both_prefixes(&self, lane: &Lane) {
         let installs = [
             (&self.first, "the record's own prefix"),
@@ -2367,7 +3282,8 @@ impl Relocated {
                 step.stderr
             );
             let build = read(&install.join("share/spdk-sys/build.txt"));
-            assert_eq!(read(&self.record), format!("{}{build}", self.head));
+            let lineage = format!("{}{}", source(), inputs_of(&build));
+            assert_eq!(read(&self.record), format!("{}{lineage}", self.head));
         }
     }
 }
@@ -2786,7 +3702,8 @@ fn a_fixed_path_that_moved_with_an_install_s_prefix_digests_as_the_record_and_is
     let step = recorded(&lane, &pair.krate, &pair.second, None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let build = read(&pair.second.join("share/spdk-sys/build.txt"));
-    assert_eq!(read(&pair.record), format!("{head}{build}"));
+    let lineage = format!("{}{}", source(), inputs_of(&build));
+    assert_eq!(read(&pair.record), format!("{head}{lineage}"));
 }
 
 /// `install.sh record` takes the digest with the install's prefix replaced by the record's where
@@ -3046,7 +3963,8 @@ fn record_takes_an_install_s_prefix_from_its_metadata_and_not_from_the_path_it_i
     let step = against(&pair.digest);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let build = read(&pair.second.join("share/spdk-sys/build.txt"));
-    assert_eq!(read(&pair.record), format!("{}{build}", pair.head));
+    let lineage = format!("{}{}", source(), inputs_of(&build));
+    assert_eq!(read(&pair.record), format!("{}{lineage}", pair.head));
     let step = against(&raw);
     let reason = format!(
         "records headers with digest {raw}, and this install's headers digest {};",
