@@ -3534,10 +3534,11 @@ fn an_extent_of_a_fill_that_never_ended_fails_the_return_reading() {
 
 /// The return reading's state ahead of its pass: behind the fill's last
 /// terminal a service pass returns the extent before the reading runs, so
-/// the reading's own pass is an idle one over a free slot, and the reading
-/// fails by the state it reads ahead of that pass. The slot is charged
-/// ahead of the planted pass, which the control asserts by a text of its
-/// own, so the planted pass is what frees it.
+/// the reading finds the slot free ahead of its own pass and fails there,
+/// by the state it reads; its own pass, which would be an idle one over a
+/// free slot, never runs and cannot stand for the return. The slot is
+/// charged ahead of the planted pass, which the control asserts by a text
+/// of its own, so the planted pass is what frees it.
 #[test]
 #[should_panic(expected = "an extent was free ahead of the service pass that returns it")]
 fn an_extent_returned_ahead_of_the_reading_s_pass_fails_the_return_reading() {
