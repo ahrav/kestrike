@@ -60,28 +60,31 @@ while :; do /usr/bin/sleep 0.05; done"#;
 /// `DEADLINES` gives [`SLEEPER`] progressively longer startup windows, in seconds.
 const DEADLINES: [u64; 6] = [1, 2, 4, 8, 16, 32];
 
-fn vacated(bench: &Bench) -> bool {
-    let here = fs::canonicalize(&bench.0.0).expect("the scratch directory");
-    let within = |id: u32| match fs::read_link(format!("/proc/{id}/cwd")) {
-        Ok(directory) => directory == here,
+fn occupied(bench: &Bench) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let place = |path: PathBuf| fs::metadata(path).map(|place| (place.dev(), place.ino()));
+    let here = place(bench.0.0.clone()).expect("the scratch directory");
+    let within = |id: u32| match place(PathBuf::from(format!("/proc/{id}/cwd"))) {
+        Ok(there) => there == here,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => false,
         Err(error) => panic!("the working directory of process {id}: {error}"),
     };
-    let held = || {
-        let listed = fs::read_dir("/proc").expect("the process table");
-        let mut ids = listed.filter_map(|entry| {
-            let name = entry.expect("the process table").file_name();
-            name.to_str()?.parse::<u32>().ok()
-        });
-        ids.any(within)
-    };
+    let listed = fs::read_dir("/proc").expect("the process table");
+    let mut ids = listed.filter_map(|entry| {
+        let name = entry.expect("the process table").file_name();
+        name.to_str()?.parse::<u32>().ok()
+    });
+    ids.any(within)
+}
+
+fn vacated(bench: &Bench) -> bool {
     let cutoff = Instant::now() + Duration::from_secs(30);
-    while held() && Instant::now() < cutoff {
+    while occupied(bench) && Instant::now() < cutoff {
         std::thread::sleep(Duration::from_millis(20));
     }
-    !held()
+    !occupied(bench)
 }
 
 /// `cut_unready` checks deadline-only termination before the test retries with a longer startup
@@ -124,6 +127,20 @@ fn cut_unready(
         pid.is_none_or(wait_gone) && vacated(bench),
         "the group of a run its deadline ended got SIGKILL, the member {sleeper:?} with it"
     );
+}
+
+#[test]
+fn a_scan_of_the_process_table_finds_a_command_that_runs_in_a_benchs_directory() {
+    let bench = Bench::new("exit 0");
+    assert!(!occupied(&bench), "a new bench holds no process");
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("30").current_dir(&bench.0.0);
+    command.stdin(Stdio::null());
+    let command = started(command, &Vec::new(), true).expect("the start");
+    let found = occupied(&bench);
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert!(found, "the scan finds the command in the bench's directory");
+    assert!(vacated(&bench), "the scan finds no process behind the reap");
 }
 
 #[test]
@@ -534,14 +551,18 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         );
         assert_eq!(stopper.signal(), Some(libc::SIGINT));
         assert!(
-            first < due && due < end && (recorded >= due || !stopper.deadline_fired()),
+            first < due && due < end,
+            "the deadline passed inside the stop wait of the first signal"
+        );
+        assert!(
+            recorded >= due || !stopper.deadline_fired(),
             "a run a signal stopped fires no deadline behind it"
         );
         assert_eq!(
             stopper.reason().as_deref(),
             Some("run_scenario: stopped by signal 2")
         );
-        if first + Duration::from_millis(800) <= due {
+        if recorded + Duration::from_millis(800) <= due {
             return;
         }
     }
