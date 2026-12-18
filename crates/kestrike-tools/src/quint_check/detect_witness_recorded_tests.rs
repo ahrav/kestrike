@@ -235,7 +235,7 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
 fn another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing() {
     let scratch = Scratch::new("detect-witness-model");
     let edited = scratch.0.join("detect.qnt");
-    let mut source = sweep_tests::read_bytes(&top(), MODEL_PATH).unwrap();
+    let mut source = sweep_tests::read_bytes(top(), MODEL_PATH).unwrap();
     source.extend_from_slice(b"// edited\n");
     fs::write(&edited, source).unwrap();
     let Ok(Value::Object(mut document)) = json::parse_unique(DOCUMENT) else {
