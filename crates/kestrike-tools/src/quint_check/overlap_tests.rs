@@ -334,7 +334,8 @@ fn an_empty_or_unclosed_model_text_or_none_refuses_ahead_of_every_case() {
         "{entry}"
     );
     std::fs::remove_file(root.0.join("overlap.qnt")).unwrap();
-    std::fs::copy(source().join("mint.qnt"), root.0.join("mint.qnt")).unwrap();
+    let mint = crate::quint_check::sweep_tests::read_bytes(&source(), "mint.qnt").unwrap();
+    std::fs::write(root.0.join("mint.qnt"), mint).unwrap();
     let entry = BOTH.cases(&root.0).unwrap_err().to_string();
     assert!(
         entry.starts_with(&format!("{}: ", root.0.join("overlap.qnt").display())),

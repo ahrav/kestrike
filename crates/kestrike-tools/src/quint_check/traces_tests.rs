@@ -202,14 +202,15 @@ fn changed(
 }
 
 fn copied(from: &Path, to: &Path) {
-    let mut committed = File::open(from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+    let committed = crate::quint_check::sweep_tests::path_bytes(from)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
     let mut copy = File::options()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(to)
         .unwrap();
-    io::copy(&mut committed, &mut copy).unwrap();
+    std::io::Write::write_all(&mut copy, &committed).unwrap();
 }
 
 #[test]
