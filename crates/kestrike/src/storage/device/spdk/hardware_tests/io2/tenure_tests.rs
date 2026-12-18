@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -23,6 +24,7 @@ use super::tenure::{
     admitted_pinned_by, captured, held_form, held_form_with, identity, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::register::INTERPOSE_BEFORE_CUTOFF;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, CaptureError, ReadEvent, ServingAuthority, Storage};
 
@@ -2435,6 +2437,48 @@ fn a_capture_span_whose_closing_line_the_samples_refuse_keeps_its_count() {
         &text[..rows_end],
         "the rows are written"
     );
+}
+
+/// A span whose reader the storage refuses is cut as `reader`: a capture span leaves its phase in `cut_span` with a count of zero rows, beside the spans that closed before it, and the load leaves `cut_span` as `None`. The storage's seam closes admission inside the thread's next registration, so each row refuses one span's reader.
+#[test]
+fn a_capture_span_that_cannot_make_its_reader_keeps_its_phase_with_no_row_and_the_load_keeps_none()
+{
+    let plan = plan();
+    let plain = phases(played(&plan, &Dir::new()).0.samples.text());
+    let arm: fn(&Storage<TestPlatform>) = |_| {
+        let close: fn(&AtomicBool) = |closed| closed.store(true, Ordering::SeqCst);
+        INTERPOSE_BEFORE_CUTOFF.set(Some(close));
+    };
+    let no_row = |phase| Some((phase, Counted::default()));
+    let rows = [
+        (0, "load", None, &[][..]),
+        (plain[0].begin_us, "steady", no_row("steady"), &[][..]),
+        (
+            plain[1].begin_us,
+            "saturation",
+            no_row("saturation"),
+            &["steady"][..],
+        ),
+    ];
+    for (at_us, span, cut_span, closed) in rows {
+        let (ran, stops) = hooked(&plan, &Dir::new(), at_us, arm);
+        assert!(
+            INTERPOSE_BEFORE_CUTOFF.take().is_none(),
+            "premise: the reader's registration of {span} closed the admission"
+        );
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!((cut, stops), (Some("reader"), 2), "{span}");
+        assert_eq!(ran.cut_span, cut_span, "{span}");
+        let spans: Vec<&str> = ran.spans.iter().map(|span| span.phase).collect();
+        assert_eq!(spans, closed, "the spans that closed: {span}");
+        let last = phases(ran.samples.text()).pop().unwrap();
+        assert_eq!(
+            (last.word.as_str(), last.rows.len(), last.end_us),
+            (span, 0, 0),
+            "the cut span opened, took no row and has no closing line"
+        );
+        assert!(!ran.stands() && !ran.samples.whole(), "{span}");
+    }
 }
 
 /// When a release between the last unit's write and its proof causes a proof refusal, `Captured.ended` and `capture.pass.ended` retain `capture-proof Released`. `capture.cut` records the refusal if the refusal ends the tenure. A later `limit`, `clock`, or `stop-driver` cut takes precedence in `capture.cut`. An owner cut at the limit during `steady` and a successful proof both leave `Captured.ended` empty.
