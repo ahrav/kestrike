@@ -18,10 +18,11 @@ const QUICK: Patience = Patience {
     ..PATIENT
 };
 const LOOP: &str = "while [ -e \"$1\" ]; do sleep 0.05; done";
+const REAP: Duration = Duration::from_secs(60);
 
 /// `drop` sends SIGKILL through the process descriptor that `of` opens, which names the
 /// bystander alone.
-struct Bystander(Child, OwnedFd);
+struct Bystander(u32, OwnedFd);
 
 impl Bystander {
     fn sleeping() -> Self {
@@ -45,7 +46,7 @@ impl Bystander {
         process::refuse_ignored_sigchld().map_err(io::Error::other)?;
         let mut child = spawn()?;
         let descriptor = opened_on(&mut child, open)?;
-        Ok(Self(child, descriptor))
+        Ok(Self(child.id(), descriptor))
     }
 }
 
@@ -55,34 +56,46 @@ fn opened_on(
 ) -> io::Result<OwnedFd> {
     open(child.id()).inspect_err(|_| {
         let _ = child.kill();
-        let _ = child.wait();
+        let _ = process::exited_within(child, REAP, None);
     })
 }
 
 impl Drop for Bystander {
     fn drop(&mut self) {
         let _ = process::killed_through(&self.1);
-        reaped_through(&mut self.0, &self.1);
+        let _ = reaped_through(&self.1);
     }
 }
 
-/// `reaped_through` waits through `descriptor` for the end of `child`. Once the kernel has
-/// released a child, its id can name another child, so `reaped_through` calls `child.wait()` only
-/// when the descriptor reports `Held::Ended(_)`.
-fn reaped_through(child: &mut Child, descriptor: &OwnedFd) {
-    let Ok(through) = libc::id_t::try_from(descriptor.as_raw_fd()) else {
-        return;
-    };
-    loop {
-        match process::answered(libc::P_PIDFD, through, 0) {
-            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
-            Ok(Held::Ended(_)) => {
-                let _ = child.wait();
-                return;
-            }
-            Ok(Held::Gone | Held::Running) | Err(_) => return,
+fn reaped_through(descriptor: &OwnedFd) -> io::Result<Held> {
+    let through = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
+    let reaped = || {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer
+        // to a local that outlives the call; `si_status` reads the field `waitid` set for a
+        // child, or the zero it left. `descriptor` stays open across the call.
+        let (found, signal, code, status) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG;
+            let found = libc::waitid(libc::P_PIDFD, through, &raw mut info, options);
+            (found, info.si_signo, info.si_code, info.si_status())
+        };
+        if found == 0 {
+            return Ok(match code {
+                _ if signal == 0 => None,
+                libc::CLD_EXITED => Some(Held::Ended(status)),
+                libc::CLD_KILLED | libc::CLD_DUMPED => Some(Held::Ended(status.saturating_neg())),
+                _ => None,
+            });
         }
-    }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ECHILD) => Ok(Some(Held::Gone)),
+            Some(libc::EINTR) => Ok(None),
+            _ => Err(error),
+        }
+    };
+    let reaped = process::polled(REAP, POLL, &|| false, reaped)?;
+    Ok(reaped.unwrap_or(Held::Running))
 }
 
 fn held_through(descriptor: &OwnedFd) -> io::Result<Held> {
@@ -116,11 +129,12 @@ impl Made {
         self.0.get().map(|(id, _)| *id)
     }
 
-    /// `reap` has the holder of the pinned `child` reap it at its end.
-    fn reap(&self, child: &mut Child) {
-        if let Some((_, descriptor)) = self.0.get() {
-            reaped_through(child, descriptor);
-        }
+    /// `reap` returns `None` before `pin`.
+    fn reap(&self) -> io::Result<Option<Held>> {
+        let pinned = self.0.get();
+        pinned
+            .map(|(_, descriptor)| reaped_through(descriptor))
+            .transpose()
     }
 
     /// `held` preserves the child's wait status when querying the descriptor. It returns `None`
@@ -231,7 +245,7 @@ fn a_gate_opens_at_its_message_and_refuses_a_start_whose_case_dropped_it() {
 fn a_child_at_its_bound_gets_sigterm_through_its_descriptor_and_a_bystander_keeps_running() {
     let scratch = Scratch::new("measure-raw-children-bound");
     let (set, mark) = (scratch.0.join("a set"), scratch.0.join("a term"));
-    let mut bystander = Bystander::sleeping();
+    let bystander = Bystander::sleeping();
     let script = format!("trap 'echo term > \"$2\"; exit 0' TERM; : > \"$1\"; {LOOP}");
     let own = own(shell(&script, &[&set, &mark], Stdio::null()));
     ready(&set);
@@ -241,8 +255,11 @@ fn a_child_at_its_bound_gets_sigterm_through_its_descriptor_and_a_bystander_keep
         "own passed the bound the command holds it to; it ended behind SIGTERM"
     );
     assert_eq!(fs::read_to_string(&mark).expect("the mark reads"), "term\n");
-    let running = bystander.0.try_wait().expect("the bystander's state reads");
-    assert_eq!(running, None, "the bystander got no signal");
+    assert_eq!(
+        held_through(&bystander.1).expect("the kernel answers"),
+        Held::Running,
+        "the bystander got no signal"
+    );
 }
 
 #[test]
@@ -500,7 +517,7 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
 fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_thread() {
     let scratch = Scratch::new("measure-raw-children-late-failed");
     let set = scratch.0.join("a set");
-    let mut bystander = Bystander::sleeping();
+    let bystander = Bystander::sleeping();
     let handle = bystander
         .1
         .try_clone()
@@ -550,8 +567,11 @@ fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_threa
         Vec::<String>::new(),
         "a reason is read once"
     );
-    let ended = bystander.0.wait().expect("the bystander is reaped");
-    assert!(!ended.success(), "the stop's signals ended the bystander");
+    let ended = reaped_through(&bystander.1).expect("the kernel answers");
+    assert!(
+        matches!(ended, Held::Ended(signal) if signal < 0),
+        "the stop's signals ended the bystander: {ended:?}"
+    );
     let id = made.load(Ordering::Acquire);
     assert_eq!(
         process::held(id).expect("the kernel answers"),
@@ -782,7 +802,7 @@ fn held_true_at(made: &Made, gate: impl FnOnce() -> io::Result<()>) -> io::Resul
     let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
     made.pin(&mut child)?;
     if let Err(error) = gate() {
-        made.reap(&mut child);
+        let _ = made.reap();
         return Err(error);
     }
     Ok(child)
@@ -847,6 +867,17 @@ fn a_child_whose_process_descriptor_does_not_open_behind_its_spawn_is_ended_and_
 
 #[test]
 fn a_pinned_child_is_read_through_its_descriptor_and_left_to_its_holder() {
+    let (reaped, ()) = pinned(|_| ());
+    assert_eq!(
+        reaped,
+        Held::Ended(0),
+        "the reads left the status to its holder"
+    );
+}
+
+/// `pinned` calls `reused` with the id of its pinned child once the pin reads the child's end,
+/// ahead of the holder's reap, and returns what the reap finds and what `reused` gives.
+fn pinned<T>(reused: impl FnOnce(u32) -> T) -> (Held, T) {
     process::refuse_ignored_sigchld().expect("the case needs a waitable SIGCHLD");
     let made = Made::default();
     assert_eq!(made.held().expect("the kernel answers"), None);
@@ -856,15 +887,14 @@ fn a_pinned_child_is_read_through_its_descriptor_and_left_to_its_holder() {
     let ended = || Ok(matches!(made.held()?, Some(Held::Ended(_))).then_some(()));
     let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
     assert_eq!(ended.expect("the poll runs"), Some(()), "the child ends");
-    let status = child
-        .wait()
-        .expect("the reads left the status to its holder");
-    assert!(status.success(), "{status}");
+    let planted = reused(child.id());
+    let reaped = made.reap().expect("the kernel answers");
     assert_eq!(
         made.held().expect("the kernel answers"),
         Some(Held::Gone),
         "behind its reap the descriptor names no child of the process"
     );
+    (reaped.expect("the child is pinned"), planted)
 }
 
 const REAPING: [(libc::sighandler_t, libc::c_int, &str); 2] = [
@@ -940,7 +970,7 @@ fn a_bystander_starts_no_child_under_a_sigchld_action_that_reaps_it() {
         });
         assert_eq!(
             started
-                .map(|bystander| bystander.0.id())
+                .map(|bystander| bystander.0)
                 .map_err(|error| error.to_string()),
             Err(sentence.to_owned()),
             "the fixture refuses under the action"
@@ -1093,10 +1123,18 @@ fn decoy_at(id: u32, program: &str, arguments: &[&str]) -> Bystander {
         .args(arguments)
         .stdin(Stdio::null())
         .spawn();
-    let decoy = spawned.expect("the decoy starts");
+    let mut decoy = spawned.expect("the decoy starts");
     assert_eq!(decoy.id(), id, "the kernel gives the released id again");
-    let descriptor = process::pidfd(id).expect("the decoy's descriptor opens");
-    Bystander(decoy, descriptor)
+    let descriptor = opened_on(&mut decoy, process::pidfd);
+    Bystander(id, descriptor.expect("the decoy's descriptor opens"))
+}
+
+fn ended_decoy_at(id: u32) -> Bystander {
+    let decoy = decoy_at(id, "true", &[]);
+    let ended = || Ok(matches!(held_through(&decoy.1)?, Held::Ended(_)).then_some(()));
+    let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
+    assert_eq!(ended.expect("the poll runs"), Some(()), "the decoy ends");
+    decoy
 }
 
 #[test]
@@ -1106,17 +1144,37 @@ fn one_waiter_s_wait_leaves_a_child_that_took_the_id_of_the_child_the_start_s_th
     if !renumbered(NAME) {
         return;
     }
-    let mut decoy = one_waiter(|starts, id| {
+    let decoy = one_waiter(|starts, id| {
         settled(starts);
-        let decoy = decoy_at(id, "true", &[]);
-        let ended = || Ok(matches!(held_through(&decoy.1)?, Held::Ended(_)).then_some(()));
-        let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
-        assert_eq!(ended.expect("the poll runs"), Some(()), "the decoy ends");
-        decoy
+        ended_decoy_at(id)
     });
-    let status = decoy.0.wait();
-    let status = status.expect("the case's wait left the decoy to its holder");
-    assert!(status.success(), "{status}");
+    assert_eq!(
+        reaped_through(&decoy.1).expect("the kernel answers"),
+        Held::Ended(0),
+        "the case's wait left the decoy to its holder"
+    );
+}
+
+#[test]
+fn a_reap_behind_the_read_of_a_child_s_end_leaves_a_child_that_took_the_id() {
+    const NAME: &str = "a_reap_behind_the_read_of_a_child_s_end_leaves_a_child_that_took_the_id";
+    if !renumbered(NAME) {
+        return;
+    }
+    let (reaped, decoy) = pinned(|id| {
+        self::reaped(id);
+        ended_decoy_at(id)
+    });
+    assert_eq!(
+        reaped_through(&decoy.1).expect("the kernel answers"),
+        Held::Ended(0),
+        "the holder's reap left the decoy to its holder"
+    );
+    assert_eq!(
+        reaped,
+        Held::Gone,
+        "a second wait reaped the pinned child behind the read of its end"
+    );
 }
 
 #[test]
@@ -1151,7 +1209,7 @@ fn a_bystander_s_drop_leaves_a_child_that_took_its_reaped_id() {
         return;
     }
     let bystander = Bystander::sleeping();
-    let id = bystander.0.id();
+    let id = bystander.0;
     process::killed_through(&bystander.1).expect("a stop ends the bystander");
     reaped(id);
     assert_eq!(
