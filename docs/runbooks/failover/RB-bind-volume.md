@@ -619,9 +619,11 @@ What the read does not see:
   device is on, or that the bind which wrote the record ran to its end. Compare the recorded device and
   its driver with step 1's evidence, and release nothing without that compare: a release restores the
   devices its record names, whichever they are. As root, `cat {bind_state_dir}/mappings` prints the record,
-  whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address, and
-  `readlink /sys/bus/pci/devices/<address>/driver`, with that address, prints the driver the recorded
-  controller is on now. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
+  whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Type no text
+  of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
+  Compare the recorded address with the one step 1's block printed as text, and read the driver by step
+  1's own variable, in step 1's shell: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the driver
+  the controller at step 1's address is on now. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
   and its network state. Where the record names `{volume_id}` at the address step 1's block printed, the
   driver link ends in `/nvme`, as it did in that block's line, and the record holds no `eni.` line or its
   `eni.id=` names the ENI this command named, the record is this bind's and its controller is on `nvme`
