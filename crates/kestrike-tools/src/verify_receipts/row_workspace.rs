@@ -28,7 +28,7 @@ use crate::json::{self, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::expected::unframed;
+use crate::red_green::expected::{heads, opening, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::selector::{self, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
@@ -444,6 +444,41 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
     )))
 }
 
+/// `beside` is each test other than `test` that `output`, a stream of an attempt,
+/// reports as passed, failed or ignored, by the parser of test outcomes that [`failed`] reads
+/// the attempt's standard output with; an output that parser refuses names none.
+fn beside(output: &str, test: &str) -> Vec<String> {
+    let parsed = parse_summaries(&Text::from(output)).unwrap_or_default();
+    let names = parsed.iter().flat_map(|(_, counts)| {
+        [counts.ok(), counts.failed_names(), counts.ignored_names()].concat()
+    });
+    names.filter(|name| name != test).collect()
+}
+
+/// `own` is `output`, a stream of an attempt that reports the tests `others` beside `test`,
+/// with each line emptied that is not shown to be the selected test's. Where the stream holds
+/// the header that libtest writes ahead of the captured output of `test`, the lines kept are
+/// those from that header up to the header of one of `others` or the stream's end. Where it
+/// holds none, as on the standard error and in the output of a harness that captures nothing,
+/// every line is kept but the outcome line of one of `others`; a line that such a test itself
+/// prints is then still kept. Both forms are the reproducer's own, by which [`unframed`]
+/// reads the same lines.
+fn own(output: &str, test: &str, others: &[String]) -> String {
+    let heads = |line: &str, test: &str| heads(line.as_bytes(), test.as_bytes());
+    let headed = output.split('\n').any(|line| heads(line, test));
+    let mut inside = !headed;
+    let lines = output.split('\n').map(|line| {
+        if headed {
+            let left = others.iter().any(|other| heads(line, other));
+            inside = (inside || heads(line, test)) && !left;
+        }
+        let reports = |other: &String| opening(line.as_bytes(), other.as_bytes()).is_some();
+        let kept = inside && !others.iter().any(reports);
+        kept.then_some(line).unwrap_or_default()
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// `stored` is the line of a failed test's stored output, in the one run directory under
 /// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, as
 /// the detail publishes it: with the worktree's own path cut from it and the white space at
@@ -451,15 +486,20 @@ fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
 /// so is one that holds it only across the place of that cut, where the parts beside the
 /// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
 /// detail that names a rejection holds the row's text as the test printed it. `None` where no
-/// such line holds the text. Each stream of the attempt is read by [`stream`]: through the
+/// such line holds the text. Where the attempt reports the selected test alone, every line of
+/// each stream is searched; where a stream read so far reports another test beside it, by
+/// [`beside`], the lines
+/// of [`own`] alone are. Each stream of the attempt is read by [`stream`]: through the
 /// verifier's bounded reader, by its name with no link followed and no wait for a writer.
 /// Those three hold for the arm's own reads alone: ahead of the arm, the reproducer has read
 /// the attempt's standard output whole, by its path.
 ///
 /// # Errors
 ///
-/// The refusals of [`run_directory`] and of [`stream`]; or the line that holds the row's text
-/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds, and the
+/// The refusals of [`run_directory`] and of [`stream`]; the line that holds the row's text
+/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds; or, in
+/// an attempt that reports another test, the text stands in a stream outside the lines of
+/// [`own`] alone, where it is not shown to be the selected test's. The
 /// run leaves no receipt.
 fn stored(
     artifacts: &Path,
@@ -469,8 +509,7 @@ fn stored(
 ) -> Result<Option<String>, Fault> {
     let run = run_directory(artifacts)?;
     let longest = LINE_BOUNDS.1;
-    for name in STREAMS {
-        let output = stream(artifacts, &run, name)?;
+    let found = |output: &str, name: &str| {
         let kept = unframed(output.as_bytes(), &Text::from(test), name);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
@@ -486,13 +525,26 @@ fn stored(
             (stands && line.contains(expect)).then(|| line.to_owned())
         };
         let lines = kept.as_bytes().split(|byte| *byte == b'\n');
-        match lines.filter(holds).find_map(published) {
+        lines.filter(holds).find_map(published)
+    };
+    let mut others = Vec::new();
+    for name in STREAMS {
+        let output = stream(artifacts, &run, name)?;
+        others.extend(beside(&output, test));
+        let own = (!others.is_empty()).then(|| own(&output, test, &others));
+        match found(own.as_deref().unwrap_or(&output), name) {
             Some(line) if line.len() > longest => {
                 return Err(refusal(format!(
                     "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
                 )));
             }
             Some(line) => return Ok(Some(line)),
+            None if own.is_some() && found(&output, name).is_some() => {
+                return Err(refusal(format!(
+                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own lines, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
+                    others.join(", ")
+                )));
+            }
             None => {}
         }
     }

@@ -116,6 +116,7 @@ const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
 const EXPECT_ID: &str = "e-expects-its-test-s-id";
 const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
 const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
+const EXPECT_OTHER: &str = "e-expects-another-test-s-id";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
 const DASHED: &str = "e-names-a-target-with-a-dash";
@@ -168,7 +169,8 @@ const PROJECTS: [(&str, &str); 4] = [
 /// names a directory of the target's name, and five whose mutant expects a text that no
 /// rejection may rest on: one with a control character, one that the copy's own path completes,
 /// one that is part of its test's id, one that opens with a space and one with the
-/// replacement character; one that selects a test of the package's binary; one that
+/// replacement character; one whose mutant expects the id of a test that the stand-in harness
+/// runs beside the selected one; one that selects a test of the package's binary; one that
 /// selects, in the package's integration test, a test that its library alone holds; and one
 /// that names that integration test with a `-` where its name holds a `_`.
 fn ledger(mutant: [&str; 2]) -> String {
@@ -207,6 +209,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         expects(EXPECT_ID, "unit::one"),
         expects(EXPECT_SPACED, " moved by 2"),
         expects(EXPECT_REPLACED, r"moved\ufffdby 2"),
+        expects(EXPECT_OTHER, "unit::other"),
         plain(OF_BINARY, tests(OF_BINARY, "--test unit::one"))
             .replace("--target lib", "--target replay-tool"),
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
@@ -390,7 +393,9 @@ esac
 /// 16 and 17 a lone carriage return, and no line feed, parts the failed test's own line from
 /// the line the harness prints behind it: at 16 the row's text stands in the harness's line
 /// alone, and at 17 in the test's own. At 18 the output reports the first unit's test as
-/// ignored and then as failed with the row's text. The
+/// ignored and then as failed with the row's text. At 19 it is a harness that captures no
+/// output: it runs a second test, which passes, and the first unit's test fails with the
+/// row's text on the standard error, under no header of a captured output. The
 /// stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
@@ -440,6 +445,11 @@ case "$step:$id" in
   18:unit::one)
     printf '\nrunning 1 test\ntest %s ... ignored\n' "$id"
     failed "the counter moved by 2, the statement has 1" ;;
+  19:unit::one)
+    printf '\nrunning 2 tests\ntest unit::other ... ok\ntest %s ... FAILED\n\n' "$id"
+    printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
+    printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$id"
+    exit 101 ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1634,6 +1644,18 @@ const SCRATCH: &[Case] = &[
         shows: "RW3: a rejection from an attempt that gives the selected test two outcomes: a test reported as ignored did not run, so its failure in the same output is not shown to be its own; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(18, Ordering::Relaxed)"],
         said: "as passed, and unit::one as ignored: the selected test is not the one test that failed", ..UNJUDGED },
+    Case { name: "a row's text that stands in the outcome line of another test alone",
+        shows: "RW3: a rejection from another test's line: the selected test alone failed in a harness that ran a second test, and the row's text stands only in the line by which the harness reports that the other test passed; where the attempt reports another test, the text counts inside the selected test's captured output alone; exit 2 with no receipt",
+        row: EXPECT_OTHER, mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
+        said: "outside that test's own lines", ..UNJUDGED },
+    Case { name: "a row's text in another test's outcome line of a harness that captures no output",
+        shows: "RW3: a rejection from another test's line: with no captured output of the selected test to search, the line by which the harness reports another test is passed over; exit 2 with no receipt",
+        row: EXPECT_OTHER, mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
+        said: "outside that test's own lines", ..UNJUDGED },
+    Case { name: "a row's text on the standard error of a harness that captures no output",
+        shows: "the mutant: where a harness that ran a second test captures no output, the failed test's own line on the standard error is its rejection as before",
+        mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
