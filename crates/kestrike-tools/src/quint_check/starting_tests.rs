@@ -319,6 +319,27 @@ fn an_indented_an_unlabelled_and_a_colonless_last_header_each_refuse_a_trace_pas
     }
 }
 
+/// `judge` reads a carriage return with a line feed behind it, and a carriage return alone, as a line
+/// feed. A search of the bound's depth and a witness trace of 17 states each give the facts of their
+/// line-feed form under either line end, the search its counts and its depth of 17 among them.
+#[test]
+fn a_log_with_cr_lf_or_cr_line_ends_gives_the_facts_of_its_line_feed_form() {
+    let cases = listed();
+    let safety = case_named(&cases, "starting-safety");
+    let reach = case_named(&cases, "starting-reach-witnessWake");
+    let logs = [(safety, searched(17), 0), (reach, traced(17), 1)];
+    let ended = |end: &str| {
+        logs.each_ref()
+            .map(|(case, log, status)| judged(case, &log.replace('\n', end), *status))
+    };
+    let fed = ended("\n");
+    let depth = Value::Integer(Integer::from(17u64));
+    let search = fed[0].as_ref().expect("the search passes");
+    assert_eq!(search.get("depth"), Some(&depth));
+    assert!(fed[1].is_ok(), "{:?}", fed[1]);
+    assert_eq!([&ended("\r\n"), &ended("\r")], [&fed, &fed]);
+}
+
 /// The bounds follow the cases' names. A listing in another order gives each case the bound it has in the
 /// family's own order: the safety case the depth of `BOUND` steps, each witness's reach case a trace past
 /// its first state, and no other case either. A listing that lacks a reach case or holds the safety case

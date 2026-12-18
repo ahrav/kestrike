@@ -12,6 +12,7 @@ use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
+use crate::text::newlines;
 use crate::tla_check::outcomes;
 use crate::{classes, python};
 
@@ -323,14 +324,16 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 /// earlier summary, inside another line or with more than a number names no depth of the search. A
 /// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
 /// a replay or a simulation passes on status 0 and its log checks. `session` comes from the load that
-/// lists `case`.
+/// lists `case`. `log` ends its lines with a line feed, with a carriage return and a line feed or with a
+/// carriage return alone, in any mix: `judge` reads the three forms alike, each as [`newlines`] gives
+/// it, so every check of a line reads line feeds alone.
 ///
 /// # Errors
 ///
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
 /// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
-/// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
-/// follow. Among them, a TLC log is refused as a mismatch where its last line that opens as a
+/// [`Refused::Value`] for a family the dispatch refuses, all ahead of its checks of `log`. The command's
+/// checks follow. Among them, a TLC log is refused as a mismatch where its last line that opens as a
 /// state-count summary is no whole summary, with no earlier summary read in its place, and a violation's
 /// log is refused as a mismatch where a line opens as a state header in another form than
 /// `State <label>: `, ahead of the count of the trace's states. Only the lasso's walk over the trace's
@@ -342,6 +345,8 @@ pub fn judge(
     status: &Value,
     session: &SessionModel,
 ) -> Result<Object, Refused> {
+    let normalized = log.contains('\r').then(|| newlines(log.to_owned()));
+    let log = normalized.as_deref().unwrap_or(log);
     let constants = dispatch.constants(case).unwrap_or_default();
     let bound = constants.entries().iter().find(|(name, _)| name == "BOUND");
     let bound = bound.map(|(_, text)| text.as_str());
