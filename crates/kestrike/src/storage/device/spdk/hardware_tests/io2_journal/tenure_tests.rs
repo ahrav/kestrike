@@ -898,6 +898,24 @@ fn a_gate_and_a_draw_that_hold_the_holder_read_its_occupancy_alone() {
     );
 }
 
+/// The name `storage` on a holder as the cases answer it: whether the holder is filled. The method takes the holder by exclusive borrow, the last receiver a call tries, so a method of the holder's own under that name is taken ahead of this one, whatever receiver it takes.
+trait Occupancy {
+    fn storage(&mut self) -> bool;
+}
+
+impl Occupancy for Holder {
+    fn storage(&mut self) -> bool {
+        self.filled()
+    }
+}
+
+/// The holder has no accessor named `storage`, which is the form that keeps a gate and a draw from the storage between its build and the attach. The call takes the cases' own method of that name and reads a `bool`; where a method `storage` of the holder's own answers the storage, the call takes that method and this file does not build. The case holds that one name, and an accessor under another name passes it.
+#[test]
+fn the_holder_has_no_accessor_named_storage() {
+    let filled: bool = Holder::default().storage();
+    assert!(!filled);
+}
+
 /// A plan opens over no storage but its own. A second plan differs from the cases' plan in its read-ahead alone, by a record that states the cases' own values with a read-ahead of one command, and a third in its concurrency alone: each has the bytes, the keys, the layout and the payload of the cases' plan, and a storage that reads otherwise, the second in its read-ahead with its read commands equal, the third in its root descriptor or its read limits. The call that crossed two such plans, an open of one over the storage built from the other, no longer compiles: the open takes no storage, and builds its own from its plan into the holder it is handed. Over an empty holder the tenure's volume is attached over a storage that reads as its own plan's. Over the holder that the other plan's live tenure filled, the open is refused ahead of its gate with no session drawn and no driver attached, and that tenure's storage reads as it did.
 #[test]
 fn a_plan_opens_over_no_storage_but_its_own() {
