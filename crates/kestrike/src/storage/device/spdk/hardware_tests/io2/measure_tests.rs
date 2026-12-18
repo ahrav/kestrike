@@ -5508,6 +5508,33 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     assert_eq!(ended.record["capture"]["samples_sha256"], digest.as_str());
 }
 
+/// `published_refused` calls [`published_as`] with `EIO` scripted for `refused`. If publication reaches `refused`, `at_refusal` runs once, just before the failure. The returned flag is true exactly when `refused` takes that failure.
+fn published_refused(
+    lock: &OwnerLock,
+    (name, text): (&str, &str),
+    refused: super::super::cell::binding::RecordStep,
+    at_refusal: impl FnOnce() + 'static,
+) -> (Option<String>, bool) {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let outcome = (refused, Scripted::Errno(libc::EIO));
+    let mut armed = Some(at_refusal);
+    let observe = move |step: RecordStep| {
+        let act = (step == refused).then(|| armed.take()).flatten();
+        if let Some(act) = act {
+            act();
+        }
+    };
+    SCRIPT.set(Some(Script {
+        outcomes: vec![outcome],
+        reached: Vec::new(),
+        observe: Box::new(observe),
+    }));
+    let digest = published_as(Some(lock), name, text);
+    let script = SCRIPT.take().expect("the script of the publication");
+    let taken = (outcome.0, Some(outcome.1));
+    (digest, script.reached.contains(&taken))
+}
+
 /// The samples of each arm are published under the owner lock at their own name, with the digest of their text: the capture samples at theirs, the five phases' at the cell's. No lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link. A publication with a sealed copy seals nothing with no lock, publishes nothing where the seal fails, and returns a copy that holds the published bytes with their digest, also where the file at the name is replaced behind it.
 #[test]
 fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
@@ -5564,6 +5591,21 @@ fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
         unpublished.is_none() && capture.is_dir(),
         "no copy of a file that was not published"
     );
+    std::fs::remove_dir(&capture).unwrap();
+    // If directory sync fails after the rename, publication returns `None`, but the destination retains the new contents.
+    for earlier in [None, Some("an earlier run's\n")] {
+        let _ = std::fs::remove_file(&capture);
+        if let Some(earlier) = earlier {
+            std::fs::write(&capture, earlier).unwrap();
+        }
+        let unsynced = super::super::cell::binding::RecordStep::DirectorySync;
+        let written = (CAPTURE_SAMPLES, "text\n");
+        let (digest, refused) = published_refused(&lock, written, unsynced, || ());
+        assert!(refused, "premise: the sync was refused: {earlier:?}");
+        assert_eq!(digest, None, "no digest of a failed write: {earlier:?}");
+        let left = std::fs::read_to_string(&capture).ok();
+        assert_eq!(left.as_deref(), Some("text\n"), "{earlier:?}");
+    }
 }
 
 /// A write that fails ahead of its rename leaves the regular file that stood at the name: its inode and its bytes stay. The name here is as long as a name may be less three bytes, so the staging name is too long and the write fails before it stages a byte.
@@ -5587,6 +5629,32 @@ fn a_write_that_fails_ahead_of_its_rename_leaves_the_file_that_stood_at_the_name
     assert_eq!(
         std::fs::read_to_string(&named).ok().as_deref(),
         Some("an earlier writer's\n")
+    );
+
+    // If the rename is refused after another writer's file takes the name, that file keeps its inode and bytes.
+    let named = dir.path().join(CAPTURE_SAMPLES);
+    let other = dir.path().join("another");
+    std::fs::write(&named, "an earlier writer's\n").unwrap();
+    std::fs::write(&other, "another writer's\n").unwrap();
+    let put = std::fs::metadata(&other).unwrap().ino();
+    let moved = {
+        let (other, named) = (other.clone(), named.clone());
+        move || std::fs::rename(&other, &named).unwrap()
+    };
+    let unrenamed = super::super::cell::binding::RecordStep::Rename;
+    let written = (CAPTURE_SAMPLES, "text\n");
+    let (digest, refused) = published_refused(&lock, written, unrenamed, moved);
+    assert!(refused, "premise: the rename was refused");
+    assert_eq!(digest, None, "no digest of a failed write");
+    assert!(!other.exists(), "premise: the other file took the name");
+    assert_eq!(
+        std::fs::metadata(&named).ok().map(|file| file.ino()),
+        Some(put),
+        "another writer's file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&named).ok().as_deref(),
+        Some("another writer's\n")
     );
 }
 
