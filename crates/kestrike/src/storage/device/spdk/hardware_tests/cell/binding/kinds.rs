@@ -1105,6 +1105,10 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     std::process::exit(noted(status, case))
 }
 
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
 pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
     match kinds {
         Kinds::Measure => measured(),

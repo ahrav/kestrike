@@ -60,7 +60,7 @@ mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
-#[cfg(feature = "measure")]
+#[cfg(all(feature = "measure", not(test)))]
 pub use cell::subcommands::main as measure;
 
 #[cfg(test)]

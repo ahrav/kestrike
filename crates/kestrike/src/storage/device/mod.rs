@@ -208,7 +208,7 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
-#[cfg(feature = "measure")]
+#[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
 #[cfg(test)]

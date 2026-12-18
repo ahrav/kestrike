@@ -77,6 +77,10 @@ impl Subcommand {
         format!("{CELL}::{module}::{name}")
     }
 
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the cases run each command through its own case")
+    )]
     pub(crate) fn run(self) -> ! {
         match self {
             Self::Measure => measure::run(),
@@ -97,6 +101,10 @@ impl Subcommand {
 pub(crate) const LISTED: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
 pub(crate) enum Kinds {
     Measure,
     Owner,
@@ -147,6 +155,7 @@ pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
     }
 }
 
+#[cfg(not(test))]
 pub fn main() -> ! {
     BINARY.store(true, Ordering::Release);
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
