@@ -20,6 +20,7 @@ struct Prepared {
     text: String,
     code: String,
     modules: Vec<Range<usize>>,
+    opens_file: bool,
 }
 
 impl Prepared {
@@ -119,6 +120,7 @@ impl<'a> Reader<'a> {
                     text: scope.text,
                     code,
                     modules,
+                    opens_file: scope.opens_file,
                 }
             })
             .collect();
@@ -168,7 +170,7 @@ impl<'a> Reader<'a> {
         let (scopes, places) = self.definition(test, crate_name)?;
         let mut said = places.iter().map(|(scope, span)| {
             let scope = &scopes[*scope];
-            expected_panic(&scope.text, &scope.code, span.clone())
+            expected_panic(&scope.text, &scope.code, span.clone(), scope.opens_file)
         });
         let Some(first) = said.next() else {
             return Ok(ExpectedPanic::NoText);

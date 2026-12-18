@@ -100,13 +100,22 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
 /// where the run of attributes ends at code that the reader's mask shows blank: the function
 /// the compiler reads there is then not known to be the one the reader selected.
-pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
+/// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
+/// the body of an inline module opens none, so the compiler discards no line of it.
+pub(super) fn expected_panic(
+    source: &str,
+    code: &str,
+    item: Range<usize>,
+    opens_file: bool,
+) -> ExpectedPanic {
     // The reader's mask made the item's span, so the item's run of one-line attributes is
     // counted in that mask. Behind an interpreter line the second mask can show a line of that
     // run blank, as the end of a comment, and the attributes are read there from the header up.
     let header = item.start + attribute_run(&code[item.clone()]);
-    let line = shebang_end(source);
-    let behind = interpreted(source).then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
+    let behind = (opens_file && interpreted(source)).then(|| {
+        let line = shebang_end(source);
+        " ".repeat(line) + &rust_text::code(&source[line..])
+    });
     let read = behind.as_deref().unwrap_or(code);
     if behind.is_some() && read[header..item.end] != code[header..item.end] {
         return ExpectedPanic::Unreadable;
