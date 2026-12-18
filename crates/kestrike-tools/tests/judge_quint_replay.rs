@@ -31,14 +31,18 @@
 //! intentionally changes its expected result, and document why.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, openat, statat, symlinkat};
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
@@ -808,35 +812,132 @@ impl Fixture {
     }
 }
 
-/// `below` joins the document's path `relative` to `scratch`.
-///
-/// # Panics
-///
-/// `below` panics for a path with a component other than a name, which would leave `scratch`.
-fn below(scratch: &Path, relative: &str) -> PathBuf {
-    let path = Path::new(relative);
-    assert!(
-        path.components()
-            .all(|part| matches!(part, Component::Normal(_))),
-        "{relative} leaves the row's directory"
-    );
-    for above in path.ancestors().skip(1) {
-        let linked =
-            fs::symlink_metadata(scratch.join(above)).is_ok_and(|entry| entry.is_symlink());
-        assert!(
-            above.as_os_str().is_empty() || !linked,
-            "{relative} runs through the link {}",
-            above.display()
-        );
+/// `Rooted` holds the row's directory descriptor as the starting point for entry lookup.
+/// [`Rooted::at`] opens each directory above an entry with `openat`, `O_NOFOLLOW` and
+/// `O_DIRECTORY` relative to its parent descriptor, and passes the descriptor of the entry's own
+/// directory to `make`. If a symlink replaces an opened directory at its path, `make` still
+/// receives the descriptor for the original directory.
+struct Rooted<'h> {
+    path: PathBuf,
+    held: OwnedFd,
+    /// After it opens the directories above an entry, [`Rooted::at`] calls `between` with the
+    /// entry's path, then calls `make`.
+    between: &'h dyn Fn(&str),
+}
+
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+fn unwatched(_: &str) {}
+
+impl<'h> Rooted<'h> {
+    /// `opened` opens the row's directory `path` with `O_NOFOLLOW` and `O_DIRECTORY`.
+    fn opened(path: &Path) -> Rooted<'static> {
+        Rooted::watched(path, &unwatched)
     }
-    scratch.join(path)
+
+    /// `watched` opens `path` as [`Rooted::opened`] does and installs `between` as the pre-entry
+    /// callback.
+    fn watched(path: &Path, between: &'h dyn Fn(&str)) -> Self {
+        let held = rustix::fs::open(path, DIRECTORY, Mode::empty())
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        Self {
+            path: path.to_owned(),
+            held,
+            between,
+        }
+    }
+
+    /// `at` opens each directory above the document's path `relative` beneath the row's
+    /// descriptor and calls `make` with the descriptor of the directory that holds the entry and
+    /// the entry's own name. For a path of one name, that descriptor is the row's own.
+    ///
+    /// # Panics
+    ///
+    /// `at` panics where `relative` holds no component or a component other than
+    /// `Component::Normal`, where a directory above the entry is a link or fails to open, and
+    /// where `make` fails.
+    fn at<T>(
+        &self,
+        relative: &str,
+        make: impl FnOnce(BorrowedFd<'_>, &OsStr) -> rustix::io::Result<T>,
+    ) -> T {
+        let path = Path::new(relative);
+        assert!(
+            path.components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "{relative} leaves the row's directory"
+        );
+        let mut names: Vec<&OsStr> = path.components().map(Component::as_os_str).collect();
+        let leaf = names
+            .pop()
+            .unwrap_or_else(|| panic!("{relative:?} names no entry of the row"));
+        let mut opened: Option<OwnedFd> = None;
+        let mut walked = PathBuf::new();
+        for name in names {
+            walked.push(name);
+            let above = opened.as_ref().map_or(self.held.as_fd(), AsFd::as_fd);
+            let next = openat(above, name, DIRECTORY, Mode::empty()).unwrap_or_else(|error| {
+                let linked = statat(above, name, AtFlags::SYMLINK_NOFOLLOW)
+                    .is_ok_and(|entry| FileType::from_raw_mode(entry.st_mode) == FileType::Symlink);
+                assert!(
+                    !linked,
+                    "{relative} runs through the link {}",
+                    walked.display()
+                );
+                panic!("{relative}: {}: {error}", walked.display())
+            });
+            opened = Some(next);
+        }
+        (self.between)(relative);
+        let above = opened.as_ref().map_or(self.held.as_fd(), AsFd::as_fd);
+        make(above, leaf).unwrap_or_else(|error| panic!("{relative}: {error}"))
+    }
+
+    fn directory(&self, relative: &str) {
+        self.at(relative, |above, name| {
+            mkdirat(above, name, Mode::from_raw_mode(0o755))
+        });
+    }
+
+    /// `file` creates the file `relative` exclusively and writes `text` to it.
+    fn file(&self, relative: &str, text: &str) {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let made = self.at(relative, |above, name| {
+            openat(above, name, flags, Mode::from_raw_mode(0o644))
+        });
+        fs::File::from(made)
+            .write_all(text.as_bytes())
+            .unwrap_or_else(|error| panic!("{relative}: {error}"));
+    }
+
+    fn link(&self, relative: &str, target: &str) {
+        self.at(relative, |above, name| symlinkat(target, above, name));
+    }
+
+    /// `read` returns the bytes of the file `relative`, opened with `O_NOFOLLOW` and `O_NONBLOCK`.
+    fn read(&self, relative: &str) -> Vec<u8> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let opened = self.at(relative, |above, name| {
+            openat(above, name, flags, Mode::empty())
+        });
+        let mut bytes = Vec::new();
+        fs::File::from(opened)
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|error| panic!("{relative}: {error}"));
+        bytes
+    }
 }
 
 /// `expanded` returns `text` with each token of an input in its place: the row's directory, the
 /// checkout's `models`, the digest of its registry, each shard's `--case` lines and the digest of
-/// each named file below `scratch` as it stands.
-fn expanded(text: &str, scratch: &Path, fixture: &Fixture) -> String {
-    let mut text = text.replace("<scratch>", scratch.to_str().expect("a UTF-8 path"));
+/// each named file below the row's directory as it stands, read through [`Rooted::read`].
+fn expanded(text: &str, rooted: &Rooted<'_>, fixture: &Fixture) -> String {
+    let scratch = rooted.path.to_str().expect("a UTF-8 path");
+    let mut text = text.replace("<scratch>", scratch);
     if text.contains("\"<models>\"") {
         text = text.replace("\"<models>\"", models());
     }
@@ -859,22 +960,10 @@ fn expanded(text: &str, scratch: &Path, fixture: &Fixture) -> String {
     }
     while let Some(at) = text.find("<sha256:") {
         let end = at + text[at..].find('>').expect("a digest token ends");
-        let read = fs::read(below(scratch, &text[at + 8..end])).expect("the named file reads");
+        let read = rooted.read(&text[at + 8..end]);
         text.replace_range(at..=end, &hexdigest(&read));
     }
     text
-}
-
-/// `put` creates the file `path` exclusively and writes `text` to it.
-fn put(path: &Path, text: &str) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    file.write_all(text.as_bytes())
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 fn make(path: &Path) {
@@ -884,20 +973,19 @@ fn make(path: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-/// `materialized` writes the entries of `files` below `scratch`, in their order.
-fn materialized(scratch: &Path, files: &[Value], fixture: &Fixture) {
+/// A `<sha256:path>` token can reference a file created by an earlier entry in `files`.
+fn materialized(rooted: &Rooted<'_>, files: &[Value], fixture: &Fixture) {
     for made in files {
         let of = "a file of a row";
         let entry = object_of(made, of).expect(of);
         let text = |name: &str| text_of(entry.get(name).expect(of), of).expect(of);
-        let path = below(scratch, &text("path"));
+        let path = text("path");
         match text("kind").as_str() {
-            "directory" => make(&path),
-            "file" => put(&path, &expanded(&text("text"), scratch, fixture)),
-            "link" => symlink(expanded(&text("target"), scratch, fixture), &path)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display())),
-            "results" => put(&path, &results(entry, scratch, fixture)),
-            "cases" => cases(&path, entry, fixture),
+            "directory" => rooted.directory(&path),
+            "file" => rooted.file(&path, &expanded(&text("text"), rooted, fixture)),
+            "link" => rooted.link(&path, &expanded(&text("target"), rooted, fixture)),
+            "results" => rooted.file(&path, &results(entry, rooted, fixture)),
+            "cases" => cases(rooted, &path, entry, fixture),
             kind => panic!("{kind} is no kind of a row's file"),
         }
     }
@@ -906,10 +994,10 @@ fn materialized(scratch: &Path, files: &[Value], fixture: &Fixture) {
 /// The text of a results record: the entry's `head` members, then each selected case's result in
 /// the runner's order, a case of `omit` left out and a case of `replace` in its replacement's
 /// text, then the results of `append`.
-fn results(entry: &Object, scratch: &Path, fixture: &Fixture) -> String {
+fn results(entry: &Object, rooted: &Rooted<'_>, fixture: &Fixture) -> String {
     let of = "a results entry";
     let text = |name: &str| text_of(entry.get(name).expect(of), of).expect(of);
-    let output = expanded(&text("output"), scratch, fixture);
+    let output = expanded(&text("output"), rooted, fixture);
     let omitted = match entry.get("omit") {
         Some(omit) => texts_of(omit, of).expect(of),
         None => Vec::new(),
@@ -941,7 +1029,7 @@ fn results(entry: &Object, scratch: &Path, fixture: &Fixture) -> String {
     }
     format!(
         "{{{}, \"results\": [{}]}}\n",
-        expanded(&text("head"), scratch, fixture),
+        expanded(&text("head"), rooted, fixture),
         texts.join(", ")
     )
 }
@@ -949,9 +1037,9 @@ fn results(entry: &Object, scratch: &Path, fixture: &Fixture) -> String {
 /// `cases` makes the directory `path` and, for each selected case in name order up to the entry's
 /// `first`, the case's directory with its input texts and its log. A file of `texts` takes the
 /// entry's text, a file of `links` is a symbolic link, and a file of `without` is left out.
-fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
+fn cases(rooted: &Rooted<'_>, path: &str, entry: &Object, fixture: &Fixture) {
     let of = "a cases entry";
-    make(path);
+    rooted.directory(path);
     let mut selected = fixture.selected(entry.get("select").expect(of));
     selected.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let first = match entry.get("first") {
@@ -968,8 +1056,8 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
             .get(&case.name)
             .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
             .texts;
-        let directory = path.join(&case.name);
-        make(&directory);
+        let directory = format!("{path}/{}", case.name);
+        rooted.directory(&directory);
         let mut texts: Vec<(&str, &str)> = listed
             .iter()
             .map(|(file, text)| (file.as_str(), text.as_str()))
@@ -992,10 +1080,11 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
             );
         }
         for (file, text) in texts {
+            let made = format!("{directory}/{file}");
             if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
-                symlink(target, directory.join(file)).expect("the link is made");
+                rooted.link(&made, target);
             } else if !without.iter().any(|name| name == file) {
-                put(&directory.join(file), text);
+                rooted.file(&made, text);
             }
         }
     }
@@ -1287,7 +1376,8 @@ fn started(row: &Row, document: &Document) -> Given {
     let made =
         Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
     let scratch = made.0.as_path();
-    materialized(scratch, &document.files[&row.name], fixture);
+    let rooted = Rooted::opened(scratch);
+    materialized(&rooted, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
     let mut command = tool_command("judge-quint", (!row.at_top).then_some(scratch));
     for argument in &row.arguments {
@@ -1306,7 +1396,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
     };
     for (name, text) in &row.derived {
-        let text = expanded(text, scratch, fixture);
+        let text = expanded(text, &rooted, fixture);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1686,7 +1776,7 @@ fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
     let made =
         Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
     let scratch = made.0.clone();
-    put(&scratch.join("file"), "made\n");
+    Rooted::opened(&scratch).file("file", "made\n");
     DirBuilder::new()
         .mode(0o700)
         .create(scratch.join("directory"))
@@ -2076,7 +2166,7 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
     entry.insert("select", Value::Integer(shard.into()));
     let fixture = &document.fixture;
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cases(&path, &entry, fixture);
+        cases(&Rooted::opened(&made.0), "cases", &entry, fixture);
     }));
     let panicked = ended.expect_err("an unlisted case fails");
     let said = panicked
@@ -2113,7 +2203,7 @@ fn a_row_file_beneath_an_earlier_link_entry_is_refused_before_its_write() {
     ];
     let document = recorded();
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        materialized(&row, &files, &document.fixture);
+        materialized(&Rooted::opened(&row), &files, &document.fixture);
     }));
     let panicked = ended.expect_err("an entry beneath a link fails");
     let said = panicked
@@ -2121,6 +2211,101 @@ fn a_row_file_beneath_an_earlier_link_entry_is_refused_before_its_write() {
         .expect("the failure is a sentence");
     assert_eq!(said, "out/escape.txt runs through the link out");
     assert!(!elsewhere.join("escape.txt").exists());
+}
+
+/// Between the parent open and the entry write, the hook replaces the parent path with a symlink
+/// to `elsewhere`, for a row's file, a case's text file and a case's link. The write fails on the
+/// removed directory, and `elsewhere`, outside the row, stays empty.
+#[test]
+fn a_checked_directory_replaced_by_a_link_before_the_write_takes_no_entry_outside_the_row() {
+    let document = recorded();
+    let shard = document.fixture.cases[0].shard;
+    let name = document
+        .fixture
+        .cases
+        .iter()
+        .filter(|made| made.shard == shard)
+        .map(|made| made.name.as_str())
+        .min()
+        .expect("the shard holds a case");
+    let shard = u64::try_from(shard).expect("a shard is a small count");
+    let listed: Vec<Value> = inputs()[name]
+        .texts
+        .iter()
+        .map(|(file, _)| Value::String(file.clone().into()))
+        .collect();
+    let own = |member: Value| {
+        let mut own = Object::new();
+        own.insert(name, member);
+        Value::Object(own)
+    };
+    let cases_entry = |linked: bool| {
+        let mut entry = Object::new();
+        entry.insert("select", Value::Integer(shard.into()));
+        entry.insert("first", Value::Integer(1u64.into()));
+        entry.insert("without", own(Value::Array(listed.clone())));
+        if linked {
+            let mut links = Object::new();
+            links.insert("quint.log", Value::String("elsewhere.log".into()));
+            entry.insert("links", own(Value::Object(links)));
+        }
+        entry
+    };
+    let mut row_files = Vec::new();
+    for (path, kind) in [("out", "directory"), ("out/escape.txt", "file")] {
+        let mut entry = Object::new();
+        entry.insert("path", Value::String(path.into()));
+        entry.insert("kind", Value::String(kind.into()));
+        entry.insert("text", Value::String("x".into()));
+        row_files.push(Value::Object(entry));
+    }
+    let case_log = format!("cases/{name}/quint.log");
+    let case_directory = format!("cases/{name}");
+    let text = cases_entry(false);
+    let link = cases_entry(true);
+    let makes: [(&str, &str, &dyn Fn(&Rooted<'_>)); 3] = [
+        ("out/escape.txt", "out", &|rooted| {
+            materialized(rooted, &row_files, &document.fixture);
+        }),
+        (&case_log, &case_directory, &|rooted| {
+            cases(rooted, "cases", &text, &document.fixture);
+        }),
+        (&case_log, &case_directory, &|rooted| {
+            cases(rooted, "cases", &link, &document.fixture);
+        }),
+    ];
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    for (entry, checked, make_all) in makes {
+        let made =
+            Scratch(make_temp_dir("judge-quint-swap-", &root).expect("the directory is made"));
+        let row = made.0.join("row");
+        let elsewhere = made.0.join("elsewhere");
+        make(&row);
+        make(&elsewhere);
+        let swapped = row.join(checked);
+        let between = |reached: &str| {
+            if reached == entry {
+                fs::remove_dir(&swapped).expect("the checked directory goes");
+                symlink(&elsewhere, &swapped).expect("the link takes its place");
+            }
+        };
+        let rooted = Rooted::watched(&row, &between);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_all(&rooted)));
+        let panicked = ended.expect_err("a make through the replaced directory fails");
+        let said = panicked
+            .downcast_ref::<String>()
+            .expect("the failure is a sentence");
+        let gone = std::io::Error::from_raw_os_error(libc::ENOENT);
+        assert_eq!(said, &format!("{entry}: {gone}"));
+        let link = fs::symlink_metadata(&swapped).expect("the link stands");
+        assert!(link.is_symlink(), "{entry}");
+        let outside = fs::read_dir(&elsewhere).expect("the outside directory lists");
+        assert_eq!(outside.count(), 0, "{entry}");
+        let beside = fs::read_dir(&made.0).expect("the scratch directory lists");
+        assert_eq!(beside.count(), 2, "{entry}");
+    }
 }
 
 #[test]
@@ -2153,7 +2338,7 @@ fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
         entry.insert("first", Value::Integer(1u64.into()));
         entry.insert("texts", Value::Object(own));
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cases(&path, &entry, &document.fixture);
+            cases(&Rooted::opened(&made.0), "cases", &entry, &document.fixture);
         }));
         let panicked = ended.expect_err("a file name outside the case's directory fails");
         let said = panicked
