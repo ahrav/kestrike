@@ -1545,7 +1545,7 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// read of are those no successful read covers whole: a read that ended in an error, a write, a write delivered
 /// under the token of that failed read, and a read of a neighbouring unit deliver none.
 #[test]
-fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
+fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     let tenure = Tenure { g: 3, a: 12 };
     let rows = |unit| {
         [
