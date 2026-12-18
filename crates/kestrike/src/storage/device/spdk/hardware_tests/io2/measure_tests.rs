@@ -2413,7 +2413,7 @@ fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_prefligh
     let steps = [
         at(preflight),
         at("let binder = match gate("),
-        at("= entered("),
+        at("= entered_with("),
         at("= retired_earlier("),
         at("bind(&device, "),
     ];
@@ -3015,7 +3015,7 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     };
     let before = entries(state.path());
     let user = owner(state.path());
-    let refused = entered_beside(&own.base(), user, state.path(), probe).map(|_| ());
+    let refused = entered_beside(&own.base(), user, state.path(), |_| None, probe).map(|_| ());
     assert_eq!(refused, refusal, "the device directory itself");
     assert_eq!(entries(state.path()), before, "no lock file is made");
 
@@ -3036,7 +3036,7 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     };
     let before = entries(device);
     let user = owner(&given.state);
-    let refused = entered_beside(&given.base(), user, device, probe).map(|_| ());
+    let refused = entered_beside(&given.base(), user, device, |_| None, probe).map(|_| ());
     assert_eq!(refused, refusal, "a path led to the device directory");
     assert_eq!(entries(device), before, "no lock file is made");
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
@@ -3057,7 +3057,7 @@ fn a_guarded_directory_beside_the_device_directory_is_admitted() {
         probes.set(probes.get() + 1);
         Ok(probed(&inputs))
     };
-    let entry = entered_beside(&base, user, &device, probe);
+    let entry = entered_beside(&base, user, &device, |_| None, probe);
     let (_guard, Admission { lock, .. }) = entry.expect("a directory beside the device's");
     assert_eq!(probes.get(), 1, "the admission calls its probe");
     let lifecycle = state.path().join("cell-lifecycle.lock");
@@ -3065,10 +3065,67 @@ fn a_guarded_directory_beside_the_device_directory_is_admitted() {
     drop(lock);
 }
 
+/// Under its guard and ahead of every lock, a run compares its inputs with the entry at the owner lock's name in the guarded directory (`locked_input`). An input that is a second name of a lock file that stands is refused by its variable with no probe called and every entry of the directory as it stood: no lifecycle lock file is made, and the lock file keeps its mode, which the owner lock's acquisition would set. Inputs beside the entry are admitted, and so are all where no entry stands at the name.
+#[test]
+fn an_input_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahead_of_every_lock() {
+    use super::measure::{entered_beside, locked_input};
+    use std::os::unix::fs::PermissionsExt;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let user = owner(state.path());
+    let device = outside.path().join("no-device-directory");
+    let held = state.path();
+    assert_eq!(locked_input(&unset, &given, held), None, "no lock file");
+    let lock_file = held.join("bind.lock");
+    std::fs::write(&lock_file, "").unwrap();
+    std::fs::set_permissions(&lock_file, PermissionsExt::from_mode(0o644)).unwrap();
+    assert_eq!(locked_input(&unset, &given, held), None, "beside it");
+    let second = outside.path().join("workload.json");
+    std::fs::hard_link(&lock_file, &second).expect("premise: one file system");
+    let linked = Inputs {
+        workload: second,
+        ..given.clone()
+    };
+    let by_its_variable = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(locked_input(&unset, &linked, held), by_its_variable);
+
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&linked))
+    };
+    let before = entries(held);
+    let unlocked = |held: &Path| locked_input(&unset, &linked, held);
+    let entry = entered_beside(&linked.base(), user, &device, unlocked, probe);
+    let refused = entry.map(|_| ());
+    assert_eq!(refused, Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(
+        entries(held),
+        before,
+        "each entry as it stood, its mode too"
+    );
+
+    // A lock file of one name beside the inputs is no input's entry, and the run is admitted.
+    let other = Dir::new();
+    let beside = inputs(other.path(), false);
+    let user = owner(other.path());
+    std::fs::write(other.path().join("bind.lock"), "").unwrap();
+    let unlocked = |held: &Path| locked_input(&unset, &beside, held);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&beside))
+    };
+    let entry = entered_beside(&beside.base(), user, &device, unlocked, probe);
+    let (_guard, Admission { lock, .. }) = entry.expect("inputs beside the lock file");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    drop(lock);
+}
+
 #[test]
 fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_release_or_hand_back() {
     let source = include_str!("measure.rs");
-    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    guard.alone()?.admitting(base, owner, probe)\n}";
+    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    if let Some(name) = unlocked(&guard.held()) {\n        return Err(name.to_owned());\n    }\n    guard.alone()?.admitting(base, owner, probe)\n}";
     assert_eq!(source.matches(entry).count(), 1, "ahead of the admission");
     let through = "let cycle = lifecycle(&self.held()).map_err(";
     assert_eq!(source.matches(through).count(), 1, "the guarded directory");
@@ -3082,7 +3139,7 @@ fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_releas
     assert_eq!(driver.matches("cycle_freed(").count(), 1);
     let at = |text: &str| driver.find(text).expect("a step of the driver");
     let steps = [
-        at("= entered("),
+        at("= entered_with("),
         at("bind(&device, "),
         at("tenured("),
         at("released_in(&device.serial, "),
@@ -3655,20 +3712,23 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     assert_eq!(calls(".admitting("), 1);
     assert_eq!(
         calls(
-            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    guard.alone()?.admitting(base, owner, probe)\n}"
+            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    if let Some(name) = unlocked(&guard.held()) {\n        return Err(name.to_owned());\n    }\n    guard.alone()?.admitting(base, owner, probe)\n}"
         ),
         1
     );
     assert_eq!(
         calls(
-            "let device = Path::new(super::super::cell::device::DEVICE_DIR);\n    entered_beside(base, owner, device, probe)\n}"
+            "let device = Path::new(super::super::cell::device::DEVICE_DIR);\n    entered_beside(base, owner, device, |_| None, probe)\n}"
         ),
         1,
         "the entry hands in the cell's device directory"
     );
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    assert_eq!(driver.matches("= entered(&inputs.base(), 0, ").count(), 1);
+    assert_eq!(
+        driver.matches("= entered_with(var, &inputs, 0, ").count(),
+        1
+    );
     assert_eq!(
         driver.matches("admit").count(),
         driver.matches("admitted").count()
@@ -3681,7 +3741,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
     let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
@@ -3692,7 +3752,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
         assert_eq!(driver.matches(direct).count(), 0, "{direct}");
     }
     assert_eq!(driver.matches("retired_earlier(").count(), 1);
-    assert_eq!(driver.matches("entered(").count(), 1, "one admission");
+    assert_eq!(driver.matches("entered_with(").count(), 1, "one admission");
     let at = |text: &str| driver.find(text).expect("counted above");
     assert!(at(probed) < at(admission) && at(admission) < at(check) && at(check) < at(retirement));
     let checks = source.split("\npub(super) fn retired_input(").nth(1);
@@ -6497,7 +6557,7 @@ fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor
     let at = |text: &str| driver.find(text).expect(text);
     let steps = [
         at("let binder = match gate("),
-        at("= entered("),
+        at("= entered_with("),
         at("state: lock.0.state_dir().to_owned(),"),
         at(built),
         at("unwound(&device, standing, (&binder, "),

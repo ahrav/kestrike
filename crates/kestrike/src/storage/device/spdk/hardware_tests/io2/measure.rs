@@ -74,12 +74,18 @@ variable with exit 2, whatever spelling leads there: a hard link, another mount 
 link at a staging name read the same numbers. The check runs under the owner lock ahead of the device's read,
 and again ahead of the removal of an earlier run's files. The reserved entries of the state directory are
 cell-record, cell-samples, cell-samples-capture, cell-identity, mappings, cell-unstopped, cell-owner,
-cell-owner-scope, cell-release, soak-store, soak-store.kept and soak-store.removed, each also with .tmp behind
-its name; mappings, mappings.tmp and bind.lock inside cell-release; and every entry whose name ahead of its
+cell-owner-scope, cell-release, soak-store, soak-store.kept, soak-store.removed, soak-store.retiring and
+soak-store.keeping, each also with .tmp behind
+its name; mappings, mappings.tmp and bind.lock inside cell-release; every entry inside soak-store,
+soak-store.kept and soak-store.removed, the store's records; and every entry whose name ahead of its
 first dot is soak-store. An input with a level that cannot be read, otherwise than as a missing entry, or
 whose path leads through more than forty links nested one in another, is refused by its variable as well. A
 reserved entry that cannot be read, a device directory that stands and cannot be listed among them, refuses
 the run by KESTRIKE_CELL_STATE.
+Under its guard and ahead of every lock, a run compares each input in the same way with the entry at
+bind.lock in the state directory, the owner lock's file, whose mode the lock's acquisition sets to 0600: an
+input that is that entry or is reached through it is refused by its variable with exit 2, with no lock taken
+and the entry's mode as it stood.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
@@ -591,7 +597,7 @@ const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 /// [`reserved_numbers`] returns reserved (device, inode) pairs and keeps each listed directory open through the caller's comparisons.
 type Reserved = (std::collections::HashSet<(u64, u64)>, Vec<std::fs::File>);
 
-/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. With the numbers it returns the open descriptor of each directory whose entries it lists, the soak store's three and `device`, each where it stands, so that each stays open through its caller's comparisons. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
+/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. With the numbers it returns the open descriptor of each directory whose entries it lists, the soak store's three and `device`, each where it stands, so that each stays open through its caller's comparisons. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation, sets the mode of a lock file that stands to 0600 and locks it: a run compares its inputs with the entry at that name ahead of its first acquisition of the lock ([`locked_input`]), so the inventory does not hold it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -703,11 +709,20 @@ pub(super) fn aliased_beside(
     held: &Path,
     device: &Path,
 ) -> Option<&'static str> {
-    use std::os::unix::fs::MetadataExt;
     // Each listed directory's descriptor stays open through the comparisons.
     let Ok((named, _listed)) = reserved_numbers(held, device) else {
         return Some("KESTRIKE_CELL_STATE");
     };
+    aliased_among(var, inputs, &named)
+}
+
+/// The variable of the first input whose path leads to or through an entry of `named`, a set of device and inode numbers, by the comparison that [`aliased_beside`] states: each level of the path as given, read with links followed and with none followed at the level, the path resolved at its deepest standing directory, and each level of each link's target the path leads through ([`walked`]). A level that cannot be read for another reason than a missing entry counts as an entry of the set.
+fn aliased_among(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    named: &std::collections::HashSet<(u64, u64)>,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
     let numbered = |read: std::io::Result<std::fs::Metadata>| match read {
         Ok(found) => named.contains(&(found.dev(), found.ino())),
         Err(error) => !missing(&error),
@@ -728,6 +743,24 @@ pub(super) fn aliased_beside(
         through.then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(aliased)
+}
+
+/// The name of the owner lock's file in a state directory. The binder's lock keeps its constant private, so it is spelled here.
+const OWNER_LOCK: &str = "bind.lock";
+
+/// The variable of the first input whose path leads to or through the entry at the owner lock's name in `held`, the held form of a run's guarded directory, by the entry's device and inode ([`aliased_among`]). A run makes this check under its guard and ahead of its first acquisition of the owner lock: the acquisition sets the mode of a lock file that stands to 0600, so an input that is a second name of that file, its numbers reached through another mount or a link, is refused here with its mode as it stood. The entry is read with no link followed. `None` where no entry stands at the name, since the acquisition then makes a file of its own, and the state's variable where the name cannot be read.
+pub(super) fn locked_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
+        Ok(entry) => std::collections::HashSet::from([(entry.dev(), entry.ino())]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("KESTRIKE_CELL_STATE"),
+    };
+    aliased_among(var, inputs, &named)
 }
 
 /// The refusal of a run whose identity record, read in the directory its owner lock holds, is not the run's own.
@@ -975,20 +1008,34 @@ pub(crate) const GUARDED_ELSEWHERE: &str =
 
 /// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, then the cell's rule of a state directory on the guarded directory, then the cell's lifecycle lock through the guarded directory ([`AdmittedDir::alone`]), and then the cell's admission under both ([`AdmittedDir::admitting`]). The rule, mode 0700 and `owner` as the directory's owner, is read through the guard's descriptor ahead of the lifecycle lock, whose acquisition makes the lock file: a directory that the rule refuses is refused by the state's variable with no lifecycle lock taken and no lock file made in it, and the cell's admission reads the rule again at the state path, ahead of its owner lock. A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run. A run that finds the lifecycle lock held ends with [`BUSY`], with no owner lock taken and no device probed. A run whose state path was led to another directory between its guard and its admission is refused by the comparison inside its probe, and has held that directory's owner lock for the time of its admission ([`AdmittedDir::admitting`]).
 ///
-/// After checking mode and owner, `entered` repeats the input check's overlap check through the guard's descriptor ([`held_apart`]). If the state path changed after the input check and the opened directory overlaps the cell's device directory, `entered` returns the state variable's name before the lifecycle lock creates its lock file.
+/// After checking mode and owner, `entered` repeats the input check's overlap check through the guard's descriptor ([`held_apart`]). If the state path changed after the input check and the opened directory overlaps the cell's device directory, `entered` returns the state variable's name before the lifecycle lock creates its lock file. A run with its inputs enters by [`entered_with`], which also compares them with the owner lock's file ahead of every lock; `entered` itself compares none.
 pub(super) fn entered(
     base: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<(AdmittedDir, Admission), String> {
     let device = Path::new(super::super::cell::device::DEVICE_DIR);
-    entered_beside(base, owner, device, probe)
+    entered_beside(base, owner, device, |_| None, probe)
 }
 
+/// [`entered`] for a run with its inputs: ahead of the lifecycle lock and of every acquisition of the owner lock, the inputs are compared, through the guard's descriptor, with the entry at the owner lock's name in the guarded directory ([`locked_input`]), and an input that leads to that entry refuses the run by its variable, with no lock taken and no lock file's mode changed.
+pub(super) fn entered_with(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(AdmittedDir, Admission), String> {
+    let device = Path::new(super::super::cell::device::DEVICE_DIR);
+    let unlocked = |held: &Path| locked_input(var, inputs, held);
+    entered_beside(&inputs.base(), owner, device, unlocked, probe)
+}
+
+/// [`entered`] with `device` as the cell's device directory and `unlocked` as the check a run makes of the guarded directory, by its held form, ahead of every lock: behind the state rule and the overlap check ([`held_apart`]) and ahead of the lifecycle lock, the variable that `unlocked` returns refuses the run. A case hands in a device directory of its own and a check of its own.
 pub(super) fn entered_beside(
     base: &Base,
     owner: u32,
     device: &Path,
+    unlocked: impl FnOnce(&Path) -> Option<&'static str>,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<(AdmittedDir, Admission), String> {
     let guard = AdmittedDir::at(&base.state)?;
@@ -996,9 +1043,13 @@ pub(super) fn entered_beside(
     state_rule(&guard.held().join("."), owner)
         .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
     held_apart(&guard, device)?;
+    if let Some(name) = unlocked(&guard.held()) {
+        return Err(name.to_owned());
+    }
     guard.alone()?.admitting(base, owner, probe)
 }
 
+/// Whether the directory `guard` holds stands apart from the cell's device directory `device`, by the cell's overlap rule over the guard's held form: the refusal of a guarded directory that the rule reads as overlapping `device`, or that it cannot read, by the state's variable.
 pub(super) fn held_apart(guard: &AdmittedDir, device: &Path) -> Result<(), String> {
     use super::super::cell::owner::{Overlap, overlap};
     match overlap(&guard.held().join("."), device) {
@@ -1668,7 +1719,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         device(&inputs.base(), &binder, lock)
     });
     let probe = probing(var, &inputs, &held_refused, read);
-    let entry = entered(&inputs.base(), 0, probe);
+    let entry = entered_with(var, &inputs, 0, probe);
     if let Some(name) = held_refused.get() {
         return usage(name);
     }

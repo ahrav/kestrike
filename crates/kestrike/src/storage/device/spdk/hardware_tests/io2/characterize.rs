@@ -25,8 +25,8 @@ use super::super::cell::tools::{
 };
 use super::admission::admitted;
 use super::measure::{
-    AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, reread, reserved,
-    reserved_input, stepped, unmarked,
+    AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, locked_input, reread,
+    reserved, reserved_input, stepped, unmarked,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -360,14 +360,33 @@ pub(super) fn aliased(
     held: &Path,
     fio: &Path,
 ) -> Result<(), String> {
-    if let Some(name) = aliased_input(var, inputs, held) {
+    compared(inputs, fio, |inputs| aliased_input(var, inputs, held))
+}
+
+/// `unlocked` checks the shared inputs first, then `fio`, against the entry at the owner lock's name in `held`, the held form of the run's guarded directory, by device and inode (`measure::locked_input`). The run makes this check under its guard and ahead of its acquisition of the owner lock, which sets the mode of a lock file that stands to 0600: an input or a fio program that is a second name of that file is refused by its variable with its mode as it stood and no lock taken.
+pub(super) fn unlocked(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    fio: &Path,
+) -> Result<(), String> {
+    compared(inputs, fio, |inputs| locked_input(var, inputs, held))
+}
+
+/// The refusal of the first input that `taken` names, of `inputs` first and then of `fio`, fio's program, which `taken` is handed in the workload's place and which is refused by fio's variable.
+fn compared(
+    inputs: &Inputs,
+    fio: &Path,
+    taken: impl Fn(&Inputs) -> Option<&'static str>,
+) -> Result<(), String> {
+    if let Some(name) = taken(inputs) {
         return Err(name.to_owned());
     }
     let placed = Inputs {
         workload: fio.to_owned(),
         ..inputs.clone()
     };
-    match aliased_input(var, &placed, held) {
+    match taken(&placed) {
         None => Ok(()),
         Some("KESTRIKE_CELL_WORKLOAD") => Err(Reader::name("FIO")),
         Some(name) => Err(name.to_owned()),
@@ -1186,14 +1205,15 @@ pub(super) fn guarded_lock_by(
     acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
 ) -> Result<(AdmittedDir, OwnerLock), String> {
     let device = Path::new(super::super::cell::device::DEVICE_DIR);
-    guarded_lock_beside(state, owner, device, acquire)
+    guarded_lock_beside(state, owner, device, |_| Ok(()), acquire)
 }
 
-/// The `device` parameter lets a case run the overlap check against a device directory it controls.
+/// [`guarded_lock`] with `device` as the cell's device directory and `unlocked` as the check a run makes of the guarded directory, by its held form, behind the state rule and the overlap check and ahead of the acquisition: a refusal of `unlocked` ends the run with no lock asked for. A case runs the overlap check against a device directory it controls and hands in a check of its own.
 pub(super) fn guarded_lock_beside(
     state: &Path,
     owner: u32,
     device: &Path,
+    unlocked: impl FnOnce(&Path) -> Result<(), String>,
     acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
 ) -> Result<(AdmittedDir, OwnerLock), String> {
     let guard = AdmittedDir::at(state)?;
@@ -1201,6 +1221,7 @@ pub(super) fn guarded_lock_beside(
     state_rule(&guard.held().join("."), owner)
         .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
     super::measure::held_apart(&guard, device)?;
+    unlocked(&guard.held())?;
     let lock = acquire(&guard.held())
         .map_err(|error| format!("KESTRIKE_CELL_STATE: the owner lock: {:?}", error.kind()))?;
     let guarded = guard.identity();
@@ -1265,7 +1286,10 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell that is given this state directory binds the volume while fio runs on its kernel node. A command given another state directory is not held off by it, which the usage text leaves to the operator.
-    let (guard, lock) = guarded_lock(&inputs.state, 0)?;
+    // Under the guard and ahead of the owner lock's acquisition, the inputs and fio's program are compared with the entry at the lock's name: the acquisition sets that entry's mode, so an input that is the entry is refused here.
+    let beside = Path::new(super::super::cell::device::DEVICE_DIR);
+    let free = |held: &Path| unlocked(var, &inputs, held, &fio);
+    let (guard, lock) = guarded_lock_beside(&inputs.state, 0, beside, free, OwnerLock::acquire)?;
     held_admitted(&binding::held_state(&lock), 0)?;
     // The inputs and fio's program are held against the admitted directory as well, through the lock's own descriptor: the checks ahead of the lock read the state path as it led then.
     let held_inputs = Inputs {

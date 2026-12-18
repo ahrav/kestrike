@@ -2427,7 +2427,8 @@ fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
     let state = Dir::new();
     let owner = std::fs::metadata(state.path()).unwrap().uid();
     let before = entries(state.path());
-    let refused = guarded_lock_beside(state.path(), owner, state.path(), acquire).map(drop);
+    let refused =
+        guarded_lock_beside(state.path(), owner, state.path(), |_| Ok(()), acquire).map(drop);
     assert_eq!(refused, refusal, "the device directory itself");
     assert_eq!(entries(state.path()), before, "no lock file");
 
@@ -2443,10 +2444,71 @@ fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
     assert_eq!(apart, Overlap::Apart, "premise: the path as given");
     led(&second);
     let before = entries(device);
-    let refused = guarded_lock_beside(&given, owner, device, acquire).map(drop);
+    let refused = guarded_lock_beside(&given, owner, device, |_| Ok(()), acquire).map(drop);
     assert_eq!(refused, refusal, "a path led to the device directory");
     assert_eq!(entries(device), before, "no lock file");
     assert_eq!(asked.get(), 0, "no owner lock is asked for");
+}
+
+/// Under the guard and ahead of the owner lock's acquisition, `unlocked` compares the shared inputs and fio's program with the entry at the lock's name in the guarded directory, by device and inode. An input, or fio's program, that is a second name of a lock file that stands is refused by its variable; through `guarded_lock_beside` that refusal ends the run with no lock asked for and every entry of the directory as it stood, the lock file's mode among them. Inputs and a program beside the entry pass, and so do all where no entry stands at the name.
+#[test]
+fn an_input_or_fio_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahead_of_the_lock() {
+    use super::characterize::{guarded_lock_beside, unlocked};
+    use std::os::unix::fs::MetadataExt;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let own = |name: &str| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("the operator's {name}\n")).unwrap();
+        path
+    };
+    let given = Inputs {
+        state: state.path().to_owned(),
+        wc_manifest: own("wc-manifest"),
+        workload: own("workload.json"),
+        tools: own("tools"),
+        top: own("top"),
+        ..characterizing(outside.path())
+    };
+    let fio = own("fio");
+    let unset = |_: &str| None;
+    let held = state.path();
+    assert_eq!(unlocked(&unset, &given, held, &fio), Ok(()), "no lock file");
+    let lock_file = held.join("bind.lock");
+    std::fs::write(&lock_file, "").unwrap();
+    std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(unlocked(&unset, &given, held, &fio), Ok(()), "beside it");
+    let second = outside.path().join("a-second-name");
+    std::fs::hard_link(&lock_file, &second).expect("premise: one file system");
+    let linked = Inputs {
+        tools: second.clone(),
+        ..given.clone()
+    };
+    let refused = unlocked(&unset, &linked, held, &fio);
+    assert_eq!(refused, Err("KESTRIKE_CELL_TOOLS".to_owned()), "an input");
+    let refused = unlocked(&unset, &given, held, &second);
+    assert_eq!(
+        refused,
+        Err("KESTRIKE_CELL_FIO".to_owned()),
+        "fio's program"
+    );
+
+    let asked = std::cell::Cell::new(0);
+    let acquire = |held: &Path| {
+        asked.set(asked.get() + 1);
+        OwnerLock::acquire(held)
+    };
+    let device = outside.path().join("no-device-directory");
+    let before = entries(held);
+    let free = |held: &Path| unlocked(&unset, &given, held, &second);
+    let refused = guarded_lock_beside(held, owner, &device, free, acquire).map(drop);
+    assert_eq!(refused, Err("KESTRIKE_CELL_FIO".to_owned()));
+    assert_eq!(asked.get(), 0, "no owner lock is asked for");
+    assert_eq!(
+        entries(held),
+        before,
+        "each entry as it stood, its mode too"
+    );
 }
 
 #[test]
@@ -2458,7 +2520,8 @@ fn a_guarded_directory_beside_the_device_directory_gets_the_guard_and_the_lock()
     let device = state.path().with_file_name("device");
     let private = std::fs::DirBuilder::new().mode(0o700).create(&device);
     private.expect("a directory beside the state directory");
-    let admitted = guarded_lock_beside(state.path(), owner, &device, OwnerLock::acquire);
+    let admitted =
+        guarded_lock_beside(state.path(), owner, &device, |_| Ok(()), OwnerLock::acquire);
     let (guard, lock) = admitted.expect("a directory beside the device's");
     assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
     assert!(state.path().join("bind.lock").exists(), "the lock file");
@@ -2489,7 +2552,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "admitted(var, host, &inputs.state, &workload.kind)?;",
         "settled(&inputs.state, 0)?;",
         "fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;",
-        "guarded_lock(&inputs.state, 0)?;",
+        "guarded_lock_beside(&inputs.state, 0, beside, free, OwnerLock::acquire)?;",
         "held_admitted(&binding::held_state(&lock), 0)?;",
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
@@ -2515,6 +2578,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "AdmittedDir::at(state)?;",
         "state_rule(&guard.held().join(\".\"), owner)",
         "super::measure::held_apart(&guard, device)?;",
+        "unlocked(&guard.held())?;",
         "acquire(&guard.held())",
         "std::fs::symlink_metadata(state)",
         "guarded.is_some() && identity(&lock) == guarded,",
@@ -2534,7 +2598,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let (handed, _) = handed.split_once("\n}\n").expect("its end");
     for step in [
         "let device = Path::new(super::super::cell::device::DEVICE_DIR);",
-        "guarded_lock_beside(state, owner, device, acquire)",
+        "guarded_lock_beside(state, owner, device, |_| Ok(()), acquire)",
     ] {
         assert_eq!(handed.matches(step).count(), 1, "{step}");
     }
