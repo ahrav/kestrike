@@ -146,9 +146,13 @@ const HELD_READ_UNITS: usize = 7 + 3 * 2 + 1;
 /// want of units, and fewer units stay free than the extent holds, so an
 /// extent returned early would have been granted in part wherever the
 /// allocator places a grant; the terminal of the read's first command, with
-/// more of the object to read and no further command granted, leaves the
-/// right counted; the right is released once, at the read's last terminal,
-/// and service then returns the slot.
+/// more of the object to read and no further command granted, delivers one
+/// chunk, the payload's first bytes, and leaves the right counted; the count
+/// read once more behind the grant that submits the read's last command,
+/// ahead of any device turn, is still one, with no service pass and no
+/// reservation taken there; the rest of the read carries the first chunk's
+/// header and the payload's remaining bytes; the right is released once, at
+/// the read's last terminal, and service then returns the slot.
 #[test]
 fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
     let storage = wide_over(2, 8, HELD_READ_UNITS);
@@ -218,41 +222,55 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         "the held read command is still pending"
     );
     dev.control.release(token);
-    // The terminal of the read's first command is not its last: it delivers a part of the object, no further
-    // command is granted, and the right stays counted behind it.
+    // The terminal of the read's first command is not its last: it delivers one chunk, a part of the object, no
+    // further command is granted, and the right stays counted behind it.
     let mut out = Vec::with_capacity(8);
-    let mut seen = Vec::new();
-    let mut header = None;
     for _ in 0..8 {
         step(&mut dev.volume, &dev.control, &mut out);
-        for event in out.drain(..) {
-            match event {
-                ReadEvent::Chunk {
-                    op: of,
-                    info,
-                    range,
-                    chunk,
-                } => {
-                    assert_eq!(of, op);
-                    assert!(header.is_none_or(|held| held == info), "one header");
-                    header = Some(info);
-                    assert_eq!(range.start, seen.len() as u64, "in order");
-                    assert_eq!(chunk.bytes().len() as u64, range.end - range.start);
-                    seen.extend_from_slice(chunk.bytes());
-                }
-                ReadEvent::Done { .. } => {
-                    panic!("premise: the read's first command is not its last")
-                }
-            }
-        }
-        if !seen.is_empty() {
+        if !out.is_empty() {
             break;
         }
     }
     assert!(
-        !seen.is_empty() && seen.len() < payload.len(),
+        !out.is_empty(),
+        "no event of the read in eight rounds behind the release of its first command\n{}",
+        dev.control.describe()
+    );
+    let [
+        ReadEvent::Chunk {
+            op: of,
+            info,
+            range,
+            chunk,
+        },
+    ] = out.as_slice()
+    else {
+        let ended = out.iter().find_map(|event| match event {
+            ReadEvent::Done { status, .. } => Some(*status),
+            ReadEvent::Chunk { .. } => None,
+        });
+        match ended {
+            Some(status) => panic!(
+                "the read ended {status:?} with its first command's terminal; where that is `Complete`, the premise \
+                 that the read's first command is not its last is broken: {out:?}\n{}",
+                dev.control.describe()
+            ),
+            None => panic!(
+                "premise: the first command's terminal delivers one chunk: {out:?}\n{}",
+                dev.control.describe()
+            ),
+        }
+    };
+    let (taken, header) = (chunk.bytes().len(), *info);
+    assert_eq!(*of, op);
+    assert!(
+        0 < taken && taken < payload.len(),
         "premise: the first command's terminal delivers a part of the object"
     );
+    assert_eq!(*range, 0..taken as u64, "in order");
+    assert_eq!(chunk.bytes(), &payload[..taken]);
+    // The chunk's buffer returns to its pool ahead of the grants.
+    out.clear();
     assert_eq!(
         refs(&storage, slot),
         1,
@@ -268,20 +286,22 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         Ok(super::Grant::Exhausted),
         "premise: the grant submitted the read's last command"
     );
+    // This count is read ahead of any device turn: the last command is outstanding and no terminal of it has
+    // been applied.
     assert_eq!(
         refs(&storage, slot),
         1,
         "the right stays counted while the read's last command is outstanding"
     );
     let delivered =
-        super::volume_fixture::drive_from(&mut dev.volume, &dev.control, op, seen.len() as u64);
+        super::volume_fixture::drive_from(&mut dev.volume, &dev.control, op, taken as u64);
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert_eq!(
-        delivered.info, header,
+        delivered.info,
+        Some(header),
         "the rest of the read carries the first command's header"
     );
-    seen.extend_from_slice(&delivered.bytes);
-    assert_eq!(seen, payload);
+    assert_eq!(delivered.bytes, payload[taken..]);
     assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
     drain(&storage);
     assert_eq!(
