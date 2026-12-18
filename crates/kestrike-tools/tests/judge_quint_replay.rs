@@ -1700,8 +1700,7 @@ fn in_name_order(row: &Row, part: &str, succeeded: bool, raw: &str) -> Result<()
     Ok(())
 }
 
-/// `historical` maps one output of a start on enlarged evidence back to the recorded form. It refuses
-/// an output that still names a listed case.
+/// `historical` maps one output of a start on enlarged evidence back to the recorded form.
 fn historical(
     row: &Row,
     part: &str,
@@ -1733,14 +1732,38 @@ fn historical(
         }
         _ => raw.to_owned(),
     };
-    match born
-        .cases
-        .iter()
-        .find(|case| mapped.contains(case.name.as_str()))
-    {
-        Some(case) => Err(format!("{part} names the listed case {}", case.name)),
-        None => Ok(mapped),
-    }
+    Ok(mapped)
+}
+
+/// `leftover` names, with `part`, a listed case whose name `text` holds.
+fn leftover(part: &str, text: &str) -> Option<String> {
+    let named = |case: &&Made| text.contains(case.name.as_str());
+    let case = born().cases.iter().find(named)?;
+    Some(format!("{part} names the listed case {}", case.name))
+}
+
+/// `recorded_form` returns one output of the row's start as the document holds it, with the fault of
+/// its way there, if any. `enlarged` is the output behind the take-out; [`historical`] maps it, and
+/// [`normalized`] gives the mapped text the document's form, or `enlarged` itself where the mapping
+/// refused it. A mapped output must name no listed case ([`leftover`]). The scan reads the normalized
+/// text, in which the row's directory and the checkout's top stand as their tokens, so a path that
+/// holds a listed case's name names no case.
+fn recorded_form(
+    row: &Row,
+    part: &str,
+    succeeded: bool,
+    enlarged: &str,
+    added: &Added,
+    scratch: &Path,
+    digests: &[(String, String)],
+) -> (String, Option<String>) {
+    let (mapped, fault) = match historical(row, part, succeeded, enlarged, added) {
+        Ok(mapped) => (Cow::Owned(mapped), None),
+        Err(fault) => (Cow::Borrowed(enlarged), Some(fault)),
+    };
+    let text = normalized(&mapped, scratch, row, digests);
+    let fault = fault.or_else(|| leftover(part, &text));
+    (text, fault)
 }
 
 fn manifest(text: &str, added: &Added) -> String {
@@ -2726,8 +2749,8 @@ impl Completed<'_> {
 ///
 /// `started` builds the row's files from the fixture returned by [`completed`]. It holds each raw output
 /// to name order ([`in_name_order`]) ahead of the two removals, and records a fault of that read.
-/// If [`historical`] returns a fault, `started` records it and normalizes the output of
-/// [`Completed::taken_out`].
+/// Each output behind [`Completed::taken_out`] takes the document's form by [`recorded_form`], whose
+/// fault `started` records.
 fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
     let added = &prepared.added;
     let completed = completed(&prepared.fixture, row, document);
@@ -2774,11 +2797,10 @@ fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
         let raw = String::from_utf8_lossy(bytes);
         faults.extend(in_name_order(row, part, succeeded, &raw).err());
         let enlarged = completed.taken_out(&raw);
-        let mapped = historical(row, part, succeeded, &enlarged, added).unwrap_or_else(|fault| {
-            faults.push(fault);
-            enlarged
-        });
-        normalized(&mapped, scratch, row, &digests)
+        let (text, fault) =
+            recorded_form(row, part, succeeded, &enlarged, added, scratch, &digests);
+        faults.extend(fault);
+        text
     };
     let (mut written, mut other) = (BTreeMap::new(), Vec::new());
     for (path, state) in &after {
@@ -3868,15 +3890,17 @@ fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
 
     let row = document.rows.iter().find(|row| row.word == "judge");
     let row = row.expect("the document holds a row of judge");
-    assert_eq!(
-        historical(row, "stderr", false, &format!("{first} failed\n"), &added),
-        Err(format!("stderr names the listed case {first}"))
-    );
+    let scratch = Path::new("/scratch").join(format!("row-{first}"));
+    let form = |raw: &str| recorded_form(row, "stderr", false, raw, &added, &scratch, &[]);
+    let named = format!("{first} failed\n");
+    let fault = format!("stderr names the listed case {first}");
+    assert_eq!(form(&named), (named.clone(), Some(fault)));
     let recorded = format!("{held} failed\n");
-    assert_eq!(
-        historical(row, "stderr", false, &recorded, &added),
-        Ok(recorded.clone())
-    );
+    assert_eq!(form(&recorded), (recorded.clone(), None));
+    // The path of this row's directory holds a listed case's name, and its token holds none.
+    let within = format!("{}/evidence is no directory\n", scratch.display());
+    let held_as = "<scratch>/evidence is no directory\n".to_owned();
+    assert_eq!(form(&within), (held_as, None));
 
     let receipt = |listed: &[String], executions: usize| {
         let executed = [held].into_iter().chain(listed.iter().map(String::as_str));
