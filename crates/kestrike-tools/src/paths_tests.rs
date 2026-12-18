@@ -53,16 +53,23 @@ use scratch::{exposed, exposes, made_private, root_id, shares};
 
 impl Scratch {
     /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
-    /// checks nothing of `parent` but that its path is absolute. The caller passes a path of which
-    /// only this user and root rename an entry, from the root down to `parent`, until the scratch
-    /// drops: the drop removes by that path, whatever the working directory then is. A directory
-    /// inside another scratch is such a parent, and a parent of another origin goes to
-    /// [`Scratch::within`]. The `tools` test executable has no such entry.
+    /// checks nothing of `parent` but that its path is absolute. It is for a caller that has
+    /// established its parent itself: only this user and root rename an entry of the path, from the
+    /// root down to `parent`, until the scratch has dropped. The drop removes by the absolute
+    /// spelling that was passed in and holds nothing of the parent: a parent reached through a link
+    /// that follows the working directory, such as `/proc/self/cwd`, follows it at the drop too. A
+    /// directory inside another scratch is such a parent only while the containing value stays
+    /// alive until this one has dropped, and a directory whose lineage the caller has checked
+    /// itself is one while that check holds. A caller that has not established its parent uses
+    /// [`Scratch::within`]. `made` returns an error of the making, so a caller with more than one
+    /// parent can try the next. The `tools` test executable has no such entry.
     ///
     /// # Errors
     ///
-    /// `made` returns the error of a `mkdir` or a mode step that fails for another reason than a
-    /// taken name, which it passes over for the next.
+    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir` or a mode step
+    /// that fails for another reason than a taken name, which it passes over for the next: an
+    /// error of the system's kind that reads as the path, a colon and the system's text, and holds
+    /// no system error code.
     ///
     /// # Panics
     ///
@@ -1177,15 +1184,15 @@ fn a_label_that_holds_a_slash_is_refused_before_mkdir() {
 }
 
 /// The library's entries that check no lineage take an absolute parent, since the drop removes by
-/// the path the scratch holds. A relative parent is refused by the sentence that names it, where a
-/// `mkdir` below the working directory would fail with another text.
+/// the spelling of the path the scratch holds. A relative parent is refused by the sentence that
+/// names it, where a `mkdir` below the working directory would fail with another text.
 #[test]
 fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
     let refused = std::panic::catch_unwind(|| Scratch::under(Path::new("absent/parent"), "paths"));
     let panic = refused.err().expect("the parent is refused");
     let said = panic.downcast_ref::<String>().map(String::as_str);
-    let sentence = "the scratch parent absent/parent is relative; pass an absolute path, by which \
-                    the drop removes the directory whatever the working directory then is";
+    let sentence = "the scratch parent absent/parent is relative; pass an absolute path: the drop \
+                    removes the directory by the spelling it was made at";
     assert_eq!(said, Some(sentence));
 }
 

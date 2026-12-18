@@ -3099,8 +3099,10 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `scratch` makes a directory of the checked helper under the scratch root, where no user other
-/// than this one and root can write a directory of the root's lineage.
+/// `scratch` makes a directory of the checked helper under the scratch root, in whose lineage the
+/// helper's strict look names no directory: none whose owner reads as another id than this user's
+/// and 0, and none that group or others can write. The look reads owner ids as this process sees
+/// them, with the limits the helper's doc states for a user namespace.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
     let root = crate::scratch_support::scratch_root();
