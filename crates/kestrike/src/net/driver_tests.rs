@@ -17,7 +17,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
-use super::client::{ClientConfig, ClientError, SessionState};
+use super::client::{Client, ClientConfig, ClientError, SessionState};
 use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
@@ -29,7 +29,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool,
+    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, sourced_client,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
@@ -128,9 +128,17 @@ fn plant(plant: Plant) -> Planted {
     Planted
 }
 
+/// A second client of the owner on a link of its own, the owner's peer 1 under a session of its own. A case begins an upload through it and leaves the upload unfinished, which holds a fill of the upload's key open at the owner while the driver asks for that key.
+struct Uploader<'m> {
+    client: Client<'m, LinkEnd<'m>>,
+    net: Rc<RefCell<Net<'m>>>,
+}
+
 /// One driver beside one owner over one link.
 struct Scene<'s, 'm> {
     driver: Driver<'m, LinkEnd<'m>>,
+    /// The uploader of a scene whose sizes name one, which each round turns behind the owner; no later owner of the scene serves it.
+    uploader: Option<Uploader<'m>>,
     /// The owner; `None` between a kill and the launch behind it, while no process stands at the owner's address.
     owner: Option<TestOwner<'s, 'm, 'm>>,
     /// The owner's storage, whose clock a case moves past an object's time to live.
@@ -188,21 +196,23 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, and the client's bootstrap resends for each opening or accepted CHALLENGE.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, and whether an [`Uploader`] stands beside the driver.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
     entries: u32,
     peer_puts: u32,
     bootstrap_attempts: u32,
+    uploader: bool,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer and the four bootstrap resends [`OPEN_US`] counts on.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, and no uploader.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
     peer_puts: OWNER.put.peer_puts,
     bootstrap_attempts: 4,
+    uploader: false,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
@@ -258,6 +268,11 @@ fn scene_of(
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = super::put_tests::Controls::default();
     let owner_receive = pool();
+    // The uploader's receive pool, its source arena and its release set, which stand ahead of every link end of the scene.
+    let upload_memory = (sizes.uploader).then(|| {
+        let releases = Releases::new(client_config(1).caps.slots, &mut EngineBudget::new(1 << 20));
+        (pool(), arena(2), releases.unwrap())
+    });
     let shape = EndpointConfig {
         receive_reserve: sizes.batch,
         batch: sizes.batch,
@@ -277,6 +292,17 @@ fn scene_of(
     let capacity = 64.max(2 * sizes.batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
+    // The uploader joins a link of its own, which the owner serves as its second peer.
+    let (uploader, owner_ends) = match &upload_memory {
+        Some((receive, sourcing, releases)) => {
+            let (end, owner_side, net) =
+                network(64, 8384, seed.rotate_left(17), Default::default());
+            let slots = sources(sourcing, 2, &mut EngineBudget::new(1 << 20)).unwrap();
+            let client = sourced_client(1, receive, releases, end, slots, fixed(0xC1));
+            (Some(Uploader { client, net }), vec![owner_end, owner_side])
+        }
+        None => (None, vec![owner_end]),
+    };
     let mut device = controls.scope(&buffers).device(&storage);
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
@@ -295,8 +321,8 @@ fn scene_of(
         device,
         &storage,
         &owner_receive,
-        vec![owner_end],
-        (owner_config, &PRINCIPALS[..1]),
+        owner_ends,
+        (owner_config, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
         fixed(0xA0),
     )
     .map_err(|(refused, _)| refused)
@@ -331,6 +357,7 @@ fn scene_of(
     spares.reverse();
     let scene = Scene {
         driver,
+        uploader,
         owner: Some(owner),
         storage: &storage,
         control,
@@ -378,11 +405,12 @@ impl<'m> Scene<'_, 'm> {
         self.turn * ROUND_US
     }
 
-    /// One round as one controller round: the link's advance, which queues the scene's stray datagrams toward the driver, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
+    /// One round as one controller round: the link's advance, which queues the scene's stray datagrams toward the driver, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds; behind them, where an uploader stands, its link's advance and its client's poll. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
     fn round(&mut self) -> Option<u64> {
         let (turn, now) = (self.turn, self.now());
         let Self {
             driver,
+            uploader,
             owner,
             control,
             net,
@@ -448,12 +476,31 @@ impl<'m> Scene<'_, 'm> {
                 assert!(covered.is_ok(), "the owner keeps its fencing");
             }
         };
-        round(&mut [
+        let (join, mut upload) = match uploader {
+            Some(Uploader { client, net }) => (Some(&*net), Some(client)),
+            None => (None, None),
+        };
+        let uploading = join.is_some();
+        let mut join = || {
+            if let Some(net) = join {
+                net.borrow_mut().advance(turn);
+            }
+        };
+        let mut upload = || {
+            if let Some(client) = upload.as_mut() {
+                let _ = client.poll(now);
+            }
+        };
+        let mut acts = [
             Act::new(Actor::Link(0), &mut advance),
             Act::new(Actor::Client(0), &mut drive),
             Act::new(Actor::Disk(0), &mut tick),
             Act::new(Actor::Owner(0), &mut poll),
-        ]);
+            Act::new(Actor::Link(1), &mut join),
+            Act::new(Actor::Client(1), &mut upload),
+        ];
+        // A scene with no uploader runs its first four actions alone.
+        round(&mut acts[..if uploading { 6 } else { 4 }]);
         self.turn += 1;
         next
     }
