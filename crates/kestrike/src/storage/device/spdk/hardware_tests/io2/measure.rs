@@ -1183,31 +1183,37 @@ impl Outputs {
     const NAMES: [&'static str; 3] = [record::RECORD, SAMPLES, CAPTURE_SAMPLES];
 
     /// The pin of the three names in the directory `lock` holds, read through the lock's descriptor ([`read`](Self::read)).
-    pub(super) fn under(lock: &OwnerLock) -> Option<Self> {
+    pub(super) fn under(lock: &OwnerLock) -> std::io::Result<Self> {
         Self::read(&binding::held_state(lock))
     }
 
-    /// The pin of the three names in `held`: a name with no entry is pinned as absent, and `None` where an open of a name fails otherwise. A run whose pin was not read is cut ahead of its bind ([`pin_read`]).
-    pub(super) fn read(held: &Path) -> Option<Self> {
-        let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name).ok());
-        Some(Self([record?, samples?, capture?]))
+    /// `read` pins missing entries as absent and returns the first other open error in `Self::NAMES` order. On error, [`pin_read`] stops the run before binding.
+    pub(super) fn read(held: &Path) -> std::io::Result<Self> {
+        let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name));
+        Ok(Self([record?, samples?, capture?]))
     }
 
     pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
         let same = |now: Self| (self.0.iter().zip(&now.0)).all(|(then, now)| same_entry(then, now));
-        Self::under(lock).is_some_and(same)
+        Self::under(lock).is_ok_and(same)
     }
 }
 
-/// The cut of a run whose pin of its three output names was not read under its admission's lock.
+/// When reading the output pin under the admission lock fails, [`pin_read`] reports `OUTPUTS_UNREAD` followed by the I/O error kind.
 pub(crate) const OUTPUTS_UNREAD: &str =
     "KESTRIKE_CELL_STATE: the entries at the run's output names were not read";
 
-/// Holds a run to a pin of its three output names that was read. `outputs` is the pin the run took under its admission's lock behind the retirement attempt ([`Outputs::under`]): a pin that was read, with an entry or with nothing at each name, lets the run go on, and one that was not read cuts the run with [`OUTPUTS_UNREAD`] and the standing that `step` leaves ahead of the bind. Every seal of a run is held to its pin ([`resealed`], [`untouched`]), so a run with none would bind, run both arms and publish nothing: it is cut ahead of the limit's check and the bind, hands back what stands and states the cut in its `RECORD`, with exit 1. The retirement has run by then, so the run is cut and not refused with the usage text.
-pub(super) fn pin_read(outputs: Option<&Outputs>, step: Binding) -> Result<(), (String, Standing)> {
+/// After the retirement attempt, [`Outputs::under`] reads the three output names under the admission lock. A successful read lets the run continue even when all three names are empty. A read error cuts the run before the limit check and bind. `pin_read` returns the cut, [`OUTPUTS_UNREAD`] followed by the I/O error kind, with the standing for `step`. The run records the cut in its `RECORD` and exits with status 1.
+pub(super) fn pin_read(
+    outputs: Result<&Outputs, &std::io::Error>,
+    step: Binding,
+) -> Result<(), (String, Standing)> {
     match outputs {
-        Some(_) => Ok(()),
-        None => Err((OUTPUTS_UNREAD.to_owned(), standing_of(step))),
+        Ok(_) => Ok(()),
+        Err(unread) => {
+            let cut = format!("{OUTPUTS_UNREAD}: {:?}", unread.kind());
+            Err((cut, standing_of(step)))
+        }
     }
 }
 
@@ -1865,6 +1871,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     };
     admitted.cycle_freed();
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
+    let outputs = outputs.ok();
     // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again through the admitted directory's descriptor, where the name still leads there and no other run wrote a retired name or a mappings record in between.
     let custody =
         custody.or_else(|| resealed(&inputs.state, &admitted, (retired, outputs.as_ref())));

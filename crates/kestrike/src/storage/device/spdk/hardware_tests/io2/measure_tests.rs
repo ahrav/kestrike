@@ -2484,7 +2484,7 @@ fn resealed_taken(
 
 fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     let lock = acquired_once_free(&admitted.held()).ok()?;
-    super::measure::Outputs::under(&lock)
+    super::measure::Outputs::under(&lock).ok()
 }
 
 fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
@@ -2617,7 +2617,7 @@ fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
     let claim = left.claim(&lock).expect("the claim is read");
     let standing = standing_of(device.step);
     let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
-    let outputs = super::measure::Outputs::under(&lock);
+    let outputs = super::measure::Outputs::under(&lock).ok();
     drop(lock);
     let (cut, _) = earlier.expect_err("the directory refuses the sweep");
     Swept {
@@ -2752,11 +2752,8 @@ fn an_entry_that_changed_at_a_pinned_name_and_an_unread_pin_give_no_lock() {
 
     let file = state.path().join("a-file");
     std::fs::write(&file, "no directory\n").unwrap();
-    assert!(Outputs::read(&file).is_none(), "names below a file");
-    assert!(
-        Outputs::read(state.path()).is_some(),
-        "premise: a directory"
-    );
+    assert!(Outputs::read(&file).is_err(), "names below a file");
+    assert!(Outputs::read(state.path()).is_ok(), "premise: a directory");
 }
 
 /// A link or open descriptor keeps `entry` bound to the same file. `open_on` skips failed metadata lookups but counts a matching descriptor even if the descriptor closes after lookup.
@@ -4887,7 +4884,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let inputs = inputs(state.path(), false);
     std::fs::write(state.path().join(RECORD), "an earlier run's\n").unwrap();
     let unread = Outputs::read(&state.path().join(RECORD).join("below-a-file"));
-    assert!(unread.is_none(), "premise: a pin that is not read");
+    assert!(unread.is_err(), "premise: a pin that is not read");
     let steps = [
         Binding::Bind,
         Binding::Reuse,
@@ -4895,7 +4892,8 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
         Binding::Refuse,
     ];
     for step in steps {
-        let cut = (OUTPUTS_UNREAD.to_owned(), standing_of(step));
+        let cut = format!("{OUTPUTS_UNREAD}: NotADirectory");
+        let cut = (cut, standing_of(step));
         assert_eq!(pin_read(unread.as_ref(), step), Err(cut), "{step:?}");
     }
     assert!(OUTPUTS_UNREAD.starts_with("KESTRIKE_CELL_STATE: "));
@@ -4953,6 +4951,29 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     assert!(places.is_sorted(), "{places:?}");
 }
 
+/// `pin_read` reports an `Outputs::read` error as `OUTPUTS_UNREAD: {kind:?}`. Missing output entries form a valid pin.
+#[test]
+fn the_cut_of_an_unread_pin_names_the_kind_of_the_read_s_error() {
+    use super::measure::{OUTPUTS_UNREAD, Outputs, pin_read};
+    let state = Dir::new();
+    let file = state.path().join("a-file");
+    std::fs::write(&file, "no directory\n").unwrap();
+    let link = state.path().join("a-loop");
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP).kind();
+    let unread = [(&file, std::io::ErrorKind::NotADirectory), (&link, looped)];
+    for (held, kind) in unread {
+        let read = Outputs::read(held);
+        let found = read.as_ref().err().map(std::io::Error::kind);
+        assert_eq!(found, Some(kind), "the read returns its error");
+        let cut = pin_read(read.as_ref(), Binding::Bind).expect_err("the cut");
+        let words = format!("{OUTPUTS_UNREAD}: {kind:?}");
+        assert_eq!(cut, (words, standing_of(Binding::Bind)));
+    }
+    let absent = Outputs::read(state.path());
+    assert_eq!(pin_read(absent.as_ref(), Binding::Bind), Ok(()));
+}
+
 /// A pin of the three output names that was read lets the run go on to its bind. A directory with no entry at any of the three names reads as a pin of three absent names, and so does one with an earlier run's file at each: the hold returns no cut for either, for each step a mappings file asks of the bind. A missing entry is no unread pin.
 #[test]
 fn a_pin_of_the_output_names_that_was_read_lets_the_run_go_on_to_its_bind() {
@@ -4966,12 +4987,12 @@ fn a_pin_of_the_output_names_that_was_read_lets_the_run_go_on_to_its_bind() {
         Binding::Refuse,
     ];
     let absent = Outputs::read(state.path());
-    assert!(absent.is_some(), "no entry at any name");
+    assert!(absent.is_ok(), "no entry at any name");
     for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
         std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
     }
     let standing = Outputs::read(state.path());
-    assert!(standing.is_some(), "a file at each name");
+    assert!(standing.is_ok(), "a file at each name");
     for step in steps {
         assert_eq!(pin_read(absent.as_ref(), step), Ok(()), "{step:?}");
         assert_eq!(pin_read(standing.as_ref(), step), Ok(()), "{step:?}");
