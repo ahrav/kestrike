@@ -99,7 +99,10 @@
 //!   piece read
 //!   as: as it stood at the hold, as the held write's, or as neither ([`classes`]). A kept unit must read
 //!   whole as it stood and a landed one whole as its write's ([`Report::unit`]): a torn unit, a mix of the
-//!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. The trip
+//!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. A unit
+//!   that the road read in part stays in the report with the pieces it read and leaves the reading
+//!   unmade; a piece of it that read as other than its hold requires keeps the owner's road from a second
+//!   reading ([`owed`]), whose report would stand in the place of that piece. The trip
 //!   record is taken only as the hold of the tenure the writes record states, and only beside that record's
 //!   last line, which states the same hold ([`tripped`]); a record whose last line states a hold beside no
 //!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
@@ -1270,10 +1273,13 @@ impl Seen {
 
 /// What a reading read of the unit a hold left: the trip record it read, by the SHA-256 of that record's
 /// line, the hold that record states, what the read of each piece of the unit gave, in the device's order,
-/// the class each piece read as with the unit's own ([`CLASSES`]), and whether the record's two images are
-/// one in every piece (`same`): such a unit reads as its hold requires and shows nothing, which is a fault
-/// of the exercise's pattern and no torn unit. The check derives the classes again
-/// from the reads and the trip record it finds, and holds the stated ones to them.
+/// the class each of those pieces read as with the unit's own ([`CLASSES`]), and whether the record's two
+/// images are one in every piece (`same`): such a unit reads as its hold requires and shows nothing, which
+/// is a fault of the exercise's pattern and no torn unit. A unit that the road read in part keeps the
+/// reads it gave, fewer than the unit's pieces, with their classes, and reads whole as neither image:
+/// what a piece gave is not lost where a later read was refused or the start's wait ended. The check
+/// derives the classes again from the reads and the trip record it finds, and holds the stated ones to
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub(crate) trip: String,
@@ -1285,7 +1291,8 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
-    /// The unit `trip` states as `seen` read it: `None` where `seen` is not one read of each of its pieces.
+    /// The unit `trip` states as `seen` read it: `None` where `seen` holds no read, or a read that is none
+    /// of a piece of the unit in the device's order ([`classes`]).
     fn read(trip: &Trip, seen: Vec<Seen>) -> Option<Self> {
         let (pieces, whole) = classes(trip, &seen)?;
         Some(Self {
@@ -1296,6 +1303,20 @@ impl Unit {
             whole,
             same: trip.old == trip.new,
         })
+    }
+
+    /// Whether the road read each piece of the unit: the reads kept are as many as the unit's pieces.
+    fn entire(&self) -> bool {
+        self.seen.len() == (self.hold.len as usize).div_ceil(PIECE)
+    }
+
+    /// Whether a piece the road read gave other than the unit's hold requires: a kept write's piece that
+    /// did not read as it stood, or a landed one's that did not read as the write's. Further reads take
+    /// nothing from it.
+    fn contrary(&self) -> bool {
+        let [old, new, _] = CLASSES;
+        let required = if self.hold.kept { old } else { new };
+        self.pieces.iter().any(|class| *class != required)
     }
 
     fn value(&self) -> Value {
@@ -1363,19 +1384,16 @@ fn unit(trip: &Trip) -> Vec<Judged> {
 }
 
 /// `classes` is the class each piece of the unit `trip` states read as, by the reads `seen` of them, and the
-/// unit's own: old or new where every piece read so, and torn otherwise. A piece reads as old where the
+/// unit's own: old or new where every piece of the unit was read and read so, and torn otherwise, so a
+/// unit that `seen` holds in part reads whole as neither image. A piece reads as old where the
 /// read gave it whole with the digest of what it held at the hold, as new where it gave the held write's,
 /// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
 /// the image its hold requires: old for a kept write and new for a landed one; a unit whose every piece is
-/// such shows neither, and [`Report::unit`] passes none. `None` where `seen` is not one read of each piece
-/// of the unit, in the device's order.
+/// such shows neither, and [`Report::unit`] passes none. `None` where `seen` holds no read, a read of no
+/// piece of the unit, or reads out of the device's order, a second read of one piece among them.
 fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
     let [old, new, torn] = CLASSES;
     let pieces = unit(trip);
-    let placed = |(piece, seen): (&Judged, &Seen)| piece.start == seen.start;
-    if pieces.len() != seen.len() || !pieces.iter().zip(seen).all(placed) {
-        return None;
-    }
     let class = |(piece, seen): (&Judged, &Seen)| {
         let reads = |image: Option<&Settled>| image.is_some_and(|image| seen.holds(image));
         let (stood, landed) = (reads(piece.settled.as_ref()), reads(piece.later.first()));
@@ -1385,10 +1403,17 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
             _ => torn,
         }
     };
-    let read: Vec<&'static str> = pieces.iter().zip(seen).map(class).collect();
-    let all = |class: &&str| read.iter().all(|piece| piece == class);
+    // Each read is of the next piece of the unit that lies at its start.
+    let mut rest = pieces.iter();
+    let mut read = Vec::with_capacity(seen.len());
+    for seen in seen {
+        let piece = rest.find(|piece| piece.start == seen.start)?;
+        read.push(class((piece, seen)));
+    }
+    let entire = read.len() == pieces.len();
+    let all = |class: &&str| entire && read.iter().all(|piece| piece == class);
     let whole = [old, new].into_iter().find(all).unwrap_or(torn);
-    Some((read, whole))
+    (!read.is_empty()).then_some((read, whole))
 }
 
 /// `tripped` is the trip record of `dir` as a reading and a check take it beside `replay`, their replay of
@@ -1969,7 +1994,8 @@ impl Report {
     /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
     /// classes than its kept reads give against the record's digests ([`Unit::read`]): the line's word is
     /// taken for no class. [`UNREAD`] as well where the report keeps, for a piece that the plan and the
-    /// unit both name, another read for the unit than for the plan ([`Report::shares`]). Then [`UNHELD`]
+    /// unit both name, another read for the unit than for the plan ([`Report::shares`]), and for a unit
+    /// that the road read in part ([`Unit::entire`]). Then [`UNHELD`]
     /// for a kept unit that did not read whole as it stood, for a
     /// landed one that did not read whole as its write's, a torn unit being neither, and for a unit whose
     /// two images are one in every piece, which can show neither a kept write nor a landed one.
@@ -1984,7 +2010,7 @@ impl Report {
         let stated = stated && self.shares(unit);
         let [old, new, _] = CLASSES;
         let read = unit.whole == if trip.kept { old } else { new };
-        let fact = match stated {
+        let fact = match stated && unit.entire() {
             true => (!read || trip.old == trip.new).then_some(UNHELD),
             false => Some(UNREAD),
         };
@@ -2046,7 +2072,8 @@ pub(crate) fn standing_within(dir: &Path, limit: usize) -> Result<Option<Report>
 const STARTS_BEHIND: u64 = 64;
 /// The words a report that was cut to its readers' bound opens its `unread` with.
 const CUT: &str = "the report's lists of compared writes and of profiles are cut";
-/// Why a reading is unmade where the road did not read each piece of the unit a hold left.
+/// Why a reading is unmade where the road did not read each piece of the unit a hold left. The report
+/// keeps the pieces it did read.
 const UNSEEN: &str = "the pieces of the held unit were not all read";
 /// The most characters of the reads' own reason that a cut report keeps behind those words.
 const REASON_CHARS: usize = 256;
@@ -2424,11 +2451,11 @@ pub(crate) fn taken(
             observed.seen = kept;
             observed.unread = observed.unread.or(ended);
             // A trip record the reading does not take, and a unit whose pieces the road did not all
-            // read, leave the reading unmade.
+            // read, leave the reading unmade. The pieces it did read stay in the report.
             let held = match trip {
                 Ok(Some(trip)) => {
                     let read = Unit::read(&trip, beyond);
-                    if read.is_none() {
+                    if !read.as_ref().is_some_and(Unit::entire) {
                         observed.unread.get_or_insert(UNSEEN.to_owned());
                     }
                     read
@@ -3064,7 +3091,8 @@ const UNPROVEN: &str = "the report did not publish, and the entry at its name co
                         byte nor removed: no start goes on over an entry that no publish proved";
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
-/// kernel's node by the start whose start record stands, with no piece failed and something unread, over
+/// kernel's node by the start whose start record stands, with no piece failed, no piece of the held unit
+/// read as other than its hold requires, and something unread, over
 /// the writes record that it states it replayed and that still stands. `turn`
 /// runs between two looks for a read's completion, with that read outstanding.
 pub(crate) struct Owed {
@@ -3128,7 +3156,10 @@ pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
 
 /// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
 /// report of that start stands in `dir` ([`tied`]), where the report was not made through the kernel's node,
-/// where a piece of it failed, and where it left nothing unread. A report that another start of the same
+/// where a piece of it failed, where a piece of the held unit that it read gave other than the unit's hold
+/// requires ([`Unit::contrary`]), and where it left nothing unread. A report through the driver would
+/// stand in the place of the first road's, and what a piece gave there stands: a later read of that piece
+/// takes nothing from it. A report that another start of the same
 /// ordinal left states
 /// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
 /// that ran no bind step gets no reading on the word of an earlier start's. The digest admitted here goes
@@ -3154,7 +3185,8 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let stated = report.writer.zip(report.writes.clone())?;
     let kernel = report.road == Road::Kernel;
     let stands = recorded_as(dir).as_ref() == Some(&stated);
-    let unread = report.observed.failed.is_none() && report.unread();
+    let contrary = report.held.as_ref().is_some_and(Unit::contrary);
+    let unread = report.observed.failed.is_none() && !contrary && report.unread();
     (kernel && stands && unread).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),

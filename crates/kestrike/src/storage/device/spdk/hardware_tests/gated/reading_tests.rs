@@ -9195,3 +9195,49 @@ fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read
     let (result, _) = checked_at(dir, landed, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD), "two reads of one piece");
 }
+
+/// A held unit that the road read in part stays in the report with the pieces it read: what each read
+/// gave and the class it read as. The reading is unmade, and the check reads `check:reading`. Over a kept
+/// unit of two pieces whose second piece the medium refuses: a first piece that read short, as the
+/// write's image or as neither stands in the report as it read, and the owner's road owes no second
+/// reading, which would put its own report in the place of that piece. A first piece that read as it
+/// stood shows nothing against the hold, and the owner's road still owes the reading.
+#[test]
+fn a_held_piece_that_read_against_its_hold_stays_in_the_report_past_a_refused_read() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let (at, old, new) = (2 * UNIT, pieces_of(5, 2), pieces_of(7, 2));
+    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    held_under(dir, HELD, &lines, (at, &old, &new));
+    let image = |unit: &[u8]| [&piece(3)[..], &piece(0xee), unit].concat();
+    let read = |unit: &[u8], short: Option<usize>| {
+        let mut medium = Stored::of(&image(unit));
+        medium.short = short.map(|given| (at, given));
+        medium.refused = Some(at + UNIT);
+        let stored = |settled: &[Judged]| observed(&mut medium, settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "{report:?}");
+        let unread = report.observed.unread.is_some() && report.observed.failed.is_none();
+        assert!(unread, "{report:?}");
+        let unit = report
+            .held
+            .map(|unit| (unit.pieces, unit.whole, unit.seen[0].given));
+        (unit, reading::owed(dir, &start(2)).is_some())
+    };
+    let whole = PIECE as u32;
+    let rows = [
+        ("a short read", old.clone(), Some(PIECE - 1), "torn"),
+        ("the write's image", new.clone(), None, "new"),
+        ("neither image", pieces_of(0x11, 2), None, "torn"),
+    ];
+    for (what, unit, short, class) in rows {
+        let given = short.map_or(whole, |given| given as u32);
+        let kept = Some((vec![class], "torn", given));
+        assert_eq!(read(&unit, short), (kept, false), "{what}");
+    }
+    let kept = Some((vec!["old"], "torn", whole));
+    assert_eq!(read(&old, None), (kept, true), "a piece as it stood");
+}
