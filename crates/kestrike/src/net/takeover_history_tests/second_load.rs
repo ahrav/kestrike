@@ -3,12 +3,15 @@
 //! served for the lost entry's key.
 //!
 //! The case pins what the code does in this history. Two statements bound it. Under `LossIsFaultLocal` of
-//! `storage::checkpoint` a load loses only the entries with a row on a unit that fails its checks, and row
-//! `unit-header` of the corruption table of `storage::recovery` states the first load's loss. Under
-//! IDENTITY-BEFORE-BYTES of the `storage` module a read exposes payload bytes only behind a record header whose
-//! key, incarnation, session and cache version pass the read predicate against the index entry, so an entry
-//! installed over another record's bytes serves none of them. Whether a load owes a loss report for an entry that
-//! it installs and that every read then refuses lies outside both statements and outside the case's assertions.
+//! `storage::checkpoint` a checkpoint unit that fails its identity or crc check, or that the device could not read,
+//! loses only the entries with a row on it: the statement bounds the loss which such a unit causes, and no entry
+//! that a load omits for another cause. Row `unit-header` of the corruption table of `storage::recovery` states
+//! what a load does with a unit whose record header fails. In this fixture C's load loses exactly the objects with
+//! a row on the faulted unit, which the history requires from C's resident set. Under IDENTITY-BEFORE-BYTES of the
+//! `storage` module a read exposes payload bytes only behind a record header whose key, incarnation, session and
+//! cache version pass the read predicate against the index entry, so an entry installed over another record's
+//! bytes serves none of them. Whether a load owes a loss report for an entry that it installs and that every read
+//! then refuses lies outside both statements and outside the case's assertions.
 //!
 //! The history. Tenure A leaves objects 1 to 50 in its checkpoint, whose rows span both data units of the named
 //! slot, and is lost. C takes the shard over and loads warm, and the simulated device answers the load's read of
