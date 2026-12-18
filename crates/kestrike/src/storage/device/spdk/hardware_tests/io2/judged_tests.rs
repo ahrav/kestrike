@@ -1515,6 +1515,14 @@ fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_pre
         ("whichever measure published it", 1),
         ("only where that measure exited 0", 2),
         ("saw that measure exit 0 and captured its lines", 1),
+        ("which retires none of them", 2),
+        ("and so retired none", 1),
+        (
+            "regular earlier record that stood unchanged by its own record of exit 1",
+            3,
+        ),
+        ("one that retires none of them", 0),
+        ("or that retired none", 0),
     ] {
         assert_eq!(source.matches(text).count(), times, "{text}");
     }
