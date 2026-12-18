@@ -17,6 +17,7 @@ use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
+use crate::plants::LOCKFILE_PATH;
 use crate::process::Leader;
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED, WATCHDOG};
@@ -225,6 +226,22 @@ fn no_child_inherits_a_step_file_or_a_shell_s_start_up_file() {
     let kept = inherited(&environ).into_iter().map(|(name, _)| name);
     let kept: Vec<_> = kept.collect();
     assert_eq!(kept, ["PATH", "HOME", "ENVIRONMENT"]);
+}
+
+/// No child of the arm resolves its dependencies from a lock file outside its copy: what a
+/// child inherits holds no `CARGO_RESOLVER_LOCKFILE_PATH`, the name the tool's plant runner
+/// takes out of its builds' environment, so a child's Cargo reads the lock file of the copy it
+/// runs in. Cargo's other variables stay the caller's.
+#[test]
+fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
+    assert_eq!(LOCKFILE_PATH, "CARGO_RESOLVER_LOCKFILE_PATH");
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, LOCKFILE_PATH, "/elsewhere/Cargo.lock".into());
+    environ::set(&mut environ, "CARGO_HOME", "/caller/cargo".into());
+    let inherited = inherited(&environ);
+    assert_eq!(environ::get(&inherited, LOCKFILE_PATH), None);
+    let home = environ::get(&inherited, "CARGO_HOME");
+    assert_eq!(home, Some(&"/caller/cargo".into()));
 }
 
 /// `failure` is the output of the test harness for `test`, failed with `message`.

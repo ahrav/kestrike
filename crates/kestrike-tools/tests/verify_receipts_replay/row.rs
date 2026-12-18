@@ -52,13 +52,19 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// What the caller's environment holds beside the fixture's own under a value of
 /// `ROW_STANDIN`: under `caller-pins` a toolchain and a version of the native install that the
 /// workflow does not state, and a place of the caller's host; under `startup-file` the
-/// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one.
-const CALLER: [(&str, &str, &str); 5] = [
+/// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
+/// under `lock-path` the path of a lock file outside every scratch copy.
+const CALLER: [(&str, &str, &str); 6] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
     ("startup-file", "BASH_ENV", "{work}/startup.sh"),
     ("startup-file", "ENV", "{work}/startup.sh"),
+    (
+        "lock-path",
+        "CARGO_RESOLVER_LOCKFILE_PATH",
+        "{work}/Cargo.lock",
+    ),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -199,7 +205,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=caller-pins` it requires each
 /// pin of the fixture's workflow as the workflow states it, where a pin of another value leaves
 /// a file in the receipts' directory that names the pin and the value, and the caller's place
-/// of the native install; with `ROW_STANDIN=interrupt` it sends
+/// of the native install; a lane that holds the path of a lock file in its environment leaves
+/// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
@@ -233,6 +240,8 @@ case "${1-}:${ROW_STANDIN-}" in
       [ "${SPDK_PKG_CONFIG_PATH-}" = /caller/pkgconfig ] || exit 1
     fi
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
+    [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-the-path-of-a-lock-file"
     [ -z "$(git status --porcelain)" ] || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
@@ -273,12 +282,15 @@ exec "$git" "$@"
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
 /// that directory to its one receipt shows that no rerun was built. Started in a scratch copy
-/// with the name of a shell's start-up file in its environment, it leaves a file in the
-/// receipts' directory that says so.
+/// with the name of a shell's start-up file or the path of a lock file in its environment, it
+/// leaves a file in the receipts' directory that says which.
 const CARGO: &str = r#"#!/bin/sh
-case "$PWD:${BASH_ENV-}${ENV-}" in
-  */tmp/verify-receipts-row-*/tree:) ;;
-  */tmp/verify-receipts-row-*/tree:*) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file" ;;
+case "$PWD" in
+  */tmp/verify-receipts-row-*/tree)
+    [ -z "${BASH_ENV-}${ENV-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
+    [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
 esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
@@ -1285,6 +1297,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose shell names a start-up file, under --mutant",
         shows: "the mutant: the children of a rerun inherit the name of no start-up file",
         standin: "startup-file", said: REJECTION, ..REJECTED },
+    Case { name: "a caller whose environment names a lock file outside the copy",
+        shows: "one full commit: neither the lane's child nor a rerun's Cargo holds the path of another lock file than its copy's, from which Cargo would resolve the dependencies of a build that a receipt names by the judged commit",
+        stored: false, standin: "lock-path", said: REJECTION, ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

@@ -22,6 +22,7 @@ use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
+use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
@@ -375,10 +376,14 @@ fn stored(
 }
 
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
-/// without [`STEP_FILES`] and [`STARTUP_FILES`].
+/// without [`STEP_FILES`], without [`STARTUP_FILES`] and without [`LOCKFILE_PATH`], by which a
+/// caller gives Cargo a lock file outside the copy: a child's Cargo resolves under `--locked`
+/// from the lock file of the copy it runs in, the judged commit's own, as the tool's plant
+/// runner has its builds resolve from their tree's.
 fn inherited(environ: &Environ) -> Environ {
     let mut inherited = environ.clone();
-    for name in STEP_FILES.iter().chain(&STARTUP_FILES) {
+    let names = STEP_FILES.iter().chain(&STARTUP_FILES);
+    for name in names.chain([&LOCKFILE_PATH]) {
         environ::remove(&mut inherited, name);
     }
     inherited
@@ -585,7 +590,7 @@ fn step(
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory beside the copy's worktree and without the caller's
-/// step files, start-up files, run names and evidence. It ends as a mismatch at
+/// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog.
@@ -687,7 +692,7 @@ impl Arm for Workspace {
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
-    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files and a home directory
+    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
     /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
