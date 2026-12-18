@@ -1579,3 +1579,69 @@ fn a_target_runs_its_own_harness_by_the_table_that_roots_it_whatever_its_kind() 
     let reason = fault.reason().to_str().unwrap();
     assert!(reason.ends_with(&tail("[[bin]] table tool")), "{reason}");
 }
+
+/// A library whose `[lib]` table sets `test = false` is no candidate for a command that
+/// names no kind, which builds no test executable for it, with its harness on or off, and a
+/// `--lib` command builds the library it names whatever the member says, with the table's
+/// own harness setting. With its tests on, or with no `test` member, the library roots its
+/// target for both commands. Beside a library whose tests are off, a `[[test]]` or a
+/// `[[bin]]` table of the library's key roots the target alone for a command of no kind, by
+/// its own harness setting and never the library's, where the two are refused as two targets
+/// while the library's tests are on; a table whose own tests are off leaves the key with no
+/// target. A `test` member of `[lib]` that is no boolean is a fault that names the table,
+/// for every target of the crate and every kind.
+#[test]
+fn a_library_whose_tests_are_off_roots_its_target_for_a_lib_command_alone() {
+    let library: &[&str] = &["src/lib.rs"];
+    let lib = |members: &str| format!("{OPEN}\n[lib]\n{members}");
+    for (harness, custom) in [("", false), ("harness = false\n", true)] {
+        let off = lib(&format!("test = false\n{harness}"));
+        let found = harnessed(&off, library, "far", Kind::Every);
+        assert_eq!(found, Ok((Rooting::Unbuilt, false)), "{harness:?}");
+        let found = harnessed(&off, library, "far", Kind::Library);
+        assert_eq!(found, Ok((Rooting::First, custom)), "{harness:?}");
+        for kind in [Kind::Every, Kind::Library] {
+            for on in ["test = true\n", ""] {
+                let found = harnessed(&lib(&format!("{on}{harness}")), library, "far", kind);
+                let rooted = Ok((Rooting::First, custom));
+                assert_eq!(found, rooted, "{on:?} {harness:?} {kind:?}");
+            }
+        }
+    }
+
+    let files: &[&str] = &["src/lib.rs", "src/unit.rs"];
+    let source = || Rooting::Source("src/unit.rs".to_owned());
+    for kind in ["test", "bin"] {
+        let beside = |library: &str, members: &str| {
+            let table = format!("[[{kind}]]\nname = \"far\"\npath = \"src/unit.rs\"\n{members}");
+            format!("{}\n{table}", lib(library))
+        };
+        let every = |library: &str, members: &str| {
+            harnessed(&beside(library, members), files, "far", Kind::Every)
+        };
+        assert_eq!(every("test = false\n", ""), Ok((source(), false)), "{kind}");
+        let custom = "test = false\nharness = false\n";
+        assert_eq!(every(custom, ""), Ok((source(), false)), "{kind}");
+        let own = every("test = false\n", "harness = false\n");
+        assert_eq!(own, Ok((source(), true)), "{kind}");
+        let neither = every("test = false\n", "test = false\n");
+        assert_eq!(neither, Ok((Rooting::Unbuilt, false)), "{kind}");
+        let found = harnessed(&beside(custom, ""), files, "far", Kind::Library);
+        assert_eq!(found, Ok((Rooting::First, true)), "{kind}");
+        let twice = every("", "");
+        let counted = matches!(&twice, Ok((Rooting::Unread(clause), false))
+            if clause.starts_with("declares the target far more than once"));
+        assert!(counted, "{kind} {twice:?}");
+    }
+
+    let tail = "crates/far/Cargo.toml: the [lib] table holds a test member that is no boolean";
+    for (target, files) in [("far", library), ("probe", FLAT)] {
+        for kind in [Kind::Every, Kind::Library, Kind::Test] {
+            let untyped = lib("test = \"false\"\n");
+            let fault = harnessed(&untyped, files, target, kind).unwrap_err();
+            assert_eq!(fault.class(), "ValueError", "{fault}");
+            let reason = fault.reason().to_str().unwrap();
+            assert!(reason.ends_with(tail), "{target} {kind:?} {reason}");
+        }
+    }
+}

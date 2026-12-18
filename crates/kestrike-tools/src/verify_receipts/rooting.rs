@@ -6,6 +6,9 @@
 //! root from is a refusal with its reason, and no file is guessed for it. The table that roots
 //! a target also says whether its test executable runs libtest or the target's own `main`, and
 //! a `harness` member of `[lib]`, a `[[test]]` or a `[[bin]]` table that is no boolean is a fault.
+//! A table whose `test` member is `false` roots no target for a command that names no kind,
+//! `[lib]` as a `[[test]]` or a `[[bin]]` table, and stays the candidate of the command that
+//! names it.
 
 use std::fs;
 use std::path::Path;
@@ -111,6 +114,9 @@ struct Library {
     table: bool,
     /// The `[lib]` table sets `harness = false`, with the effect [`Table::custom`] states.
     custom: bool,
+    /// The `[lib]` table does not set `test = false`. A library whose tests are off builds
+    /// no test executable for a command that names no kind, and `--lib` builds it.
+    tested: bool,
 }
 
 struct Declared {
@@ -160,6 +166,17 @@ fn harnessed(table: &DeTable<'_>, shown: &str) -> Result<bool, String> {
     }
 }
 
+/// `tested` returns whether `table` leaves its tests on, which a table with no `test` member
+/// does, or `None` where the member is no boolean: the one check of the `test` member of
+/// `[lib]`, of a `[[test]]` table and of a `[[bin]]` table.
+fn tested(table: &DeTable<'_>) -> Option<bool> {
+    match member(table, "test") {
+        None => Some(true),
+        Some(DeValue::Boolean(on)) => Some(*on),
+        Some(_) => None,
+    }
+}
+
 /// Cargo enables target discovery by default when `[package]` omits `key`.
 fn discovery(package: &DeTable<'_>, key: &str) -> Result<bool, String> {
     match member(package, key) {
@@ -205,12 +222,15 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             path: Written::Absent,
             table: false,
             custom: false,
+            tested: true,
         }),
         Some(DeValue::Table(library)) => Some(Library {
             name: string(library, "name", "lib.name")?,
             path: written(library),
             table: true,
             custom: harnessed(library, "[lib] table")?,
+            tested: tested(library)
+                .ok_or("the [lib] table holds a test member that is no boolean")?,
         }),
         Some(_) => return Err("lib is no table".to_owned()),
     };
@@ -230,11 +250,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
-            let tested = match member(table, "test") {
-                None => Some(true),
-                Some(DeValue::Boolean(on)) => Some(*on),
-                Some(_) => None,
-            };
+            let tested = tested(table);
             // The untyped `harness` of a `[[test]]` table is the refusal of the test tables'
             // reader, which stands behind every fault of this read.
             let custom = match harnessed(table, &format!("[[{kind}]] table {name}")) {
@@ -784,6 +800,10 @@ fn candidates(
     let package = listed.package;
     let selected = Some(Kind::Library);
     let custom = matches!(&declared.library, Some(library) if library.custom);
+    let tested = declared
+        .library
+        .as_ref()
+        .is_none_or(|library| library.tested);
     if names_library(krate, target) {
         let rooting = match library(declared, target) {
             Rooting::First if !ownership::is_file(&package.join("src/lib.rs"))? => {
@@ -797,6 +817,11 @@ fn candidates(
         };
         match rooting {
             Rooting::Unread(clause) => return Err(Stop::Unread(clause)),
+            // A library with `test = false` builds no test executable for a command that
+            // names no kind, so it is no candidate there, as `tabled` sets a `[[test]]` table
+            // aside behind its path's validation. A `--lib` command builds the library it
+            // names whatever the member says.
+            Rooting::First if kind == Kind::Every && !tested => {}
             Rooting::First => {
                 let shown = "its library".to_owned();
                 found.push(Candidate {
@@ -867,6 +892,11 @@ fn candidates(
 /// no kind, which builds no test executable for it, and is a candidate for [`Kind::Test`],
 /// since `--test` builds the target it names whatever the member says. A `test` member of
 /// a table of the target's key that is no boolean yields [`Rooting::Unread`].
+/// The library of a `[lib]` table with `test = false` is set aside the same way: it is no
+/// candidate for [`Kind::Every`], where a `[[test]]` or `[[bin]]` table of its key or an
+/// inferred file then answers alone by its own setting, and it is the candidate for
+/// [`Kind::Library`], since `--lib` builds the library whatever the member says. The
+/// refusals of the library's lookup stand ahead of that, as a table's path is validated.
 /// Each `rooting` call lists `tests` and `src/bin` at most once each.
 /// `kind` is the kind of target that the asking command builds a test executable for, and
 /// the candidates of that kind alone are counted: every candidate for [`Kind::Every`], the
@@ -888,7 +918,8 @@ fn candidates(
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
 /// table with no `name`, or holds a
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
-/// target's `name` or the `harness` of `[lib]` or of a `[[bin]]` table with the wrong TOML
+/// target's `name`, the `harness` of `[lib]` or of a `[[bin]]` table or the `test` of `[lib]`
+/// with the wrong TOML
 /// type; a `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
 /// tables' reader, where the `harness` of a `[[test]]` table is no boolean; and a
 /// `ValueError` fault if `krate` or `target`
