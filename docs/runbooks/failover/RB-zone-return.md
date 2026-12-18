@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 28 |
 | Status | DRAFT |
-| Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
+| Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). That part states the time of that provider listing as well, which step 2 takes as the time of the read of `{zone_baseline}`. A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
@@ -254,8 +254,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   not stop the loop from designating a returned host that already holds a live attach of a shard, and that host can
   then take over a shard whose owner a later batch starts. A record whose active volume or generation differs from
   the baseline stops the return there (step 2's deviation). A record that names another owner than the baseline, at
-  the same volume and generation and a higher attempt counter, is a takeover by a host that returned earlier: a
-  standby's takeover keeps the volume and the generation and loads warm, and no step of this runbook prevents it. It
+  the same volume and generation and a higher attempt counter, is judged here as a possible takeover: the record does not show
+  which write changed the owner or when the host returned. A standby's takeover keeps the volume and the
+  generation and can load warm under the operator hold. It
   is accepted once the newly named owner's entry for the shard stands at the record's tenure, `entries.tenure.g` the
   record's generation and `entries.tenure.a` twice its attempt counter, reads `entries.recovery.outcome`
   `completed`, passes the serving check as step 4's Expected invariant words it (`entries.serving` `serving`,
@@ -419,9 +420,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   or when the host sealed it.
   `entries.withheld` reads true while the owner's serving gate answers each GET that reaches it as a miss, a
   GET parked behind a fill at its wake included; a device read already admitted runs on, and the flag
-  promises nothing of how it ends. The owner withholds where its own read of the shard record is stale and a
-  peer of its zone reported a successful shard-record read, of whatever shard, after this tenure's first
-  failed one; that report keeps the withhold until the owner's own read succeeds again
+  promises nothing of how it ends. The gate withholds an otherwise admissible GET when the tenure's recorded refresh is over 5 s old and
+  its recorded zone-peer time is over 1 s past its current failure mark
   ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). `entries.refusal` reads
   null while the owner's read gate admitted a read when the entry was built; a label there on a serving entry
   names the last recorded cause, or reads `admission` where none is recorded, and shows that the owner's read
@@ -469,10 +469,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   refusal label, escalates one that does not show the warm load or whose host does not report, or opens
   [RB-blocker](RB-blocker.md) for
   the shard. A receipt item whose decode is blocked is not judged: stop there and escalate to
-  `{escalation_owner}` with the item's `ver`. An owner entry whose `entries.tenure.a` is below twice the record's
-  attempt counter comes from an earlier incarnation than the record's tenure: read a later report, and open
-  [RB-blocker](RB-blocker.md) for the shard where it stays below. One above it is later than the record read: read
-  the record again.
+  `{escalation_owner}` with the item's `ver`. For an owner entry whose `entries.tenure.a` is below twice the record's
+  attempt counter at the same generation, read a later report and, with it, the shard record again, strongly
+  consistent. Without a usable record and entry the batch is not verified. Follow any preceding deviation
+  the new reads meet; where this comparison still applies, open [RB-blocker](RB-blocker.md) for the shard
+  if the entry for the owner, active volume and generation then named stays below twice the counter then
+  read. For one above it, read the record again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entries and each host report's `writer.boot` and `sequence` at each of the reads that the
