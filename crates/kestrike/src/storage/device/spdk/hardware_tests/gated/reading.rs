@@ -99,7 +99,9 @@
 //!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. The trip
 //!   record is taken only as the hold of the tenure the writes record states, and only beside that record's
 //!   last line, which states the same hold ([`tripped`]); a record whose last line states a hold beside no
-//!   trip record is no cycle that held none, and reads `check:reading`. The check derives the classes
+//!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
+//!   write whose completion it withheld: the last write the record states at the hold's range has no
+//!   terminal, and its digests are the trip record's new image. The check derives the classes
 //!   again, from the reads the report keeps of the unit and the trip record it finds, and takes the line's
 //!   word for none.
 
@@ -855,6 +857,9 @@ pub(crate) struct Retained {
     /// The hold the last line taken states. The wrapper states nothing behind a hold's line, so no line of
     /// the record follows one.
     parked: Option<Parked>,
+    /// The digests of the write whose completion that hold withheld, for a landed hold: those of the last
+    /// write the record states at the hold's range.
+    landed: Option<Vec<String>>,
     /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
     /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
     ended: bool,
@@ -864,7 +869,8 @@ pub(crate) struct Retained {
 /// attach's line ahead of it, or a read with no attach's line ahead of it, a write of an attach whose line
 /// states no facts, or a write whose `qualified`
 /// is not what its attach's facts derive; it states the refusal of a write whose line is not the line just
-/// ahead of it; or it passes the replay's budget.
+/// ahead of it; it states a landed hold of no write the record states as passed on with no terminal; or it
+/// passes the replay's budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Formless,
@@ -872,6 +878,7 @@ pub(crate) enum Untaken {
     Unevidenced,
     Misqualified,
     Late,
+    Unpassed,
     Over,
 }
 
@@ -908,12 +915,20 @@ impl Retained {
     /// second `unheld` line behind it are none of the wrapper's: taken, a hold's line there would have a
     /// trip record of that hold read as the cycle's held unit.
     ///
+    /// A landed hold withheld the completion of a write the wrapper stated and passed on. So the last
+    /// write the record states at a landed hold's range is that write, with no terminal: the wrapper
+    /// states a hold behind no write of the range that completed, failed or was refused, and behind no
+    /// range it stated no write of. The hold keeps that write's digests, which the trip record's new
+    /// image is held to ([`tripped`]). A kept write has no line, and a kept hold is bound to none.
+    ///
     /// # Errors
     ///
     /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it,
     /// [`Untaken::Unattached`], [`Untaken::Unevidenced`] and [`Untaken::Misqualified`] for a write's line
     /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line with no attach's line ahead
-    /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated, and
+    /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated,
+    /// [`Untaken::Unpassed`] for a landed hold's line where the last write the record states at its range
+    /// has a terminal or the record states none, and
     /// [`Untaken::Formless`] for a line inside the budget that
     /// [`lined`] refuses, and for a hold's line or an `unheld` line behind an `unheld` line.
     pub(crate) fn take(
@@ -955,6 +970,13 @@ impl Retained {
         lined(line, &mut self.writes, &mut self.attaches).ok_or(Untaken::Formless)?;
         self.fresh = self.writes.len() > ahead;
         self.parked = parked(line);
+        if let Some(hold) = self.parked.as_ref().filter(|hold| !hold.kept) {
+            let ranged = (hold.start, u64::from(hold.len));
+            let held = |write: &&Stated| (write.start, write.len) == ranged;
+            let passed = self.writes.iter().rev().find(held);
+            let passed = passed.filter(|write| matches!(write.fate, Fate::Flying));
+            self.landed = Some(passed.ok_or(Untaken::Unpassed)?.digests.clone());
+        }
         self.ended |= line.get("unheld").is_some();
         // A line adds at most one write, with the digests the test above counted, or one attach's profile.
         let added = self.writes[ahead..].iter();
@@ -1051,6 +1073,13 @@ pub(crate) fn replay_within(
                      line just ahead of it"
                 ));
             }
+            Err(Untaken::Unpassed) => {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states the hold of a landed write, and the last write \
+                     the record states at its range is none with no terminal"
+                ));
+            }
             Err(Untaken::Unevidenced) => {
                 let line = at + 2;
                 return Err(format!(
@@ -1081,6 +1110,7 @@ pub(crate) fn replay_within(
         writes,
         attaches,
         parked,
+        landed,
         ..
     } = retained;
     let profiles = attaches.into_iter().map(|attach| attach.stated).collect();
@@ -1095,6 +1125,7 @@ pub(crate) fn replay_within(
         overlapped: pieces.overlapped,
         profiles,
         parked,
+        landed,
         reach,
         sha256: sha256_of(record),
     })
@@ -1337,7 +1368,9 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
 ///
 /// The reason, as [`Trip::standing`], for a trip record of another tenure than the writes record's header
 /// states, by its run, cycle, start, start record and instant, for one that states another hold than
-/// the writes record's last line, which the wrapper appends ahead of the trip record, and where no trip
+/// the writes record's last line, which the wrapper appends ahead of the trip record, for a landed hold's
+/// whose new image is not, digest for digest, the write whose completion the record lacks
+/// ([`Replay::landed`]), and where no trip
 /// record stands beside a writes record whose last line states a hold: that hold's trip record did not
 /// publish or is gone, and the cycle is none that held no unit.
 pub(crate) fn tripped(dir: &Path, replay: &Replay) -> Result<Option<Trip>, String> {
@@ -1355,6 +1388,11 @@ pub(crate) fn tripped(dir: &Path, replay: &Replay) -> Result<Option<Trip>, Strin
     if replay.parked.as_ref() != Some(&Parked::of(&trip)) {
         return Err(format!(
             "{TRIP} states another hold than the last line of {WRITES}"
+        ));
+    }
+    if !trip.kept && replay.landed.as_ref() != Some(&trip.new) {
+        return Err(format!(
+            "{TRIP} states other bytes of the held write than that write's line of {WRITES}"
         ));
     }
     Ok(Some(trip))
@@ -2032,6 +2070,10 @@ pub(crate) struct Replay {
     /// The hold the record's last line states, or `None` for a record that states none: a tenure that held
     /// nothing, or whose record was cut ahead of its hold's line.
     pub(crate) parked: Option<Parked>,
+    /// For a landed hold, the digests of the write whose completion it withheld: the last write the record
+    /// states at the hold's range, which has no terminal. `None` for a kept hold, whose write has no line,
+    /// and for a record that states no hold.
+    pub(crate) landed: Option<Vec<String>>,
     /// The furthest byte a write's line or a read's line of the record states, as the byte behind it, with
     /// the number of the first line that states it; `None` for a record with no such line. The wrapper
     /// stood under the cap of the exercise's bytes, which refuses a command past them ahead of its line, so

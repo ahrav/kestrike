@@ -8630,24 +8630,25 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
             write(0, 4 * UNIT, &piece(3)),
             write(1, at, &images[0][..PIECE]),
         );
-        let lines = [
-            lost,
-            completed(0, true),
-            stood,
-            completed(1, true),
-            write(2, at, &images[1]),
-        ];
-        let text = String::from_utf8(record(&lines[..4 + usize::from(!kept)])).unwrap();
-        // The cases' record states `HELD` as its instant; this record's tenure holds the row's.
-        std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
-        let hold = held_beside(dir, kept, (at, 2 * PIECE as u32));
+        // The record of the tenure whose hold took the write of `new`: a landed write has its line, with no
+        // terminal, and a kept one has none. The cases' record states `HELD` as its instant; this
+        // record's tenure holds the row's.
+        let laid = |new: &[u8]| {
+            let lines = [
+                lost.clone(),
+                completed(0, true),
+                stood.clone(),
+                completed(1, true),
+                write(2, at, new),
+            ];
+            let text = String::from_utf8(record(&lines[..4 + usize::from(!kept)])).unwrap();
+            std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
+            held_beside(dir, kept, (at, 2 * PIECE as u32))
+        };
         let judged = |[old, new, unit]: [&[u8]; 3], last: u8| {
+            let hold = laid(new);
             let (old, new) = (digests(old), digests(new));
-            let trip = Trip {
-                old,
-                new,
-                ..hold.clone()
-            };
+            let trip = Trip { old, new, ..hold };
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let medium = [&pieces_of(1, 2)[..], unit, &piece(last)[..]].concat();
             let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
@@ -8983,4 +8984,79 @@ fn a_hold_s_line_beside_no_trip_record_reads_check_reading() {
         (true, "Warm".to_owned()),
         "the trip record again"
     );
+}
+
+/// A landed hold is the hold of one write of the record: the wrapper stated that write, passed it on and
+/// withheld its completion, so the last write the record states at the hold's range has no terminal, and
+/// its digests are the trip record's new image. Over fresh space, where the record holds no image the
+/// unit's pieces are compared with, and over a medium that holds the unit as the hold requires, the check
+/// passes only that record. A record with no write of the range, one whose write of it completed, failed
+/// or was refused, one whose write states other bytes than the trip record, and one that states a later
+/// write of the range each read `check:reading`.
+#[test]
+fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last() {
+    let landed = Instant::SegmentLanded;
+    let (at, new) = (2 * UNIT, piece(7));
+    let held = || write(1, at, &new);
+    let rows = [
+        ("the write with no terminal", vec![held()], true),
+        ("no write of the range", Vec::new(), false),
+        (
+            "a write of another range",
+            vec![write(1, at + UNIT, &new)],
+            false,
+        ),
+        (
+            "a write that completed",
+            vec![held(), completed(1, true)],
+            false,
+        ),
+        (
+            "a write whose completion states a failure",
+            vec![held(), completed(1, false)],
+            false,
+        ),
+        (
+            "a write the driver refused",
+            vec![held(), refused(1)],
+            false,
+        ),
+        (
+            "a write of other bytes",
+            vec![write(1, at, &piece(9))],
+            false,
+        ),
+        (
+            "a later write of the range",
+            vec![held(), write(2, at, &new), completed(2, true)],
+            false,
+        ),
+    ];
+    let medium = [piece(3), piece(0xee), new.clone()].concat();
+    for (what, behind, passes) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let lines = [&[write(0, 0, &piece(3)), completed(0, true)][..], &behind].concat();
+        let text = String::from_utf8(record(&lines)).unwrap();
+        std::fs::write(dir.join(WRITES), text.replace(HELD.name(), landed.name())).unwrap();
+        let trip = Trip {
+            old: vec![sha256_of(&piece(0xee))],
+            new: vec![sha256_of(&new)],
+            ..held_beside(dir, false, (at, PIECE as u32))
+        };
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        let printed = if passes {
+            (true, "Warm")
+        } else {
+            (false, UNREAD)
+        };
+        let why = &report.observed.unread;
+        assert_eq!(verdict(&result), printed, "{what}: {why:?}");
+        assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
+    }
 }
