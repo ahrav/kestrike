@@ -114,8 +114,9 @@ measures no cache and binds no device. Run its own ignored case in place of the 
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::characterize::characterize --nocapture
 with that text's variables as the case measure of this module takes them, under the class characterization
 and no other, so with no KESTRIKE_CELL_TARGETS, and with
-  KESTRIKE_CELL_FIO          fio's program, an absolute path to a regular file with an execute bit of at
-                             most 268435456 bytes, outside the names the cell keeps in the state directory
+  KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=', which fio-run refuses in
+                             the program it starts, to a regular file with an execute bit of at most
+                             268435456 bytes, outside the names the cell keeps in the state directory
                              and outside the name of the measure case's capture samples there, which no
                              shared input stands at either; it is read under the command's limit, and a
                              limit that passes in that read refuses the command by KESTRIKE_CELL_LIMIT_S
@@ -312,7 +313,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -360,9 +361,13 @@ pub(super) fn aliased(
     }
 }
 
-/// The path `KESTRIKE_CELL_FIO` names, by its form alone: set, UTF-8 and absolute. The driver reads it ahead of the state directory's creation, so a variable of another form is refused with no entry made.
+/// `fio-run` passes the fio path to `/usr/bin/env`, which interprets a path containing `=` as an environment assignment.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
-    Reader(var).path("FIO")
+    let path = Reader(var).path("FIO")?;
+    match path.as_os_str().as_encoded_bytes().contains(&b'=') {
+        true => Err(Reader::name("FIO")),
+        false => Ok(path),
+    }
 }
 
 /// The seconds of the raw run's five timed sections, three of `steady_s` and two of `saturation_s`, in a width that holds the sum of any two durations of 64 bits.

@@ -1457,7 +1457,7 @@ fn a_limit_at_or_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable(
     assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3 - 1, 1)), Ok(()));
 }
 
-/// fio's variable gives the program's path and the digest of its file. It is refused by its name where it is unset, relative, at a name the cell's run writes in the state directory, at the name the measure case publishes its capture samples under there or at that name's staging name, a directory, a file with no execute bit, or absent.
+/// `fio_of` returns the path from `KESTRIKE_CELL_FIO` and the file's SHA-256 digest. It reports `KESTRIKE_CELL_FIO` if the variable is unset; the path is relative, contains `=`, or names a state-directory entry the cell run writes, the measure case's capture samples, or their staging entry; or the target is missing, is a directory, or lacks an execute bit. Checking `=` before any tool starts enforces `fio-run`'s program-path restriction.
 #[test]
 fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     let (state, held) = (Dir::new(), Dir::new());
@@ -1488,6 +1488,9 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     let refused = Err("KESTRIKE_CELL_FIO".to_owned());
     assert_eq!(read(None), refused, "unset");
     assert_eq!(read(Some("fio".into())), refused, "relative");
+    let assigned = held.path().join("fio=3.32");
+    executable(&assigned, 0o755);
+    assert_eq!(given(&assigned), refused, "a path that holds '='");
     assert_eq!(given(&record), refused, "a name of the cell's run");
     for name in [CAPTURE_SAMPLES.to_owned(), format!("{CAPTURE_SAMPLES}.tmp")] {
         let samples = state.path().join(&name);
