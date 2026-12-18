@@ -8664,17 +8664,25 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
 }
 
 /// `held_beside` states a hold of the `len` bytes at `start`, kept or landed, as the last line of the
-/// writes record of `dir`, and returns that hold's trip record with no digest yet.
+/// writes record of `dir`, and returns that hold's trip record with no digest yet. One descriptor reads
+/// the record's header and takes the hold's line, opened with no link followed and no wait on a pipe, so
+/// the file whose header was read is the file that is appended to, whatever the name holds by then.
 fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
-    use std::io::Write as _;
-    let of = hold::standing(dir).unwrap().expect("the writes record");
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut record = (std::fs::OpenOptions::new().read(true).append(true))
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(WRITES))
+        .unwrap();
+    assert!(record.metadata().unwrap().is_file(), "a regular file");
+    let mut head = Vec::new();
+    let line = hold::LINE_LIMIT as u64;
+    (&record).take(line).read_to_end(&mut head).unwrap();
+    let of = Header::of(&head).expect("the writes record's header");
     let status = (!kept).then(|| json!({ "kernel": len }));
     let held = json!({ "held": {
         "instant": of.instant.name(), "kept": kept, "start": start, "len": len, "status": status,
     } });
-    let mut record = (std::fs::OpenOptions::new().append(true))
-        .open(dir.join(WRITES))
-        .unwrap();
     writeln!(record, "{held}").unwrap();
     let (old, new) = (Vec::new(), Vec::new());
     Trip {
