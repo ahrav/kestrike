@@ -1899,6 +1899,71 @@ pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     }
 }
 
+/// Runs `body` on a thread of its own under `filter`, a seccomp filter that
+/// reports calls to a listener, and hands each reported call to `judge` in
+/// the kernel's place, as a host's system call policy can stand there.
+/// Where `judge` returns an error number, the call fails with it and does
+/// not run, and with 0 it returns 0 and does not run; where `judge` returns
+/// `None`, the call runs as the kernel runs it. `judge` runs on the calling
+/// thread while the reported call waits, so it can read and write what the
+/// call's arguments name in this process. Returns `body`'s value.
+///
+/// A listener's install ends the process where it fails, as
+/// `seccomp::install` states, so a case calls this in a child of its own.
+pub(super) fn listened<T: Send>(
+    filter: &[libc::sock_filter],
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(&libc::seccomp_data) -> Option<libc::c_int>,
+) -> T {
+    std::thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        let listener = (watching.recv().ok().flatten())
+            .expect("premise: the filter gave the thread a listener");
+        let listener = listener.as_raw_fd();
+        let proceed = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+            .expect("the flag fits the reply's word");
+        loop {
+            let mut ready = libc::pollfd {
+                fd: listener,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ready` is one valid `pollfd`.
+            unsafe { libc::poll(&raw mut ready, 1, -1) };
+            // The kernel hangs up once no filtered thread is left.
+            if ready.revents & libc::POLLIN == 0 {
+                break;
+            }
+            // SAFETY: an all-zero report is valid, and the kernel fills it.
+            let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+            // SAFETY: `report` is writable for one report.
+            if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                continue;
+            }
+            let (error, flags) = match judge(&report.data) {
+                Some(errno) => (-errno, 0),
+                None => (0, proceed),
+            };
+            let reply = libc::seccomp_notif_resp {
+                id: report.id,
+                val: 0,
+                error,
+                flags,
+            };
+            // SAFETY: `reply` is one valid reply.
+            unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {
     use std::os::unix::fs::FileExt;
     let statement = |code: u32, k: u32| libc::sock_filter {

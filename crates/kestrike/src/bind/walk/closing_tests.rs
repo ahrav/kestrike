@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::fixture::Fixture;
+use super::super::fixture::{Fixture, listened};
 use super::super::host::Host;
 use super::super::identity::{ring_label, walk_label};
 use super::super::reading_label_tests::printed;
@@ -1969,7 +1969,6 @@ fn answered_sleeps<T: Send>(
     body: impl FnOnce() -> T + Send,
     mut left: impl FnMut(Duration) -> Option<Duration>,
 ) -> (T, Vec<Duration>) {
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileExt;
     // A `timespec` is two words of 64 bits on the hosts these cases run
     // on: its seconds, then its nanoseconds.
@@ -2002,74 +2001,34 @@ fn answered_sleeps<T: Send>(
         .open("/proc/self/mem")
         .expect("premise: this process's memory opens for the listener");
     let mut asked = Vec::new();
-    let value = thread::scope(|scope| {
-        let (watch, watching) = std::sync::mpsc::channel();
-        let filter = &filter;
-        let run = scope.spawn(move || {
-            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
-            watch.send(crate::seccomp::install(filter, flags)).unwrap();
-            body()
-        });
-        let listener = (watching.recv().ok().flatten())
-            .expect("premise: the filter gave the waiting thread a listener");
-        let listener = listener.as_raw_fd();
-        loop {
-            let mut ready = libc::pollfd {
-                fd: listener,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `ready` is one valid `pollfd`.
-            unsafe { libc::poll(&raw mut ready, 1, -1) };
-            // The kernel hangs up once no filtered thread is left.
-            if ready.revents & libc::POLLIN == 0 {
-                break;
+    let value = listened(&filter, body, |call| {
+        // `nanosleep` takes the span and the remainder as its first two
+        // arguments, `clock_nanosleep` behind a clock and its flags.
+        let first = if libc::c_long::from(call.nr) == libc::SYS_nanosleep {
+            0
+        } else {
+            2
+        };
+        let (span, remainder) = (call.args[first], call.args[first + 1]);
+        let mut words = [0u8; 2 * WORD];
+        (memory.read_exact_at(&mut words, span)).expect("premise: the call's span is readable");
+        let word = |at: usize| {
+            let word = words[at * WORD..][..WORD].try_into().expect("one word");
+            u64::from_ne_bytes(word)
+        };
+        let nanos = u32::try_from(word(1)).expect("premise: the wait asks for a valid span");
+        let span = Duration::new(word(0), nanos);
+        asked.push(span);
+        Some(match left(span) {
+            Some(left) => {
+                let nanos = u64::from(left.subsec_nanos());
+                let words = [left.as_secs().to_ne_bytes(), nanos.to_ne_bytes()].concat();
+                (memory.write_all_at(&words, remainder))
+                    .expect("premise: the call's remainder is writable");
+                libc::EINTR
             }
-            // SAFETY: an all-zero report is valid, and the kernel fills it.
-            let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
-            let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
-            // SAFETY: `report` is writable for one report.
-            if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
-                continue;
-            }
-            // `nanosleep` takes the span and the remainder as its first two
-            // arguments, `clock_nanosleep` behind a clock and its flags.
-            let first = if libc::c_long::from(report.data.nr) == libc::SYS_nanosleep {
-                0
-            } else {
-                2
-            };
-            let (span, remainder) = (report.data.args[first], report.data.args[first + 1]);
-            let mut words = [0u8; 2 * WORD];
-            (memory.read_exact_at(&mut words, span)).expect("premise: the call's span is readable");
-            let word = |at: usize| {
-                let word = words[at * WORD..][..WORD].try_into().expect("one word");
-                u64::from_ne_bytes(word)
-            };
-            let nanos = u32::try_from(word(1)).expect("premise: the wait asks for a valid span");
-            let span = Duration::new(word(0), nanos);
-            asked.push(span);
-            let error = match left(span) {
-                Some(left) => {
-                    let nanos = u64::from(left.subsec_nanos());
-                    let words = [left.as_secs().to_ne_bytes(), nanos.to_ne_bytes()].concat();
-                    (memory.write_all_at(&words, remainder))
-                        .expect("premise: the call's remainder is writable");
-                    -libc::EINTR
-                }
-                None => 0,
-            };
-            let reply = libc::seccomp_notif_resp {
-                id: report.id,
-                val: 0,
-                error,
-                flags: 0,
-            };
-            // SAFETY: `reply` is one valid reply.
-            unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
-        }
-        run.join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            None => 0,
+        })
     });
     (value, asked)
 }

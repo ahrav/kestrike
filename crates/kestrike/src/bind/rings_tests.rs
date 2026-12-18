@@ -17,8 +17,10 @@ use std::time::Duration;
 
 use super::binder::BindError;
 use super::fixture::{
-    Fixture, RELEASE, Slots, TRACER, hold_ring, make_fifo, release, ring_info, ring_info_listing,
+    Fixture, RELEASE, Slots, TRACER, hold_ring, listened, make_fifo, release, ring_info,
+    ring_info_listing,
 };
+use super::host::CHUNK;
 use super::identity::{IdentityError, ring_label};
 use super::reading_label_tests::printed;
 use super::rings::{Kernel, registered_files};
@@ -814,6 +816,118 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
     assert!(
         written.load(Ordering::SeqCst),
         "premise: a pass read the ring listed behind the missing record"
+    );
+}
+
+/// The call on a ring's open record that [`missing_behind_its_open`] fails.
+#[derive(Clone, Copy, Debug)]
+enum Missing {
+    /// The query of the open file's type.
+    Type,
+    /// A read of a piece of the record.
+    Read,
+    /// Neither call.
+    Nothing,
+}
+
+/// Runs `body` as [`listened`] does, with a listener that judges two kinds
+/// of call: a query of an open descriptor's own attributes, and a read of
+/// [`CHUNK`] bytes, the piece a ring's record is read through. The call
+/// `missing` names fails with `ENOENT` where its descriptor is open on
+/// `record`, a path as the kernel shows it; every other reported call
+/// runs. Returns `body`'s value and the count of calls failed so.
+fn missing_behind_its_open<T: Send>(
+    record: &Path,
+    missing: Missing,
+    body: impl FnOnce() -> T + Send,
+) -> (T, usize) {
+    let word = |value: i64| u32::try_from(value).expect("a word of the filter");
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
+    };
+    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    // The system call's number is the first word of `seccomp_data`. The
+    // third argument, the flags of `statx` and the count of `read`, starts
+    // at byte 32, and its low word stands there on a little-endian host.
+    let third = if cfg!(target_endian = "big") { 36 } else { 32 };
+    let piece = i64::try_from(CHUNK).expect("a piece's length");
+    let filter = [
+        load(0),
+        jump(libc::BPF_JEQ, word(libc::SYS_statx), 0, 2),
+        load(third),
+        jump(libc::BPF_JSET, word(libc::AT_EMPTY_PATH.into()), 4, 3),
+        jump(libc::BPF_JEQ, word(libc::SYS_read), 0, 2),
+        load(third),
+        jump(libc::BPF_JEQ, word(piece), 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let named = match missing {
+        Missing::Type => Some(libc::SYS_statx),
+        Missing::Read => Some(libc::SYS_read),
+        Missing::Nothing => None,
+    };
+    let mut failed = 0;
+    let value = listened(&filter, body, |call| {
+        // Either call names its descriptor as its first argument.
+        let on_record = Some(libc::c_long::from(call.nr)) == named
+            && i32::try_from(call.args[0]).is_ok_and(|fd| {
+                fs::read_link(format!("/proc/self/fd/{fd}")).is_ok_and(|open| open == record)
+            });
+        on_record.then(|| {
+            failed += 1;
+            libc::ENOENT
+        })
+    });
+    (value, failed)
+}
+
+/// A ring's record can be missing behind an open that succeeded: the query
+/// of the open file's type, or a read of it, answers `ENOENT`, as procfs
+/// can for a descriptor that closed behind the open. Either reaches the
+/// reading as a missing record, and while the ring's link stands no pass
+/// read the ring's table, so the reading refuses at its bound of sixteen
+/// passes under the rings' passes label. The record here stands and holds
+/// the namespace, and a listener fails the one call on it with `ENOENT`
+/// in the kernel's place, once in each pass. Control: under the same
+/// listener with neither call failed, the reading reads the record.
+#[test]
+fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let reading = || fixture.host.registered_through(|_| true, false);
+            let read = Ok(vec!["nvme1n1".to_owned()]);
+            assert_eq!(
+                missing_behind_its_open(&record, Missing::Nothing, reading),
+                (read, 0),
+                "control: the record under a listener that fails no call"
+            );
+            let rows = [Missing::Type, Missing::Read]
+                .map(|missing| missing_behind_its_open(&record, missing, reading));
+            assert_eq!(
+                rows,
+                [(Err(Unanswered::Passes), 16), (Err(Unanswered::Passes), 16)],
+                "the reading and the calls failed, where the type query is missing and where a \
+                 read is"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Passes)),
+                "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
     );
 }
 
