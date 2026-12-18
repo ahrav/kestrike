@@ -383,7 +383,6 @@ struct Gate<'g, C> {
     commanded: Option<(&'static str, u64)>,
     command: Option<Result<u64, Cut>>,
     warm_s: Option<u64>,
-    spent: bool,
 }
 
 const UNOBSERVED: &str = "open: no attach reading";
@@ -409,7 +408,7 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
         self.command = Some(read);
     }
 
-    /// With `warm_s` unset, `turn` returns `Turn::Patience` before reading the clock. With `warm_s` set, `turn` computes a deadline `warm_s` seconds after the `command` reading. A missing or failed `command` or deadline overflow yields `Turn::Cut` before the clock read. Otherwise, `turn` calls [`reading`] once and propagates any cut as `Turn::Cut`. A successful reading below the deadline yields `Turn::Taken`; at or past the deadline, `turn` sets `spent` and returns `Turn::Over`.
+    /// With `warm_s` unset, `turn` returns `Turn::Patience` before reading the clock. With `warm_s` set, `turn` computes a deadline `warm_s` seconds after the `command` reading. A missing or failed `command` or deadline overflow yields `Turn::Cut` before the clock read. Otherwise, `turn` calls [`reading`] once and propagates any cut as `Turn::Cut`. A successful reading below the deadline yields `Turn::Taken`; at or past the deadline, `turn` returns `Turn::Over`.
     fn turn(&mut self) -> Turn {
         let Some(span_s) = self.warm_s else {
             return Turn::Patience;
@@ -422,10 +421,7 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
         let within = until.and_then(|until| Ok(reading(self.clock, self.limit_us)? < until));
         match within {
             Ok(true) => Turn::Taken,
-            Ok(false) => {
-                self.spent = true;
-                Turn::Over
-            }
+            Ok(false) => Turn::Over,
             Err(cut) => Turn::Cut(cut),
         }
     }
@@ -437,7 +433,7 @@ pub(crate) fn gate_turn(
     limit_us: u64,
     command: Option<Result<u64, Cut>>,
     warm_s: Option<u64>,
-) -> (Turn, bool) {
+) -> Turn {
     let mut gate = Gate {
         clock,
         limit_us,
@@ -445,10 +441,8 @@ pub(crate) fn gate_turn(
         commanded: None,
         command,
         warm_s,
-        spent: false,
     };
-    let turn = gate.turn();
-    (turn, gate.spent)
+    gate.turn()
 }
 
 fn admitting<'c>(
@@ -508,7 +502,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         storages: &'s Storages,
         commanded: Option<(&'static str, u64)>,
         warm_s: Option<u64>,
-    ) -> Result<(Tenure<'s, 'a, R::Disk>, u64, bool), Cut> {
+    ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let mut gate = Gate {
             clock: &mut self.clock,
             limit_us: self.plan.limit_us,
@@ -516,12 +510,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             commanded,
             command: None,
             warm_s,
-            spent: false,
         };
         let shape = &self.plan.shape;
         let dir = self.held.as_deref().unwrap_or(&self.dir);
         let (record, tenure) = open(rig, dir, shape, storages, &mut gate);
-        let (command, spent) = (gate.command, gate.spent);
+        let command = gate.command;
         let refused = match &record.reason {
             Some(reason) => format!("open refused {} {reason}", record.reason_code),
             None => format!("open {} {}", record.open.word(), record.reason_code),
@@ -531,7 +524,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
         self.opens.push(record);
         match (tenure, command) {
-            (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us, spent)),
+            (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
             (Some(tenure), Some(Err(cut))) => Err(halt(rig, tenure, cut)),
             (Some(tenure), None) => Err(halt(rig, tenure, Cut::new(UNOBSERVED))),
             (None, command) => {
@@ -554,16 +547,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             Ok(begin_us)
         });
         live(rig, tenure, begun)
-    }
-
-    /// `unserved` uses a single clock reading as the closing timestamp for an open phase that served zero requests.
-    fn unserved<'s, 'a, R: CellRig<'a>>(
-        &mut self,
-        rig: &mut R,
-        tenure: Tenure<'s, 'a, R::Disk>,
-    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
-        let closed = self.now().and_then(|end_us| self.samples.end(end_us));
-        live(rig, tenure, closed).map(|(tenure, ())| tenure)
     }
 
     fn timed<'s, 'a, R: CellRig<'a>>(
@@ -702,7 +685,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, ..) = self.open(rig, &storages, None, None)?;
+        let (tenure, _) = self.open(rig, &storages, None, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
 
@@ -734,22 +717,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
-        // The warm-load gate reads the clock once before each poll and sets `spent` if the reading reaches or passes the deadline `plan.restart_span_s` seconds after `command_us`. A poll already in progress runs to completion.
+        // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
         let span_s = Some(plan.restart_span_s);
-        let (tenure, command_us, spent) = self.open(rig, &storages, restart, span_s)?;
-        let tenure = match spent {
-            // The warm-load wait consumed the entire replay span.
-            true => self.unserved(rig, tenure)?,
-            false => {
-                let until = after(command_us, plan.restart_span_s);
-                let (tenure, until) = live(rig, tenure, until)?;
-                let replay = Mode::Open {
-                    begin_us: command_us,
-                    until_us: Some(until),
-                };
-                self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?
-            }
+        let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
+        let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
+        let replay = Mode::Open {
+            begin_us: command_us,
+            until_us: Some(until),
         };
+        let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
         stop(rig, tenure)
     }
 
@@ -760,7 +736,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
-        let (tenure, command_us, _) = self.open(rig, &storages, refill, None)?;
+        let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),

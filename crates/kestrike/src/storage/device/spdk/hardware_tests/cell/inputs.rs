@@ -189,11 +189,11 @@ ends it with exit 1, its cut and that open's entry.
 The restart's open gives its warm load the restart's span: each turn of the load's wait starts with a reading of
 the run's clock, and the load is polled in that turn while the reading stands under the reading ahead of the
 open's first attach, which the samples file's restart line states as command_us, plus durations.restart_span_s.
-At a reading at or past that instant and under the command's limit with the load still running, the open shuts
-the warm volume and attaches cold as the fallback with the reason Bootstrapping; the span has then passed, so the
-restart ends at its next reading with no request served, its phase in the samples file holds no row, and the run
-goes on to the refill. A failed reading in that wait, or one at or past the command's limit, shuts the warm volume
-and cuts the run with clock or limit, and that open's entry reads refused with the reason warm-wait.
+At a reading at or past that instant with the load still running, the open shuts the warm volume and attaches
+cold as the fallback with the reason Bootstrapping; the span has then passed, and the restart is cut as
+replay-behind where a row was due the slack or more before the span's end. A failed reading in that wait, or one
+at or past the command's limit, shuts the warm volume and cuts the run with clock or limit, and that open's entry
+reads refused with the reason warm-wait.
 Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
