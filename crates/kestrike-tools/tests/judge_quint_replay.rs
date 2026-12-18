@@ -2745,14 +2745,62 @@ impl Completed<'_> {
     }
 }
 
+/// `behind_cutoffs` holds each listed case behind every cutoff of the row's files. A `cases` entry that
+/// states a `first` of one or more makes the first `first` cases of its selection in name order, which
+/// the recording counted over `frozen`, the recorded fixture. The replay counts them over the enlarged
+/// one ([`counted`]), so a case of `listed` that sorted at or ahead of the last of those recorded cases
+/// would take the place of a recorded case under the same count.
+///
+/// # Errors
+///
+/// `behind_cutoffs` names the first such case of `listed` with the cutoff's name and count, and returns
+/// the refusal of an entry it cannot read.
+fn behind_cutoffs(files: &[Value], frozen: &Fixture, listed: &Fixture) -> Result<(), String> {
+    let of = "a file of a row";
+    for entry in files {
+        let entry = object_of(entry, of)?;
+        let (Some(Value::String(kind)), Some(first)) = (entry.get("kind"), entry.get("first"))
+        else {
+            continue;
+        };
+        let first = count_of(first, of)?;
+        if kind.to_str() != Some("cases") || first == 0 {
+            continue;
+        }
+        let select = member(entry, "select", of)?;
+        let mut recorded = frozen.selected(select);
+        recorded.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let Some(cutoff) = recorded.get(first - 1) else {
+            continue;
+        };
+        let ahead = |case: &&&Made| case.name <= cutoff.name;
+        if let Some(case) = listed.selected(select).iter().find(ahead) {
+            return Err(format!(
+                "the listed case {} sorts at or ahead of {}, the last of the first {first} recorded \
+                 cases that a row makes",
+                case.name, cutoff.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Runs `judge-quint` with the row's files, arguments and environment.
 ///
 /// `started` builds the row's files from the fixture returned by [`completed`]. It holds each raw output
 /// to name order ([`in_name_order`]) ahead of the two removals, and records a fault of that read.
 /// Each output behind [`Completed::taken_out`] takes the document's form by [`recorded_form`], whose
 /// fault `started` records.
+///
+/// # Panics
+///
+/// `started` panics, naming the row, where a listed case sorts at or ahead of a cutoff of the row's
+/// files ([`behind_cutoffs`]), ahead of the row's directory.
 fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
     let added = &prepared.added;
+    if let Err(fault) = behind_cutoffs(&document.files[&row.name], &document.fixture, born()) {
+        panic!("the row {}: {fault}", row.name);
+    }
     let completed = completed(&prepared.fixture, row, document);
     let (fixture, document) = (&completed.document.fixture, &completed.document);
     let root = scratch_root()
@@ -3931,6 +3979,81 @@ fn at_front<'a>(names: &[&'a str], front: &[&'a str]) -> Vec<&'a str> {
     let rest = names[1..].iter().filter(|name| !front.contains(name));
     let moved = [&names[..1], front].concat().into_iter();
     moved.chain(rest.copied()).collect()
+}
+
+/// A row's `first` counts recorded cases in name order. Each listed case of the checkout sorts behind
+/// every cutoff of the document's rows. A listed case whose name sorts ahead of a cutoff, or is the
+/// cutoff's own, is refused with that cutoff, in a selection of every case and of one shard; one that
+/// sorts behind it, one of the other shard and a `first` of zero are not.
+#[test]
+fn a_listed_case_that_sorts_at_or_ahead_of_a_row_s_cutoff_is_refused() {
+    let document = recorded();
+    let frozen = &document.fixture;
+    for (row, files) in &document.files {
+        assert_eq!(behind_cutoffs(files, frozen, born()), Ok(()), "{row}");
+    }
+    let stated = |entry: &&Value| match entry {
+        Value::Object(entry) => entry
+            .get("first")
+            .is_some_and(|first| json::line(first) != "0"),
+        _ => false,
+    };
+    let cutoffs = document.files.values().flatten().filter(stated).count();
+    assert_eq!(cutoffs, 4);
+
+    let planted = |name: &str, shard: usize| {
+        let mut case = born().cases[0].clone();
+        (case.name, case.shard) = (name.to_owned(), shard);
+        Fixture {
+            cases: vec![case],
+            ..born().clone()
+        }
+    };
+    let files = |select: Value, first: usize| {
+        let mut entry = Object::new();
+        entry.insert("kind", Value::String("cases".into()));
+        entry.insert("select", select);
+        entry.insert("first", Value::Integer(first.into()));
+        [Value::Object(entry)]
+    };
+    let refused = |case: &str, cutoff: &str, first: usize| {
+        Err(format!(
+            "the listed case {case} sorts at or ahead of {cutoff}, the last of the first {first} \
+             recorded cases that a row makes"
+        ))
+    };
+    let sorted = |shard: Option<usize>| {
+        let own = frozen
+            .cases
+            .iter()
+            .filter(|case| shard.is_none_or(|shard| case.shard == shard));
+        let mut names: Vec<&str> = own.map(|case| &*case.name).collect();
+        names.sort_unstable();
+        names
+    };
+    let every = || Value::String("all".into());
+    let cutoff = sorted(None)[2];
+    let ahead = planted("a-case-ahead", 0);
+    assert!("a-case-ahead" < cutoff);
+    assert_eq!(
+        behind_cutoffs(&files(every(), 3), frozen, &ahead),
+        refused("a-case-ahead", cutoff, 3)
+    );
+    assert_eq!(
+        behind_cutoffs(&files(every(), 3), frozen, &planted(cutoff, 1)),
+        refused(cutoff, cutoff, 3)
+    );
+    let behind = planted(&format!("{cutoff}-behind"), 0);
+    assert_eq!(behind_cutoffs(&files(every(), 3), frozen, &behind), Ok(()));
+    assert_eq!(behind_cutoffs(&files(every(), 0), frozen, &ahead), Ok(()));
+    let first = sorted(Some(0))[0];
+    let shard = || Value::Integer(0usize.into());
+    assert_eq!(
+        behind_cutoffs(&files(shard(), 1), frozen, &ahead),
+        refused("a-case-ahead", first, 1)
+    );
+    let other = planted("a-case-ahead", 1);
+    assert_eq!(behind_cutoffs(&files(shard(), 1), frozen, &other), Ok(()));
 }
 
 /// The take-out holds a made case to the two names beside it, and the mapping removes a listed name
