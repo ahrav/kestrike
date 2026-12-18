@@ -95,6 +95,7 @@ This start runs over the native stages with no mark of the boot, and a hosted cl
 - The limit holds for a start that fails as for one that served, whoever asked for containment.
 - The rule for the client program on a lab host: "A cycle whose stop stays unproven ends the run on that boot, and the host is rebooted before a further serve." The same holds for a linked `start`: reboot the host before a further start.
 - A release freed every hugepage only where it followed a proven stop. No device run of the unproven path stands behind these sentences.
+- The environment can retain hugepages until the process exits: a completed stop need not return those pages, and a service that lives on behind its stop can still have up to the environment's share of them allocated, the pages that left the free count across the environment's stage. The counts do not identify which stage kept a page. A containment or a death by signal shows no return of pages.
 
 **Stated ahead of its code.** A mark of the boot is laid ahead of a start's first use of the arena or a device, kept unless the stop is proved, and read by a later start on that boot, which is refused before it takes the arena or touches a device. This start has no such mark and makes no such refusal. It runs the bring-up's own entry over the native stages and adds no path around the arena's stage, so a mark read there binds it.
 
@@ -148,6 +149,7 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 
 - **A zero `dataplane.descriptors`** is refused at the bring-up's payload pool stage. `Config` holds no validator of its own for it.
 - **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
+- **A client's batch outside 1 through 64** is refused as `Config` naming `clients.batch`, ahead of any native step. A zero batch was refused there before; the upper bound stands beside it, read from the request driver's own constant and never from a copied number. The driver's build keeps its own refusal of a larger batch, behind the stages.
 - **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** is refused where the source slots are taken, at `Memory`.
 - **The engine client's own checks** refuse at `Driver`: a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
 
@@ -164,6 +166,8 @@ The completion table's memory is process heap, allocated once at the start: `ent
 - "The store applies its own limits and layout. If its size refusal decides the put, `Failed` carries 11 and its endpoint. That attempt replaced nothing."
 
 The driver's cases hold each of these over the simulated link (`crates/kestrike/src/net/driver_tests.rs`): two stored objects of (63, 193) and (64, 192) bytes read under limits of each split and of (64, 193); limits of (3, 0) and of (0, 4); and a put above a store's narrower limit, behind which a get reads the incumbent's exact bytes.
+
+An extent is a unit of object storage on a deployed owner's block device. Until warm recovery can restore entries of more than one extent, a deployed owner on that device kind caches at most 253,952 bytes of metadata and body combined for one object, one extent's payload (`EXTENT_PAYLOAD` in `crates/kestrike/src/storage/geometry.rs`). Fitting the client's two separate limits does not guarantee that the owner can store an object. The two inclusive client limits still apply separately, and their sum still sizes the entry's buffer. The session does not advertise the owner's ceiling. Where the owner's size refusal decides an admitted put, the put still ends `Failed` with status 11 (`TooLarge`) and the deciding endpoint. The size sentence stands only while the one-extent limit stands; it adds no check of the sum at the client.
 
 For a rollout that changes a split:
 
@@ -285,6 +289,8 @@ A refusal starts no request and issues no ticket. It changes nothing but the cou
 
 Behind a stop the same rows hold, a pending request being ended first.
 
+Neither `Submitted` nor `admitted_us` orders effects across tickets. A service waits for a read's completion before it submits a purge that depends on that read, and for `Acknowledged` before it submits a read that depends on the removal.
+
 A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
 
 An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime` and every handle are gone. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
@@ -382,6 +388,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - Each entry owns one heap buffer of the metadata cap plus the body cap, allocated at the start. No request allocates, and no engine lease leaves the polling thread.
 - A buffer moves with its request: it stands in its entry, with a `Lent`, with the polling thread, or in a `Completion`. No call copies an object byte under the lock. A dropped `Lent` and a dropped `Completion` each return their entry once, in their drop.
 - A get costs one copy: the polling thread copies each fragment from its receive box into the entry's buffer, and `bytes()` reads that buffer in place, metadata then body.
+- Where a get ends without an object after it copied a fragment, the polling thread also zeros the buffer through the end of that object: the object's metadata and body, not the copied prefix alone, and no room beyond the object. A partial get still gives no byte. A replacing READY can cause several such clears in one turn, and no time budget bounds the clear.
 - Only a written prefix of the entry's one preallocated buffer may be published. A put costs one copy through the `Lent`'s write call, two where the caller's bytes stand elsewhere. The polling thread then copies each fragment from the entry's buffer into a source slot that the device reads.
 - A completion gives what the wire carries, under the engine's names, with three exceptions: the allocation of an object with no byte, which the driver does not observe; the status of a `Missing` get; and the status and the endpoint of an `Unknown` put.
 
@@ -420,6 +427,7 @@ Two of the driver's cases hold a get parked behind an upload that stays one frag
 ### `Pressure`
 
 - "a get can end in pressure with its owner's status while the session is healthy; the caller may submit a fresh get later". Pressure on a get is a specified result and no guaranteed depth.
+- A get can end in pressure in a wire slot the owner still holds for a cancelled or expired get, for another key too: the client can use a wire slot again before the owner releases it, on a healthy session with room in the share the owner gives that peer. The get then ends `Pressure` with status 7, the owner's endpoint and no bytes. This is one way to pressure and not the only one. The runtime does not resubmit the get; a fresh get need not take another slot, and no request depth is free of pressure by rule.
 - A session's negotiated slots cap what is sent. They are no credits of the owner's share for one peer, and records that still drain count against that share.
 - Outcome 7 belongs only to a get that the owner refuses under pressure before the engine hands out any byte, never to a put. A get refused behind copied fragments ends `Failed` with that status and gives no byte.
 
