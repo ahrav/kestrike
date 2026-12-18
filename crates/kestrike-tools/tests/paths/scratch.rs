@@ -296,10 +296,9 @@ impl Scratch {
         }
         if parent.to_str().is_none() {
             panic!(
-                "{named} {} is no UTF-8 text, and cases write a scratch's path into a PATH value \
-                 and other text, where it would read as another path; {advice} a directory whose \
-                 path is UTF-8 text",
-                parent.display()
+                "{named} {parent:?} is no UTF-8 text, and cases write a scratch's path into a \
+                 PATH value and other text, where it would read as another path; {advice} a \
+                 directory whose path is UTF-8 text"
             );
         }
         Self::unchecked(&parent, label, uid).unwrap_or_else(|error| panic!("{error}"))

@@ -1620,30 +1620,28 @@ fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
 
 /// Cases write a scratch's path into a `PATH` value and other text by its display form, which
 /// names another path where the bytes are no UTF-8 text. The checking entry refuses a parent
-/// that resolves to such a path, reached here through a link with a plain name, and makes
-/// nothing in it.
+/// that resolves to such a path, reached here through a link with a plain name, ahead of any
+/// `mkdir`: the directory stays empty and keeps the modification time the case set. The refusal
+/// names the parent with the byte that is no text escaped, and not by its display form.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_parent_that_resolves_to_a_path_that_is_no_utf_8_text_is_refused_before_mkdir() {
     let scratch = Scratch::new("paths-bytes");
     let odd = scratch.0.join(OsStr::from_bytes(b"odd-\xff"));
     private(&odd);
+    aged(&odd);
     let link = scratch.0.join("via");
     symlink(&odd, &link).expect("the link is made");
     let said = refusal(&link, || Scratch::within(&link, "paths-bytes"));
     let sentence = format!(
-        "the scratch parent {} is no UTF-8 text, and cases write a scratch's path into a PATH \
-         value and other text, where it would read as another path; use a directory whose path \
-         is UTF-8 text",
-        odd.display()
+        "the scratch parent {odd:?} is no UTF-8 text, and cases write a scratch's path into a \
+         PATH value and other text, where it would read as another path; use a directory whose \
+         path is UTF-8 text"
     );
     assert_eq!(said, sentence);
-    assert!(
-        fs::read_dir(&odd)
-            .expect("the parent reads")
-            .next()
-            .is_none()
-    );
+    assert!(said.contains(r"/odd-\xFF"), "{said}");
+    assert!(names_in(&odd).is_empty());
+    assert!(unentered(&odd), "an entry was made and removed");
 }
 
 /// The making compares the owner of the directory it made with the id it is handed, which each
