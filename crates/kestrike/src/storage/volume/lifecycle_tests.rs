@@ -106,9 +106,10 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
 /// the command stays quarantined, the record keeps the one operation slot,
 /// and later ticks deliver nothing. The late terminal frees the buffer and
 /// the record silently. A read cancelled before its deadline ends
-/// `Cancelled` only, however late its deadline passes; its command stays
-/// quarantined, with its record and buffer held, until that command's
-/// terminal.
+/// `Cancelled` only, however late its deadline passes; the cancel itself
+/// quarantines its command, ahead of the step that delivers the `Done`,
+/// and the command stays quarantined, with its record and buffer held,
+/// until that command's terminal.
 #[test]
 fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal() {
     timed_out_read(false);
@@ -190,12 +191,17 @@ fn timed_out_read(released_early: bool) {
     let token = last_submitted(&control);
     control.hold(token);
     volume.cancel_read(cancelled).expect("live");
-    step(&mut volume, &control, 1 << 42, &mut out);
-    assert_eq!(dones(&mut out), [(cancelled, ReadStatus::Cancelled)]);
     let cancel_held = Custody {
         quarantines: 2,
         ..held
     };
+    assert_eq!(
+        custody(&volume, &arena),
+        cancel_held,
+        "behind the cancel, ahead of the step that delivers the Cancelled Done: the cancel itself quarantines the command, and its record and buffer are held"
+    );
+    step(&mut volume, &control, 1 << 42, &mut out);
+    assert_eq!(dones(&mut out), [(cancelled, ReadStatus::Cancelled)]);
     assert_eq!(
         custody(&volume, &arena),
         cancel_held,
