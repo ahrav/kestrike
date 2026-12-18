@@ -268,8 +268,8 @@ statements, and what does not:
   its index entry was marked unchanged, for which `git diff --quiet` exits 0, and where a clean filter was
   configured; one ID for a script replaced by a link to a file of the same bytes and for a FIFO at the script's path,
   which it did not open; and an error line for each command at a path that holds no checkout. Step 3's read of the record printed `1` twice for a record of step 1's
-  address and volume, a `0` beside a `1` for a record of another volume, of another address and of two
-  lines of step 1's volume, `0` twice for a record of neither, the errors of `grep` for an absent record,
+  address and volume, a `0` beside a `1` for a record of another volume and for one of another address, `0` and `2` for a record of
+  another address with two lines of step 1's volume, `0` twice for a record of neither, the errors of `grep` for an absent record,
   and nothing, at status 124 behind 10 seconds each, for a FIFO at the record's path. With step 1's `id` and `bdf` given to the shell, the timeout's reads printed the
   record and the controller's two lines for a record of step 1's volume, in either form of its ID, and
   address; the `record: names no one nvme.volume=` line and no read for a record of another volume, of two
