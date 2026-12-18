@@ -636,29 +636,6 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         assert_eq!(peer(&cell).flip_to(&gate, fence), Err(refusal), "{case}");
         assert_eq!(versions(&cell, &keys), before, "{case}");
     }
-    plant_record(&cell, lost.active, |held| {
-        let event = held
-            .events
-            .iter_mut()
-            .find(|e| e.kind == EventKind::Attach)
-            .unwrap();
-        event.instance = Some(instance(9));
-    });
-    let planted = versions(&cell, &keys);
-    let spared = record_of(&cell, spare);
-    let listings = [first, second];
-    let fence = Fence {
-        witness: &witness,
-        listings: &listings,
-        timing,
-    };
-    let refused = peer(&cell).flip_to(&gate, fence);
-    assert_eq!(refused, Err(ReconcileError::Conflict), "an entry moved");
-    let unwritten = [keys[0], keys[2], keys[3]];
-    let kept = [planted[0], planted[2], planted[3]];
-    assert_eq!(versions(&cell, &unwritten), kept, "an entry moved");
-    assert_eq!(record_of(&cell, spare), spared, "an entry moved");
-    assert_eq!(cell.shard(1), record, "an entry moved");
     let witness = peer(&cell)
         .displacement(&gate, shard(1), target, named, &[])
         .unwrap();
@@ -673,6 +650,50 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         Ok(Flip::Flipped(_))
     ));
     assert_eq!(cell.shard(1).active, spare);
+}
+
+#[test]
+fn flip_to_refuses_a_witness_whose_displaced_entries_moved_with_no_spare_record_write() {
+    let Fenced {
+        cell, lost, spare, ..
+    } = fenced_zone();
+    let record = cell.shard(1);
+    let target = Target::of(&record);
+    let named = record.spare.unwrap();
+    let keys = [
+        Key::Shard(shard(1)),
+        Key::Volume(spare),
+        Key::Volume(lost.active),
+        Key::Replacement(shard(1)),
+    ];
+    let gate = StandbyGate::qualified();
+    let witness = peer(&cell)
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    plant_record(&cell, lost.active, |held| {
+        let event = held
+            .events
+            .iter_mut()
+            .find(|e| e.kind == EventKind::Attach)
+            .unwrap();
+        event.instance = Some(instance(9));
+    });
+    let planted = versions(&cell, &keys);
+    let spared = record_of(&cell, spare);
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing: Settle {
+            requested: 0,
+            settle: SETTLE_US,
+        },
+    };
+    let refused = peer(&cell).flip_to(&gate, fence);
+    assert_eq!(refused, Err(ReconcileError::Conflict));
+    assert_eq!(versions(&cell, &keys), planted);
+    assert_eq!(record_of(&cell, spare), spared);
+    assert_eq!(cell.shard(1), record);
 }
 
 #[test]

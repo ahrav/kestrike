@@ -2243,12 +2243,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings
     /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.
     /// `flip_to` requires `fenced(&fence)` and a receipt matching both `witness.request` and `witness.attempt`.
+    /// On its first receipt read, `flip_to` also requires `Phase::Created(witness.spare.0)`.
     ///
     /// # Errors
     ///
     /// `flip_to` returns [`ReconcileError::Stale`] when `record.generation <= witness.target.generation` and
     /// `Target::of(record) != witness.target`, and [`ReconcileError::Conflict`] for another active volume or spare,
     /// or a fence `fenced` refuses.
+    /// `flip_to` also returns `Conflict` if the first receipt read yields a mismatched attempt or phase, or if the
+    /// displaced record's `bound_entries` differ from `witness.entries`.
     pub fn flip_to(
         &mut self,
         _gate: &StandbyGate,
@@ -2455,14 +2458,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
-        let shard = Some(after.shard);
-        let mut activated = spare.value().clone();
-        activated.shard = shard;
-        self.client.replace(&spare, activated)?;
         let entries = witness.map(|witness| witness.entries.as_slice());
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
+        let shard = Some(after.shard);
+        let mut activated = spare.value().clone();
+        activated.shard = shard;
+        self.client.replace(&spare, activated)?;
         if let Some(witness) = witness {
             let mut displaced = active.value().clone();
             displaced.state = displaced.state.max(VolumeState::Active);
