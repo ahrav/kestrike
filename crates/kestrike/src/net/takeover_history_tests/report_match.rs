@@ -581,9 +581,10 @@ fn broken(world: &World) -> Vec<&'static str> {
 ///   and the installed leg passes.
 /// - Under the reader that refuses the whole slot on a damaged unit, the load is refused and the history fails by
 ///   the oracle's retention rule, ahead of the legs. The legs alone pass the refused load, which reads no `Restore`
-///   row against 0 installed and counts the damaged unit failed. With no install counted, its report with no
-///   failed unit fails by the failed-units leg alone, and with `installed` raised by one it fails by the installed
-///   leg.
+///   row against 0 installed and counts the damaged unit failed. One slot retired from that load, which installed
+///   none, fails the installed leg alone, so the subtraction does not stop at zero. With no install counted, its
+///   report with no failed unit fails by the failed-units leg alone, and with `installed` raised by one it fails
+///   by the installed leg.
 ///
 /// The repaired arm, in which a restore of the damaged unit's rows retires its damage row against 0 failed units,
 /// is `injected_damage_loses_exactly_its_damage_set_and_a_repeated_landing_repairs_it`, which `World::judged`
@@ -677,6 +678,15 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
         "a refused load installs nothing and counts the damaged unit"
     );
     assert_eq!(broken(&refused), [""; 0], "the refused load");
+    // The refused load counts no install over no `Restore` row, so a subtraction that stopped at zero would pass
+    // a retired slot here.
+    refused.loads[0].retired = 1;
+    assert_eq!(
+        broken(&refused),
+        [installed],
+        "a retired slot of a load that installed none"
+    );
+    refused.loads[0].retired = 0;
     refused.loads[0].report.warm.failed_units = 0;
     assert_eq!(
         broken(&refused),
@@ -704,7 +714,9 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// checkpoint, through `judge` and through `World::judged`, behind the installed leg, which still fails a raised
 /// install count of that note; another cut's record in the place of the record of the
 /// load's cut, with or without a record of the load's cut behind the activation; and an `Activate` row rewritten
-/// to name another cut or another tenure, which leaves the note no row.
+/// to name another cut or another tenure, which leaves the note no row. With a second record of the load's cut
+/// ahead of the first, the damage row stands behind both and still counts: the true report passes, and a report
+/// of one failed unit more or of none fails by the failed-units leg.
 #[test]
 fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     let (mut world, ..) = lost_row_unit(None);
@@ -765,6 +777,14 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     assert_eq!(broken(&world), [FAILED_UNITS], "the rows again");
     world.events.insert(0, Event::Cut { cut: CUT });
     assert_eq!(broken(&world), [FAILED_UNITS], "a second record");
+    // The damage row stands behind both records, where every reading of them opens the window: it still counts.
+    let raised = world.loads[0].report.warm.failed_units;
+    world.loads[0].report.warm.failed_units = raised - 1;
+    assert_eq!(broken(&world), [""; 0], "a second record: the true report");
+    world.loads[0].report.warm.failed_units = 0;
+    let none = "a second record: no failed unit";
+    assert_eq!(broken(&world), [FAILED_UNITS], "{none}");
+    world.loads[0].report.warm.failed_units = raised;
     world.events.insert(1, Event::VolumeLost);
     stopped(&world, NO_RECORD, "a whole-volume row between two records");
     world.events.drain(..2);
@@ -1034,7 +1054,10 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// captured on the unit, from a cut that captured it there as well, the load's own or the third, behind the unit's
 /// last damage row and either ahead of the activation or in the load's tenure. A `Captured` row behind the
 /// activation shows nothing, for the load's cut and for the restore's, and neither does one behind the activation
-/// of an earlier tenure that restored. The first damage rows behind the `Activate` row
+/// of an earlier tenure that restored. A `Captured` row of the restore's cut between another tenure's activation
+/// and the restoring tenure's own is read, so the bound is the restoring tenure's activation. A restore from
+/// another cut that captured the entry on the unit shows nothing where the load's cut captured it there only
+/// behind the activation. The first damage rows behind the `Activate` row
 /// are the load's where they are the damage rows of the noted lies, as many as the note counts and in its order,
 /// with a row of another kind passed over;
 /// where they are other damage rows, the judgment stops for want of them. A whole-volume row is a damage row
@@ -1056,7 +1079,7 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// well, the true report of one failed unit passes and a report of none fails by the leg.
 #[test]
 fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
-    let [earlier, tenure, later] = [10, 12, 14].map(|a| Tenure { g: 3, a });
+    let [earliest, earlier, tenure, later] = [8, 10, 12, 14].map(|a| Tenure { g: 3, a });
     let (unit, elsewhere) = (10, 11);
     let [other, third, fourth] = [1, 2, 3].map(|n| CutId(CUT.0 + n));
     let captured = |label, row, cut| Event::Captured {
@@ -1404,6 +1427,27 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
             0,
         ),
         (
+            "an earlier tenure's restore from a cut captured between another activation and its own",
+            [
+                vec![],
+                vec![
+                    damaged(unit),
+                    Event::Activate {
+                        tenure: earliest,
+                        cut: Some(fourth),
+                    },
+                    captured(first(1), unit, fourth),
+                    Event::Activate {
+                        tenure: earlier,
+                        cut: Some(fourth),
+                    },
+                    restore(1, first(1), earlier, fourth),
+                ],
+                vec![],
+            ],
+            0,
+        ),
+        (
             "a restore of an entry the load's cut captured on another unit",
             [vec![], vec![damaged(elsewhere)], own(first(1), other)],
             1,
@@ -1415,6 +1459,18 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                 vec![damaged(elsewhere)],
                 vec![
                     restore(1, first(1), tenure, CUT),
+                    captured(first(1), elsewhere, CUT),
+                ],
+            ],
+            1,
+        ),
+        (
+            "a restore from another cut, with the load's cut's captured row behind the activation",
+            [
+                vec![],
+                vec![damaged(elsewhere)],
+                vec![
+                    restore(1, first(1), tenure, other),
                     captured(first(1), elsewhere, CUT),
                 ],
             ],
