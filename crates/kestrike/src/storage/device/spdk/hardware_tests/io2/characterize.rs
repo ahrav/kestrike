@@ -249,6 +249,11 @@ reads the entry at its own moment and names no file: an entry that another write
 the record is not told from it. This entry is refused with exit 2 where the mark stands with this boot's id
 at its start,
 and where the file at its name holds no boot's id; a mark of another boot is removed and written anew.
+Where the install of the mark fails behind its link, as where the sync of the state directory fails, this
+entry removes the file it linked and is refused by KESTRIKE_CELL_DEVICE with exit 2, with no RECORD and no
+tool started. Where that removal fails as well, the refusal says that cell-unstopped stays: the entry can
+then stand with this boot's id on a volume that no job wrote, it refuses every later command that reads the
+mark in this boot, and no RECORD offers its removal, so a reboot of the host lifts it.
 What the mark does not cover: a command given another state directory for the same volume reads no mark;
 the cell's fill and check do not read it; a pass that empties the state directory removes it; and the runner
 ends one process and no process group. The mark, the guard and the owner lock exclude the commands given
