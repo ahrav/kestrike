@@ -318,9 +318,9 @@ stop opens the state directory once: it takes its lock, reads its records and re
 whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
 exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
 running: a unit that names another state directory, a unit that states no such entry or more than one, and a
-unit whose environment stop could not read. stop names each such unit with its reason behind the end of its own
-units, makes its release where the state directory's identity admits one, and exits 1. End such a unit with a
-stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
+unit whose environment stop could not read. stop names each such unit that its last listing may still show, with
+its reason, makes its release where the state directory's identity admits one, and exits 1. End such a unit with
+a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
 stop request are two calls: a unit that ends between them, and whose name a start over another state
 directory takes in that interval, receives the request.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
