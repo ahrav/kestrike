@@ -174,15 +174,20 @@ fn lines(path: &Path, count: usize) -> bool {
 
 #[test]
 fn a_poll_takes_one_sample_at_or_behind_its_limit() {
-    let calls = Cell::new(0);
-    let probe = |found: bool| {
-        calls.set(calls.get() + 1);
+    let calls = Cell::new(0_u32);
+    let probe = |found: bool, at: u32| {
+        let sampled = calls.replace(calls.get() + 1);
+        assert_eq!(sampled, at, "a poll behind its limit samples once");
         found
     };
     let passed = Instant::now();
-    assert!(sampled(passed, LONG, || probe(true)));
-    assert!(!sampled(passed, LONG, || probe(false)));
-    assert_eq!(calls.get(), 2, "each poll sampled once behind its limit");
+    assert!(!sampled(passed, Duration::ZERO, || probe(false, 0)));
+    assert!(sampled(passed, Duration::ZERO, || probe(true, 1)));
+    assert!(!sampled(passed, LONG, || probe(false, 2)));
+    assert!(sampled(passed, LONG, || probe(true, 3)));
+    assert_eq!(calls.get(), 4, "each poll sampled once behind its limit");
+    let took = passed.elapsed();
+    assert!(took < LONG, "a poll behind its limit pauses: {took:?}");
 }
 
 #[test]

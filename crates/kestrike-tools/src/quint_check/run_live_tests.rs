@@ -362,7 +362,12 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
     };
     let quiet = Interrupt::new();
     let waited = |run: &mpsc::Receiver<()>| {
-        let read = || crate::process_support::marker(&log);
+        let reads = std::cell::Cell::new(0_u32);
+        let read = || {
+            let read = reads.replace(reads.get() + 1);
+            assert_eq!(read, 0, "an ended run gets one reading of its log");
+            crate::process_support::marker(&log)
+        };
         signal_at_marker(read, &quiet, libc::SIGTERM, run)
     };
     let absent = Err(ABSENT.to_owned());
@@ -421,26 +426,31 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
 
 #[test]
 fn a_row_s_wait_records_a_line_written_in_its_run_and_ends_at_the_run_s_end() {
+    use crate::gameday::test_support::within_deadline;
+
     let scratch = Scratch::new("quint-run-live-wait");
     let log = scratch.0.join("quint.log");
-    let interrupt = Interrupt::new();
-    let ((), signaled) = signaled_at_marker(&log, &interrupt, Some(libc::SIGINT), || {
-        fs::write(&log, "arg=session.qnt\nsignal-ready\n").unwrap();
-        let bound = std::time::Instant::now() + Duration::from_secs(60);
-        while interrupt.recorded().is_none() && std::time::Instant::now() < bound {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+    let written = log.clone();
+    let (signaled, recorded) = within_deadline("a run that writes its ready line", move || {
+        let interrupt = Interrupt::new();
+        let ((), signaled) = signaled_at_marker(&written, &interrupt, Some(libc::SIGINT), || {
+            fs::write(&written, "arg=session.qnt\nsignal-ready\n").unwrap();
+            let bound = std::time::Instant::now() + Duration::from_secs(30);
+            while interrupt.recorded().is_none() && std::time::Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        (signaled, interrupt.recorded())
     });
     assert_eq!(signaled, Ok(()), "a line written in the run is read");
-    assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
+    assert_eq!(recorded, Some(libc::SIGINT));
     fs::remove_file(&log).unwrap();
-    let (ended, plain, recorded) =
-        crate::gameday::test_support::within_deadline("a run with no ready line", move || {
-            let interrupt = Interrupt::new();
-            let ended = signaled_at_marker(&log, &interrupt, Some(libc::SIGTERM), || 7);
-            let plain = signaled_at_marker(&log, &interrupt, None, || 8);
-            (ended, plain, interrupt.recorded())
-        });
+    let (ended, plain, recorded) = within_deadline("a run with no ready line", move || {
+        let interrupt = Interrupt::new();
+        let ended = signaled_at_marker(&log, &interrupt, Some(libc::SIGTERM), || 7);
+        let plain = signaled_at_marker(&log, &interrupt, None, || 8);
+        (ended, plain, interrupt.recorded())
+    });
     assert_eq!(ended, (7, Err(ABSENT.to_owned())));
     assert_eq!(plain, (8, Ok(())));
     assert_eq!(recorded, None);
