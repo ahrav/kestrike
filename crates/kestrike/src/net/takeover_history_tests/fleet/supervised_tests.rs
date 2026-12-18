@@ -317,7 +317,8 @@ fn failed(
 /// none, a `Starting` status inside one fails where its start stood ahead of the end, and so does an end that
 /// opens a second hand-over. Each clause of "incarnations increase" has an edit that breaks it alone, read by
 /// the entry the oracle names: a second start under one number, a second `Starting` status of one start, and a
-/// `Starting` status above the number its start gave.
+/// `Starting` status above the number its start gave. A log of starts alone, as a host's waits leave one, passes
+/// under increasing numbers and fails under a repeated or a lower one.
 #[test]
 fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let report = passing(&Config::supervised_kill(1));
@@ -549,6 +550,30 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let (rule, what) = restarted.expect("a second start under one number fails");
     assert_eq!(rule, INCARNATIONS_INCREASE, "{what}");
     assert!(what.contains("the start of incarnation "), "{what}");
+    // A log of starts alone, as a host's waits leave one: no `Starting` status and no recovery. Increasing
+    // numbers pass, and a repeated or a lower number fails by the start clause.
+    let waits = |numbers: [u64; 3]| {
+        failed(&report, |log| {
+            let Supervised::Start { host, .. } = log[place(log, 0, start)] else {
+                unreachable!("a Start entry");
+            };
+            log.retain(|entry| !own(entry));
+            for number in numbers {
+                let incarnation = crate::host::link::Incarnation::new(number);
+                log.push(Supervised::Start {
+                    host,
+                    incarnation: incarnation.expect("a number above zero"),
+                    ended: None,
+                });
+            }
+        })
+    };
+    assert_eq!(waits([1, 2, 3]), None);
+    for numbers in [[1, 2, 2], [1, 3, 2]] {
+        let (rule, what) = waits(numbers).expect("a start under no greater number fails");
+        assert_eq!(rule, INCARNATIONS_INCREASE, "{numbers:?}: {what}");
+        assert!(what.contains("the start of incarnation "), "{what}");
+    }
 }
 
 /// A hand-over the volume's cell refuses on every try, on a seeded fleet. The link side holds s1's cell on H0
@@ -954,10 +979,13 @@ fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_run() {
 }
 
 /// The witness of the supervised restart is the killed run's successor serving on the killed owner's host. The
-/// legal report of root 1 reaches both witnesses. Each of four edits of it leaves the restart's witness missing:
+/// legal report of root 1 reaches both witnesses. Each of seven edits of it leaves the restart's witness missing:
 /// the swept recovery behind the kill on another host, as a standby's takeover records one; a tenure of the
-/// shard activated on another host; the successor's start under an exit label; and the successor's `Starting`
-/// status under another number than its start gave.
+/// shard activated on another host; the successor's start under an exit label; the successor's `Starting`
+/// status under another number than its start gave; the successor's role read never returned, with its
+/// `Recovered` entry gone; the successor ended at a failed role read and a retry behind it, under a later
+/// incarnation, as the incarnation that recovered and swept; and a recovery with no sweep as the shard's last,
+/// behind the swept one.
 #[test]
 fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host() {
     let report = passing(&Config::supervised_kill(1));
@@ -997,6 +1025,68 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
         let run = run.expect("the successor's status");
         let above = crate::host::link::Incarnation::new(run.1.get() + 1);
         run.1 = above.expect("a number above zero");
+    }));
+    // The successor's role read never returned.
+    assert!(missing(&|shard| {
+        let recovered = |entry: &Supervised| matches!(entry, Supervised::Recovered { .. });
+        let own = |entry: &Supervised| entry.host().get() == H0;
+        let last = shard
+            .supervised
+            .iter()
+            .rposition(|entry| own(entry) && recovered(entry));
+        shard
+            .supervised
+            .remove(last.expect("the successor's recovery"));
+    }));
+    // The successor ended at a failed role read, and its retry recovered: the swept recovery is the retry's.
+    assert!(missing(&|shard| {
+        let log = &mut shard.supervised;
+        let (host, run) = (log.iter().rev())
+            .find_map(|entry| match *entry {
+                Supervised::Recovered { host, run, .. } if host.get() == H0 => Some((host, run)),
+                _ => None,
+            })
+            .expect("the successor's recovery");
+        let later = crate::host::link::Incarnation::new(run.1.get() + 1);
+        let later = later.expect("a number above zero");
+        let retry = (run.0, later);
+        log.extend([
+            Supervised::End {
+                host,
+                incarnation: run.1,
+                label: Some(Ended::Rerun),
+                unpublished: false,
+            },
+            Supervised::Start {
+                host,
+                incarnation: later,
+                ended: Some(Ended::Rerun),
+            },
+            Supervised::Starting {
+                host,
+                run: retry,
+                phase: Phase::Starting,
+                ended: Some(Ended::Rerun),
+                requests: 0,
+                commands: 0,
+            },
+            Supervised::Recovered {
+                host,
+                run: retry,
+                requests: 2,
+                commands: 1,
+            },
+        ]);
+    }));
+    // The shard's last recovery ran no sweep.
+    assert!(missing(&|shard| {
+        let mut unswept = shard
+            .recoveries
+            .last()
+            .expect("the restart's recovery")
+            .clone();
+        unswept.sweep = None;
+        shard.recoveries.push(unswept);
     }));
 }
 

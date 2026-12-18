@@ -319,8 +319,10 @@ impl Fleet<'_> {
     /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
     /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
-    /// status: the fleet runs those periods through `host::stand_by`, and the Starting-order oracle judges the
-    /// incarnations that run their role read through `begin`.
+    /// status: the fleet runs those periods through `host::stand_by`. The Starting-order oracle holds such a
+    /// start to a greater incarnation than every start of its supervisor ahead of it and to no open hand-over;
+    /// its clauses on a `Starting` status and on the role read behind it read the incarnations that run their
+    /// role read through `begin`.
     pub(super) fn run_or_start(&self, member: usize, at: usize) -> Run {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
@@ -972,9 +974,12 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
 /// ([`KILLED`]), on its owner's host, an end under no label that left a final status unpublished; the close of
 /// that status's hand-over as published, ahead of the host's next `Starting` status ([`FINAL_HANDED_OVER`]); and
 /// behind it the killed run's successor, the host's next `Starting` status with the start ahead of it: both
-/// under no label and under one incarnation, a greater one than the killed run's, with a recovery of the shard
-/// on that host after the loss whose sweep ran and no tenure of the shard activated on another host
-/// ([`SUPERVISED_RESTART`]). A standby's takeover of the shard is no supervised restart.
+/// under no label and under one incarnation, a greater one than the killed run's. The successor is the
+/// incarnation that serves: its own `Recovered` entry follows its `Starting` status, the host's log holds no end
+/// and no start behind it, and the shard's last recovery is one of that host after the loss whose sweep ran,
+/// with no tenure of the shard activated on another host ([`SUPERVISED_RESTART`]). A successor whose role read
+/// fails, and whose retry serves under a later incarnation, earns no witness, and a standby's takeover of the
+/// shard is no supervised restart.
 pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let missing = vec![(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)];
     let Some(shard) = report.shards.get(KILLED) else {
@@ -1015,10 +1020,22 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         matches!(*behind[started], Supervised::Starting { run, ended: None, .. }
             if Some(run.1) == given && run.1 > incarnation)
     });
+    // The successor's own recovery: its `Recovered` entry behind its `Starting` status, with no end and no
+    // start of the host behind that, so the incarnation whose sweep ran is the successor and no retry of it.
+    let recovered = started.is_some_and(|started| {
+        let Supervised::Starting { run, .. } = *behind[started] else {
+            return false;
+        };
+        let mut later = behind[started + 1..].iter();
+        let own = matches!(later.next(), Some(Supervised::Recovered { run: of, .. }) if *of == run);
+        own && later
+            .all(|entry| !matches!(entry, Supervised::End { .. } | Supervised::Start { .. }))
+    });
     let own = |host: Host| host == shard.owner;
-    let swept = (shard.recoveries.iter())
-        .any(|recovery| recovery.after_crash && recovery.sweep.is_some() && own(recovery.host));
-    let served = swept && shard.activated.iter().all(|(_, host)| own(*host));
+    let swept = (shard.recoveries.last()).is_some_and(|recovery| {
+        recovery.after_crash && recovery.sweep.is_some() && own(recovery.host)
+    });
+    let served = recovered && swept && shard.activated.iter().all(|(_, host)| own(*host));
     vec![
         (handed, FINAL_HANDED_OVER),
         (successor && served, SUPERVISED_RESTART),
