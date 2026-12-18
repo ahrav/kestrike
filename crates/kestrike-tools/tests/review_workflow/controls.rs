@@ -728,6 +728,26 @@ fn a_read_or_a_diff_on_a_hash_line_inside_a_quoted_text_is_counted() {
     );
 }
 
+/// git's `--text` writes a binary's bytes into the patch, where the attributes line keeps a binary's
+/// marker, and `test -s` fails the step on an empty diff, which is a valid input. A body that holds
+/// either text is refused by that text's own sentence.
+#[test]
+fn a_body_that_holds_the_text_option_or_a_test_of_the_diffs_size_is_refused() {
+    let patch =
+        "          git diff \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"\n";
+    let text = format!(
+        "{patch}          git show --text \"$HEAD_SHA\" >> \"$RUNNER_TEMP/review/pr.diff\"\n"
+    );
+    let sized = format!("{patch}          test -s \"$RUNNER_TEMP/review/pr.diff\"\n");
+    refuses(
+        generated_diff,
+        &[
+            (&[(patch, &text)], "the body holds `--text`"),
+            (&[(patch, &sized)], "the body holds `test -s`"),
+        ],
+    );
+}
+
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
 #[test]
 fn a_quoted_or_recased_non_write_users_input_is_refused() {
