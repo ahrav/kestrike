@@ -779,10 +779,50 @@ mod tests {
 
     /// The child exits with the status `ended` returns for a release that kept two entries.
     fn released_in_the_child() -> ! {
-        std::process::exit(i32::from(ended(
-            Ok::<_, String>("released".to_owned()),
-            KEPT,
-        )))
+        let result = match std::env::var(REPORT_CHILD).as_deref() {
+            Ok("failed") => Err("the release refused".to_owned()),
+            _ => Ok("released".to_owned()),
+        };
+        std::process::exit(i32::from(ended(result, KEPT)))
+    }
+
+    #[test]
+    fn each_kept_entry_gets_its_line_on_a_working_standard_error_and_a_failure_its_own() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-lines-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let id = "tests::each_kept_entry_gets_its_line_on_a_working_standard_error_and_a_failure_its_own";
+        let mut seen = Vec::new();
+        for scenario in ["released", "failed"] {
+            let path = dir.join(scenario);
+            let sink = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            let (status, stdout) = child(id, scenario, sink);
+            let lines = std::fs::read_to_string(&path).unwrap();
+            seen.push((status.code(), stdout.contains("released\n"), lines));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n";
+        assert_eq!(
+            seen,
+            [
+                (Some(0), true, kept.to_owned()),
+                (
+                    Some(1),
+                    false,
+                    format!("{kept}kestrike-bind: the release refused\n")
+                ),
+            ],
+            "(the status, the verdict, standard error's lines)"
+        );
     }
 
     /// Writes to `/dev/full` fail with `ENOSPC`, so `ended` meets a failed standard-error write in the child.
