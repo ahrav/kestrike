@@ -77,7 +77,7 @@
 //! device accepts no write command from the close to the crash, and the successor's warm load restores the removed
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
-use super::super::sim_tests::{PREFIX, storage, storage_of};
+use super::super::sim_tests::{PREFIX, placed, storage, storage_of};
 use super::super::tests::{live, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
@@ -1198,20 +1198,6 @@ fn a_successor_fill_under_an_entry_cap_that_covers_the_slots_is_served_after_hos
         (third.outcome, third.lost),
         (MetadataOutcome::Open, Vec::new())
     );
-}
-
-/// The index shard and the first slot of the placement window `key(n)` routes to in `storage`'s pool.
-fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
-    let owner = storage.index().expect("premise: an indexed storage");
-    let route = (owner.hasher)
-        .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
-        .expect("premise: an enabled shard");
-    let slots = storage.pool().descriptor().slot_count;
-    let window = crate::storage::free::window_of(route.fingerprint(), slots);
-    (
-        route.shard().0,
-        window.expect("premise: the pool holds a window"),
-    )
 }
 
 /// The keys of a history over pools of 64 and `narrow` slots, `narrow` below 64 and a multiple of the window plus
