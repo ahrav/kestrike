@@ -1,7 +1,7 @@
 //! Replay compares each case directory with the recorded file inventory.
 
 use std::os::unix::fs::PermissionsExt;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::super::run::Runner;
@@ -149,22 +149,35 @@ pub(super) fn signal_of(probe: &str) -> Option<i32> {
     }
 }
 
+const WAITER: Duration = Duration::from_secs(30);
+
 pub(super) fn signaled_at_marker<T>(
     log: &Path,
-    interrupt: &Interrupt,
+    interrupt: &Arc<Interrupt>,
     signal: Option<i32>,
     call: impl FnOnce() -> T,
 ) -> (T, Result<(), String>) {
-    std::thread::scope(|scope| {
-        let (running, run) = mpsc::channel::<()>();
-        let read = || crate::process_support::marker(log);
-        let waiter = signal
-            .map(|signal| scope.spawn(move || signal_at_marker(read, interrupt, signal, &run)));
-        let returned = call();
-        drop(running);
-        let signaled = waiter.map_or(Ok(()), |waiter| waiter.join().unwrap());
-        (returned, signaled)
-    })
+    let (running, run) = mpsc::channel::<()>();
+    let waiter = signal.map(|signal| {
+        let (gives, given) = mpsc::channel();
+        let (log, interrupt) = (log.to_owned(), Arc::clone(interrupt));
+        std::thread::spawn(move || {
+            let read = || crate::process_support::marker(&log);
+            gives.send(signal_at_marker(read, &interrupt, signal, &run))
+        });
+        given
+    });
+    let returned = call();
+    drop(running);
+    let signaled = waiter.map_or(Ok(()), |given| match given.recv_timeout(WAITER) {
+        Ok(signaled) => signaled,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "the waiter did not end {} s behind its run's end",
+            WAITER.as_secs()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("the waiter ended with no answer".into()),
+    });
+    (returned, signaled)
 }
 
 fn actual(
@@ -184,7 +197,7 @@ fn actual(
     }
     let binary = root.0.join("quint 'stub");
     let env = fixture(row, document, &root.0);
-    let interrupt = Interrupt::new();
+    let interrupt = Arc::new(Interrupt::new());
     let mut stdout = Vec::new();
     let probe = text(row.get("probe").unwrap());
     let source = top.join("quint");
@@ -429,10 +442,10 @@ fn a_row_s_wait_records_a_line_written_in_its_run_and_ends_at_the_run_s_end() {
     let log = scratch.0.join("quint.log");
     let written = log.clone();
     let (signaled, recorded) = within_deadline("a run that writes its ready line", move || {
-        let interrupt = Interrupt::new();
+        let interrupt = Arc::new(Interrupt::new());
         let ((), signaled) = signaled_at_marker(&written, &interrupt, Some(libc::SIGINT), || {
             fs::write(&written, "arg=session.qnt\nsignal-ready\n").unwrap();
-            let bound = std::time::Instant::now() + Duration::from_secs(30);
+            let bound = std::time::Instant::now() + Duration::from_secs(20);
             while interrupt.recorded().is_none() && std::time::Instant::now() < bound {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -443,7 +456,7 @@ fn a_row_s_wait_records_a_line_written_in_its_run_and_ends_at_the_run_s_end() {
     assert_eq!(recorded, Some(libc::SIGINT));
     fs::remove_file(&log).unwrap();
     let (ended, plain, recorded) = within_deadline("a run with no ready line", move || {
-        let interrupt = Interrupt::new();
+        let interrupt = Arc::new(Interrupt::new());
         let ended = signaled_at_marker(&log, &interrupt, Some(libc::SIGTERM), || 7);
         let plain = signaled_at_marker(&log, &interrupt, None, || 8);
         (ended, plain, interrupt.recorded())

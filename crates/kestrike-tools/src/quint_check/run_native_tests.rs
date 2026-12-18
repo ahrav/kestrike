@@ -174,7 +174,7 @@ fn native(
         }
         _ => CASE_SECONDS,
     };
-    let interrupt = Interrupt::new();
+    let interrupt = std::sync::Arc::new(Interrupt::new());
     let signal = signal_of(text(row.get("probe").unwrap()));
     let log = out.join(&name).join("quint.log");
     let mut lines = Vec::new();
