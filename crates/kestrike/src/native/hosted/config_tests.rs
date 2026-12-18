@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::super::bringup_tests;
-use super::config::{Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
+use super::config::{Charged, Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
@@ -253,13 +253,14 @@ pub(super) fn fixed_bytes(config: &Config) -> usize {
     config.entries as usize * (RECORD_BYTES + WAITER_BYTES)
 }
 
-/// The bytes `valid`'s table and the lock over it ask the allocator for on this thread, built as a start builds the two.
-fn built_bytes(valid: &Valid) -> usize {
+/// The bytes `valid`'s table and the lock over it ask the allocator for on this thread, built as a start builds the two, with what the build of the table hands the start.
+fn built_bytes(valid: Valid) -> (usize, Charged) {
     let before = crate::instrument::allocated_bytes();
-    let shared = Shared::new(valid.table(), Monotonic::start());
+    let (table, charged) = valid.table();
+    let shared = Shared::new(table, Monotonic::start());
     let requested = crate::instrument::allocated_bytes() - before;
     drop(shared);
-    requested
+    (requested, charged)
 }
 
 /// The refusal of `config` with the bytes the refused call asked the allocator for on this thread.
@@ -284,7 +285,7 @@ const RESERVE: Row = Row {
 
 /// What the engine itself answers a configuration that passed: the refusal of its receive view over a heap arena of the configuration's pools, built with the configuration's reserve as the bring-up's view stage builds it.
 fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
-    let dataplane = valid.config.dataplane.config();
+    let dataplane = valid.config().dataplane.config();
     let pools = dataplane.arena.validate().expect("a valid arena");
     let mut budget = EngineBudget::new(usize::MAX);
     let arena = BufferArena::initialize(&pools, TestPlatform::heap(4096), &mut budget)
@@ -314,15 +315,26 @@ fn refused(row: &Row) {
 #[test]
 fn the_scripted_stages_configuration_passes_and_lends_the_bring_up_its_own_form() {
     let valid = config().validate().expect("the configuration is valid");
-    assert_eq!(valid.config.dataplane.config(), bringup_tests::config());
+    assert_eq!(valid.config().dataplane.config(), bringup_tests::config());
     assert_eq!(engine_s_refusal(&valid), None);
+    let (_, charged) = valid.table();
     assert!(
-        valid.endpoint.charge() > 0,
+        charged.endpoint.charge() > 0,
         "the validated shape prices its request table"
     );
-    let limits = valid.limits();
+    let limits = charged.config.limits();
     assert_eq!((limits.metadata_cap, limits.body_cap), (64, 16_384));
 }
+
+/// ONE DEBIT, ONE TABLE, held at build time: if [`Valid`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous, so a validated value cannot be copied to stand behind a second table. That its fields are its module's alone and that its one way to a table consumes it are held by the module's privacy and by the signature of [`Valid::table`].
+const _: () = {
+    trait AmbiguousIfClone<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Valid as AmbiguousIfClone<_>>::item;
+};
 
 /// The start's first charge holds the bytes of the buffers the table allocates from the same values: with every entry lent, the lent buffers' lengths sum to the buffers' product, and the budget's use is that sum and the entries' fixed bytes.
 #[cfg_attr(
@@ -332,16 +344,23 @@ fn the_scripted_stages_configuration_passes_and_lends_the_bring_up_its_own_form(
 #[test]
 fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
     let valid = config().validate().expect("the configuration is valid");
-    let mut table = valid.table();
+    let (mut table, charged) = valid.table();
+    assert_eq!(table.entries(), charged.config.entries);
     let mut loans = Vec::new();
-    for _ in 0..valid.config.entries {
+    for _ in 0..charged.config.entries {
         loans.push(table.lend(0).expect("every entry is free"));
     }
     assert!(table.lend(0).is_err(), "every entry's buffer is out");
     let allocated: usize = loans.iter_mut().map(|lent| lent.buffer().len()).sum();
-    assert_eq!(valid.budget.used(), allocated + fixed_bytes(&valid.config));
-    assert_eq!(allocated, entry_bytes(&valid.config));
-    assert_eq!(valid.budget.limit(), valid.config.dataplane.engine_bytes);
+    assert_eq!(
+        charged.budget.used(),
+        allocated + fixed_bytes(&charged.config)
+    );
+    assert_eq!(allocated, entry_bytes(&charged.config));
+    assert_eq!(
+        charged.budget.limit(),
+        charged.config.dataplane.engine_bytes
+    );
 }
 
 /// At the bound: a debit equal to what the budget has left passes, and a budget one byte short refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
@@ -358,7 +377,11 @@ fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_no
     let valid = exact
         .validate()
         .expect("a debit equal to the budget passes");
-    assert_eq!((valid.budget.used(), valid.budget.limit()), (bytes, bytes));
+    let (_, charged) = valid.table();
+    assert_eq!(
+        (charged.budget.used(), charged.budget.limit()),
+        (bytes, bytes)
+    );
     let mut short = config();
     short.dataplane.engine_bytes = bytes - 1;
     let before = crate::instrument::allocated_bytes();
@@ -646,12 +669,13 @@ fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for
         let mut config = config();
         (config.metadata_cap, config.body_cap) = caps;
         let valid = config.validate().expect("the configuration is valid");
-        assert_eq!(built_bytes(&valid), valid.budget.used(), "caps {caps:?}");
+        let (requested, charged) = built_bytes(valid);
+        assert_eq!(requested, charged.budget.used(), "caps {caps:?}");
     }
     let requested = |entries: u32| {
         let mut config = config();
         (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 0);
-        built_bytes(&config.validate().expect("the configuration is valid"))
+        built_bytes(config.validate().expect("the configuration is valid")).0
     };
     let (few, many) = (fixture.entries, 2 * fixture.entries + 1);
     assert_eq!(
@@ -712,8 +736,12 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
     let valid = exact.validate();
     let heap_of_a_pass = crate::instrument::allocated_bytes() - before;
     let valid = valid.expect("fixed bytes equal to the budget pass");
-    assert_eq!((valid.budget.used(), valid.budget.limit()), (fixed, fixed));
-    assert_eq!(built_bytes(&valid), fixed, "the table and its lock");
+    let (requested, charged) = built_bytes(valid);
+    assert_eq!(
+        (charged.budget.used(), charged.budget.limit()),
+        (fixed, fixed)
+    );
+    assert_eq!(requested, fixed, "the table and its lock");
     let mut short = config.clone();
     short.dataplane.engine_bytes = fixed - 1;
     let (refused, heap) = refusal_and_its_heap(short);
