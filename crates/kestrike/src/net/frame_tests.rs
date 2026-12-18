@@ -547,7 +547,7 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         (
             raw.edited(|b| {
                 b[9] = 2;
-                b[10] = 29
+                b[10] = 30
             }),
             FrameError::Version { found: 2 },
         ),
@@ -556,7 +556,7 @@ fn fixed_field_faults_fail_in_the_processing_order() {
             FrameError::Version { found: 0x0103 },
         ),
         (raw.edited(|b| b[10] = 0), FrameError::Kind { found: 0 }),
-        (raw.edited(|b| b[10] = 29), FrameError::Kind { found: 29 }),
+        (raw.edited(|b| b[10] = 30), FrameError::Kind { found: 30 }),
         (
             raw.edited(|b| b[10] = 0xFF),
             FrameError::Kind { found: 0xFF },
@@ -1191,9 +1191,9 @@ fn statuses_cover_one_through_twenty_eight() {
     }
 }
 
-/// The goldens of kinds 1 through 20 parse with their wire numbers, every kind keeps its wire number from 1 through 28, and 0 and 29 through 255 reject as kinds, so the kind set is closed; 12 through 20 are the PUT kinds.
+/// The goldens of kinds 1 through 20 parse with their wire numbers, every kind keeps its wire number from 1 through 29, and 0 and 30 through 255 reject as kinds, so the kind set is closed; 12 through 20 are the PUT kinds.
 #[test]
-fn kinds_cover_one_through_twenty_eight() {
+fn kinds_cover_one_through_twenty_nine() {
     let mut seen = [false; 21];
     for (name, raw) in goldens() {
         let kind = parse(crc(), &raw.bytes(), false)
@@ -1206,7 +1206,7 @@ fn kinds_cover_one_through_twenty_eight() {
     }
     assert!(seen[1..].iter().all(|&seen| seen), "a golden of every kind");
     let raw = Raw::get();
-    for kind in (0..=255u8).filter(|kind| !(1..=28).contains(kind)) {
+    for kind in (0..=255u8).filter(|kind| !(1..=29).contains(kind)) {
         assert_eq!(
             parse(crc(), &raw.edited(|b| b[10] = kind), false).err(),
             Some(FrameError::Kind { found: kind })
