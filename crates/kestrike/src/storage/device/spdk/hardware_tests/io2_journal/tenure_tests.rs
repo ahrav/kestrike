@@ -529,17 +529,85 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A storage whose admission the gate closes through the holder, and one that a volume of another rig attaches inside the gate, are refused behind the gate and ahead of the draw. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
+/// The directory of a simulated device for a case that changes its mode: a private directory under a parent that the case holds open, with a descriptor on it. The parent is a state directory of the cases' fixture, so it stands under a base that fixture's check takes, apart from the case's own state directory. The device is opened through the parent's descriptor, as a directory and with no following of a link, and its name is held to that descriptor by device and inode. The case changes the directory's mode through the descriptor alone, so the change reaches that directory whatever takes its name. A rig that is handed `path` still goes by that name in its own steps, as do the publication, the revocation and the retirement.
+struct Device {
+    path: PathBuf,
+    _parent: std::fs::File,
+    held: std::fs::File,
+}
+
+impl Device {
+    fn under(parent: &Path) -> Self {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let directory = |path: &Path| {
+            let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).custom_flags(flags).open(path)
+        };
+        let parent_held = directory(parent).expect("the device's parent");
+        let path = parent.join("device");
+        state::made_private(&path).unwrap();
+        let through = format!("/proc/self/fd/{}/device", parent_held.as_raw_fd());
+        let held = directory(Path::new(&through)).expect("the device in its parent");
+        let named = std::fs::symlink_metadata(&path).unwrap();
+        let own = held.metadata().unwrap();
+        let same = (named.dev(), named.ino()) == (own.dev(), own.ino());
+        assert!(same, "premise: the device's name holds the held directory");
+        Self {
+            path,
+            _parent: parent_held,
+            held,
+        }
+    }
+
+    /// Sets the held directory's mode to `mode` through its descriptor and returns the permissions it held, for the case to restore through the same descriptor.
+    fn remoded(&self, mode: u32) -> std::fs::Permissions {
+        use std::os::unix::fs::PermissionsExt;
+        let before = self.held.metadata().unwrap().permissions();
+        let asked = std::fs::Permissions::from_mode(mode);
+        self.held.set_permissions(asked).unwrap();
+        before
+    }
+}
+
+/// A mode change of the cases' simulated device follows no name. A case moves the device's directory to another name in its held parent and puts a link to a file of its own at the device's name. The change through the descriptor reaches the directory, at the name it moved to, and the file behind the link keeps its mode; the restore gives the directory the permissions it held, and the file's mode stands again.
+#[test]
+fn a_mode_change_of_the_cases_device_follows_no_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let devices = Dir::new();
+    let device = Device::under(devices.path());
+    let (moved, file) = (devices.path().join("moved"), devices.path().join("file"));
+    std::fs::write(&file, b"a file of the case's own\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&device.path, &moved).unwrap();
+    std::os::unix::fs::symlink(&file, &device.path).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let private = device.remoded(0o755);
+    assert_eq!(private.mode() & 0o7777, 0o700, "premise: a private device");
+    assert_eq!(mode(&moved), 0o755, "the held directory takes the change");
+    assert_eq!(
+        mode(&file),
+        0o600,
+        "the file behind the name keeps its mode"
+    );
+    device.held.set_permissions(private).unwrap();
+    assert_eq!(mode(&moved), 0o700, "the held directory is restored");
+    assert_eq!(mode(&file), 0o600, "the file behind the name, again");
+}
+
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A storage whose admission the gate closes through the holder, and one that a volume of another rig attaches inside the gate, are refused behind the gate and ahead of the draw. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement. The case's device stands under a parent the case holds, and its mode is changed and restored through a descriptor on its directory.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let sessions = rig.sessions();
+    let devices = Dir::new();
+    let held_device = Device::under(devices.path());
+    rig.device_path = held_device.path.clone();
     let (device, authorization) = (rig.device_path.clone(), entry(&rig.serial));
-    state::made_private(&device).unwrap();
     state::publish(&device, &authorization, b"an authorization\n").unwrap();
     state::publish(dir.path(), state::OWNER, b"an owner line\n").unwrap();
     // One open of the plan over a holder of its own: the session it drew, its cut, and whether it built its storage.
@@ -691,10 +759,9 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(authorized.as_deref(), Some("an authorization\n"));
 
     rig.store_refuses = false;
-    let mode = |mode| std::fs::Permissions::from_mode(mode);
-    std::fs::set_permissions(&device, mode(0o755)).unwrap();
+    let private = held_device.remoded(0o755);
     let (session, what, _) = refused(&mut rig, dir.path(), &mut admitted);
-    std::fs::set_permissions(&device, mode(0o700)).unwrap();
+    held_device.held.set_permissions(private).unwrap();
     assert_eq!(what.as_deref(), Some("owner-file InvalidData"));
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
     let owner = state::read(dir.path(), state::OWNER).unwrap();
