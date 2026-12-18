@@ -637,6 +637,151 @@ fn adjacent_acks_authenticate_in_pairs_and_deliver_every_byte() {
     assert_eq!(owner.report().dropped, 0, "every paired ACK authenticated");
 }
 
+/// A send round of three frames takes its tags from one group of three, each the tag the frame gets alone: a GET of a two-fragment record draws START and both DATA frames in one round, the client admits each on its first arrival, and the GET completes with every byte and no resend.
+#[test]
+fn a_round_of_three_frames_takes_one_group_of_tags_and_delivers_every_byte() {
+    let object = payload(12_000, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    client.session(0);
+    let nets = [net];
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        0,
+        5_000,
+        |clients| clients[0].state() == SessionState::Active,
+    );
+    assert_eq!(client.state(), SessionState::Active);
+    super::owner::ROUND_THREES.with(|count| count.set(0));
+    let id = client
+        .get(key(1), 64, 1 << 20, turn * 100, 5_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50_000,
+        |clients| {
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    collect(&mut client, id, &mut bytes);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(
+        super::owner::ROUND_THREES.with(std::cell::Cell::get),
+        1,
+        "START and both DATA frames took their tags from one group of three"
+    );
+    let serve = owner.serve_report();
+    assert_eq!(
+        (serve.retries, serve.hole_resends),
+        (0, 0),
+        "the owner resent no frame"
+    );
+    let fetch = client.fetch_report();
+    assert_eq!(
+        (fetch.get_retries, fetch.ack_retries, fetch.dropped),
+        (0, 0, 0),
+        "the client admitted each frame on its first arrival"
+    );
+}
+
+/// A send round of more than three frames is tagged two frames at a time: two GETs of two-fragment records asked in one turn draw their frames in rounds of more than three, no round takes a group of three, the client admits each frame on its first arrival, and both GETs complete with every byte and no resend.
+#[test]
+fn a_round_of_more_than_three_frames_takes_pairs_and_delivers_every_byte() {
+    let objects = [payload(12_000, 32), payload(12_000, 33)];
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 23, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &objects[0]), (key(2), 10, &objects[1])],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    client.session(0);
+    let nets = [net];
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        0,
+        5_000,
+        |clients| clients[0].state() == SessionState::Active,
+    );
+    assert_eq!(client.state(), SessionState::Active);
+    super::owner::ROUND_THREES.with(|count| count.set(0));
+    let ids = [1u8, 2].map(|n| {
+        client
+            .get(key(n), 64, 1 << 20, turn * 100, 5_000_000)
+            .unwrap()
+    });
+    let mut bytes = [Vec::new(), Vec::new()];
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50_000,
+        |clients| {
+            for (id, bytes) in ids.iter().zip(bytes.iter_mut()) {
+                collect(clients[0], *id, bytes);
+            }
+            ids.iter().all(|id| clients[0].outcome(*id).is_some())
+        },
+    );
+    for (id, bytes) in ids.iter().zip(bytes.iter_mut()) {
+        collect(&mut client, *id, bytes);
+        assert_eq!(client.outcome(*id), Some(Outcome::Complete));
+    }
+    assert_eq!(bytes[0], objects[0]);
+    assert_eq!(bytes[1], objects[1]);
+    assert_eq!(
+        super::owner::ROUND_THREES.with(std::cell::Cell::get),
+        0,
+        "no round of these GETs holds exactly three frames"
+    );
+    let serve = owner.serve_report();
+    assert_eq!(
+        (serve.retries, serve.hole_resends),
+        (0, 0),
+        "the owner resent no frame"
+    );
+    let fetch = client.fetch_report();
+    assert_eq!(
+        (fetch.get_retries, fetch.ack_retries, fetch.dropped),
+        (0, 0, 0),
+        "the client admitted each frame on its first arrival"
+    );
+}
+
 /// A client whose window spans one command still gets a command ahead: the owner reads it past the client's grant, and the GET delivers every byte in order.
 #[test]
 fn a_window_of_one_command_still_reads_ahead_and_delivers_every_byte() {

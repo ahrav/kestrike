@@ -449,6 +449,8 @@ thread_local! {
     pub(super) static WINDOW_TAGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Header-only frames, ACKs and PUT control frames, whose tags came from one paired computation.
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Send rounds of three frames whose tags came from one group of three.
+    pub(super) static ROUND_THREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
@@ -5525,6 +5527,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         // Per header of the round, the frame encoded into it.
         let mut staged: [Option<Staged<'_, 'a>>; N] = [None; N];
         let mut marks = Marks { held: 0, spent: 0 };
+        // The positions of the round's first three staged frames and the count of its staged frames.
+        let mut first_three = [0; 3];
+        let mut staged_frames = 0;
         let (mut pulled, mut more) = (0, true);
         for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
@@ -5550,6 +5555,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 };
                 let to = (encoded, slot, pulled - 1);
                 stage_unsequenced((crc, frame.body_crc), &header, entry, to, &mut marks);
+                if staged_frames < 3 {
+                    first_three[staged_frames] = pulled - 1;
+                }
+                staged_frames += 1;
                 continue;
             }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
@@ -5558,6 +5567,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 report.failed += 1;
                 continue;
             }
+            if staged_frames < 3 {
+                first_three[staged_frames] = pulled - 1;
+            }
+            staged_frames += 1;
             *slot = Some(Staged {
                 peer: frame.peer,
                 payload: frame.payload,
@@ -5567,9 +5580,23 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         if pulled == 0 {
             return (0, true);
         }
-        // Tags go two frames at a time through the group path's two chains; an odd last frame is tagged alone.
+        // Tags go through the group path's chains: a round of three frames as one group of three, and any other round two frames at a time with an odd last frame alone. `paired` is the count of headers the pair loop walks, none behind a group of three.
+        let paired = if staged_frames == 3 {
+            seal_three(
+                ring,
+                endpoint,
+                headers,
+                &staged,
+                first_three,
+                &mut marks,
+                report,
+            );
+            0
+        } else {
+            N.min(headers.len())
+        };
         let mut waiting: Option<usize> = None;
-        for at in 0..N.min(headers.len()) {
+        for at in 0..paired {
             if staged[at].is_none() {
                 continue;
             }
@@ -5900,6 +5927,58 @@ impl Staged<'_, '_> {
                 digest,
             ),
             None => ring.mac_input(self.peer, encoded, payload, outbound, scratch),
+        }
+    }
+}
+
+/// Tags the staged frames at the ascending positions `at` of a round through the group path's three chains and seals them, each with the tag [`KeyRing::tag`] gives it. When the group path gives no tags, each frame is tagged alone, and a frame without a tag is held.
+#[inline(always)]
+fn seal_three(
+    ring: &KeyRing,
+    endpoint: u32,
+    headers: &mut [[u8; HEADER_LEN]],
+    staged: &[Option<Staged<'_, '_>>],
+    [first, second, third]: [usize; 3],
+    marks: &mut Marks,
+    report: &mut OwnerReport,
+) {
+    let (front, rest) = headers.split_at_mut(second);
+    let (middle, back) = rest.split_at_mut(third - second);
+    let (a, b, c) = (&mut front[first], &mut middle[0], &mut back[0]);
+    let (Some(sa), Some(sb), Some(sc)) = (
+        staged[first].as_ref(),
+        staged[second].as_ref(),
+        staged[third].as_ref(),
+    ) else {
+        return;
+    };
+    let mut digests = [[0; DATA_DIGEST_LEN]; 3];
+    let [da, db, dc] = &mut digests;
+    let outbound = (endpoint, Direction::OwnerToClient);
+    let tags = match (
+        sa.mac_input(ring, a, outbound, da),
+        sb.mac_input(ring, b, outbound, db),
+        sc.mac_input(ring, c, outbound, dc),
+    ) {
+        (Some(ia), Some(ib), Some(ic)) => {
+            ring.tag_group([(sa.peer, &ia), (sb.peer, &ib), (sc.peer, &ic)])
+        }
+        _ => None,
+    };
+    match tags {
+        Some([ta, tb, tc]) => {
+            seal(a, ta);
+            seal(b, tb);
+            seal(c, tc);
+            #[cfg(test)]
+            ROUND_THREES.with(|count| count.set(count.get() + 1));
+        }
+        None => {
+            for (encoded, slot) in [(a, first), (b, second), (c, third)] {
+                if !seal_tag(ring, endpoint, staged[slot].as_ref(), encoded) {
+                    hold_untagged(marks, slot, report);
+                }
+            }
         }
     }
 }
