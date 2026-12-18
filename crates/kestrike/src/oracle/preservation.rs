@@ -57,9 +57,10 @@
 //!
 //! An activation whose own tenure dropped its cut has an empty retained set
 //! (`retention`), so its account holds no member. The account's `dropped`
-//! is the number of labelled entries that cut captured before the
-//! activation: what the drop gave up. It is 0 for a cut the tenure did not
-//! drop, and the judgment reads it nowhere.
+//! is the number of entries that cut captured before the activation: what
+//! the drop gave up, an entry that an earlier effect had removed from the
+//! retained set included. It is 0 for a cut the tenure did not drop, and
+//! the judgment reads it nowhere.
 
 use super::action::ActionKind;
 use super::checker::{check, implied_ends};
@@ -88,10 +89,13 @@ pub(crate) struct Preserved {
     pub(crate) served_bytes: u64,
     /// The members never served whose loss recorded damage accounts for.
     pub(crate) excused: Vec<(KeyId, Label)>,
-    /// The labelled entries the activation's cut captured before it, where
-    /// the activation's own tenure dropped that cut, and 0 otherwise. A
-    /// dropped cut has no member, so `members` alone reads it like a cut
-    /// that captured nothing; this count says what the drop gave up.
+    /// The entries the activation's cut captured before it, where the
+    /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
+    /// cut has no member, so `members` alone reads it like a cut that
+    /// captured nothing; this count says what the drop gave up. Every
+    /// captured entry counts, one that an effect below the tenure had
+    /// removed from the retained set included, so the count is at least
+    /// the members the tenure would have had.
     pub(crate) dropped: u32,
 }
 
