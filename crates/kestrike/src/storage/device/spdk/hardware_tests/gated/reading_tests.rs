@@ -9241,3 +9241,49 @@ fn a_held_piece_that_read_against_its_hold_stays_in_the_report_past_a_refused_re
     let kept = Some((vec!["old"], "torn", whole));
     assert_eq!(read(&old, None), (kept, true), "a piece as it stood");
 }
+
+/// A held piece that the road gave fewer bytes of than the piece holds reads as neither image, whatever
+/// the bytes it gave: the report keeps the count of the read with no digest, the piece and the unit read
+/// torn, and the check reads `check:held-unit`. A held piece that the road gave no read of leaves the
+/// reading unmade: the report states the reason and the piece that was read, and the check reads
+/// `check:reading`. The unit is a kept one of two pieces that no write of the record names, over a medium
+/// that holds it as it stood, so each fault falls on a read made for the unit alone.
+#[test]
+fn a_short_read_of_a_held_piece_reads_torn_and_a_refused_one_leaves_the_reading_unmade() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let (at, old, new) = (2 * UNIT, pieces_of(5, 2), pieces_of(7, 2));
+    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    held_under(dir, HELD, &lines, (at, &old, &new));
+    let image = [&piece(3)[..], &piece(0xee), &old].concat();
+    let read = |short: Option<(u64, usize)>, refused: Option<u64>| {
+        let mut medium = Stored::of(&image);
+        (medium.short, medium.refused) = (short, refused);
+        let stored = |settled: &[Judged]| observed(&mut medium, settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        let (ok, code) = verdict(&result);
+        let unit = report.held.clone().expect("the held unit");
+        let last = unit.seen.last().expect("a read of the unit").clone();
+        let classes = (unit.pieces, unit.whole);
+        (classes, last, report.observed, (ok, code.to_owned()))
+    };
+    let (classes, last, observed, printed) = read(None, None);
+    assert_eq!(classes, (vec!["old", "old"], "old"));
+    assert_eq!((last.given, last.images.len()), (PIECE as u32, 1));
+    assert_eq!((observed.read, observed.unread), (1, None));
+    assert_eq!(printed, (true, "Warm".to_owned()));
+    let (classes, last, observed, printed) = read(Some((at + UNIT, PIECE - 1)), None);
+    assert_eq!(classes, (vec!["old", "torn"], "torn"), "a short read");
+    assert_eq!((last.given, last.images.len()), (PIECE as u32 - 1, 0));
+    assert_eq!((observed.read, observed.unread), (1, None));
+    assert_eq!(printed, (false, UNHELD.to_owned()), "a short read");
+    let (classes, last, observed, printed) = read(None, Some(at + UNIT));
+    assert_eq!(classes, (vec!["old"], "torn"), "a refused read");
+    assert_eq!((last.start, last.given), (at, PIECE as u32));
+    let why = observed.unread.unwrap_or_default();
+    assert!(why.contains("the piece at byte 12288"), "{why}");
+    assert_eq!(printed, (false, UNREAD.to_owned()), "a refused read");
+}
