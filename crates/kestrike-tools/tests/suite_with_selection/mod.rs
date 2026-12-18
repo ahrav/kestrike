@@ -715,7 +715,9 @@ struct Case {
 }
 
 impl Drop for Case {
-    /// Removes the case's directory, on a case's pass and on its failure alike. A stand-in suite that
+    /// Removes the case's directory, on a case's pass and on its failure alike: the path that
+    /// [`Case::rooted`] made under the resolved scratch root, in whose lineage no other user can
+    /// put another directory at a name. A stand-in suite that
     /// spoils the tool's directory leaves a directory `held` of mode 000 there, which this opens first.
     fn drop(&mut self) {
         if let Ok(left) = fs::read_dir(&self.tmp) {
@@ -802,15 +804,36 @@ impl Case {
         Self::under("tmp")
     }
 
-    /// A case whose `TMPDIR` for the tool is the entry `tmp` of the case's directory.
+    /// A case whose `TMPDIR` for the tool is the entry `tmp` of the case's directory, under the
+    /// repository's scratch root.
     fn under(tmp: impl AsRef<OsStr>) -> Self {
-        let dir = make_temp_dir(
-            "suite-with-selection-",
-            crate::scratch_support::scratch_root(),
-        )
-        .expect("the case's directory is made")
-        .canonicalize()
-        .expect("the case's directory resolves");
+        Self::rooted(crate::scratch_support::scratch_root(), tmp)
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+    }
+
+    /// A case under the scratch root `root`, or why none is made there, with nothing made. The
+    /// root's links are resolved first, and the case's directory is made under the resolved
+    /// path: that is the path the case keeps and that its drop removes with all under it. A
+    /// root is refused where the library's `shared_directories` names a member of its resolved
+    /// lineage, a directory that another user than this one and root owns or that its group or
+    /// other users can write: such a user can put another directory at a name of that lineage,
+    /// the case's own among them, between the case's making and its removal, and the removal
+    /// would then take a directory that is none of the case's.
+    fn rooted(root: &Path, tmp: impl AsRef<OsStr>) -> Result<Self, String> {
+        let resolved = root
+            .canonicalize()
+            .map_err(|error| format!("the scratch root {}: {error}", root.display()))?;
+        let shared = kestrike_tools::ownership::shared_directories(&resolved)
+            .map_err(|error| error.to_string())?;
+        if !shared.is_empty() {
+            return Err(format!(
+                "no case is made under the scratch root {}: another user owns or can write \
+                 {shared:?}; build under a target directory of your own",
+                resolved.display()
+            ));
+        }
+        let dir = make_temp_dir("suite-with-selection-", &resolved)
+            .expect("the case's directory is made");
         let tmp = dir.join(tmp.as_ref());
         for made in [&dir.join("bin"), &tmp, &dir.join("caller")] {
             DirBuilder::new()
@@ -825,7 +848,7 @@ impl Case {
         };
         case.stand_in("cargo", STAND_IN_CARGO);
         case.stand_in("uname", &format!("#!/bin/sh\necho {ARCH}\n"));
-        case
+        Ok(case)
     }
 
     fn stand_in(&self, name: &str, text: &str) {
@@ -4446,6 +4469,56 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
         field(&report(&planned, &ended.out), &["credited"]),
         &Value::Bool(true)
     );
+}
+
+/// A case's directory is made under the resolved scratch root and under no root that another
+/// user can write. A case's drop removes the path the case kept with all under it, so no other
+/// user may be able to put another directory at a name of that path. The stand-in root here is
+/// a directory of this case's own, reached through a link. While its owner alone can write it, a
+/// case is made there: its directory stands in the resolved root, not under the link's name,
+/// and is gone once the case is dropped. Once other users can write the root, no case is made:
+/// the refusal names the resolved root, and the root holds no entry. A constructor that makes
+/// its directory first and judges nothing returns a case there.
+#[test]
+fn a_case_is_made_under_the_resolved_scratch_root_and_under_none_another_user_can_write() {
+    let outer = Case::new();
+    let [root, link] = ["root", "link"].map(|name| outer.dir.join(name));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("the stand-in root is made");
+    std::os::unix::fs::symlink(&root, &link).expect("the link to the stand-in root is made");
+    let entries = || {
+        fs::read_dir(&root)
+            .expect("the stand-in root is listed")
+            .count()
+    };
+    {
+        let case = Case::rooted(&link, "tmp").unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(case.dir.parent(), Some(root.as_path()));
+        assert_eq!(case.tmp, case.dir.join("tmp"));
+        assert_eq!(
+            entries(),
+            1,
+            "the case's directory stands in the resolved root"
+        );
+    }
+    assert_eq!(entries(), 0, "the dropped case left an entry");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o777))
+        .expect("the stand-in root's mode is set");
+    let Err(refusal) = Case::rooted(&link, "tmp") else {
+        panic!("a case was made under a root that other users can write");
+    };
+    assert_eq!(
+        refusal,
+        format!(
+            "no case is made under the scratch root {}: another user owns or can write {:?}; build \
+             under a target directory of your own",
+            root.display(),
+            [&root]
+        )
+    );
+    assert_eq!(entries(), 0, "the refused root holds an entry");
 }
 
 /// A `TMPDIR` whose path does not resolve ends the tool 1 behind one line that names it, ahead of
