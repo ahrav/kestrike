@@ -3,7 +3,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::evict::{EvictReport, Kept, Retained, Victim, retention};
-use super::owner::Pool;
+use super::os::Platform;
+use super::owner::{Pool, Storage};
 use super::policy::{Domain, POLICY_NONE, PolicySlot};
 use super::slot::Record;
 use super::tables::Tables;
@@ -325,4 +326,71 @@ fn split(
     }
     report.visited += made;
     None
+}
+
+/// The order's state as a storage holds it: the members' slots from the tail to the head, the slots whose visited bit is set, and the hand. A slot keeps its resident across a clean stop and a warm open; the fingerprint beside it is the tenure's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub members: Vec<usize>,
+    pub visited: Vec<usize>,
+    pub hand: Option<usize>,
+}
+
+/// Reads `storage`'s order under the pool gate. A storage with no live pool reads empty.
+pub(crate) fn standing<P: Platform>(storage: &Storage<P>) -> Standing {
+    let Some(live) = storage.live_pool() else {
+        return Standing::default();
+    };
+    let mut access = live.try_lock().expect("the pool gate");
+    let (mut slots, hand) = {
+        let mut tables = access.tables();
+        let queue = tables.queue();
+        (queue.members(), queue.hand())
+    };
+    access.release();
+    slots.reverse();
+    let records = live.records();
+    Standing {
+        visited: (slots.iter().copied())
+            .filter(|&slot| visited(records[slot].word()))
+            .collect(),
+        members: slots,
+        hand: (hand != POLICY_NONE).then_some(hand as usize),
+    }
+}
+
+/// Gives `storage`'s order the parts of the state a warm open leaves, and returns the reading ahead of it. `relink` puts the members in slot order with the lowest slot at the tail, the order in which one lane's install links a checkpoint's entries when one tick takes them all. `clear_bits` clears every member's visited bit. `rest` sets the hand to no member, so the next selection starts at the tail.
+pub(crate) fn reopen<P: Platform>(
+    storage: &Storage<P>,
+    relink: bool,
+    clear_bits: bool,
+    rest: bool,
+) -> Standing {
+    let stood = standing(storage);
+    let Some(live) = storage.live_pool() else {
+        return stood;
+    };
+    let mut access = live.try_lock().expect("the pool gate");
+    {
+        let mut tables = access.tables();
+        let mut queue = tables.queue();
+        if relink {
+            let mut slots = stood.members.clone();
+            slots.sort_unstable();
+            for slot in slots {
+                queue.requeue(slot, POLICY_NONE);
+            }
+        }
+        if rest {
+            queue.set_hand(POLICY_NONE);
+        }
+    }
+    access.release();
+    if clear_bits {
+        let records = live.records();
+        for &slot in &stood.visited {
+            clear(&records[slot]);
+        }
+    }
+    stood
 }

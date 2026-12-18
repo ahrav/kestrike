@@ -14,6 +14,7 @@ use super::shape::Record;
 use super::sim::Sim;
 use crate::storage::device::sim::{Captured, SimControl};
 use crate::storage::outside_deadline;
+use crate::storage::outside_order::{self, Standing};
 use crate::storage::outside_reuse::{BUCKETS, Read, Sketch};
 use crate::storage::outside_small::Small;
 use crate::storage::owner_fixture::TestPlatform;
@@ -75,6 +76,21 @@ thread_local! {
     static LIFE: std::cell::Cell<Life> = const { std::cell::Cell::new(Life::new()) };
     static SECONDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static LIVED: std::cell::Cell<Lived> = const { std::cell::Cell::new(Lived::new()) };
+    /// The request at whose turn the replay gives the order the state a warm open leaves, and the parts it gives: 1 relinks the members by slot, 2 clears the visited bits, 4 rests the hand. With no part the replay leaves the order as it is.
+    static REOPEN: std::cell::Cell<(u64, u8)> = const { std::cell::Cell::new((0, 0)) };
+    /// While `STOP` holds `true`, a replay ends with a clean stop and a warm open of its device and leaves what it read there in `REOPENED`.
+    static STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REOPENED: RefCell<Option<Reopened>> = const { RefCell::new(None) };
+}
+
+/// A replay's end by a clean stop and a warm open: the order at the stream's end, the order [`outside_order::reopen`] made of it with every part, the order the warm open left, whether the open was warm, and the keys of the stream that hit behind it.
+#[derive(Debug, Clone, Default)]
+struct Reopened {
+    stood: Standing,
+    made: Standing,
+    opened: Standing,
+    warm: bool,
+    hits: u64,
 }
 
 const WEEK3_SECOND: u32 = 14 * 86_400;
@@ -2494,6 +2510,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let (mut base, mut last) = (0u64, Tally::default());
     let started = std::time::Instant::now();
     let from = (replay.from as usize).min(requests.len());
+    let (reopen_at, parts) = REOPEN.with(std::cell::Cell::get);
     let mut open = replay.open;
     let mut filled_at: HashMap<u64, u32> = HashMap::new();
     let mut stood: HashMap<u64, u32> = HashMap::new();
@@ -2543,6 +2560,16 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         );
     };
     for (at, &(key, class)) in requests.iter().enumerate().skip(from) {
+        if parts != 0 && at as u64 == reopen_at {
+            let stood =
+                outside_order::reopen(storage, parts & 1 != 0, parts & 2 != 0, parts & 4 != 0);
+            println!(
+                "RS {name} reopen at={at} parts={parts} members={} visited={} hand={:?}",
+                stood.members.len(),
+                stood.visited.len(),
+                stood.hand,
+            );
+        }
         let tick = seconds.get(at).copied().unwrap_or(0);
         if clocked && !marked && tick >= WEEK3_SECOND {
             marked = true;
@@ -2893,6 +2920,14 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 free_units(storage),
                 u8::from(open),
             );
+            let order = outside_order::standing(storage);
+            println!(
+                "RS {name} order at={} members={} visited={} hand={:?}",
+                at + 1,
+                order.members.len(),
+                order.visited.len(),
+                order.hand,
+            );
             let place = crate::storage::outside_place::read();
             let domain = run.domain;
             println!(
@@ -2952,6 +2987,55 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     tallies[1].written = run.published - base;
     tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
+    if STOP.with(std::cell::Cell::get) {
+        let stood = outside_order::standing(storage);
+        outside_order::reopen(storage, true, true, true);
+        let made = outside_order::standing(storage);
+        drop(run);
+        drop(ops);
+        super::owner::clean_stop(&mut rig, tenure, &mut || Ok(()))
+            .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let storages = Storages::default();
+        let (record, tenure) =
+            super::owner::open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let opened = outside_order::standing(tenure.volume().storage());
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &set).expect("a reader");
+        let mut keys: Vec<(u64, u16)> = classes.iter().map(|(&key, &class)| (key, class)).collect();
+        keys.sort_unstable();
+        let mut hits = 0u64;
+        for (id, (key, class)) in keys.into_iter().enumerate() {
+            let get = Request {
+                op: Op::Get,
+                key,
+                version: 1,
+                class: usize::from(class),
+            };
+            hits += u64::from(ended(&mut ops, id as u64 + 1, get) == Outcome::Hit);
+        }
+        println!(
+            "RS {name} stop open={:?} reason={} fallback={} members={} visited={} hand={:?} opened_members={} opened_visited={} opened_hand={:?} same_order={} hits={hits}",
+            record.open,
+            record.reason_code,
+            record.fallback,
+            stood.members.len(),
+            stood.visited.len(),
+            stood.hand,
+            opened.members.len(),
+            opened.visited.len(),
+            opened.hand,
+            u8::from(made == opened),
+        );
+        REOPENED.with(|cell| {
+            cell.replace(Some(Reopened {
+                stood,
+                made,
+                opened,
+                warm: record.open == Opened::Warm,
+                hits,
+            }))
+        });
+    }
     crate::storage::outside_order::set(0, 20);
     ENTRIES.with(|entries| entries.set(None));
     crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
@@ -3023,6 +3107,13 @@ fn outside_probe_replays_a_recorded_stream() {
         });
     });
     println!("RS life {:?}", LIFE.with(std::cell::Cell::get));
+    REOPEN.with(|reopen| {
+        reopen.set((
+            setting("OUTSIDE_RS_REOPEN_AT", 0),
+            setting("OUTSIDE_RS_REOPEN", 0),
+        ));
+    });
+    STOP.with(|stop| stop.set(setting("OUTSIDE_RS_STOP", false)));
     replayed(&Replay {
         path: path.into(),
         skip: setting("OUTSIDE_RS_SKIP", 0),
@@ -4018,4 +4109,72 @@ fn outside_probe_a_lifetime_fills_a_held_key_again_each_span_and_a_renewal_write
         (4 * keys, 4 * keys, 0, 3 * keys, 0),
         "{rewritten_lived:?}"
     );
+}
+
+/// A stream on a 256 MiB pool: 3,600 keys of 1 to 40 units, which overflow it; the 800 even keys of the last 1,600, asked for once more; 400 new keys, whose fills evict; and, as the later half, six rounds over the 800. The pool kept as it is hits every request of the later half. So does the pool whose visited bits are cleared with its order kept, and the pool put in slot order with the hand at rest and its bits kept. The pool given all a warm open leaves (slot order, no visited bit, the hand at rest) loses some of the 800 to the hand. Each run then ends with a clean stop and a warm open of its device: the open is warm, holds the residents of the stop in their slots with no visited bit and the hand at rest, and every one of them hits. In a build whose install takes a lane's entries in one tick, the warm open's order is the order the reopen makes.
+#[test]
+fn outside_probe_a_warm_open_leaves_a_full_pools_residents_in_slot_order_with_no_visited_bit() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let line = |file: &mut std::fs::File, key: u64| {
+        writeln!(file, "{key} {}", (key % 40) * 4096 + 100).expect("a line");
+    };
+    let held: Vec<u64> = (2000..3600).filter(|key| key % 2 == 0).collect();
+    (0..3600).for_each(|key| line(&mut file, key));
+    held.iter().for_each(|&key| line(&mut file, key));
+    (3600..4000).for_each(|key| line(&mut file, key));
+    for _ in 0..6 {
+        held.iter().for_each(|&key| line(&mut file, key));
+    }
+    drop(file);
+    let (ahead, later) = (3600 + 800 + 400, 6 * 800);
+    let run = |parts: u8| {
+        REOPEN.with(|reopen| reopen.set((3600 + 800, parts)));
+        STOP.with(|stop| stop.set(true));
+        let (_, [_, half], _) = replayed(&Replay {
+            path: path.clone(),
+            requests: ahead + later,
+            ..plain(256)
+        });
+        REOPEN.with(|reopen| reopen.set((0, 0)));
+        STOP.with(|stop| stop.set(false));
+        let reopened = REOPENED.with(|cell| cell.take()).expect("a stop");
+        (half, reopened)
+    };
+    let ascends = |standing: &Standing| standing.members.is_sorted();
+    let sorted = |standing: &Standing| {
+        let mut members = standing.members.clone();
+        members.sort_unstable();
+        members
+    };
+    let (kept, kept_stop) = run(0);
+    let (bits, _) = run(2);
+    let (order, _) = run(5);
+    let (all, all_stop) = run(7);
+    assert_eq!(kept.requests, later, "{kept:?}");
+    assert_eq!((kept.hits, kept.fills), (later, 0), "{kept:?}");
+    assert_eq!((bits.hits, bits.fills), (later, 0), "{bits:?}");
+    assert_eq!((order.hits, order.fills), (later, 0), "{order:?}");
+    assert!(all.hits < later && all.fills > 0, "{all:?}");
+    for stop in [&kept_stop, &all_stop] {
+        assert!(stop.warm, "a warm open");
+        assert!(!stop.stood.visited.is_empty() && stop.stood.hand.is_some());
+        assert!(
+            !ascends(&stop.stood),
+            "premise: the stop's order is not slot order"
+        );
+        assert!(ascends(&stop.made));
+        assert_eq!(sorted(&stop.opened), sorted(&stop.stood));
+        assert_eq!(sorted(&stop.made), sorted(&stop.stood));
+        assert_eq!((stop.opened.visited.len(), stop.opened.hand), (0, None));
+        assert_eq!((stop.made.visited.len(), stop.made.hand), (0, None));
+        assert_eq!(stop.hits, stop.stood.members.len() as u64);
+        if option_env!("KESTRIKE_MEASURE_INSTALL_RUN").is_some() {
+            assert_eq!(stop.opened, stop.made);
+        }
+    }
 }
