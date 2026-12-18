@@ -717,3 +717,80 @@ fn the_second_causes_a_gated_stop_passes_over_carry_the_cell_s_own_words() {
     assert!(guide.contains(LINE.trim()), "the guide's line");
     assert!(super::instant::WORDS.contains(AT_REFUSAL_TAG));
 }
+
+/// A writer that notes, at each write, whether the lifecycle lock of a state directory is held.
+struct Probing<'p>(&'p std::path::Path, Vec<bool>);
+
+impl std::io::Write for Probing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.1.push(lifecycle(self.0).is_err());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// ONE-STATE: the case holds the directory's lifecycle lock from its readings through its line, so no
+/// start of the directory begins between the facts and the status they give. The lock is free again
+/// behind the case.
+#[test]
+fn a_stop_holds_the_lifecycle_lock_from_its_readings_through_its_line() {
+    let cycle = ended_at_the_refusal();
+    let mut out = Probing(&cycle.state, Vec::new());
+    let caller = (own_euid(), &cycle.host);
+    let exit = stop_under(&cycle.var(), caller, freed(&cycle), shown, &mut out);
+    assert_eq!(exit, 0);
+    assert!(!out.1.is_empty(), "the line is written");
+    assert!(out.1.iter().all(|held| *held), "{:?}", out.1);
+    assert!(lifecycle(&cycle.state).is_ok(), "the lock is free again");
+}
+
+/// RELEASED rests on three orders of the sources. A bind of the product's binder publishes the mappings
+/// record ahead of its first driver move. A release of that binder restores every recorded device ahead
+/// of its unlink of the record. And the cell's release discards its own record only behind a product
+/// release that returned, or whose removal step failed with its copy gone. So a directory that holds no
+/// record holds none of a device that a bind moved and no release restored. This case holds each order to
+/// the text of its function.
+#[test]
+fn a_record_s_absence_stands_on_the_order_of_the_bind_and_of_the_release() {
+    fn body<'s>(source: &'s str, opening: &str) -> &'s str {
+        let from = source.find(opening).unwrap_or_else(|| panic!("{opening}"));
+        let body = &source[from..];
+        &body[..body.find("\n    }\n").unwrap()]
+    }
+    fn ordered(body: &str, steps: [&str; 2]) {
+        for step in steps {
+            once(body, step);
+        }
+        let places = steps.map(|step| body.find(step).unwrap());
+        assert!(places.is_sorted(), "{steps:?}");
+    }
+    let product = include_str!("../../../../../bind/binder.rs");
+    ordered(
+        body(
+            product,
+            "\n    pub fn bind(&self, request: &BindRequest<'_>)",
+        ),
+        [
+            "checkpoint::step(\"publish\", \"\", || {",
+            "self.move_recorded(request, controller, eni, &mut moved)",
+        ],
+    );
+    ordered(
+        body(product, "\n    pub fn release(&self, others: &[PathBuf])"),
+        [
+            "self.restore_recorded(&mappings, &on_vfio)?;",
+            "Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))",
+        ],
+    );
+    let cell = include_str!("../cell/binding.rs");
+    ordered(
+        body(cell, "\n    pub(crate) fn release_under(\n"),
+        [
+            "self.product_at(dir.clone(), restoring).release(&[]);",
+            "let removed = match released.is_ok() || (unlinked && gone) {\n            true => discarded(&lock, &record),\n            false => Ok(()),\n        };",
+        ],
+    );
+}

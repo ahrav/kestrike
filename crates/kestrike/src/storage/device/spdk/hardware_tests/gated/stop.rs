@@ -133,7 +133,7 @@ pub(crate) struct Facts {
 
 impl Facts {
     /// `stated_end` is the judgment: the refusal the cycle ended at, where the cell's 1 is the status of
-    /// that end alone. That is where no custody mark stands; the stop found no unit; the cell's own rule
+    /// that end alone. That is where no custody mark holds a stop; the stop found no unit; the cell's own rule
     /// gives 1 for the records; the newest start's open is refused with no clean end record; that start's
     /// owner recorded [`RETAINED`]; and the device is released: no binding record and no handoff directory
     /// stand, and the kernel shows the volume. `None` in every other state.
@@ -154,7 +154,9 @@ impl Facts {
 /// the host of that stop's caller. It opens the state directory once, as the cell's stop opens its own,
 /// and reads every record through that descriptor under the directory's lifecycle lock, which a start
 /// holds from ahead of its bind through its unwind. `shown` reads the kernel's node of the serial it is
-/// given, for the base whose state path is that descriptor's.
+/// given, for the base whose state path is that descriptor's. It returns the facts with that lock: the
+/// caller holds it through its judgment and its line, as the cell's stop prints and judges under its own,
+/// so no start of the directory begins between the readings and the status they give.
 ///
 /// `None`, which keeps the cell's status, where the words do not read, where the directory does not open
 /// or is not the one `watch` saw the cell's stop hold, where another command holds the lifecycle lock,
@@ -164,7 +166,7 @@ fn read(
     (owner, host): (u32, &Host),
     watch: &Watch,
     shown: impl FnOnce(&Base, &str) -> bool,
-) -> Option<Facts> {
+) -> Option<(Facts, std::fs::File)> {
     let base = Reader(var).stop_base().ok()?;
     let held = state_opened(&base.state, owner).ok()?;
     let own = held.metadata().ok()?;
@@ -176,13 +178,13 @@ fn read(
         ..base
     };
     let dir = base.state.as_path();
-    let _cycle = lifecycle(dir).ok()?;
+    let cycle = lifecycle(dir).ok()?;
     let last = last_start(dir).ok()?;
     let serial = identity_serial(dir, &base).ok()?;
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let open = opening(dir, last, &base).ok().flatten();
     let end = ending(dir, last, &base).ok();
-    Some(Facts {
+    let facts = Facts {
         custody: custody_exit(0, dir, boot.as_deref(), no_iommu_allowed()),
         idle: watch.found_no_unit(),
         ruled: stop_exit(dir, &base, false),
@@ -192,14 +194,15 @@ fn read(
         recorded: binding::recorded_serial(dir),
         handoff: (binding::handoff_opened(&held).ok()).map(|handoff| handoff.is_some()),
         shown: shown(&base, &serial),
-    })
+    };
+    Some((facts, cycle))
 }
 
 /// `stop_under` is the one composition the command and its cases run: the cell's stop `cell`, which is
 /// handed a [`Watch`] for its seams, and the judgment behind it. It returns the status of `cell` where
 /// that is not 1, and where [`read`] gives no facts or [`Facts::stated_end`] no refusal. Behind the one
 /// state it prints the [`AT_REFUSAL_TAG`] line to `out` and returns 0; a line that does not print is told
-/// and keeps the cell's status.
+/// and keeps the cell's status. It holds the lifecycle lock of [`read`] until it returns.
 pub(crate) fn stop_under(
     var: Var<'_>,
     caller: (u32, &Host),
@@ -212,8 +215,10 @@ pub(crate) fn stop_under(
     if exit != 1 {
         return exit;
     }
-    let facts = read(var, caller, &watch, shown);
-    let Some((code, reason)) = facts.as_ref().and_then(Facts::stated_end) else {
+    let Some((facts, _cycle)) = read(var, caller, &watch, shown) else {
+        return exit;
+    };
+    let Some((code, reason)) = facts.stated_end() else {
         return exit;
     };
     let line = json!({ "cell_stop": exit, "gated_stop": 0, "code": code, "reason": reason });

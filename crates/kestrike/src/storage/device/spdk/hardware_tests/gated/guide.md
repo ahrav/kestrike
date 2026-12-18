@@ -402,9 +402,11 @@ clock the cell's own command hands it, and with the host's service manager behin
 call on. A status of that stop other than 1 is the case's status, and the case prints nothing beside the
 cell's lines. Behind a 1 it exits 0 only where all of these hold. It reads each of them itself, behind the
 cell's stop, through the state directory that stop was seen to hold and under that directory's lifecycle
-lock, and a reading that fails does not hold:
+lock, which it holds through its line, and a reading that fails does not hold:
 
-- no custody mark holds a stop at 1, by the cell's own custody rule;
+- no custody mark holds a stop at 1, by the cell's own custody rule: a mark of this boot holds it, and so
+  does a mark that does not read or holds no boot's ID; a well-formed mark of an earlier boot holds neither
+  the cell's stop nor the case;
 - the cell's stop listed the cycle's units, each listing answered with none, and it asked for no unit's
   environment and no unit's end: it ended no unit and left none running;
 - the cell's rule of a stop's status gives 1 for the directory's records with no unit ended, the newest
@@ -457,7 +459,7 @@ the name of an I/O error's kind. A line may carry the words of two causes, joine
 | the `RELEASE` line did not print inside the limit, and standard output took the case's line | `standard output: <kind>` | `cell/commands.rs:781` |
 | the clock gave no reading for the release's window | none | `cell/commands.rs:2621` |
 
-In each of them the device is released by the three readings, no custody mark stands and no unit of the
+In each of them the device is released by the three readings, no custody mark holds a stop and no unit of the
 cycle was listed. A second run of the cell's stop tells none of them apart: behind the refused open it ends
 1 whatever its release did. Every cause but the last writes a line, so a reader of a cycle's record finds a
 second cause by any line of the prefix `cell: ` on the stop's error stream beside the case's line. The case
