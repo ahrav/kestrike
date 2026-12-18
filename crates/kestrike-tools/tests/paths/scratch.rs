@@ -68,7 +68,8 @@ use super::SHARED;
 /// the descriptors their process holds at or under a scratch, so a removal by the made path does
 /// not tell the directory that was made from another one at that path. A case that removes or
 /// renames its directory by hand under a live value leaves to the drop, and to `removed`,
-/// whatever then stands at that path.
+/// whatever then stands at that path, unless it gave the path up first through
+/// [`Scratch::disowned`], which leaves the value in place to read.
 pub(crate) struct Scratch(pub(crate) PathBuf, Option<PathBuf>);
 
 fn real_uid() -> u32 {
@@ -331,8 +332,19 @@ impl Scratch {
     /// that has renamed its directory away hands its value in here, ahead of anything else it
     /// does, and removes the renamed tree itself or with the scratch it moved the tree into.
     pub(crate) fn released(mut self) -> PathBuf {
-        let made = self.1.take();
+        let made = self.disowned();
         made.expect("a value keeps the path its directory was made at until an entry takes it")
+    }
+
+    /// `disowned` gives the directory up with no removal, as [`Scratch::released`] does, and
+    /// leaves the value in place: its first field still reads, and its drop removes nothing. A
+    /// case that takes its directory from its name by hand calls it ahead of its first such act,
+    /// so that no end of the case between that act and the value's drop, a failed assertion
+    /// among them, removes what then stands at the path. It returns the path the directory was
+    /// made at, and `None` where an earlier call took it; behind it the two consuming entries
+    /// have no path to take and panic.
+    pub(crate) fn disowned(&mut self) -> Option<PathBuf> {
+        self.1.take()
     }
 }
 

@@ -1322,16 +1322,21 @@ fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
 /// removes the tree and returns the removal's result, and it consumes the value: a directory
 /// made with a file at the name it gave up stands behind the end of the scope that held the
 /// value. Where the directory has left its name, the entry returns the error that the drop
-/// ignores, of the kind `NotFound`.
+/// ignores, of the kind `NotFound`. The entry takes the made path and not the first field: the
+/// case writes another directory's path into that field ahead of the call, and that directory
+/// stands behind it.
 #[test]
 fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up() {
     let outer = Scratch::new("paths-removed");
     let old = {
-        let made = Scratch::under(&outer.0, "made");
+        let mut made = Scratch::under(&outer.0, "made");
         let old = made.0.clone();
         fs::File::create_new(old.join("own")).expect("a file is made");
+        let other = outer.0.join("other");
+        private(&other);
+        made.0.clone_from(&other);
         made.removed().expect("the tree is removed");
-        assert_eq!(names_in(&outer.0), Vec::<String>::new());
+        assert_eq!(names_in(&outer.0), ["other"]);
         private(&old);
         fs::File::create_new(old.join("kept")).expect("a file is made");
         old
@@ -1341,21 +1346,23 @@ fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up
     fs::rename(&gone.0, outer.0.join("moved")).expect("the scratch moves");
     let left = gone.removed().map_err(|error| error.kind());
     assert_eq!(left, Err(io::ErrorKind::NotFound));
-    assert_eq!(names_in(&outer.0).len(), 2, "another tree is removed");
+    assert_eq!(names_in(&outer.0).len(), 3, "another tree is removed");
 }
 
 /// A case that takes its directory from its name by hand gives the value to `released`, which
 /// returns the path the directory was made at and removes nothing. The first value's directory is
 /// renamed away and the second one's is removed under its live value; at each old name the case
 /// then makes another directory with a file in it. Behind the end of the scope that held the
-/// values, each of those directories stands with its file, and so does the renamed tree.
+/// values, each of those directories stands with its file, and so does the renamed tree. The
+/// entry returns the made path and not the first field, into which the case writes another path
+/// ahead of each call.
 #[test]
 fn a_scratch_handed_to_released_removes_nothing_at_the_name_its_directory_left() {
     let outer = Scratch::new("paths-released");
     let moved = outer.0.join("moved");
     let names = {
-        let renamed = Scratch::under(&outer.0, "renamed");
-        let removed = Scratch::under(&outer.0, "removed");
+        let mut renamed = Scratch::under(&outer.0, "renamed");
+        let mut removed = Scratch::under(&outer.0, "removed");
         let names = [renamed.0.clone(), removed.0.clone()];
         fs::File::create_new(names[0].join("own")).expect("a file is made");
         fs::rename(&names[0], &moved).expect("the scratch moves");
@@ -1364,6 +1371,8 @@ fn a_scratch_handed_to_released_removes_nothing_at_the_name_its_directory_left()
             private(name);
             fs::File::create_new(name.join("kept")).expect("a file is made");
         }
+        renamed.0.clone_from(&moved);
+        removed.0.clone_from(&moved);
         assert_eq!(renamed.released(), names[0]);
         assert_eq!(removed.released(), names[1]);
         names
@@ -1372,6 +1381,29 @@ fn a_scratch_handed_to_released_removes_nothing_at_the_name_its_directory_left()
         assert_eq!(names_in(name), ["kept"], "{}", name.display());
     }
     assert_eq!(names_in(&moved), ["own"]);
+}
+
+/// A value given up through `disowned` stays in place to read and removes nothing, also where a
+/// panic unwinds past it. Its first field names the made path behind the call, and a second call
+/// has no path to give. The case then takes the directory from its name by hand, plants another
+/// with a file there and panics with the value alive: behind the unwinding, which the case
+/// catches, the planted directory stands with its file.
+#[test]
+fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_past_it() {
+    let outer = Scratch::new("paths-disowned");
+    let mut made = Scratch::under(&outer.0, "made");
+    let path = made.0.clone();
+    assert_eq!(made.disowned(), Some(path.clone()));
+    assert_eq!(made.disowned(), None);
+    assert_eq!(made.0, path);
+    let unwound = std::panic::catch_unwind(move || {
+        fs::remove_dir(&made.0).expect("the scratch is removed by hand");
+        private(&made.0);
+        fs::File::create_new(made.0.join("kept")).expect("a file is planted");
+        panic!("the case fails with its value alive");
+    });
+    assert!(unwound.is_err(), "the panic is caught");
+    assert_eq!(names_in(&path), ["kept"]);
 }
 
 /// The constructor passes over a taken name and leaves it. The case reads the counter at the end
