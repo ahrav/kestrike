@@ -17,7 +17,7 @@ use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
-use super::rooting::{Kind, Rooting, rooting};
+use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
@@ -241,7 +241,8 @@ pub(super) struct Catalog<'a> {
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
-    rooted: HashMap<(String, String, Kind), Rooting>,
+    /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
+    rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
     harnesses: HashMap<String, BTreeSet<Text>>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
@@ -676,11 +677,11 @@ impl<'a> Catalog<'a> {
         let target = name.replace('-', "_");
         let key = (name.to_owned(), target, Kind::Library);
         let rooting = match self.rooted.get(&key) {
-            Some(rooting) => rooting.clone(),
+            Some((rooting, _)) => rooting.clone(),
             None => {
-                let rooting = rooting(self.top, name, &key.1, key.2)?;
-                self.rooted.insert(key.clone(), rooting.clone());
-                rooting
+                let rooted = rooting_and_harness(self.top, name, &key.1, key.2)?;
+                self.rooted.insert(key.clone(), rooted.clone());
+                rooted.0
             }
         };
         Ok(match rooting {
@@ -764,7 +765,8 @@ impl<'a> Catalog<'a> {
     /// place that the entry of a lane names. That root is
     /// the crate's library file, its binary root, `tests/<target>.rs` where the manifest builds
     /// the target there, or the file directly in `src` that the target's table names. For any
-    /// target the manifest declares with `harness = false`, including a holder, cited ids
+    /// target the manifest declares with `harness = false`, a binary by its own `[[bin]]`
+    /// table and a holder among them, cited ids
     /// identify case strings, and `origin` asks the target's root for its
     /// table of cases ([`Read::Cases`]). Every other place is refused with
     /// [`Rooting::cited_refusal`]'s message.
@@ -794,17 +796,18 @@ impl<'a> Catalog<'a> {
             Kind::Every
         };
         let key = (krate.to_owned(), target.to_owned(), kind);
-        let rooting = match self.rooted.get(&key) {
-            Some(rooting) => rooting.clone(),
+        let (rooting, binary) = match self.rooted.get(&key) {
+            Some(rooted) => rooted.clone(),
             None => {
-                let rooting = rooting(self.top, krate, target, kind)?;
-                self.rooted.insert(key, rooting.clone());
-                rooting
+                let rooted = rooting_and_harness(self.top, krate, target, kind)?;
+                self.rooted.insert(key, rooted.clone());
+                rooted
             }
         };
         // A target that runs its own harness lists cases by strings of its own and holds no
-        // test function under a cited id, so its root is asked for its table of cases.
-        let custom = self.custom(krate, target)?;
+        // test function under a cited id, so its root is asked for its table of cases. A test
+        // target is one by the test tables of its key, a binary by the table that roots it.
+        let custom = self.custom(krate, target)? || binary;
         let read = |origin| {
             if custom {
                 Read::Cases(origin)

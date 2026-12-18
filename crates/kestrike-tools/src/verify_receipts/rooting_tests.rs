@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::{
     COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, names_library,
-    rooting,
+    rooting, rooting_and_harness,
 };
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -1310,6 +1310,17 @@ fn a_manifest_with_a_lone_carriage_return_is_refused_and_one_with_crlf_is_read()
 }
 
 fn selected(manifest: &str, files: &[&str], target: &str, kind: Kind) -> Result<Rooting, Fault> {
+    harnessed(manifest, files, target, kind).map(|(rooting, _)| rooting)
+}
+
+/// What [`rooting_and_harness`] answers for `target` of the crate `far` under a command of
+/// `kind`, in a checkout that holds `manifest` and a test at each of `files`.
+fn harnessed(
+    manifest: &str,
+    files: &[&str],
+    target: &str,
+    kind: Kind,
+) -> Result<(Rooting, bool), Fault> {
     let scratch = Scratch::new("rooting-kinds");
     written(
         &scratch.0,
@@ -1319,7 +1330,7 @@ fn selected(manifest: &str, files: &[&str], target: &str, kind: Kind) -> Result<
         let name = format!("crates/far/{file}");
         written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
     }
-    rooting(&scratch.0, "far", target, kind)
+    rooting_and_harness(&scratch.0, "far", target, kind)
 }
 
 /// A command of one kind builds the targets of that kind alone, so the rooting for it counts
@@ -1362,4 +1373,102 @@ fn a_command_of_one_kind_is_rooted_among_the_targets_of_that_kind_alone() {
     assert_eq!(selected(OPEN, &main, "far", Kind::Library), Ok(none));
     let found = selected(OPEN, &main, "far", Kind::Every);
     assert_eq!(found, Ok(Rooting::Binary));
+}
+
+/// A binary runs its own harness by the `[[bin]]` table that roots it: with `harness = false`
+/// Cargo builds its test executable without libtest, and with the harness on, or with no
+/// `harness` member, libtest runs its `#[test]` functions. The setting is that table's
+/// alone. A test target of the binary's key keeps libtest whatever the binary's table sets:
+/// beside a binary whose tests are off, and under a `--test` command, which builds no
+/// binary. A test target and a binary of one key that both build a test executable are two
+/// targets, whatever the binary's table sets.
+/// A `[[test]]` table's own `harness` is the test tables' reader's to answer, of either
+/// type, and a binary that Cargo infers with no table has no setting. A `harness` of a
+/// `[[bin]]` table that is no boolean is a fault that names the table, for a target of any
+/// key, since Cargo builds no target of such a manifest.
+#[test]
+fn a_binary_runs_its_own_harness_by_the_bin_table_that_roots_it_alone() {
+    let binary = |path: &str, members: &str| format!("{OPEN}{}{members}", table("bin", path));
+    let probe = |members: &str| binary("\"src/probe.rs\"", members);
+    let source = || Rooting::Source("src/probe.rs".to_owned());
+    let alone: &[&str] = &["src/probe.rs"];
+    let both: &[&str] = &["src/probe.rs", "tests/probe.rs"];
+    let test = |members: &str| format!("{OPEN}\n[[test]]\nname = \"probe\"\n{members}");
+    let main: &[&str] = &["src/main.rs"];
+    let rows = [
+        (
+            probe("harness = false\n"),
+            alone,
+            Kind::Every,
+            source(),
+            true,
+        ),
+        (
+            probe("harness = true\n"),
+            alone,
+            Kind::Every,
+            source(),
+            false,
+        ),
+        (probe(""), alone, Kind::Every, source(), false),
+        (
+            binary("\"src/main.rs\"", "harness = false\n"),
+            main,
+            Kind::Every,
+            Rooting::Binary,
+            true,
+        ),
+        (
+            probe("test = false\nharness = false\n"),
+            both,
+            Kind::Every,
+            Rooting::Tests,
+            false,
+        ),
+        (
+            probe("harness = false\n"),
+            both,
+            Kind::Test,
+            Rooting::Tests,
+            false,
+        ),
+        (
+            test("harness = false\n"),
+            FLAT,
+            Kind::Every,
+            Rooting::Tests,
+            false,
+        ),
+        (
+            test("harness = \"off\"\n"),
+            FLAT,
+            Kind::Every,
+            Rooting::Tests,
+            false,
+        ),
+    ];
+    for (manifest, files, kind, rooting, custom) in rows {
+        let found = harnessed(&manifest, files, "probe", kind);
+        assert_eq!(found, Ok((rooting, custom)), "{manifest} {kind:?}");
+    }
+    let found = harnessed(&probe("harness = false\n"), both, "probe", Kind::Every);
+    let twice = "declares the target probe more than once: the [[bin]] table probe at \
+                 src/probe.rs and the inferred test tests/probe.rs";
+    assert_eq!(found, Ok((unread(twice), false)));
+    let found = harnessed(OPEN, main, "far", Kind::Every);
+    assert_eq!(found, Ok((Rooting::Binary, false)));
+    let tool = format!("{OPEN}\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\nharness = 0\n");
+    for (manifest, files, name) in [
+        (probe("harness = \"off\"\n"), alone, "probe"),
+        (probe("test = false\nharness = []\n"), both, "probe"),
+        (tool, FLAT, "tool"),
+    ] {
+        let fault = harnessed(&manifest, files, "probe", Kind::Every).unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        let tail = format!(
+            "crates/far/Cargo.toml: the [[bin]] table {name} holds a harness that is no boolean"
+        );
+        assert!(reason.ends_with(&tail), "{reason}");
+    }
 }

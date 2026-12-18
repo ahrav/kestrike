@@ -3560,6 +3560,118 @@ fn a_holder_that_runs_its_own_harness_is_asked_of_its_table_of_cases() {
     }
 }
 
+/// The inventory of the cases on a binary of another crate than the holder's: the crate
+/// `far` lists a test and a case for its target `probe`, beside the holder's crate `k`.
+const BINARY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"probe": {"tests": ["phantom", "held::runs"]}}, "ignored": {}}}}"#;
+
+/// A root whose `#[test]` function `phantom` libtest runs, and whose own `main` runs nothing.
+const PHANTOM_ROOT: &str = "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn main() {}\n";
+
+/// The function `phantom` of [`PHANTOM_ROOT`] beside a table of cases that the root's `main`
+/// passes to a call: the table's one case is `held::runs`.
+const PHANTOM_TABLE_ROOT: &str = concat!(
+    "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
+    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn main() {\n    run(&CASES);\n}\n",
+);
+
+/// The refusals of one workspace record under [`BINARY`] that cites `tests` with `controls`,
+/// or the fault that ends its judgment. The manifest of `far` holds `tables`, its file
+/// `src/probe.rs` holds `root`, and its file `src/unit.rs` a test `phantom` of another body.
+fn probed(
+    tables: &str,
+    root: &str,
+    tests: &[&str],
+    controls: &[String],
+) -> Result<Vec<(String, String)>, Fault> {
+    let manifest = format!("[package]\nname = \"far\"\n\n{tables}");
+    let sources = [
+        ROOTED_SOURCES[0],
+        ROOTED_SOURCES[1],
+        ("crates/far/Cargo.toml", manifest.as_str()),
+        ("crates/far/src/lib.rs", "pub fn helper() {}\n"),
+        ("crates/far/src/probe.rs", root),
+        (
+            "crates/far/src/unit.rs",
+            "#[test]\nfn phantom() {\n    assert!(unit())\n}\n",
+        ),
+    ];
+    let inventory = json::parse(BINARY).unwrap();
+    let found = judging(&sources, &inventory, &[cites("a", tests, controls)])?;
+    Ok(of_record(&found, "a"))
+}
+
+/// A binary whose `[[bin]]` table sets `harness = false` runs its own `main` as its test
+/// executable, and libtest runs no function of it. A record of another crate that cites the
+/// `#[test]` function `phantom` of such a binary, with a control whose violation the
+/// function holds, is refused in the words of a test target with its harness off: the
+/// binary's root is asked for its table of cases, and the function establishes no case.
+/// Where the root holds a table that its `main` passes to a call, the table's case is
+/// admitted and the function is no case of it. The same binary with its harness on, or with
+/// no `harness` member, is a libtest target whose function is admitted, and with
+/// `test = false` it builds no test executable and the citation has no target. The setting
+/// is the binary's table's
+/// alone: the test target of the binary's name, rooted at another file, is read from that
+/// file as a libtest target beside a binary whose tests are off, and the two tables are
+/// refused as two targets of one key where both build a test executable. A `harness` of the
+/// `[[bin]]` table that is no boolean ends the judgment with a fault that names the table.
+#[test]
+fn a_cited_test_of_a_binary_that_runs_its_own_harness_is_asked_of_its_table_of_cases() {
+    let binary =
+        |members: &str| format!("[[bin]]\nname = \"probe\"\npath = \"src/probe.rs\"\n{members}");
+    let held = [control("phantom", "assert!(holds())")];
+    let cited = |tables: &str| probed(tables, PHANTOM_ROOT, &["phantom"], &held);
+    let listed = "phantom is listed for the target probe of crate far";
+    let absent = |words: &str| {
+        let reason = format!("{listed}, and {words}");
+        ("nonexistent-test".to_owned(), reason)
+    };
+    let unbound = "control phantom is on a case of a target that runs its own harness, and no \
+                   reader binds a case to the function that runs it";
+    let unbound = ("missing-violation".to_owned(), unbound.to_owned());
+    let tableless = absent("its root declares no one table `const CASES`");
+    let custom = Ok(vec![tableless.clone(), tableless, unbound]);
+    assert_eq!(cited(&binary("harness = false\n")), custom);
+    for libtest in ["", "harness = true\n"] {
+        assert_eq!(cited(&binary(libtest)), Ok(Vec::new()), "{libtest:?}");
+    }
+    let unbuilt = absent("the manifest of far builds no test target probe at tests/probe.rs");
+    let unbuilt = Ok(vec![unbuilt.clone(), unbuilt]);
+    assert_eq!(cited(&binary("test = false\n")), unbuilt);
+    let test = "[[test]]\nname = \"probe\"\npath = \"src/probe.rs\"\nharness = false\n";
+    assert_eq!(cited(test), custom);
+
+    let tabled = |tests: &[&str]| {
+        let tables = binary("harness = false\n");
+        probed(&tables, PHANTOM_TABLE_ROOT, tests, &[])
+    };
+    assert_eq!(tabled(&["held::runs"]), Ok(Vec::new()));
+    let uncased = absent("the table of cases in its root holds no such case");
+    assert_eq!(tabled(&["phantom"]), Ok(vec![uncased]));
+
+    let unit = "[[test]]\nname = \"probe\"\npath = \"src/unit.rs\"\n\n";
+    let apart = format!("{unit}{}", binary("test = false\nharness = false\n"));
+    let own = [control("phantom", "assert!(unit())")];
+    let found = probed(&apart, PHANTOM_ROOT, &["phantom"], &own);
+    assert_eq!(found, Ok(Vec::new()));
+    let other = "'assert!(holds())' is absent from the attributes and body of phantom";
+    let other = ("missing-violation".to_owned(), other.to_owned());
+    assert_eq!(cited(&apart), Ok(vec![other]));
+    let both = format!("{unit}{}", binary("harness = false\n"));
+    let twice = absent(
+        "the manifest of far declares the target probe more than once: the [[test]] table \
+         probe at src/unit.rs and the [[bin]] table probe at src/probe.rs",
+    );
+    assert_eq!(cited(&both), Ok(vec![twice.clone(), twice]));
+
+    let fault = cited(&binary("harness = \"false\"\n")).unwrap_err();
+    assert_eq!(fault.class(), "ValueError", "{fault}");
+    let tail = "crates/far/Cargo.toml: the [[bin]] table probe holds a harness that is no boolean";
+    assert!(fault.to_string().ends_with(tail), "{fault}");
+}
+
 /// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists
 /// one case for each of four targets that run their own harness.
 const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {

@@ -3,7 +3,9 @@
 //! whose name, with `_` for each `-`, is the target's, or the file Cargo infers for it. The
 //! library, each such table and each inferred file is a candidate, and a target is rooted
 //! where exactly one candidate is eligible and unclaimed. A declaration the readers take no
-//! root from is a refusal with its reason, and no file is guessed for it.
+//! root from is a refusal with its reason, and no file is guessed for it. The `[[bin]]` table
+//! that roots a target also says whether its test executable runs libtest or the binary's
+//! own `main`, and a `harness` member of any `[[bin]]` table that is no boolean is a fault.
 
 use std::fs;
 use std::path::Path;
@@ -83,6 +85,9 @@ struct Table {
     name: String,
     path: Written,
     tested: Option<bool>,
+    /// A `[[bin]]` table sets `harness = false`: Cargo builds its test executable without
+    /// libtest, and that executable runs the binary's own `main` and no `#[test]` function.
+    custom: bool,
 }
 
 impl Table {
@@ -213,6 +218,16 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 Some(DeValue::Boolean(on)) => Some(*on),
                 Some(_) => None,
             };
+            // The reader of the test tables answers for the harness of a `[[test]]` table.
+            let custom = match member(table, "harness") {
+                Some(DeValue::Boolean(on)) => kind == "bin" && !*on,
+                Some(_) if kind == "bin" => {
+                    return Err(format!(
+                        "the [[bin]] table {name} holds a harness that is no boolean"
+                    ));
+                }
+                _ => false,
+            };
             if gated.is_none() && name.replace('-', "_") == target {
                 let counted = kind == "test" || tested != Some(false);
                 gated = featured(table, kind, name, counted);
@@ -222,6 +237,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 name: name.to_string(),
                 path: written(table),
                 tested,
+                custom,
             });
         }
     }
@@ -584,6 +600,8 @@ struct Candidate {
     /// The command of one kind that builds the candidate's test executable: `--lib` for
     /// the library, `--test` for an integration target, and none for a binary.
     selected: Option<Kind>,
+    /// The candidate is a `[[bin]]` table that sets `harness = false`.
+    custom: bool,
 }
 
 /// When the crate directory has a different name, `renamed` supplies the reason for
@@ -683,6 +701,7 @@ fn tabled(
             shown,
             rooting,
             selected,
+            custom: table.custom,
         });
     }
     Ok(found)
@@ -727,6 +746,7 @@ fn discovered(
                 shown,
                 rooting,
                 selected,
+                custom: false,
             });
         }
         rest = others;
@@ -762,6 +782,7 @@ fn candidates(
                     shown,
                     rooting,
                     selected,
+                    custom: false,
                 });
             }
             _ => {}
@@ -773,6 +794,7 @@ fn candidates(
             shown,
             rooting,
             selected,
+            custom: false,
         });
     }
     found.extend(tabled(declared, listed, target)?);
@@ -840,10 +862,30 @@ fn candidates(
 /// a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
 /// table with no `name`, or holds a
-/// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member or a
-/// target's `name` with the wrong TOML type; and a `ValueError` fault if `krate` or `target`
+/// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
+/// target's `name` or the `harness` of a `[[bin]]` table with the wrong TOML type; and a
+/// `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
 pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Result<Rooting, Fault> {
+    rooting_and_harness(top, krate, target, kind).map(|(rooting, _)| rooting)
+}
+
+/// `rooting_and_harness` returns [`rooting`]'s answer for `target` and whether the target
+/// runs its own harness by the table that roots it: the one candidate is a `[[bin]]` table
+/// with `harness = false`. The setting is the rooting table's alone. A `[[bin]]` table
+/// changes no answer for a test target or a library of its key, a binary that Cargo infers
+/// with no table has no setting, and the reader of the test tables answers for a `[[test]]`
+/// table.
+///
+/// # Errors
+///
+/// The faults of [`rooting`].
+pub(super) fn rooting_and_harness(
+    top: &Path,
+    krate: &str,
+    target: &str,
+    kind: Kind,
+) -> Result<(Rooting, bool), Fault> {
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
@@ -855,18 +897,19 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Resu
         })?
         .map_err(|words| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))?;
     if let Some(clause) = &declared.gated {
-        return Ok(Rooting::Unread(clause.clone()));
+        return Ok((Rooting::Unread(clause.clone()), false));
     }
     let mut unobserved = |_: &Path| {};
     let mut listed = Listed::new(&package, target, &mut unobserved);
     let found = match candidates(&declared, &mut listed, (krate, target), kind) {
         Ok(found) => found,
-        Err(Stop::Unread(clause)) => return Ok(Rooting::Unread(clause)),
+        Err(Stop::Unread(clause)) => return Ok((Rooting::Unread(clause), false)),
         Err(Stop::Failed(error)) => return Err(error.into()),
     };
     let built = |one: &&Candidate| kind == Kind::Every || one.selected == Some(kind);
     let found: Vec<&Candidate> = found.iter().filter(built).collect();
-    Ok(match found.as_slice() {
+    let custom = matches!(found.as_slice(), [one] if one.custom);
+    let rooting = match found.as_slice() {
         [] if kind == Kind::Library => Rooting::Unread("roots no library at src/lib.rs".to_owned()),
         [] => Rooting::Unbuilt,
         [one] => one.rooting.clone(),
@@ -877,7 +920,8 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Resu
                 "declares the target {target} more than once: {listed}"
             ))
         }
-    })
+    };
+    Ok((rooting, custom))
 }
 
 #[cfg(test)]
