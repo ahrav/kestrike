@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -447,9 +447,12 @@ What the read does not see:
   `kestrike-bind: identity: unverifiable what=processes-moving` and
   `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the
   reading's 300 windows. Run step 2 and this step again once the starts have stopped; where the host's
-  ordinary load keeps starting tasks, escalate to `{escalation_owner}` with the output and a series of
-  readings of the `processes` line of `/proc/stat` taken 100 ms apart, the wait behind each pass, over a
-  stated span, from which the share of windows with no start is read. The check judges each window and ends
+  ordinary load keeps starting tasks, escalate to `{escalation_owner}` with the output, the time the refused
+  command ran and a series of readings of the `processes` line of `/proc/stat` taken 100 ms apart, the wait
+  behind each pass, over a stated span. A window of the check is one pass and the wait behind it, so it lasts
+  100 ms and the pass's time: the share of the series' intervals with no start is an upper bound on the share
+  of the check's windows with no start, and the time the command ran, divided by the 300 windows of the
+  reading that refused, is an upper bound on a window's mean length. The check judges each window and ends
   at the first with no start, so two readings a span apart, which give a mean rate alone, cannot tell a host
   whose starts come in clusters, which passes, from a host with a start in every window, which never does.
   `kestrike-bind: identity: unverifiable what=processes-listing` and
