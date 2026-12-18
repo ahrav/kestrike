@@ -239,8 +239,16 @@ impl Pool {
     }
     /// The extent rows `slot` holds, from its record's locator, which a slot keeps from its claim to its return.
     pub(super) fn capture_rows(&self, slot: usize) -> u64 {
+        self.capture_held(slot).extents()
+    }
+    /// The units `slot` counts in the membership's units ([`Held::units`]), from its record's locator.
+    pub(super) fn capture_units(&self, slot: usize) -> u64 {
+        self.capture_held(slot).units()
+    }
+    /// What `slot` holds, from its record's locator, which a slot keeps from its claim to its return.
+    fn capture_held(&self, slot: usize) -> Held {
         match Held::decode(self.records()[slot].locator()) {
-            Some(held) => held.extents(),
+            Some(held) => held,
             None => panic!("a member's locator names neither an extent nor a sequence"),
         }
     }
@@ -249,6 +257,7 @@ impl Pool {
         self.steps()[slot].load(Ordering::Relaxed)
     }
     /// Admits `slot` to the membership: assigns it the next `insert_step` and raises `eligible` and `member_rows`. A slot whose step is already nonzero is left unchanged.
+    /// The same step raises `member_units` by the slot's units.
     ///
     /// `_held` must be the caller's `capture` guard.
     pub(super) fn capture_insert(&self, _held: &MutexGuard<'_, Capture>, slot: usize) {
@@ -260,18 +269,21 @@ impl Pool {
             };
             self.insert_step.store(next, Ordering::Relaxed);
             step.store(next, Ordering::Relaxed);
-            // The caller's `capture` guard excludes every other writer of `eligible` and `member_rows`, so a load and a store raise each as one step.
+            // The caller's `capture` guard excludes every other writer of `eligible`, `member_rows` and `member_units`, so a load and a store raise each as one step.
             let eligible = self.eligible.load(Ordering::Relaxed);
             self.eligible
                 .store(eligible.wrapping_add(1), Ordering::Relaxed);
+            let held = self.capture_held(slot);
             let rows = self.member_rows.load(Ordering::Relaxed);
-            self.member_rows.store(
-                rows.wrapping_add(self.capture_rows(slot)),
-                Ordering::Relaxed,
-            );
+            self.member_rows
+                .store(rows.wrapping_add(held.extents()), Ordering::Relaxed);
+            let units = self.member_units.load(Ordering::Relaxed);
+            self.member_units
+                .store(units.wrapping_add(held.units()), Ordering::Relaxed);
         }
     }
     /// Removes `slot` from the membership without saving it: clears its step word and lowers `eligible` and `member_rows` when the word was nonzero.
+    /// The same step lowers `member_units` by the slot's units.
     ///
     /// Use this when no capture needs the slot's entry (`Capture::needs_save` is false) or when the `capture` mutex is poisoned. Every membership removal ends here, so a member of the in-flight pass's snapshot leaving the membership unrecorded in the suffix (`recorded` false) marks the pass unpublishable (`Capture::left`).
     pub(super) fn capture_unpublish(
@@ -280,7 +292,7 @@ impl Pool {
         slot: usize,
         recorded: bool,
     ) {
-        // `held` excludes every other writer of the step words, `eligible` and `member_rows`, so each changes by a load and a store.
+        // `held` excludes every other writer of the step words, `eligible`, `member_rows` and `member_units`, so each changes by a load and a store.
         let word = &self.steps()[slot];
         let step = word.load(Ordering::Relaxed);
         if step != 0 {
@@ -288,11 +300,13 @@ impl Pool {
             let eligible = self.eligible.load(Ordering::Relaxed);
             self.eligible
                 .store(eligible.wrapping_sub(1), Ordering::Relaxed);
+            let leaving = self.capture_held(slot);
             let rows = self.member_rows.load(Ordering::Relaxed);
-            self.member_rows.store(
-                rows.wrapping_sub(self.capture_rows(slot)),
-                Ordering::Relaxed,
-            );
+            self.member_rows
+                .store(rows.wrapping_sub(leaving.extents()), Ordering::Relaxed);
+            let units = self.member_units.load(Ordering::Relaxed);
+            self.member_units
+                .store(units.wrapping_sub(leaving.units()), Ordering::Relaxed);
             held.left(step, recorded);
         }
     }

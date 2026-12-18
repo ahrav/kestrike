@@ -116,6 +116,10 @@ pub(super) struct Pool {
     /// The extent rows of the members `eligible` counts, one for each extent a member's slot holds: the rows a
     /// checkpoint of the membership places. Written under the capture mutex beside `eligible`.
     pub(super) member_rows: std::sync::atomic::AtomicU64,
+    /// The units of the members `eligible` counts, the sum of [`Held::units`](super::held::Held::units) over their
+    /// slots: exact for a member of one extent, an upper bound for a sequence. Written under the capture mutex beside
+    /// `member_rows`, at the same sites.
+    pub(super) member_units: std::sync::atomic::AtomicU64,
     pub(super) insert_step: std::sync::atomic::AtomicU64,
     /// One past the position of the last block of the newest recorded REMOVE or REPLACE, `0` for none: raised under
     /// the capture mutex, which serializes its writers, by the thread that records the removal, before that thread

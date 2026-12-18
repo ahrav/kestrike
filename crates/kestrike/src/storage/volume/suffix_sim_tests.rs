@@ -3526,7 +3526,7 @@ fn open_below_the_cut(
             recorded,
             0,
         );
-        log.inherits(true);
+        log.inherits(true, true);
         opened
     });
     assert_eq!(
@@ -3575,7 +3575,9 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
             "{write:?}: the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
         );
         let (storage, records) = open_below_the_cut(write, mine, (tenure, logged), committed);
-        storage.with_suffix(|log| log.inherits(seeded)).unwrap();
+        storage
+            .with_suffix(|log| log.inherits(seeded, true))
+            .unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(record).unwrap();
@@ -3981,7 +3983,9 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
         );
         let (storage, records) = open_below_the_cut(write, mine, (attached, logged), committed);
-        storage.with_suffix(|log| log.inherits(seeded)).unwrap();
+        storage
+            .with_suffix(|log| log.inherits(seeded, true))
+            .unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
         let second = ShardRecord {
@@ -4133,7 +4137,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(record).unwrap();
         let own = Own::of(read.value());
-        storage.with_suffix(|log| log.inherits(true)).unwrap();
+        storage.with_suffix(|log| log.inherits(true, true)).unwrap();
         let state = || {
             let capture = storage.pool().capture_lock().unwrap();
             let log = &capture.suffix;

@@ -57,6 +57,8 @@ pub(crate) struct Folded {
     pub(crate) installed: usize,
     /// The extent rows of the installed bindings.
     rows: u64,
+    /// The units the installed bindings count in the membership's units ([`Held::units`]).
+    units: u64,
     /// The level-0 free words the lane emptied, the first inline, so a lane of one binding allocates nothing.
     emptied: (Option<usize>, Vec<usize>),
     /// The lane's policy sublist, newest first.
@@ -135,6 +137,7 @@ impl<'t> Tables<'t> {
                 folded: Folded {
                     installed: 0,
                     rows: 0,
+                    units: 0,
                     emptied: (None, Vec::new()),
                     head: POLICY_NONE,
                     tail: POLICY_NONE,
@@ -157,8 +160,8 @@ impl<'t> Tables<'t> {
     ) -> bool {
         let slots = self.records.len();
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
-        let (mut installed, mut rows, mut earliest, mut clock) =
-            (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
+        let (mut installed, mut rows, mut units, mut earliest, mut clock) =
+            (0, 0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
         for fold in folds {
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
@@ -176,6 +179,7 @@ impl<'t> Tables<'t> {
             }
             installed += fold.installed;
             rows += fold.rows;
+            units += fold.units;
             earliest = earliest.min(fold.earliest);
             clock = clock.max(fold.last);
         }
@@ -184,6 +188,7 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        live.member_units.fetch_add(units, Ordering::Relaxed);
         installed > 0 && self.state.note_deadline(earliest)
     }
 }
@@ -306,10 +311,12 @@ impl Lane<'_> {
             "a free slot's word changed under the pool gate"
         );
         folded.installed += 1;
-        folded.rows += match Held::decode(restored.locator) {
-            Some(held) => held.extents(),
+        let held = match Held::decode(restored.locator) {
+            Some(held) => held,
             None => panic!("a restored binding's locator names neither an extent nor a sequence"),
         };
+        folded.rows += held.extents();
+        folded.units += held.units();
         Ok(())
     }
 

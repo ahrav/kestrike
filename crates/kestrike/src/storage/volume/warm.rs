@@ -406,7 +406,8 @@ impl Placed {
 }
 
 /// A conversion piece's result: the destination it belongs to, its restored entries, its restored extents packed by
-/// band, the entries it omitted, the units and payload bytes the restored extents hold, the refusal of the whole
+/// band, the entries it omitted and the units their extents name, the units and payload bytes the restored extents
+/// hold, the refusal of the whole
 /// attempt, if any, and the consumed chunks, which the installs, the collision check and the publication read and a
 /// helper frees.
 #[derive(Debug)]
@@ -420,6 +421,9 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// The units of the omitted entries, the sum over each entry's whole extent slice: what the slot reader's final
+    /// rule counted for them, and what a later load of the stored record counts again.
+    omitted_units: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -434,6 +438,15 @@ impl Converted {
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
         self.refusal = Some(MetadataOutcome::Unloadable(refusal));
         self.cause = cause;
+    }
+
+    /// Counts one omitted entry and the units of `extents`, its whole extent slice, each of which the bounds rule
+    /// admitted. The entry's units stay free in this tenure while the stored record still names the entry.
+    fn omit(&mut self, extents: &[u64]) {
+        let units =
+            (extents.iter()).map(|&bits| u64::from(ExtentLocator::from_bits(bits).len_units()));
+        self.omitted += 1;
+        self.omitted_units += units.sum::<u64>();
     }
 }
 
@@ -484,6 +497,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        omitted_units: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -513,7 +527,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             // later fill can reuse the units either omission frees.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
-                out.omitted += 1;
+                out.omit(extents);
                 continue;
             }
             let deadline = recovery.retained(pair);
@@ -527,7 +541,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                     .coverage
                     .excludes(&named.key, CacheVersion(named.version))
             {
-                out.omitted += 1;
+                out.omit(extents);
                 continue;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
@@ -1157,6 +1171,9 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
+    /// The units of the entries the conversions omitted, which the installs hand to the tenure's suffix log
+    /// (`SuffixLog::omits`).
+    omitted_units: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1325,6 +1342,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
+            omitted_units: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1682,6 +1700,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm.payload + converted.payload,
         );
         warm.omitted += converted.omitted;
+        warm.omitted_units += converted.omitted_units;
         warm.converted.push(converted);
         if warm.queued.is_empty() && warm.converting == 0 {
             warm.stage = Stage::Mark;
@@ -1843,8 +1862,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         capture.abandon();
         pool.replaced();
         // The restored membership is recoverable from the named checkpoint and the suffixes over it, so every change
-        // to it is recorded in the tenure's suffix or refused.
+        // to it is recorded in the tenure's suffix or refused. The stored record also names the entries the
+        // conversion omitted, so the log charges their units to every recorded fill publication of the tenure
+        // (REFUSE-BEFORE-ACK of `storage::recovery::suffix`).
         capture.suffix.require();
+        capture.suffix.omits(warm.omitted_units);
         let split = warm.split;
         let runs: Vec<Vec<&[Placed]>> = (0..split.lanes)
             .map(|lane| lane_runs(&warm.converted, &warm.merges[lane], split, lane))

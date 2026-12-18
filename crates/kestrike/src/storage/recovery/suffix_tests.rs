@@ -108,6 +108,58 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert!(!log.needs_extension(1));
 }
 
+/// The unit bound of an open log, row by row: a log whose load omitted no unit is past no capacity; the units a
+/// publication leaves and the omitted units together are within the capacity up to equality, past it one unit
+/// later, and past it where their sum overflows; a log that is not open is past no capacity. The omitted units
+/// return to zero where the record names a checkpoint and suffixes of this tenure alone, and nowhere else.
+#[test]
+fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
+    const CAPACITY: u64 = 64;
+    // The omitted units, the units a publication leaves, and whether the publication is past the capacity.
+    let rows = [
+        (0, 0, false),
+        (0, CAPACITY + 1, false),
+        (0, u64::MAX, false),
+        (1, CAPACITY - 2, false),
+        (1, CAPACITY - 1, false),
+        (1, CAPACITY, true),
+        (CAPACITY, 0, false),
+        (CAPACITY, 1, true),
+        (CAPACITY + 1, 0, true),
+        (1, u64::MAX, true),
+        (u64::MAX, 1, true),
+    ];
+    for (omitted, units, past) in rows {
+        let row = format!("{omitted} omitted units beside {units}");
+        let mut log = open(0, 8, 16);
+        log.omits(omitted);
+        assert_eq!(log.past_unit_capacity(units, CAPACITY), past, "{row}");
+        let mut closed = SuffixLog::default();
+        closed.omits(omitted);
+        assert!(
+            !closed.past_unit_capacity(units, CAPACITY),
+            "{row}: a log that is not open"
+        );
+    }
+    // What the store's record names, as `(inherited, named)`, and whether the omitted units stay charged.
+    let steps = [
+        ((true, true), true),
+        ((true, false), true),
+        ((false, false), true),
+        ((false, true), false),
+    ];
+    for ((inherited, named), charged) in steps {
+        let mut log = open(0, 8, 16);
+        log.omits(1);
+        log.inherits(inherited, named);
+        assert_eq!(
+            log.past_unit_capacity(CAPACITY, CAPACITY),
+            charged,
+            "a record that names another tenure's checkpoint or suffix {inherited}, a checkpoint {named}"
+        );
+    }
+}
+
 #[test]
 fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed()
 {

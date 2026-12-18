@@ -68,6 +68,13 @@ pub enum FillPublishError {
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
     /// (`SuffixLog::past_entry_cap`); nothing was recorded or published.
+    /// A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, also
+    /// refuses here a fill that would take a later load of its record past the unit capacity, the pool's payload
+    /// units less its reserve, by the entries its own warm load omitted (`SuffixLog::past_unit_capacity`): the
+    /// stored record still names those entries, a later load counts their units again, and every tenure of a volume
+    /// runs one unit capacity (ONE-UNIT-CAPACITY of `storage::recovery::suffix`). Such a tenure can refuse a fill
+    /// that its allocator could place; the refusal stands ahead of the suffix record, the index publication and the
+    /// acknowledgment, with nothing recorded or published.
     History,
 }
 
@@ -267,6 +274,9 @@ thread_local! {
     /// Plants the membership's member count in place of its extent rows as the entry-cap guard's bound, the control
     /// of the guard's row count.
     pub(crate) static MEMBER_COUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Plants a unit bound that charges no omitted unit, so a recorded fill publication is refused nothing for the
+    /// unit capacity: the control of that bound's term.
+    pub(crate) static UNCHARGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -532,6 +542,26 @@ fn install<'s, P: Platform>(
         };
         let slots = pool.descriptor().slot_count;
         if recording && capture.suffix.past_entry_cap(rows(), slots) {
+            return Err(FillPublishError::History);
+        }
+        // A tenure whose warm load omitted entries also bounds the units: the stored record still names those
+        // entries, and a later load counts their units beside the membership's. The membership the publication
+        // leaves adds the candidate's units and loses its incumbent's when the incumbent is a member. The capacity
+        // is the one that load holds its set to: the pool's payload units less its reserve.
+        let units = || {
+            let leaving = incumbent
+                .filter(|&old| member(old))
+                .map_or(0, |old| pool.capture_units(old.slot_index()));
+            let joined = (pool.member_units.load(Ordering::Relaxed))
+                .saturating_add(pool.capture_units(id.slot_index()));
+            joined.saturating_sub(leaving)
+        };
+        let capacity =
+            (pool.descriptor().geometry.payload_units()).saturating_sub(pool.image.reserve_units);
+        let charged = recording;
+        #[cfg(test)]
+        let charged = charged && !UNCHARGED.with(std::cell::Cell::get);
+        if charged && capture.suffix.past_unit_capacity(units(), capacity) {
             return Err(FillPublishError::History);
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
