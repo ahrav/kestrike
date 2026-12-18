@@ -63,8 +63,10 @@
 //! its budget of 8,388,608 writes a trial is spent. It writes its record's header ahead of its attach,
 //! so a record that holds its header alone is a side that ended ahead of its first trial's end, a failed attach
 //! among the causes. A line that the record's file or the side's output refuses ends the side at a status other
-//! than 0 behind its proven stop, with no line behind the refused one. The record's header states what a run
-//! does not show; `session` holds those limits in words.
+//! than 0 behind its proven stop. The record holds a latch for each of the two: the one that refused takes no
+//! line behind the refused one, and the other goes on, so the file holds the side's lines through its stop and
+//! its end behind a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The
+//! record's header states what a run does not show; `session` holds those limits in words.
 
 mod cases;
 mod pace;

@@ -6,8 +6,12 @@
 //! `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen.
 //!
 //! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
-//! skip the case's proven stop with writes outstanding. The record keeps the first refusal in words, writes and
-//! says nothing behind it, and its side ends at a status other than 0. A hardware case blocks the file size
+//! skip the case's proven stop with writes outstanding. The record holds two latches, one for its file and one
+//! for the output, and keeps each one's first refusal in words. The one that refused a line takes nothing more
+//! and the other goes on: behind a line the output refused, the file takes the side's lines through the stop
+//! and the end, and behind a line the file refused, the output still says a `LANDING`. Behind either refusal
+//! the side starts no further trial, says no `TRIAL` and no `RESULT`, and ends at a status other than 0; where
+//! both refused, the side names the file's refusal. A hardware case blocks the file size
 //! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
