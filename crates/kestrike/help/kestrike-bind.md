@@ -492,7 +492,9 @@ the command or a file it names caused, the tool prints two lines more:
 conditions the code stands for where the refusal carries no fact that tells
 them apart, and `kestrike-bind: remedy:` with the act that answers it,
 naming the option, file or module to correct. These refusals carry the two
-lines: `choose one action`; a state directory, or an entry on the way to it,
+lines: `choose one action`, whose two lines stand behind its usage line
+and, as that line does, ahead of the privilege check; a state directory, or
+an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 of an unmapped owner, that stands on a remote file system type or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
@@ -507,8 +509,9 @@ no directory (`Mappings(Format("state directory"))`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
-refusal prints its first line alone. The exit status is the same with the
-two lines or without them. A remedy names no removal of a record and no
+refusal prints its first line alone. The exit status is the code's with
+the two lines or without them, and, as for the first line, whether or not
+standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
 `--state-dir`, or a file the approving deployment installs again.
 
