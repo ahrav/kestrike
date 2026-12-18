@@ -972,14 +972,8 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
          path: ${{ steps.prepare.outputs.path }}/shards\n          merge-multiple: false"
     );
     // The gate judges the lane a second time from the join's artifact, so the upload lists the
-    // join's five saved files and the directory of both raw shard runs. The list is the run of
-    // lines at the literal block's indentation behind `path: |`, whichever key stands behind it.
+    // join's five saved files and the directory of both raw shard runs.
     let upload = before(after(join, "      - name: Evidence\n"), "\n      - ");
-    let listed: Vec<&str> = after(upload, "          path: |\n")
-        .lines()
-        .take_while(|line| line.starts_with("            "))
-        .map(str::trim)
-        .collect();
     let carried = [
         "report.json",
         "receipt.json",
@@ -987,18 +981,38 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         "pins.txt",
         "quint-shards.json",
         "shards",
-    ];
-    assert_eq!(
-        listed,
-        carried.map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}")),
-        "{upload}"
-    );
+    ]
+    .map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}"));
+    assert_eq!(path_list(upload), carried, "{upload}");
+    // A blank line ends no literal block, and the upload action reads an entry behind one, so
+    // the committed step with a blank line and an exclusion behind its shards line reads as
+    // the six paths, the blank and the exclusion.
+    let shards = "            ${{ steps.prepare.outputs.path }}/shards\n";
+    let excluded = "!${{ steps.prepare.outputs.path }}/shards/**";
+    let planted = upload.replace(shards, &format!("{shards}\n            {excluded}\n"));
+    let mut read = carried.to_vec();
+    read.extend([String::new(), excluded.to_owned()]);
+    assert_eq!(path_list(&planted), read, "{planted}");
     // The action at this commit roots the listed paths at the directory they share and uploads
     // files alone, so the artifact holds the five files beside `shards/`.
     assert_in(
         "\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n",
         upload,
     );
+}
+
+/// `path_list` is the entries of the literal block behind `path: |` in the upload step `step`,
+/// each without the blanks around it: the lines from the block's first to the last ahead of
+/// the first line that holds a character other than a blank and opens with fewer than the
+/// block's twelve blanks, whichever key that line holds. A line of blanks alone ends no
+/// literal block, so it is an entry of its own, the empty one, and the entries behind it are
+/// read.
+fn path_list(step: &str) -> Vec<&str> {
+    after(step, "          path: |\n")
+        .lines()
+        .take_while(|line| line.starts_with("            ") || line.trim().is_empty())
+        .map(str::trim)
+        .collect()
 }
 
 #[test]
