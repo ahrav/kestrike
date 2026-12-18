@@ -800,6 +800,43 @@ fn raw_paths(source: &str) -> Vec<usize> {
     real.collect()
 }
 
+/// White space between two tokens as the compiler takes it, which the two directional marks
+/// are as well; in the masked code a blanked comment is such space.
+fn gap(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}')
+}
+
+/// Whether white space stands behind the `#` at `at` of `text`, and the text behind the two.
+fn behind_sign(text: &str, at: usize) -> (bool, &str) {
+    let all = &text[at + 1..];
+    let rest = all.trim_start_matches(gap);
+    (rest.len() < all.len(), rest)
+}
+
+/// The offset of each `#` of the code of `source` that white space, a line feed and a blanked
+/// comment among it, and then `[` with the word `path` follow: a `#[path]` attribute to the
+/// compiler, and none to the walk's pattern, which asks the `[` directly behind the `#`. A
+/// source is masked where its text spells a `#` apart from a `[`: with white space and the `[`
+/// behind it, or with a comment's opening behind it or behind its white space.
+fn apart_paths(source: &str) -> Vec<usize> {
+    let spelled = source.match_indices('#').any(|(at, _)| {
+        let (apart, rest) = behind_sign(source, at);
+        rest.starts_with("//") || rest.starts_with("/*") || (apart && rest.starts_with('['))
+    });
+    if !spelled {
+        return Vec::new();
+    }
+    let code = rust_text::code(source);
+    let named = |&(at, _): &(usize, &str)| {
+        let (apart, rest) = behind_sign(&code, at);
+        let list = rest.strip_prefix('[');
+        let word = list.and_then(|list| list.trim_start_matches(gap).strip_prefix("path"));
+        apart && word.is_some_and(|tail| !tail.starts_with(is_word))
+    };
+    let signs = code.match_indices('#').filter(named);
+    signs.map(|(at, _)| at).collect()
+}
+
 /// The count of the `.rs` files below `directory`, and one line for each thing among them that
 /// the read of an expected panic text rests on the absence of, in the lines' order: a source
 /// that holds a carriage return with no line feed behind it, with the offset of the first; a
@@ -818,6 +855,11 @@ fn raw_paths(source: &str) -> Vec<usize> {
 /// holds, with the attribute's offset: the walk's pattern can end such a literal ahead of its
 /// end, where the walk follows a shorter path than the compiler's. The line refuses the
 /// attribute in these sources, and the walk still reads a raw literal by its pattern.
+/// A line names each `#[path]` attribute whose `#` white space or a comment parts from its
+/// `[`, with the offset of the `#`: the compiler reads the attribute and the walk's pattern
+/// does not, so the walk opens the module's conventional file where the compiler opens the
+/// named one. The line refuses the attribute in these sources, and the walk's pattern still
+/// does not read it.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
     let (mut read, mut held) = (0, Vec::new());
@@ -864,6 +906,11 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                 for at in raw_paths(&text) {
                     held.push(format!("{shown}: #[path] with a raw literal, byte {at}"));
                 }
+                for at in apart_paths(&text) {
+                    held.push(format!(
+                        "{shown}: #[path] with its # apart from its [, byte {at}"
+                    ));
+                }
             }
         }
     }
@@ -890,7 +937,11 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// walk takes the path of a `#[path]` attribute up to the first quote that a `]` follows, and a
 /// raw literal can hold such a quote ahead of its end: the walk still follows that shorter
 /// path, another file than the compiler's, so the case holds that no `#[path]` attribute of
-/// those sources has a raw literal. A
+/// those sources has a raw literal. The walk's pattern asks the `[` of a `#[path]` attribute
+/// directly behind its `#`, where the compiler takes white space and comments between the
+/// two: for such an attribute the walk still opens the module's conventional file, another
+/// file than the compiler's, so the case holds that no `#[path]` attribute of those sources
+/// stands with its `#` apart from its `[`. A
 /// module file that a `#[path]` attribute of an
 /// included sibling of another extension names, and one below an inline module whose own
 /// `#[path]` names a directory, stay outside the case.
@@ -920,7 +971,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// in the code of a root whose name holds an escape is named with its literal, which the reader
 /// would splice by its spelling. A `#[path]` attribute whose literal is raw is named with its
 /// offset, also where the path that the walk's pattern takes from it names a file below the
-/// directory: the planted literal holds a quote and a `]`, and the pattern ends at them.
+/// directory: the planted literal holds a quote and a `]`, and the pattern ends at them. A
+/// `#[path]` attribute whose `#` a space parts from its `[`, on a line of its own above its
+/// `mod` line and with an ordinary name, is named with the offset of its `#`.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -949,6 +1002,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         ("notes.txt", "a note\r"),
         ("overrides.rs", overrides),
         ("raw.rs", "#[path = r#\"one.rs\"]two.rs\"#]\nmod raw;\n"),
+        ("spaced.rs", "# [path = \"plain.rs\"]\nmod spaced;\n"),
     ] {
         fs::write(source.join(name), text).unwrap();
     }
@@ -977,11 +1031,12 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
         "k/src/raw.rs: #[path] with a raw literal, byte 0",
+        "k/src/spaced.rs: #[path] with its # apart from its [, byte 0",
         "k/src/tool.rs: an interpreter line",
         "linked: a link to a directory",
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (12, held.map(str::to_owned).to_vec())
+        (13, held.map(str::to_owned).to_vec())
     );
 }
