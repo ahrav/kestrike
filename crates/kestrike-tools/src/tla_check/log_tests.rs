@@ -391,6 +391,61 @@ fn group<'h>(found: &regex::Captures<'h>, name: &str) -> Option<&'h str> {
     found.name(name).map(|group| group.as_str())
 }
 
+const BREAKS: &str = r"\n\r\x0B\x0C\x1C\x1D\x1E\x{85}\x{2028}\x{2029}";
+
+/// `LOG_STRING` captures the closing quote in group 1. The group is empty where a line break or the end
+/// of the line cuts the string.
+static LOG_STRING: LazyLock<regex::Regex> = LazyLock::new(|| {
+    crate::classes::compiled(&format!(r#""(?:\\[^{BREAKS}]|[^"\\{BREAKS}])*("?)"#))
+});
+
+/// `masked` returns `line` with each closed string literal replaced by `|`, so a double quote stays
+/// only where a string stays open.
+fn masked(line: &str) -> std::borrow::Cow<'_, str> {
+    LOG_STRING.replace_all(line, |found: &regex::Captures<'_>| {
+        if found[1].is_empty() {
+            found[0].to_owned()
+        } else {
+            "|".to_owned()
+        }
+    })
+}
+
+#[test]
+fn the_mask_reads_each_text_of_six_code_points_as_the_string_pattern_does() {
+    let alphabet = ['"', '\\', ')', 'a', '\u{2028}'];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..6 {
+        let longest = texts.len();
+        for at in from..longest {
+            for c in alphabet {
+                texts.push(format!("{}{c}", texts[at]));
+            }
+        }
+        from = longest;
+    }
+    assert_eq!(texts.len(), 19_531);
+    let breaks = [
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    for cut in breaks {
+        texts.push(format!("(\"a{cut}\")"));
+        texts.push(format!("(\"a\\{cut}\")"));
+        texts.push(format!("(\"a\"){cut}(\"b\")"));
+    }
+    let mut into = String::from("text of an earlier line");
+    let mut closed = 0;
+    for text in &texts {
+        let expected = masked(text);
+        let found = super::mask(text, &mut into).map(|()| into.as_str());
+        let expected = (!expected.contains('"')).then_some(&*expected);
+        assert_eq!(found, expected, "{text:?}");
+        closed += usize::from(expected.is_some_and(|masked| masked.contains('|')));
+    }
+    assert!(closed > 2_000, "{closed}");
+}
+
 #[test]
 fn the_report_matchers_read_each_edit_of_a_header_and_of_a_span_line_as_their_patterns_do() {
     let header = pattern(
@@ -462,10 +517,12 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
         r"\A{digit}+ states generated, {digit}+ distinct states found, {digit}+ states left on queue\.\z",
     );
     let mut matched = [0, 0];
+    let mut scratch = String::from("text of an earlier line");
     for base in [
         "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>",
         "State 12: <Step line 3, col 1 to line 3, col 9 of module M>",
         "State 3: <A((\"s\"), (2)) line 1, col 1 to line 1, col 2 of module M>",
+        "State 20: <B(\"a\\\"b\\\\\", \")(\") line 1, col 1 to line 1, col 2 of module M>",
         "Back to sTATe 3: <Next line 1, col 1 to line 1, col 2 of module state>",
         "12 states generated, 7 distinct states found, 0 states left on queue.",
     ] {
@@ -477,7 +534,7 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
                 "{line:?}"
             );
             assert!(
-                super::state_header(&line, 0).is_none() || !starts.is_empty(),
+                !super::state_header(&line) || !starts.is_empty(),
                 "{line:?}"
             );
             let places = closed.find_iter(&line).count();
@@ -488,7 +545,7 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
                 "{line:?}"
             );
             matched[0] += usize::from(summary.is_match(&line));
-            let text = super::masked(&line);
+            let text = masked(&line);
             let read = step.captures(&text).filter(|found| {
                 !text.contains('"')
                     && starts.len() == 1
@@ -500,7 +557,7 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
                     .as_ref()
                     .filter(|found| found["number"] == number.to_string())
                     .map(|found| found["action"].to_owned());
-                let found = super::step(&line, &text, number).map(str::to_owned);
+                let found = super::step(&line, number, &mut scratch).map(str::to_owned);
                 assert_eq!(found, expected, "{line:?}");
                 matched[1] += usize::from(expected.is_some());
             }
@@ -550,8 +607,7 @@ fn a_count_is_the_integer_the_decimal_reader_gives_or_its_refusal() {
 
 #[test]
 fn a_parsed_module_line_stands_between_line_breaks_or_the_ends_of_the_log() {
-    let case =
-        crate::tla_check::Case::new("put", "Lifecycle.cfg", "LifecycleMC", "Lifecycle.tla", &[]);
+    let case = covering(&[]);
     let line = format!("Semantic processing of module {}", case.module);
     for cut in [
         "\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u{85}", "\u{2028}",
@@ -582,14 +638,12 @@ fn a_parsed_module_line_stands_between_line_breaks_or_the_ends_of_the_log() {
 
 #[test]
 fn the_readers_ask_for_bytes_that_stay_under_a_bound_while_the_log_grows() {
-    let case =
-        crate::tla_check::Case::new("put", "Lifecycle.cfg", "LifecycleMC", "Lifecycle.tla", &[]);
+    let case = covering(&[]);
     let filler = "<Next line 3, col 1 to\nx\n".repeat(20_000);
     let report = "The coverage statistics at 1\n<Next line 3, col 1 to line 3, col 9 of module M>: 2:5\n  line 4, col 1 to line 4, col 9 of module M: 5\nEnd of statistics.\n";
     let log = format!("The coverage statistics at 0\n{filler}{report}");
     let sany = format!("{filler}Semantic processing of module {}\n", case.module);
-    let mut covered = case.clone();
-    covered.coverage = vec!["Next".to_owned(), "Other".to_owned()];
+    let covered = covering(&["Next", "Other"]);
     let _ = (
         parsed(&case, &sany),
         uncovered(&covered, &log),
@@ -625,17 +679,17 @@ fn covering(actions: &[&str]) -> crate::tla_check::Case {
 }
 
 fn coverage_read(log: &str) -> (usize, Vec<(&str, &str)>) {
-    let mut reads = 0;
+    let mut searches = 0;
     let mut found = Vec::new();
     super::coverage_lines(
         log,
         |tail| {
-            reads += 1;
-            super::generated_at(tail)
+            searches += 1;
+            super::closed_at(tail)
         },
         |action, states| found.push((action, states)),
     );
-    (reads, found)
+    (searches, found)
 }
 
 #[test]
@@ -643,18 +697,23 @@ fn the_count_behind_a_closer_is_read_once_for_all_the_line_starts_that_share_it(
     let case = covering(&["Next", "Other"]);
     for (starts, digits) in [(64, 64), (20_000, 4_000)] {
         let open = "<Next line 3\n".repeat(starts);
+        assert_eq!(
+            coverage_read(&open),
+            (1, Vec::new()),
+            "{starts} line starts and no closer"
+        );
         let states = "7".repeat(digits);
         let shared = format!("{open}>: 1:{states}\n");
-        let (reads, found) = coverage_read(&shared);
-        assert_eq!(reads, 1, "{starts} line starts ahead of one closer");
+        let (searches, found) = coverage_read(&shared);
+        assert_eq!(searches, 1, "{starts} line starts ahead of one closer");
         assert_eq!(found, vec![("Next", states.as_str()); starts]);
         assert_eq!(
             uncovered(&case, &shared).expect("the count converts"),
             ["Other"]
         );
         let refused = format!("{open}>: 1:{states} \n<Other line 4>: 0:{states}\n");
-        let (reads, found) = coverage_read(&refused);
-        assert_eq!(reads, 2, "{starts} line starts ahead of a refused count");
+        let (searches, found) = coverage_read(&refused);
+        assert_eq!(searches, 2, "{starts} line starts ahead of a refused count");
         assert_eq!(found, [("Other", states.as_str())]);
         assert_eq!(
             uncovered(&case, &refused).expect("the count converts"),
@@ -841,6 +900,51 @@ fn a_count_past_the_digit_limit_is_refused_from_its_length_with_no_copy_of_it() 
     );
 }
 
+#[test]
+fn listed_refuses_a_row_s_count_ahead_of_any_copy_of_its_name_or_module() {
+    let place = "line 3, col 1 to line 3, col 9 of module M";
+    let past = |digits: usize| "1".repeat(digits);
+    let refusal = |digits: usize| {
+        format!("a string of {digits} digits passes the limit of 4300 for integer conversion")
+    };
+    let asked = |rows: &str, digits: usize| {
+        let log = format!("The coverage statistics at 1\n{rows}End of statistics.\n");
+        let (found, bytes) = crate::heap::asked(|| listed(&log));
+        assert_eq!(
+            found.expect_err("a count past the limit").to_string(),
+            refusal(digits)
+        );
+        bytes
+    };
+    let header = |operator: &str| format!("<{operator} {place} (3 1 3 9)>: 1:{}\n", past(4_301));
+    let span = |module: &str| {
+        format!(
+            "<Next {place}>: 1:1\n  line 3, col 1 to line 3, col 9 of module {module}: {}\n",
+            past(4_301)
+        )
+    };
+    let wide = "A".repeat(1 << 20);
+    let rows: [&dyn Fn(&str) -> String; 2] = [&header, &span];
+    for row in rows {
+        let (narrow, long) = (asked(&row("A"), 4_301), asked(&row(&wide), 4_301));
+        assert_eq!(narrow, long, "bytes asked for a name of 1 and of 1,048,576");
+        assert!(long < 1_024, "{long} bytes asked");
+    }
+    for first in 0..5 {
+        let run = |at: usize| past(if at < first { 1 } else { 4_301 + at });
+        let coordinates = format!(
+            "<Next {place}>: 1:1\n  line {}, col {} to line {}, col {} of module {wide}: {}\n",
+            run(0),
+            run(1),
+            run(2),
+            run(3),
+            run(4)
+        );
+        let bytes = asked(&coordinates, 4_301 + first);
+        assert!(bytes < 1_024, "{bytes} bytes asked");
+    }
+}
+
 /// An action name that counts each comparison a reader makes with it.
 struct Compared<'a>(&'a str, &'a std::cell::Cell<usize>);
 
@@ -901,6 +1005,74 @@ fn the_readers_that_answer_a_flag_keep_no_action_of_the_trace() {
     assert!(!takes_step(&broken, &["Step"]) && !ends_with(&broken, &["Step"]));
     assert!(steps(&broken).is_empty());
     assert_eq!(steps(&log).len(), 20_000);
+    let wide = format!(
+        "State 2: <A(\"s\", {}) {place}>\n",
+        "\u{10000}".repeat(65_000)
+    );
+    let walked = trace(&wide, opening);
+    let (found, bytes) = crate::heap::asked(|| ends_with(&walked, &["A"]));
+    assert!(found, "a quoted step of {} bytes", wide.len());
+    assert!(bytes > FRESH, "{bytes} bytes asked by the walk of the step");
+    let refused = trace(&wide, &format!("{opening}State 3: x\n"));
+    let (found, bytes) = crate::heap::asked(|| ends_with(&refused, &["A"]));
+    assert!(!found, "a state header behind the block");
+    assert!(
+        bytes < FRESH,
+        "{bytes} bytes asked ahead of the walk of the step"
+    );
+}
+
+#[test]
+fn the_flag_readers_ask_for_the_same_bytes_whatever_the_count_of_quoted_steps() {
+    let place = "line 1, col 1 to line 1, col 2 of module M";
+    let asked = |steps: usize| {
+        let lines: String = (2..steps + 2)
+            .map(|number| format!("State {number}: <Step(\"a)\\\"\", (\"b\")) {place}>\n"))
+            .collect();
+        let log = format!(
+            "{}\nState 1: <Initial predicate>\n{lines}The coverage statistics at 1\n",
+            super::TRACE_HEADINGS[0]
+        );
+        [takes_step::<&str>, ends_with::<&str>].map(|reader| {
+            let (found, bytes) = crate::heap::asked(|| reader(&log, &["Step"]));
+            assert!(found, "{steps} quoted steps");
+            bytes
+        })
+    };
+    let (few, many) = (asked(16), asked(20_000));
+    assert_eq!(few, many, "bytes asked for 16 and for 20,000 quoted steps");
+    assert!(many.iter().all(|&bytes| bytes < 1_024), "{many:?}");
+}
+
+/// `FRESH` is the byte allowance for one fresh search cache each of `STATE` and `BACK_TO_STATE`. A
+/// thread builds a fresh cache where another thread holds the pooled one.
+const FRESH: usize = 128 << 10;
+
+#[test]
+fn ends_with_asks_for_the_same_bytes_whatever_the_count_of_lines_behind_the_block() {
+    let place = "line 1, col 1 to line 1, col 2 of module M";
+    let asked = |line: &str, lines: usize| {
+        let log = format!(
+            "{}\nState 1: <Initial predicate>\nState 2: <A {place}>\nThe coverage statistics at 1\n{}",
+            super::TRACE_HEADINGS[0],
+            line.repeat(lines)
+        );
+        let (found, bytes) = crate::heap::asked(|| ends_with(&log, &["A"]));
+        assert!(found, "{lines} lines of {line:?}");
+        bytes
+    };
+    for report in [
+        format!("<NextState {place}>: 1:1\n"),
+        "  |line 1, col 1 to line 1, col 2 of module Estates: 3\n".to_owned(),
+    ] {
+        let (few, many) = (asked(&report, 16), asked(&report, 20_000));
+        assert_eq!(few, many, "bytes asked for 16 and for 20,000 of {report:?}");
+        assert!(many < 1_024, "{many} bytes asked");
+    }
+    let words = "7 states, a restated bus\n";
+    let _ = asked(words, 1);
+    let (few, many) = (asked(words, 16), asked(words, 20_000));
+    assert!(many <= few + 8 * FRESH, "{many} > {few} + {}", 8 * FRESH);
 }
 
 #[test]
@@ -931,6 +1103,54 @@ fn a_trace_heading_counts_only_as_a_whole_line() {
     }
     assert!(steps(&format!("{first}\n{second}\n{states}")).is_empty());
     assert!(steps(&format!("{second}\n{first}\n{states}")).is_empty());
+}
+
+#[test]
+fn a_heading_a_closing_line_and_a_quoted_line_lose_one_carriage_return_alone() {
+    let states =
+        "State 1: <Initial predicate>\nState 2: <A line 1, col 1 to line 1, col 2 of module M>\n";
+    let read = |log: &str| (steps(log), takes_step(log, &["A"]), ends_with(log, &["A"]));
+    let whole = (vec!["A".to_owned()], true, true);
+    let none = (Vec::new(), false, false);
+    for heading in super::TRACE_HEADINGS {
+        assert_eq!(read(&format!("{heading}\r\n{states}")), whole, "{heading}");
+        assert_eq!(read(&format!("{heading}\r\r\n{states}")), none, "{heading}");
+    }
+    let section = "<A line 1, col 1 to line 1, col 2 of module M>: 1:1\n";
+    let report = |close: &str| format!("The coverage statistics at 1\n{section}{close}\n");
+    let sections = listed(&report("End of statistics.\r")).expect("one carriage return");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(
+        listed(&report("End of statistics.\r\r"))
+            .expect_err("two carriage returns")
+            .to_string(),
+        "tlc.log has no complete coverage report"
+    );
+    let quoted = format!("/\\ x = \"{}\"", "a".repeat(super::QUOTED_LINE_LIMIT - 9));
+    assert_eq!(quoted.chars().count(), super::QUOTED_LINE_LIMIT);
+    let trace = |end: &str| format!("{}\n{states}{quoted}{end}\n", super::TRACE_HEADINGS[0]);
+    assert_eq!(read(&trace("")), whole);
+    assert_eq!(read(&trace("\r")), whole);
+    assert_eq!(read(&trace("\r\r")), none);
+}
+
+#[test]
+fn occurrences_gives_each_start_of_a_text_that_overlaps_itself() {
+    let found = |log: &str, text: &str| super::occurrences(log, text).collect::<Vec<_>>();
+    assert_eq!(found("aaa", "aa"), [0, 1]);
+    assert_eq!(found("abababa", "aba"), [0, 2, 4]);
+    assert_eq!(found("\u{e9}\u{e9}\u{e9}", "\u{e9}\u{e9}"), [0, 2]);
+    assert!(found("a", "aa").is_empty() && found("", "aa").is_empty());
+    let dense = format!("{}b", "a".repeat(64));
+    for text in ["a", "aa", "aaab", "ab", "b", "ba"] {
+        let expected: Vec<usize> = dense
+            .as_bytes()
+            .windows(text.len())
+            .enumerate()
+            .filter_map(|(at, window)| (window == text.as_bytes()).then_some(at))
+            .collect();
+        assert_eq!(found(&dense, text), expected, "{text}");
+    }
 }
 
 #[test]
