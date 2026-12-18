@@ -98,8 +98,12 @@ RECORD's arms states for each arm whether its lines were printed and, where not,
 it states under targets the target ids of the lines the arm relayed, in their order, and under owed the ids of
 the rows the arm owes: with no targets file the kind's word, a dot and each of the five names of the arm none,
 and each of the three names of the arm capture with -capture behind it; with a targets file the ids of the
-rows that the arm's sealed copy of the file holds, as the file spells them, and null where the run sealed no
-copy of the arm. The lines that the arm none relays beside its rows in a run with no targets file stand among
+rows that the arm's sealed copy of the file holds, as the file spells them, and null where the run's end
+sealed no copy of the arm for its judge. The arm none's copy of a targets file is sealed twice: at the
+preflight, ahead of the bind, where a file that gives no copy refuses the command, and again at the judge
+step, and owed states the ids of the judge step's seal alone. A run cut between the preflight's seal and the
+judge step's seal states owed as null for both arms, though its preflight sealed the arm none's copy.
+The lines that the arm none relays beside its rows in a run with no targets file stand among
 its targets. arms states
 what the run's end selected ahead of the final seal: a record whose unsynced or undelivered is not null, or
 whose exit is not 0, delivered no whole output, whatever arms reads.

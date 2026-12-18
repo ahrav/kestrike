@@ -4061,6 +4061,46 @@ fn a_tool_run_stages_its_output_in_the_held_directory_under_a_state_name_that_le
     }
 }
 
+/// A run with a targets file that is cut ahead of its judge step states `owed` as null for both arms, though its preflight sealed the arm "none"'s copy and read its ids: the record's `owed` follows the judge step's seal alone, and no judge ran. A run with no targets file that is cut there owes its kind's own rows. The usage note names both seals.
+#[test]
+fn a_run_with_a_targets_file_cut_between_its_two_seals_states_owed_null_for_both_arms() {
+    let run = Run::new(None);
+    let candidate = inputs(run.state.path(), true);
+    std::fs::write(candidate.targets.as_ref().unwrap(), TARGETS).unwrap();
+    stand_in(&candidate, &CAPTURE_LINES, 0);
+    let preflight = Judging::of(&candidate).and_then(|judging| judging.of_kind("made"));
+    let sealed = preflight.expect("the preflight's seal").owed("made");
+    let ids = |owed: &[&str]| -> Vec<String> { owed.iter().map(|id| (*id).to_owned()).collect() };
+    assert_eq!(
+        (sealed.none, sealed.capture),
+        (Some(ids(&OWED_NONE)), None),
+        "the preflight seals the arm none's copy alone"
+    );
+
+    let refused = || Err("the tape was refused".to_owned());
+    let cut = run.ended(&candidate, refused(), true);
+    assert_eq!((cut.exit, cut.measures.len()), (1, 0));
+    assert_eq!(cut.record["cut"], "the tape was refused");
+    assert!(run.words().is_empty(), "no judge ran and sealed a copy");
+    for arm in ["none", "capture"] {
+        assert_eq!(cut.record["arms"][arm]["owed"], Value::Null, "{arm}");
+    }
+
+    let plain = inputs(run.state.path(), false);
+    let cut = run.ended(&plain, refused(), true);
+    assert_eq!(cut.record["arms"]["none"]["owed"], json!(OWED_NONE));
+    assert_eq!(cut.record["arms"]["capture"]["owed"], json!(OWED_CAPTURE));
+
+    let source = include_str!("measure.rs");
+    for text in [
+        "and null where the run's end\nsealed no copy of the arm for its judge.",
+        "A run cut between the preflight's seal and the\njudge step's seal states owed as null for both arms, though its preflight sealed the arm none's copy.",
+    ] {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(source.matches("null where the run sealed no").count(), 0);
+}
+
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
 #[test]
 fn a_run_with_no_verdict_prints_neither_arm_and_keeps_the_capture_record() {
