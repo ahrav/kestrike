@@ -358,7 +358,7 @@ printf '/sys/class/iommu: %s\n' "$(ls -A /sys/class/iommu 2>&1 | sed 's/^ls: .*:
 say /sys/module/vfio/parameters/enable_unsafe_noiommu_mode
 [ -d /sys/bus/pci/drivers/vfio-pci ] && echo "vfio-pci driver: listed" || echo "vfio-pci driver: not listed"
 grep '^module=' "$manifest"
-for name in $( { echo vfio; echo vfio_pci_core; echo vfio_pci; sed -n 's/^module=\([^:]*\):.*/\1/p' "$manifest"; } | sort -u); do
+for name in $( { echo vfio; echo vfio_pci_core; echo vfio_pci; sed -n 's/^module=\([A-Za-z0-9_]*\):.*/\1/p' "$manifest"; } | sort -u); do
   say /sys/module/$name/initstate
   say /sys/module/$name/srcversion
 done

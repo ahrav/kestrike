@@ -1029,7 +1029,7 @@
          "say /sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
          "[ -d /sys/bus/pci/drivers/vfio-pci ] && echo \"vfio-pci driver: listed\" || echo \"vfio-pci driver: not listed\"",
          "grep '^module=' \"$manifest\"",
-         "for name in $( { echo vfio; echo vfio_pci_core; echo vfio_pci; sed -n 's/^module=\\([^:]*\\):.*/\\1/p' \"$manifest\"; } | sort -u); do say /sys/module/$name/initstate say /sys/module/$name/srcversion done"]},
+         "for name in $( { echo vfio; echo vfio_pci_core; echo vfio_pci; sed -n 's/^module=\\([A-Za-z0-9_]*\\):.*/\\1/p' \"$manifest\"; } | sort -u); do say /sys/module/$name/initstate say /sys/module/$name/srcversion done"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "scripts/bind-holders.sh",
    "region": [{"flat": true}],
