@@ -86,6 +86,16 @@ const ROWS: &[Row] = &[
         change: |config| config.dataplane.nodes = NodeMask::default(),
     },
     Row {
+        bound: "a recovery deadline of no time",
+        field: "dataplane.recovery",
+        change: |config| config.dataplane.recovery = std::time::Duration::ZERO,
+    },
+    Row {
+        bound: "a teardown deadline of no time",
+        field: "dataplane.teardown",
+        change: |config| config.dataplane.teardown = std::time::Duration::ZERO,
+    },
+    Row {
         bound: "no pool",
         field: "dataplane.pools",
         change: |config| config.dataplane.pools.clear(),
@@ -374,4 +384,35 @@ fn a_configuration_s_printed_form_holds_no_key() {
         "{printed}"
     );
     assert!(!printed.contains("90, 90"), "{printed}");
+}
+
+/// A watched deadline of zero is refused by its own error, the recovery's ahead of the teardown's as the error's variants stand, and the least positive deadlines pass: the bring-up's watchdogs read a zero deadline as one already passed, and the check holds the zero value alone. The polling thread's idle period stays free to be zero.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_watched_deadline_of_zero_is_refused_by_its_own_error_and_the_least_positive_one_passes() {
+    let (zero, least) = (
+        std::time::Duration::ZERO,
+        std::time::Duration::from_nanos(1),
+    );
+    let refusal = |recovery, teardown| {
+        let mut config = config();
+        (config.dataplane.recovery, config.dataplane.teardown) = (recovery, teardown);
+        config.idle_sleep_us = 0;
+        config.validate().map(|_| ())
+    };
+    assert_eq!(refusal(zero, least), Err(ConfigError::Recovery));
+    assert_eq!(refusal(least, zero), Err(ConfigError::Teardown));
+    assert_eq!(
+        refusal(zero, zero),
+        Err(ConfigError::Recovery),
+        "the first failing check decides"
+    );
+    assert_eq!(
+        refusal(least, least),
+        Ok(()),
+        "a positive deadline passes, with an idle period of zero"
+    );
 }
