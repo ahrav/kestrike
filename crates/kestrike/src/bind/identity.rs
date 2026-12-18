@@ -1980,9 +1980,7 @@ impl Host {
             Some(alias) => mount_id(libc::AT_FDCWD, alias, 0)?,
             None => mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?,
         };
-        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
-        let reported = found.stx_attributes_mask & root != 0;
-        (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
+        mount_root(&found)
     }
 
     /// Whether `base` as spelled stands on the mount whose ID is `id`, the
