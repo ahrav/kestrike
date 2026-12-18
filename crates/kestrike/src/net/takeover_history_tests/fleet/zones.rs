@@ -823,7 +823,7 @@ impl Fleet<'_> {
             };
             let host = Host::new(host).expect("a host");
             let gone = volume
-                .latest(host)
+                .latest_entry(host)
                 .is_some_and(|(_, event)| event.kind == EventKind::Gone);
             let key = Key::Volume(record.active);
             let at_return = self.zone_log.drops_at_return.get(nth).cloned().flatten();
