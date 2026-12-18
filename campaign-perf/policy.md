@@ -30,8 +30,9 @@ volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the see
 driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
 `characterization`, in a fresh state directory under a fresh run name. The driver takes
 the seed as `seeds[CAMPAIGN_SEED mod n]`, with `n` the count of that workload's seeds,
-and the run file names the seed taken. The workload is the short workload the head lead
-ruled: `verification/measurement/targets/workload-ebs.json` with its object
+and names the seed taken on the first line of its standard output. The workload is the
+short workload the head lead ruled:
+`verification/measurement/targets/workload-ebs.json` with its object
 sizes, weights, keys, miss share and seeds kept, at `rates.concurrency` 16, the
 closed-loop depth at which c-ebs-6's raw ceiling sets reach their plateau (which also
 sets the load phase's depth), with `sizes.population_objects` 60,000 and the
