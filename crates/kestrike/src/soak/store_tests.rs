@@ -2444,6 +2444,54 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
 }
 
 #[test]
+fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_version_slot() {
+    let state = state("staged-more");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let first = Item {
+        version: Version::FIRST,
+        value: b"the record".to_vec(),
+    };
+    let later = Item {
+        version: Version::FIRST.next().unwrap(),
+        value: b"the record".to_vec(),
+    };
+    let trailing = [slot(0, &first), b"trailing".to_vec()].concat();
+    let mut both = slot(0, &first);
+    both.resize(usize::try_from(SECOND).unwrap(), 0);
+    both.extend(slot(SECOND, &later));
+    let rows: [(&str, Vec<u8>, String); 3] = [
+        ("shard-1.tmp", trailing, "bytes its record's proof refuses".to_owned()),
+        ("replacement-1.tmp", slot(0, &later), "bytes its record's proof refuses".to_owned()),
+        (
+            "standbys-1.tmp",
+            both.clone(),
+            format!("{} bytes, past its record's bound", both.len()),
+        ),
+    ];
+    for (name, bytes, _) in &rows {
+        staged(&state.join("soak-store").join(name), bytes);
+    }
+    let (_, _, kept) = store_dir(&lock).unwrap();
+    let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    let left: Vec<Vec<u8>> = rows
+        .iter()
+        .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).unwrap())
+        .collect();
+    drop(lock);
+    remove(&state);
+    let mut expected: Vec<String> = rows
+        .iter()
+        .map(|(name, _, cause)| format!("kept the staging entry {name:?}: {cause}"))
+        .collect();
+    expected.sort();
+    assert_eq!(kept, expected);
+    let planted: Vec<Vec<u8>> = rows.into_iter().map(|(_, bytes, _)| bytes).collect();
+    assert_eq!(left, planted, "the staged bytes");
+}
+
+#[test]
 fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_whole_one() {
     let state = state("staged-watermark");
     let lock = lock(&state);

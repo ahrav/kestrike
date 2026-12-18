@@ -85,10 +85,17 @@ const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 
 const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
 
+/// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
+/// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format.
 const STORE_RECORDS: [Family; 1] = [Family {
     names: |name| key_of(name).is_some(),
-    bound: RECORD_LIMIT,
-    whole: |file| read_slot(file, 0).map(|slot| slot.is_some()),
+    bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
+    whole: |file| {
+        let length = file.metadata()?.len();
+        Ok(read_slot(file, 0)?.is_some_and(|item| {
+            item.version == Version::FIRST && length == (SLOT_HEAD + item.value.len()) as u64
+        }))
+    },
 }];
 
 fn name_of(key: &Key) -> String {
