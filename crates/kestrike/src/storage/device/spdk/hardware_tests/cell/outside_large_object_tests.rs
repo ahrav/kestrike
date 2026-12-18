@@ -2275,6 +2275,12 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     GUARD.with(|guard| guard.set(Some(RAISED)));
     HEADROOM.with(|marks| marks.set(Some((1, 1))));
     crate::storage::outside_order::set(replay.order.0, replay.order.1);
+    crate::storage::outside_place::set(
+        replay.order.0,
+        replay.order.1,
+        setting("OUTSIDE_RS_YOUNG", 0),
+        setting("OUTSIDE_RS_SCAN", 4096),
+    );
     crate::storage::extent::SPAN_FIT.with(|setting| setting.set(replay.fit.0));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(replay.fit.1));
     TURN_EXTENTS.with(|setting| setting.set(replay.fit.2));
@@ -2617,6 +2623,30 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 free_units(storage),
                 u8::from(open),
             );
+            let place = crate::storage::outside_place::read();
+            let domain = run.domain;
+            println!(
+                "RS {name} place at={} short_calls={} run_calls={} run_victims={} run_units={} unit_victims={} unit_units={} visited={} cleared={} placed={} placed_costly={} scans={} unfound={} waited={} peeks={} evicted={} members={} placeable={} longest={}",
+                at + 1,
+                place.short_calls,
+                place.run_calls,
+                place.run_victims,
+                place.run_units,
+                place.unit_victims,
+                place.unit_units,
+                place.visited,
+                place.cleared,
+                place.placed,
+                place.placed_costly,
+                place.scans,
+                place.unfound,
+                place.waited,
+                place.peeks,
+                run.window.evicted,
+                domain.map_or(0, |domain| domain.members),
+                domain.map_or(0, |domain| domain.placeable_units),
+                domain.map_or(0, |domain| domain.longest_run),
+            );
             println!(
                 "RS {name} served at={} memory_hits={} device_hits={} read_commands={} read_bytes={} spared_commands={} memory_keys={} memory_units={} payload_writes={}",
                 at + 1,
@@ -2737,6 +2767,83 @@ fn outside_probe_replays_a_recorded_stream() {
         heard: setting("OUTSIDE_RS_HEARD", false),
         every: setting("OUTSIDE_RS_EVERY", 0),
     });
+}
+
+/// 240,000 requests over 6,000 keys of 1 to 60 units, three in four of them for the first 1,200 keys, on a pool that holds a third of the keys' units. Under the SIEVE walk no victim is chosen by place. Under order `4` every victim is chosen by place with a window found at each search, and under order `6` some are; each holds fewer free bytes over the later half than the walk does, and each hits.
+#[test]
+fn outside_probe_a_victim_by_place_leaves_fewer_free_units_than_the_walk() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let lines = 240_000u64;
+    let mut draws = SplitMix64::new(23);
+    for _ in 0..lines {
+        let draw = draws.next_u64();
+        let key = match draw % 4 {
+            0 => (draw >> 8) % 6000,
+            _ => (draw >> 8) % 1200,
+        };
+        writeln!(file, "{key} {}", (key % 60) * 4096 + 100).expect("a line");
+    }
+    drop(file);
+    let mut read = Vec::new();
+    for order in [(0, 20), (4, 0), (6, 8), (7, 2000)] {
+        let (_, [first, later], _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: lines,
+            mib: 256,
+            order,
+            admit: (0, 0.0),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
+            log: (0, 0),
+            from: 0,
+            open: false,
+            heard: false,
+            every: 0,
+        });
+        let trace = crate::storage::outside_place::read();
+        let commits = trace.run_victims + trace.unit_victims;
+        assert_eq!(
+            commits,
+            first.evicted + later.evicted,
+            "{order:?} {trace:?}"
+        );
+        assert!(later.hits > later.requests / 2, "{order:?} {later:?}");
+        read.push((trace, commits, later.free.0 / later.free.1.max(1)));
+    }
+    let [
+        (walk, _, walk_free),
+        (window, window_commits, window_free),
+        (best, _, best_free),
+        (marked, _, _),
+    ] = read[..]
+    else {
+        panic!("four orders");
+    };
+    assert_eq!((walk.placed, walk.scans, walk.peeks), (0, 0, 0), "{walk:?}");
+    assert!(walk.run_victims > 0, "{walk:?}");
+    assert!(
+        window.placed >= window_commits && window_commits > 0,
+        "{window:?}"
+    );
+    assert_eq!(window.unfound, 0, "{window:?}");
+    assert!(best.placed > 0 && best.peeks > 0, "{best:?}");
+    assert_eq!((marked.placed, marked.scans), (0, 0), "{marked:?}");
+    assert!(marked.unit_victims > 0, "{marked:?}");
+    assert!(
+        window_free < walk_free && best_free < walk_free,
+        "{walk_free} {window_free} {best_free}"
+    );
 }
 
 /// A stream of 40 rounds over 300 keys of 1 to 60 units and one key above one extent, on a pool that holds every key: the key above one extent is counted and left out, each other key is filled once at its first request under its first response's size and hit at every later one, and the count at a rate of 1 reads the later half as hits at every pool size.

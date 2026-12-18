@@ -94,6 +94,7 @@ fn count(add: impl FnOnce(&mut Counts)) {
 
 /// `slot` linked at the head: under order `3` it enters probation, and the hand names it when the probation part was empty.
 pub(super) fn linked(slot: usize, domain: &mut Domain) {
+    super::outside_place::linked(slot);
     if ORDER.get() != 3 {
         return;
     }
@@ -104,6 +105,7 @@ pub(super) fn linked(slot: usize, domain: &mut Domain) {
 }
 
 pub(super) fn unlinked(slot: usize) {
+    super::outside_place::unlinked(slot);
     if ORDER.get() == 3 {
         STATE.with_borrow_mut(|state| state.leave(slot));
     }
@@ -111,6 +113,9 @@ pub(super) fn unlinked(slot: usize) {
 
 /// The retired allowance refused victim `slot`. Returns whether the hand already stands where the next selection needs it; otherwise the caller moves the hand to `slot`.
 pub(super) fn refused(slot: u32) -> bool {
+    if super::outside_place::refused(slot) {
+        return true;
+    }
     if ORDER.get() == 0 {
         return false;
     }
@@ -136,17 +141,21 @@ pub(super) fn select(
     ahead: &mut u32,
 ) -> Option<Option<Victim>> {
     match ORDER.get() {
-        0 => None,
+        0 | 7 => None,
         3 => Some(split(tables, live, visits, report, ahead)),
+        4 => super::outside_place::by_window(tables, live, report),
+        6 => Some(super::outside_place::best_of(
+            tables, live, visits, report, ahead,
+        )),
         order => Some(line(tables, live, visits, report, ahead, order == 1)),
     }
 }
 
-fn visited(current: u64) -> bool {
+pub(super) fn visited(current: u64) -> bool {
     current & VISITED != 0
 }
 
-fn clear(record: &Record) {
+pub(super) fn clear(record: &Record) {
     record.clear_bits(VISITED);
 }
 

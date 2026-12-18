@@ -714,6 +714,8 @@ pub(crate) mod outside_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod outside_order_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod outside_place;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod outside_reuse;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod outside_reuse_tests;

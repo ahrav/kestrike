@@ -733,6 +733,27 @@ impl<'t> ExtentAllocator<'t> {
 
 #[cfg(test)]
 impl ExtentAllocator<'_> {
+    pub(crate) fn charge(&self) -> u64 {
+        self.root.charge
+    }
+
+    pub(crate) fn is_free(&self, unit: u64) -> bool {
+        unit < self.root.payload_units && self.space[(unit / 64) as usize] >> (unit % 64) & 1 == 1
+    }
+
+    /// `(below, above)` counts consecutive free units on either side of `start..start + len`, up to `most` per side.
+    pub(crate) fn free_beside(&self, start: u64, len: u64, most: u64) -> (u64, u64) {
+        let mut below = 0;
+        while below < most && below < start && self.is_free(start - below - 1) {
+            below += 1;
+        }
+        let mut above = 0;
+        while above < most && self.is_free(start + len + above) {
+            above += 1;
+        }
+        (below, above)
+    }
+
     /// Sets the ledger's free term to `free` bytes and returns the term it replaced, for a plant whose reservations the ledger refuses while the bitmap still holds a free run.
     pub(crate) fn plant_ledger_free(&mut self, free: usize) -> usize {
         std::mem::replace(&mut self.root.ledger.free, free)

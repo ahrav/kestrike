@@ -999,10 +999,18 @@ impl<P: Platform> Storage<P> {
                 .expect("the stage minimum covered the predicate read");
             let read = self.read_domain(tables, marks);
             short = read.short();
+            #[cfg(test)]
+            {
+                short = super::outside_place::short(&read, short);
+            }
             report.domain = Some(read);
             short
         }) {
-            Ok(evicted) => evicted,
+            Ok(evicted) => {
+                #[cfg(test)]
+                super::outside_place::stepped(&evicted);
+                evicted
+            }
             Err(EvictError::Gate(error)) => {
                 // A poisoned pool gate stays poisoned; only a busy one may
                 // free up.
