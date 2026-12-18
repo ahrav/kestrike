@@ -3198,6 +3198,10 @@ fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_
         assert_eq!(input_refusal(&zero), None);
         let refusal = form_refused("shape", zero);
         assert!(refusal.ends_with(other), "a stated zero join: {refusal}");
+        let mut null = changed(0, small);
+        null["write_join"] = Value::Null;
+        let refusal = form_refused("shape", null);
+        assert!(refusal.ends_with(other), "a null join: {refusal}");
         for (join, buffer) in [(4 * unit, small), (transfer, large)] {
             let shape = changed(join, buffer);
             assert_eq!(input_refusal(&shape), None, "{join}");
