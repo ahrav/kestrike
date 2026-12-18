@@ -1491,7 +1491,9 @@ fn role_that_meets_a_taken_name() {
 /// Where the making fails for another reason than a taken name, `made` returns the error with the
 /// system's kind and a text that is the path it tried, a colon and the system's text: here the
 /// parent is a file. The path is the whole one the constructor tried: the parent, the helper's
-/// name with the label and this process's id, and a counter, which the case reads as a number.
+/// name with the label and this process's id, and a counter, which the case reads as a number
+/// and holds to no value: the counter is the process's own, and the other cases of the executable
+/// move it.
 #[test]
 fn a_making_that_fails_gives_made_the_error_with_its_kind_and_the_path() {
     let scratch = Scratch::new("paths-error");
@@ -1661,7 +1663,10 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// differ, and the case shows nothing of the stand-in's reading in that state. An absent name
 /// gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of a
 /// procfs and the file opens on it, `root_id` is that file's owner, and in every other case
-/// `root_id` is 0.
+/// `root_id` is 0. That last assertion has two limits. The case reads the file by its name, a
+/// lookup of its own beside the helper's, so the two can read different files where the name
+/// changes between them. And where the file belongs to the id 0, as on a host outside a user
+/// namespace, a `root_id` that returned a constant 0 would pass it.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let scratch = Scratch::new("paths-root-id");
