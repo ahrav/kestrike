@@ -1602,23 +1602,40 @@ fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
 }
 
 /// A mode step that reports success proves no mode. The making reads the entry behind the step
-/// and refuses one that is no directory of mode 0700, by a sentence that names the mode it read,
-/// and removes it: here the step leaves the mode 0755, and the judgment of the owner is not
-/// asked. The same name is then made with a step that sets the mode: the judgment is handed a
-/// status of the made entry, a directory of mode 0700 with the inode the name reads. The case
-/// does not tell one read of that entry from two.
+/// and refuses one that is no directory whose permission bits are exactly 0700, by a sentence
+/// that names the mode it read, and removes the directory it made: here the step leaves the
+/// modes 0755, 0500 and 01700 in turn, and the judgment of the owner is not asked. A step that
+/// puts a regular file of mode 0700 in the directory's place is refused the same way; that file
+/// is no directory the making could remove, and the case removes it. The same name is then made
+/// with a step that sets the mode: the judgment is handed a status of the made entry, a
+/// directory of mode 0700 with the inode the name reads. The case does not tell one read of
+/// that entry from two.
 #[test]
 fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
     let scratch = Scratch::new("paths-mode");
     let path = scratch.0.join("made");
-    let loose = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o755));
     let unasked = |_: &fs::Metadata| -> io::Result<()> { panic!("another mode gets no judgment") };
-    let refused = made_private(&path, loose, unasked).expect_err("another mode is refused");
-    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
-    let sentence = "the entry that was made reads as mode 755 behind its mode step, or as no \
-                    directory, and not as a directory of mode 700";
-    assert_eq!(refused.to_string(), sentence);
-    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    let said = |mode: u32| {
+        format!(
+            "the entry that was made reads as mode {mode:o} behind its mode step, or as no \
+             directory, and not as a directory of mode 700"
+        )
+    };
+    for mode in [0o755, 0o500, 0o1700] {
+        let loose = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(mode));
+        let refused = made_private(&path, loose, unasked).expect_err("another mode is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+        assert_eq!(refused.to_string(), said(mode));
+        assert_eq!(names_in(&scratch.0), Vec::<String>::new(), "{mode:o}");
+    }
+    let filed = |made: &Path| {
+        fs::remove_dir(made)?;
+        fs::File::create_new(made)?;
+        fs::set_permissions(made, fs::Permissions::from_mode(0o700))
+    };
+    let refused = made_private(&path, filed, unasked).expect_err("a file is refused");
+    assert_eq!(refused.to_string(), said(0o700));
+    fs::remove_file(&path).expect("the file is removed");
     let tight = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o700));
     let mut judged = None;
     let seen = |status: &fs::Metadata| {
