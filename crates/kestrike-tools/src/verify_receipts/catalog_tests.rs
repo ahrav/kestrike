@@ -3502,7 +3502,7 @@ const HARNESSED_HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}
 const HARNESSED_HOLDER_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {}\n",
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 fn held_by_a_harness(harness: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
