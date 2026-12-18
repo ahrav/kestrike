@@ -5,6 +5,8 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 
 use kestrike_tools::tools::record_places::{NAME, RECORDS};
 
@@ -40,8 +42,13 @@ impl Fixture {
     }
 
     fn run(&self, reading: &str) -> (Option<i32>, String, String) {
+        self.run_in(reading, &[])
+    }
+
+    fn run_in(&self, reading: &str, set: &[(&str, &Path)]) -> (Option<i32>, String, String) {
         let mut command = self.repo.command(BINARY);
         command.arg(&self.repo.repo).arg(NAME).arg(reading);
+        command.envs(set.iter().copied());
         let run = finished(spawn_with_input(&mut command, ""));
         (run.code, run.stdout, run.stderr)
     }
@@ -202,12 +209,34 @@ fn pinned_has_no_verdict_without_one_commit_in_the_object_store() {
     );
     assert_eq!(fixture.run("pinned"), refused(&sentence));
     assert_eq!(fixture.run("moved").0, Some(0));
-    fixture.rows(&format!("{ROWS}read at commit `{}`\n", fixture.commit));
-    let sentence = format!(
+    let second = format!(
         "{}:10: a second commit follows the words \"read at commit\"",
         RECORDS[0]
     );
+    let upper = fixture.commit.to_ascii_uppercase();
+    assert_ne!(upper, fixture.commit, "the commit id holds a letter");
+    for declared in [
+        format!("read at commit `{}`\n", fixture.commit),
+        format!("(read at commit `{}`)\n", fixture.commit),
+        format!("read at commit `{upper}`\n"),
+        format!("read at commit `{}`\n", &fixture.commit[..12]),
+    ] {
+        fixture.rows(&format!("{ROWS}{declared}"));
+        assert_eq!(fixture.run("pinned"), refused(&second), "{declared}");
+    }
+    let short = record(&fixture.commit[..12], ROWS);
+    fixture.repo.write(RECORDS[0].as_bytes(), short.as_bytes());
+    let sentence = format!(
+        "{}:4: the span behind the words \"read at commit\" is no full commit id",
+        RECORDS[0]
+    );
     assert_eq!(fixture.run("pinned"), refused(&sentence));
+    let shouted = record(&upper, ROWS);
+    fixture
+        .repo
+        .write(RECORDS[0].as_bytes(), shouted.as_bytes());
+    let pinned = pinned_counts(&fixture, "2 of 2", 0);
+    assert_eq!(fixture.run("pinned"), (Some(0), pinned, String::new()));
     let absent = "0123456789abcdef0123456789abcdef01234567";
     let text = record(absent, ROWS);
     fixture.repo.write(RECORDS[0].as_bytes(), text.as_bytes());
@@ -247,6 +276,115 @@ fn pinned_reads_the_stored_object_under_a_replace_ref() {
     );
     let pinned = pinned_counts(&fixture, "2 of 2", 0);
     assert_eq!(fixture.run("pinned"), (Some(0), pinned, String::new()));
+}
+
+#[test]
+fn pinned_reads_the_repository_at_the_top_under_a_caller_s_git_variables() {
+    let fixture = fixture("record-places-redirect");
+    let other = Repo::new("record-places-other");
+    let elsewhere = other.repo.join(".git");
+    let objects = elsewhere.join("objects");
+    let pinned = pinned_counts(&fixture, "2 of 2", 0);
+    for set in [
+        vec![("GIT_DIR", elsewhere.as_path())],
+        vec![("GIT_OBJECT_DIRECTORY", objects.as_path())],
+        vec![
+            ("GIT_DIR", elsewhere.as_path()),
+            ("GIT_WORK_TREE", other.repo.as_path()),
+            ("GIT_COMMON_DIR", elsewhere.as_path()),
+        ],
+    ] {
+        let passed = (Some(0), pinned.clone(), String::new());
+        assert_eq!(fixture.run_in("pinned", &set), passed, "{set:?}");
+    }
+    let lacking = fixture
+        .repo
+        .command("git")
+        .args(["cat-file", "-e", &fixture.commit])
+        .env("GIT_DIR", &elsewhere)
+        .status();
+    assert!(
+        !lacking.expect("git starts").success(),
+        "the other repository lacks the commit"
+    );
+}
+
+#[test]
+fn a_socket_and_a_name_past_the_limit_are_faults_beside_the_others() {
+    let fixture = fixture("record-places-special");
+    let _socket =
+        UnixListener::bind(fixture.repo.repo.join("src/socket")).expect("the socket is bound");
+    let long = "a".repeat(300);
+    let rows = format!(
+        "`src/socket`: \"words\"\n`src/{long}`: \"words\"\n`.git/config`: \"bare\"\n`src/a.rs`: \"absent\"\n"
+    );
+    fixture.rows(&format!("{ROWS}{rows}"));
+    let report = format!(
+        "{0}:10: src/socket is no text file in the tree: \"words\"\n{0}:11: src/{long} is no text file in the tree: \"words\"\n{0}:12: .git/config is no text file in the tree: \"bare\"\n{0}:13: src/a.rs in the tree holds \"absent\" on no line\n",
+        RECORDS[0]
+    ) + &moved_counts("3 of 7", 0);
+    let four = fault_line("moved").replace("1 line states", "4 lines state");
+    assert_eq!(fixture.run("moved"), (Some(1), report, four));
+}
+
+#[test]
+fn pinned_reads_no_tag_in_the_place_of_a_listed_file() {
+    let fixture = fixture("record-places-tag");
+    let repo = &fixture.repo;
+    let raw = |id: &str| -> Vec<u8> {
+        let digit = |at: usize| u8::from_str_radix(&id[at..at + 2], 16).expect("an id is hex");
+        (0..id.len()).step_by(2).map(digit).collect()
+    };
+    let tree = |entry: &str, id: &str| {
+        let file = repo.temp.join("tree");
+        let bytes = [entry.as_bytes(), b"\0", raw(id).as_slice()].concat();
+        fs::write(&file, bytes).expect("the tree's bytes are written");
+        let file = file.to_str().expect("the path is UTF-8");
+        repo.git(&["hash-object", "-t", "tree", "-w", "--literally", file])
+    };
+    let blob = repo.blob(AT_COMMIT.as_bytes());
+    repo.git(&["tag", "-a", "-m", "a tag", "over-a-blob", blob.as_str()]);
+    let tag = repo.git(&["rev-parse", "refs/tags/over-a-blob"]);
+    assert_ne!(tag, blob);
+    let commit_of = |file: &str| {
+        let root = tree("40000 src", &tree("100644 a.rs", file));
+        repo.git(&["commit-tree", "-m", "a tree", root.as_str()])
+    };
+    let rows = "`src/a.rs`, `one`: \"fn one() {}\"\n";
+    let records = |commit: &str| {
+        for name in RECORDS {
+            repo.write(name.as_bytes(), record(commit, rows).as_bytes());
+        }
+    };
+    let counts = |commit: &str, stand: &str| -> String {
+        let line = |name: &str| {
+            format!(
+                "{name}: {stand} quotations stand at commit {commit} and 0 of 0 in the tree, 0 \
+                 on more than one line; 0 cells read \"not stated\"\n"
+            )
+        };
+        RECORDS.iter().map(|name| line(name)).collect()
+    };
+    let listed = commit_of(&blob);
+    records(&listed);
+    let passed = (Some(0), counts(&listed, "1 of 1"), String::new());
+    assert_eq!(fixture.run("pinned"), passed);
+    let tagged = commit_of(&tag);
+    records(&tagged);
+    let fault = |name: &str| {
+        format!("{name}:5: src/a.rs is no text file at the commit: \"fn one() {{}}\"\n")
+    };
+    let lines = counts(&tagged, "0 of 1");
+    let mut lines = lines.lines();
+    let report = format!(
+        "{}{}\n{}{}\n",
+        fault(RECORDS[0]),
+        lines.next().expect("a count line"),
+        fault(RECORDS[1]),
+        lines.next().expect("a count line")
+    );
+    let two = fault_line("pinned").replace("1 line states", "2 lines state");
+    assert_eq!(fixture.run("pinned"), (Some(1), report, two));
 }
 
 #[test]

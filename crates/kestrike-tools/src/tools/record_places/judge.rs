@@ -6,7 +6,7 @@ use std::path::Path;
 use super::record::{CELL, Place, read};
 use super::source::{commit, committed, in_tree, standing};
 use crate::text::escaped;
-use crate::tools::no_python::Start;
+use crate::tools::no_python::{Start, is_object_id};
 
 /// `RECORDS` holds paths relative to the tree root.
 pub const RECORDS: [&str; 2] = [
@@ -64,8 +64,8 @@ fn pinned<'p>(
     commits: &[(usize, String)],
     places: &'p [Place],
 ) -> Result<(String, Texts<'p>), String> {
-    let id = match commits {
-        [(_, id)] => id,
+    let (line, id) = match commits {
+        [(line, id)] => (line, id.to_ascii_lowercase()),
         [] => {
             return Err(format!(
                 "{name}: no code span of a full commit id follows the words \"read at commit\""
@@ -77,13 +77,18 @@ fn pinned<'p>(
             ));
         }
     };
-    commit(start, id).map_err(|said| format!("{name}: {said}"))?;
+    if !is_object_id(id.as_bytes()) {
+        return Err(format!(
+            "{name}:{line}: the span behind the words \"read at commit\" is no full commit id"
+        ));
+    }
+    commit(start, &id).map_err(|said| format!("{name}: {said}"))?;
     let mut paths: Vec<&str> = places.iter().map(|place| place.path.as_str()).collect();
     paths.retain(|path| !IN_TREE.contains(path));
     paths.sort_unstable();
     paths.dedup();
-    let texts = committed(start, id, &paths)?;
-    Ok((id.clone(), paths.into_iter().zip(texts).collect()))
+    let texts = committed(start, &id, &paths)?;
+    Ok((id, paths.into_iter().zip(texts).collect()))
 }
 
 /// Under [`Reading::Moved`], each place resolves in the working tree below `top`. Report lines

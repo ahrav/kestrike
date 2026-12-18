@@ -64,22 +64,33 @@ fn the_cell_word_is_counted_and_is_no_place() {
 }
 
 #[test]
-fn the_commit_is_the_full_id_behind_the_three_words() {
+fn a_code_span_behind_the_three_words_is_a_commit_declaration() {
+    let commits = |text: &str| read(text).commits;
     let wrapped = format!("The places were read at  commit\n`{ID}`, for one kind.\n");
-    assert_eq!(read(&wrapped).commits, [(2, ID.to_owned())]);
-    let twice = format!("read at commit `{ID}`\nand read at commit `{ID}`\n");
+    assert_eq!(commits(&wrapped), [(2, ID.to_owned())]);
+    let twice = format!("read at commit `{ID}`\n(read at commit `{ID}`)\n");
+    assert_eq!(commits(&twice), [(1, ID.to_owned()), (2, ID.to_owned())]);
+    let upper = ID.to_ascii_uppercase();
     assert_eq!(
-        read(&twice).commits,
-        [(1, ID.to_owned()), (2, ID.to_owned())]
+        commits(&format!("read at commit `{upper}`\n")),
+        [(1, upper)]
     );
+    let short = &ID[..12];
+    assert_eq!(
+        commits(&format!("read at commit `{short}`\n")),
+        [(1, short.to_owned())]
+    );
+    let path = read("read at commit `src/a.rs` \"one\"\n");
+    assert_eq!(path.commits, [(1, "src/a.rs".to_owned())]);
+    assert_eq!(path.places, [place(1, "src/a.rs", "one")]);
     for other in [
         format!("reached `{ID}`, the commit both cite\n"),
-        format!("read at commit `{}`\n", &ID[..12]),
         format!("read at commit \"x\" `{ID}`\n"),
-        format!("read at commit `src/a.rs` `{ID}`\n"),
         format!("read at the commit `{ID}`\n"),
+        format!("reread at commit `{ID}`\n"),
+        format!("at commit `{ID}`\n"),
     ] {
-        assert_eq!(read(&other).commits, [], "{other}");
+        assert_eq!(commits(&other), [], "{other}");
     }
 }
 

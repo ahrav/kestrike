@@ -4,14 +4,19 @@
 //! Code spans and quotations each occupy a single line. The span that opens first holds the
 //! marks inside it as text.
 
-use crate::tools::no_python::is_object_id;
-
 /// `CELL` marks an unspecified guarantee.
 pub(super) const CELL: &str = "not stated";
 
 /// The record's commit follows these three words. White space of any length separates them from
 /// each other and from the code span, a line break included.
 const READ_AT: [&str; 3] = ["read", "at", "commit"];
+
+fn marked(before: &str) -> bool {
+    let mut words = before.split_whitespace().rev();
+    let [commit, at, read] = [words.next(), words.next(), words.next()];
+    let read = read.and_then(|word| word.rsplit(|code: char| !code.is_alphanumeric()).next());
+    [read, at, commit] == READ_AT.map(Some)
+}
 
 /// `is_path` accepts a code span of two or more parts joined by `/`. Each part consists of one
 /// or more ASCII letters, digits, `.`, `_` and `-`, and `is_path` refuses the parts `.` and
@@ -88,7 +93,7 @@ pub(super) struct Place {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Record {
-    /// The line number and the id of each commit named behind [`READ_AT`].
+    /// Each entry pairs a code span’s line number with its text when the span follows [`READ_AT`].
     pub(super) commits: Vec<(usize, String)>,
     pub(super) places: Vec<Place>,
     /// The number of quotations that read [`CELL`].
@@ -116,10 +121,10 @@ pub(super) fn read(text: &str) -> Record {
                     continue;
                 }
                 Token::Code(span) => {
-                    let words: Vec<&str> = before.split_whitespace().collect();
-                    if is_object_id(span.as_bytes()) && words.ends_with(&READ_AT) {
+                    if marked(&before) {
                         record.commits.push((number, span.to_owned()));
-                    } else if is_path(span) {
+                    }
+                    if is_path(span) {
                         path = Some(span);
                     }
                 }

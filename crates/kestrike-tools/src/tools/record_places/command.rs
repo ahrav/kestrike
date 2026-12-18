@@ -10,7 +10,7 @@ use std::process::Stdio;
 use super::NAME;
 use super::judge::{Reading, judged};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
-use crate::git::{caller_environ, git_spawned};
+use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
@@ -66,7 +66,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     };
     let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
     #[cfg(target_os = "linux")]
-    if let Err(sentence) = refuse_ignored_sigchld() {
+    if reading == Reading::Pinned
+        && let Err(sentence) = refuse_ignored_sigchld()
+    {
         return refused(&sentence);
     }
     let environ = caller_environ();
@@ -80,6 +82,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
                 .stdin(input)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            for name in REPOSITORY_VARIABLES {
+                git.env_remove(name);
+            }
+            git.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
             Ok(())
         })
     };

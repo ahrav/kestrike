@@ -41,7 +41,8 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 }
 
 /// `committed` returns the bytes of each path in the tree of `commit`, in the order of `paths`.
-/// A path yields `None` when `entries` omits it or [`binary`] holds for its bytes.
+/// A path yields `None` when `entries` omits it, its object is not a blob, or [`binary`] holds
+/// for its bytes.
 ///
 /// # Errors
 ///
@@ -61,6 +62,9 @@ pub(super) fn committed(
         let Some(id) = ids.get(path.as_bytes()) else {
             return Ok(None);
         };
+        if output(start, &["cat-file", "-t", id])? != b"blob\n" {
+            return Ok(None);
+        }
         let bytes = output(start, &["cat-file", "blob", id])?;
         if bytes.len() as u64 > WHOLE {
             return Err(format!("{path}: the file holds more than {WHOLE} bytes"));
@@ -74,6 +78,10 @@ pub(super) fn committed(
 /// directory, starting at `top`. It returns `None` for a missing part, for a symbolic link, and
 /// for a last part other than a regular file.
 fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
+    let outside = |part: &str| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git");
+    if path.split('/').any(outside) {
+        return Ok(None);
+    }
     let mut held = File::open(top)?;
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {
@@ -83,14 +91,21 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
         } else {
             libc::O_NONBLOCK
         };
-        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | kind;
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NOCTTY | kind;
         // SAFETY: `held` is an open descriptor and `name` is a NUL-terminated string that
         // outlives the call.
         let fd = unsafe { libc::openat(held.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             let error = io::Error::last_os_error();
             return match error.raw_os_error() {
-                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EMLINK) => Ok(None),
+                Some(
+                    libc::ENOENT
+                    | libc::ENOTDIR
+                    | libc::ELOOP
+                    | libc::EMLINK
+                    | libc::ENAMETOOLONG
+                    | libc::ENXIO,
+                ) => Ok(None),
                 _ => Err(error),
             };
         }

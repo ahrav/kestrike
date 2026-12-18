@@ -272,8 +272,9 @@ block device.
   [The tool record-places](docs/agents/tools.md#the-tool-record-places)
   states what each reading holds and how a record is brought to a changed
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
-  the test target `tools` runs `pinned` on the checkout in the `workspace`
-  job's suite, and no hook row starts either reading.
+  the test target `tools` runs `pinned` on the checkout; the `workspace`
+  job's suite holds it once that job's workflow is enabled. No hook row
+  starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

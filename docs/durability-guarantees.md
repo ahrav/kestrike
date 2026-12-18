@@ -92,8 +92,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   names no checkpoint (`crates/kestrike/src/failover/flip.rs`, the module's documentation: `flipped`
   "clears the spare and the standby, and sets"
   "`ck := none` with no cut and no ancestry, since the suffixes they name are of the displaced volume's journal.").
-  Both flips stand behind gates that only test builds open (STANDBY-GATE, in the section on the deployment
-  assumption of `docs/storage-assumptions.md`). This record states no guarantee across either change of the
+  The loss route's flip stands behind `StandbyGate`, which test builds and a build under the lab cfg construct,
+  and the retirement flip behind `OperatorRelease`, which test builds alone construct (STANDBY-GATE, in the
+  section on the deployment assumption of `docs/storage-assumptions.md`). This record states no guarantee across either change of the
   active volume: no cell of the grid and no row of the losses speaks of what a displaced volume held.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's

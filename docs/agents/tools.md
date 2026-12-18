@@ -2930,7 +2930,8 @@ form of a record, the report's lines, the exit statuses and what a pass leaves u
 
 The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools` starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
-a record whose quotation is absent where the record reads it. The case needs the record's commit in
+a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
+then the case runs where an author or a landing check runs that test target. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
 `moved`: a change to a line that a record quotes passes every check, and `moved` is the command by
 which an author or a reader finds it.
