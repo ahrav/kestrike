@@ -94,6 +94,7 @@ enum Planted {
     Capture,
     Delayed,
     Kept,
+    Overflow,
     DurableBlock,
     Payload,
     Pages,
@@ -181,7 +182,8 @@ fn damage(left: &Left) {
             | Planted::Write
             | Planted::Table
             | Planted::Capture
-            | Planted::Kept,
+            | Planted::Kept
+            | Planted::Overflow,
         )
         | None => {}
     }
@@ -438,6 +440,9 @@ fn tenure(
     let taken = Rc::clone(&left);
     let ran = crate::sim::unwind::caught(|| {
         let served = |mut stage: Stage<'_>| {
+            if PLANTED.get() == Some(Planted::Overflow) {
+                stage.rounds.control.set_capture_bound(0);
+            }
             let faulty = Faulty {
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
@@ -1451,7 +1456,14 @@ fn waiting_on(
     if PLANTED.get() == Some(Planted::Capture) {
         control.clear_capture();
     }
-    let events = control.capture().events;
+    let capture = control.capture();
+    if capture.overflow {
+        return Err(format!(
+            "the capture overflowed behind its {} events",
+            capture.events.len()
+        ));
+    }
+    let events = capture.events;
     let range = |ordinal: u64| {
         events.iter().find_map(|event| match event {
             Captured::Submitted {
@@ -2596,6 +2608,17 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
     for row in opened {
         assert!(KEYS.clone().all(|n| row.unanswered(n)), "{row:?}");
     }
+}
+
+#[test]
+fn control_a_capture_that_overflowed_fails_the_sweep_at_its_first_cut() {
+    let warm = planted(Planted::Overflow, || {
+        crate::host::serve::tests::inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
+    });
+    let failure = warm
+        .err()
+        .expect("the capture of the planted tenure overflows");
+    assert!(failure.contains("the capture overflowed"), "{failure}");
 }
 
 #[test]
