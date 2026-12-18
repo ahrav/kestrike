@@ -16,7 +16,10 @@
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
 //!   local records. It keeps the
-//!   host key, the assignment and the key file, and it seeds nothing. It runs at the start of a lab cycle
+//!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
+//!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
+//!   file's directory or of the store's path behind it, which the same user or root can make, is not seen.
+//!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!

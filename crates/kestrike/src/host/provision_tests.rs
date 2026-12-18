@@ -404,6 +404,8 @@ fn a_directory_made_behind_the_admitted_one_s_removal_is_another_directory() {
         provision.written(&lock, HOST, draws()),
         Err(Unprovisioned::Lock)
     );
+    // A reset's first step is the same comparison.
+    assert_eq!(provision.locked(&lock), Err(Unprovisioned::Lock));
     assert_eq!(rig.entries(), before, "nothing is written");
     let made = fs::metadata(state).map(|state| (state.dev(), state.ino()));
     assert_ne!(
@@ -606,9 +608,10 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         line(ended, || provision.stand(&lock)),
         Err(format!(
             "the principal key file stands and is kept as it stood, and this run's sync of its directory \
-             failed: {eio}; it is not to be removed, since init writes no kept file again as it was; the \
-             next run syncs its directory again, and nothing is written behind it in this run; of the \
-             three files these stand: the principal key file"
+             failed: {eio}; this failure is no ground to remove it, since init writes no kept file again as \
+             it was, and where an earlier run reported this file's own publication as unconfirmed, that \
+             run's line stands; the next run syncs its directory again, and nothing is written behind it \
+             in this run; of the three files these stand: the principal key file"
         )),
         "kept"
     );
@@ -673,6 +676,17 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     for (outcomes, ended, stand) in rows {
         assert_eq!(run(outcomes), (Err(ended.clone()), stand), "{ended:?}");
     }
+    // The three files stand. A kept host key whose directory's sync fails is reported as kept, apart from the
+    // host key this host's second run wrote, and its bytes stay.
+    let host_key = fs::read(rig.state.path("host.key")).unwrap();
+    assert_eq!(
+        run(&[(sync, pass), (sync, on_state)]),
+        (
+            Err(Unprovisioned::Unsynced(File::HostKey, eio.clone())),
+            [Some(true); 3]
+        )
+    );
+    assert_eq!(fs::read(rig.state.path("host.key")).unwrap(), host_key);
     assert_eq!(
         line(
             Err(Unprovisioned::Unconfirmed(File::HostKey, eio.clone())),
@@ -1078,6 +1092,18 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         Err(Unplaced::Above(Place::Keys, leaf.clone()))
     );
     assert_eq!(placed(Place::Keys, &own, &places, user, &[]), Ok(()));
+    // The same for the configuration's own name.
+    let mounted = files.join("owner.conf");
+    assert_eq!(
+        placed(
+            Place::Configuration,
+            &path,
+            &places,
+            user,
+            std::slice::from_ref(&mounted)
+        ),
+        Err(Unplaced::Above(Place::Configuration, mounted.clone()))
+    );
     let view = rig.files.path("view");
     symlink("/proc/self/cwd", &view).unwrap();
     for through in [

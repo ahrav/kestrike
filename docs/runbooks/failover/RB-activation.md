@@ -86,8 +86,9 @@ reports no earlier state as kept, and the next `init` syncs the directory of eac
 sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
 file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
 again. That advice is for a file the failed run itself wrote: a file that `init` only kept, and whose
-directory's sync failed in that run, is reported as kept with that sync failed and is not to be removed,
-since `init` writes no kept file again as it was. A file that
+directory's sync failed in that run, is reported as kept with that sync failed, which is no ground to remove
+it, since `init` writes no kept file again as it was; where an earlier run reported the same file's own
+publication as unconfirmed, that run's advice stands. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,

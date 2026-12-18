@@ -951,7 +951,9 @@ pub fn lab_client<'l>(
 }
 
 /// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
-/// names resolves it.
+/// names by ASCII case resolves it. A directory that gives a name a second spelling by another rule, a short
+/// alias or a fold beyond ASCII, resolves spellings this does not tell, and the state directory stands on no
+/// such file system, which no code checks.
 #[cfg(any(test, kestrike_lab))]
 fn authority(name: &[u8]) -> bool {
     let record = staged_record(name).unwrap_or(name);
@@ -974,8 +976,9 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// are gone. Where the store's shard record stands, in any ASCII case, the watermark goes first and
 /// the shard record last: a shard record with no watermark is a lost log, which the client refuses to open
 /// over whatever the watermark held, so that last entry guards every cut ahead of it. Where no shard record
-/// stands the watermark goes last, and it guards nothing: the next open takes such a store for a first run,
-/// before the reset and behind any cut of it alike. A reset that
+/// stands the watermark goes last. A watermark that holds the shard's mark is one the next open refuses, as
+/// it did before the reset, and it stands until the reset's end. One that holds no mark guards nothing: the
+/// next open takes such a store for a first run, before the reset and behind any cut of it alike. A reset that
 /// stopped ahead of its first removal removed nothing.
 #[cfg(any(test, kestrike_lab))]
 fn reset_order(names: &mut [String]) {
@@ -998,8 +1001,10 @@ fn reset_order(names: &mut [String]) {
 /// and the removal of its last entry; and a sync of the store directory at the reset's end, whatever this
 /// run removed, so a reset over an empty store directory reaches the sync an earlier one stopped ahead of.
 /// Where the store's shard record stands it is that last entry, and a reset that stopped ahead of it leaves
-/// a store the next open refuses, until a reset completes. Where no shard record stands the next open takes
-/// the store for a first run, before the reset and behind any cut of it alike: the last entry then guards
+/// a store the next open refuses, until a reset completes. Where no shard record stands the last entry is
+/// the watermark: one that holds the shard's mark is refused by the next open as it was before the reset,
+/// and one that holds no mark, or a store with no watermark, is taken for a first run, before the reset and
+/// behind any cut of it alike: the last entry then guards
 /// nothing, and the reset makes no open take what it refused before. It keeps the host key,
 /// the assignment, the mappings and every other entry but the spellings of a local record's name, and it
 /// seeds nothing: the store directory stands empty

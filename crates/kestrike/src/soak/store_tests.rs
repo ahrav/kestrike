@@ -2429,9 +2429,11 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     remove(&state);
 }
 
-/// A reset leaves one entry of the store as the guard of every cut. Where the shard record stands, the
+/// Over a store whose shard record stands, a reset leaves that record as the guard of every cut: the
 /// watermark goes first and the shard record last, behind the local records, of which the authority record
-/// goes ahead of what was retained for it; where no shard record stands, the watermark goes last. The order
+/// goes ahead of what was retained for it. Where no shard record stands, the watermark goes last, which the
+/// order's rows hold and no cut on disk: such a store guards a cut only where its watermark holds the
+/// shard's mark. The order
 /// tells a record's name in any ASCII case, and the rows of mixed case assume what that means: a variant in
 /// another ASCII case is the record itself, as on a directory that folds case; on a case-sensitive directory
 /// it is a stray file, which the order still ranks as the record. A reset
@@ -2439,7 +2441,8 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
 /// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
 /// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.
 #[test]
-fn a_reset_cut_at_any_removal_leaves_a_store_the_open_refuses_until_a_reset_completes() {
+fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuses_until_it_completes()
+ {
     let listed = [
         "page-1-0",
         "shard-1",
@@ -2511,7 +2514,8 @@ fn a_reset_cut_at_any_removal_leaves_a_store_the_open_refuses_until_a_reset_comp
 
 /// The refusals and holds that were retained for an authority record go only behind a look that finds the
 /// record's name linking nothing. An entry that takes the record's name behind the record's removal, as the
-/// look is reached, ends the reset with what was retained and the store's last entry in place, and so does
+/// look is reached, ends the reset with what was retained, byte for byte, and the store's last entry in
+/// place, and so does
 /// a look that fails otherwise than by finding nothing; each error says which, and a further reset
 /// completes.
 #[test]
@@ -2527,7 +2531,8 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
     let kept = |row: &str| {
         assert_eq!(names(&store), ["shard-1"], "{row}");
         for name in retained {
-            assert!(state.join(name).exists(), "{row}: {name}");
+            let bytes = fs::read(state.join(name)).ok();
+            assert_eq!(bytes.as_deref(), Some(name.as_bytes()), "{row}: {name}");
         }
     };
     let taken = state.join("authority");

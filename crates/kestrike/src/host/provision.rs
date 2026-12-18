@@ -9,10 +9,17 @@
 //!
 //! - PLACES-BEFORE-LOCK: [`Provision::admitted`] writes nothing and takes no lock. It refuses a configuration
 //!   whose own path or whose `keys` path names a staging name of the record writer or an entry of the owner's
-//!   state directory ([`entry`]), one that stands at or below the store directory, whose every regular file a
+//!   state directory ([`entry`]), in any ASCII case or with a period or a space at its end, one that stands
+//!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
-//!   paths then name one file each for the writer and for every start, and a reset removes neither. It reads
+//!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
+//!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
+//!   directory alone, and a move of the configuration, of the key file's directory or of the store's path
+//!   behind it, which the same user or root can make, is not seen. The names it refuses are spellings by
+//!   ASCII case and by such an ending and no more: a file system that gives a name a second spelling by
+//!   another rule, a short alias or a fold beyond ASCII, can resolve an admitted name to an entry of the
+//!   owner's, so the state directory stands on a file system with no such rule, which no code checks. It reads
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
 //!   the key file's staging name beside the key file
@@ -51,9 +58,10 @@
 //!   reported a failure, since what that write-back lost may be gone from the cache: such a file is proven by
 //!   removing it, with an assignment signed under an unconfirmed host key, and running the provision again.
 //!   That advice is for a file the failed run itself wrote. A file that a run only kept, and whose directory's
-//!   sync failed in that run, is reported apart (`Unsynced`): it stands as it stood, and its line tells no one
-//!   to remove it, since the provision writes no kept file again as it was: a kept key file may hold other
-//!   keys than the lab's, and a new host key is another identity.
+//!   sync failed in that run, is reported apart (`Unsynced`): it stands as it stood, and that failure is no
+//!   ground to remove it, since the provision writes no kept file again as it was: a kept key file may hold
+//!   other keys than the lab's, and a new host key is another identity. Where an earlier run reported the
+//!   same file's own publication as unconfirmed, that run's line stands beside it.
 //! - PROVISION-LOADS: the key file's bytes are ones the key source's rules accepted for the configuration's
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
 //!   it signed.
@@ -502,7 +510,7 @@ impl fmt::Display for Unprovisioned {
             ),
             Self::Unsynced(file, error) => write!(
                 f,
-                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; it is not to be removed, since init writes no kept file again as it was; the next run syncs its directory again, and nothing is written behind it in this run"
+                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; this failure is no ground to remove it, since init writes no kept file again as it was, and where an earlier run reported this file's own publication as unconfirmed, that run's line stands; the next run syncs its directory again, and nothing is written behind it in this run"
             ),
             Self::Unread(file, error, look) => write!(
                 f,
