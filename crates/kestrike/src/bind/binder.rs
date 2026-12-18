@@ -779,13 +779,13 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.bound(request, &lock), kept)
+                (self.bound(request, lock), kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
     }
 
-    fn bound(&self, request: &BindRequest<'_>, lock: &OwnerLock) -> Result<Mappings, BindError> {
+    fn bound(&self, request: &BindRequest<'_>, lock: OwnerLock) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -856,7 +856,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &bdfs, request.others)
+            self.check_unrecorded(&lock, &bdfs, request.others)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -1544,13 +1544,13 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.released(others, &lock), kept)
+                (self.released(others, lock), kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
     }
 
-    fn released(&self, others: &[PathBuf], lock: &OwnerLock) -> Result<(), BindError> {
+    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<(), BindError> {
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
@@ -1596,7 +1596,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(lock, &bdfs, others)
+            self.check_unrecorded(&lock, &bdfs, others)
         })?;
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
