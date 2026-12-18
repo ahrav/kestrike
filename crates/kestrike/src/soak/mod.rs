@@ -48,6 +48,8 @@ mod reach_tests;
 mod receipt;
 #[cfg(test)]
 mod scripted;
+#[cfg(test)]
+mod second_store_tests;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
