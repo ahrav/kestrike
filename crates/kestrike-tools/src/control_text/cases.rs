@@ -14,7 +14,7 @@ use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
 
 use super::declarations::{blank, module_braces, visibility};
-use super::generated::attributed;
+use super::generated::{attributed, starts_item};
 use super::items::listed_name;
 use super::roots::LIMIT;
 
@@ -225,7 +225,7 @@ impl<'a> Constants<'a> {
                 _ => None,
             };
         };
-        let plain = group == self.group && !attributed(&self.masked[..item]);
+        let plain = group == self.group && starts_item(&self.masked[..item]);
         let bound = plain
             .then(|| constant(self.text, self.masked, at, name))
             .flatten();
@@ -274,8 +274,10 @@ pub(crate) struct Place {
 ///
 /// A sentence that says what the reader does not read: a text with no table or with two, a
 /// table inside a function's body, a macro's input or another group that is no inline
-/// module, a module whose name no listing spells, and a table whose own item carries an
-/// attribute, which can take the table out of a build and which no reader weighs.
+/// module, a module whose name no listing spells, a table whose own item carries an
+/// attribute, which can take the table out of a build and which no reader weighs, and a
+/// table whose item starts behind a token that neither ends an item nor opens a scope
+/// ([`starts_item`]), such as a qualifier that hides an attribute ahead of it.
 pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     interpreter_line(text)?;
     let masked = code(text);
@@ -288,6 +290,11 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     if attributed(&masked[..item]) {
         let words = "declares its table `const CASES` behind an attribute of its own, which \
                      the reader does not weigh";
+        return Err(words.to_owned());
+    }
+    if !starts_item(&masked[..item]) {
+        let words = "declares its table `const CASES` behind a token that neither ends an item \
+                     nor opens a scope, so the reader does not read the table's item whole";
         return Err(words.to_owned());
     }
     let braces = module_braces(&masked);
@@ -385,7 +392,8 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), Strin
 /// entries, and a case's name is its tuple's first part: a string
 /// literal, cooked with no escape or raw, or the name of a string constant,
 /// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
-/// of its own and is the one `const` or `static` of that name in `text`. An entry behind an
+/// of its own, starts where an item may start ([`starts_item`]) and is the one `const` or
+/// `static` of that name in `text`. An entry behind an
 /// attribute is a case of some builds alone and is left out, so a citation of it finds no
 /// case.
 ///
@@ -459,7 +467,8 @@ fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
             return Err(format!(
                 "names a case of its table `const CASES` by `{name}`, which is neither a \
                  string literal with no escape nor a string constant that the file declares \
-                 once, in the table's scope and behind no attribute"
+                 once, in the table's scope, with no token of its item ahead of its \
+                 visibility or its `const`, and behind no attribute"
             ));
         };
         held = held.saturating_add((size_of::<String>() + case.len()) as u64);
@@ -477,8 +486,8 @@ fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DECLARED, SCANNED, cases_within, compiled, table_cases, table_dispatch, table_place,
-        visibility,
+        DECLARED, SCANNED, attributed, cases_within, compiled, starts_item, table_cases,
+        table_dispatch, table_place, visibility,
     };
 
     fn modules(text: &str) -> Result<Vec<String>, String> {
@@ -717,6 +726,60 @@ mod tests {
             "const",
         ] {
             held(spelled, spelled);
+        }
+    }
+
+    /// An item may start at the text's start, behind the `;` or the `}` that ends an item
+    /// and behind the `{` that opens a scope, with blanks and the scope's inner attributes
+    /// between. Behind any other token it may not: an outer attribute, for which alone
+    /// `attributed` holds, a qualifier, a visibility's open parenthesis, a bracket group
+    /// that is no attribute and a bracket that nothing opens. So a constant or a table
+    /// written behind `default` is read as no declaration at the text's own scope: the
+    /// constant binds no case and the table is not placed, gated or not.
+    #[test]
+    fn an_item_starts_behind_the_end_of_an_item_or_the_opening_of_its_scope_alone() {
+        for before in [
+            "",
+            " \n",
+            "type Case = ();\n",
+            "fn f() {}\n",
+            "mod m {\n    ",
+            "#![allow(dead_code)]\n",
+            "mod m {\n    #![allow(dead_code)]\n    #![deny(warnings)]\n",
+            "fn f() {}\n#\u{200e}!\u{200e}[allow(a[0])]\u{200f}\n",
+        ] {
+            assert!(starts_item(before), "{before:?}");
+            assert!(!attributed(before), "{before:?}");
+        }
+        for (before, outer) in [
+            ("#[cfg(any())]\n", true),
+            ("#![allow(dead_code)]\n#[cfg(any())] ", true),
+            ("#[cfg(any())]\n#![allow(dead_code)]\n", false),
+            ("#[cfg(any())]\ndefault ", false),
+            ("pub default ", false),
+            ("unsafe ", false),
+            ("pub(", false),
+            ("pub((crate) ", false),
+            ("a[0]", false),
+            ("a]", false),
+        ] {
+            assert!(!starts_item(before), "{before:?}");
+            assert_eq!(attributed(before), outer, "{before:?}");
+        }
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for gate in ["#[cfg(any())]\n", ""] {
+            for spelled in [
+                "default const",
+                "pub default const",
+                "pub(crate) default const",
+            ] {
+                let named = format!("{gate}{spelled} NAME: &str = \"phantom::case\";\n{table}");
+                let words = table_cases(&named).unwrap_err();
+                assert!(words.contains("by `NAME`"), "{named}: {words}");
+            }
+            let own = format!("{gate}default const CASES: [Case; 0] = [];\n");
+            let words = modules(&own).unwrap_err();
+            assert!(words.contains("neither ends an item"), "{own}: {words}");
         }
     }
 

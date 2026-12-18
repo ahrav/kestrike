@@ -238,20 +238,44 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 /// blanks are the lexer's ([`blanks`]): U+200E or U+200F behind the attribute's bracket, or
 /// between its `#` and its `[`, cuts it from nothing.
 pub(crate) fn attributed(before: &str) -> bool {
+    ahead_of_brackets(before).is_some_and(|head| head.ends_with('#'))
+}
+
+/// What stands, blanks aside, ahead of the bracket group that ends the masked code `before`:
+/// the text ahead of the `[` that its last `]` closes, by bracket balance. `None` where
+/// `before` ends with no `]` or its last group never opens.
+fn ahead_of_brackets(before: &str) -> Option<&str> {
     let before = before.trim_end_matches(blanks);
     let mut open = 0usize;
     for (at, byte) in before.bytes().enumerate().rev() {
         match byte {
             b']' => open += 1,
-            _ if open == 0 => return false,
-            b'[' if open == 1 => {
-                return before[..at].trim_end_matches(blanks).ends_with('#');
-            }
+            _ if open == 0 => return None,
+            b'[' if open == 1 => return Some(before[..at].trim_end_matches(blanks)),
             b'[' => open -= 1,
             _ => {}
         }
     }
-    false
+    None
+}
+
+/// Whether an item may start behind the masked code `before`: blanks and the inner
+/// attributes of the scope aside, `before` is empty or ends with the `;` or the `}` that
+/// ends an item or with the `{` that opens a scope. Any other token there, a qualifier such
+/// as `default` or an outer attribute among them, belongs to the item behind it, which a
+/// reader that starts the item at its visibility or its keyword does not read whole.
+pub(crate) fn starts_item(before: &str) -> bool {
+    let mut before = before.trim_end_matches(blanks);
+    while let Some(head) = ahead_of_brackets(before) {
+        let inner = head
+            .strip_suffix('!')
+            .map(|head| head.trim_end_matches(blanks));
+        let Some(rest) = inner.and_then(|head| head.strip_suffix('#')) else {
+            return false;
+        };
+        before = rest.trim_end_matches(blanks);
+    }
+    before.is_empty() || before.ends_with([';', '}', '{'])
 }
 
 impl Generated {

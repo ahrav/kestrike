@@ -3889,7 +3889,8 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
     };
     let unbound = "its root names a case of its table `const CASES` by `NAME`, which is neither \
                    a string literal with no escape nor a string constant that the file declares \
-                   once, in the table's scope and behind no attribute";
+                   once, in the table's scope, with no token of its item ahead of its \
+                   visibility or its `const`, and behind no attribute";
     for test in ["phantom::case", "actual::case"] {
         assert_eq!(judged(test), refused(test, "rebound", unbound));
     }
@@ -3897,6 +3898,86 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
     let absent = "the table of cases in its root holds no such case";
     let expected = refused("plain::absent", "plain", absent);
     assert_eq!(judged("plain::absent"), expected);
+}
+
+/// The inventory of the case on a qualifier ahead of a constant or of the table: the target
+/// `probe` of the crate `k` runs its own harness, holds the `workspace` job and lists the
+/// case.
+const QUALIFIED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"probe": {"catalog": "workspace", "tests": ["phantom::case"]}},
+        "ignored": {}}}}"#;
+
+/// A constant binds, and the table is placed, only where its item starts behind the end of
+/// an item or the opening of its scope. The qualifier `default` between an item's
+/// attributes and its `const` cuts the item the reader starts at its visibility or its
+/// keyword from its gate: a constant `NAME` that no build compiles, written
+/// `default const`, `pub default const` or `pub(crate) default const` above the table that
+/// names it, binds no case, and a table `default const CASES` that no build compiles is not
+/// placed, so a citation of the case is refused as it is for the same texts without the
+/// qualifier, whose gate the reader sees. The qualifier refuses a live table too, since the
+/// reader does not read such an item whole. The plain constant and the plain table, with a
+/// visibility or none, give the case.
+#[test]
+fn a_qualifier_ahead_of_a_constant_or_of_the_table_hides_no_gate_of_it() {
+    let manifest = "[package]\nname = \"k\"\n\n[[test]]\nname = \"probe\"\npath = \
+                    \"tests/probe.rs\"\nharness = false\n";
+    let tail = "fn run() {}\nfn main() {\n    run(&CASES);\n}\n";
+    let named = |head: &str| {
+        let table = "const CASES: [(&str, fn()); 1] = [(NAME, run)];";
+        format!("{head} NAME: &str = \"phantom::case\";\n{table}\n{tail}")
+    };
+    let own = |head: &str| {
+        format!("{head} CASES: [(&str, fn()); 1] = [(\"phantom::case\", run)];\n{tail}")
+    };
+    let inventory = json::parse(QUALIFIED).unwrap();
+    let judged = |root: &str| {
+        let sources = [
+            ("crates/k/Cargo.toml", manifest),
+            ("crates/k/tests/probe.rs", root),
+        ];
+        let found = judging(&sources, &inventory, &[cites("a", &["phantom::case"], &[])]);
+        of_record(&found.unwrap(), "a")
+    };
+    let refused = |reason: &str| {
+        let listed = "phantom::case is listed for the target probe of crate k, and its root ";
+        vec![("nonexistent-test".to_owned(), format!("{listed}{reason}"))]
+    };
+    let unbound = refused(
+        "names a case of its table `const CASES` by `NAME`, which is neither a string literal \
+         with no escape nor a string constant that the file declares once, in the table's \
+         scope, with no token of its item ahead of its visibility or its `const`, and behind \
+         no attribute",
+    );
+    for spelled in [
+        "default const",
+        "pub default const",
+        "pub(crate) default const",
+        "const",
+        "pub(crate) const",
+    ] {
+        let gated = named(&format!("#[cfg(any())]\n{spelled}"));
+        assert_eq!(judged(&gated), unbound, "{spelled}");
+    }
+    let behind = refused(
+        "declares its table `const CASES` behind a token that neither ends an item nor opens \
+         a scope, so the reader does not read the table's item whole",
+    );
+    assert_eq!(judged(&own("#[cfg(any())]\ndefault const")), behind);
+    assert_eq!(judged(&own("default const")), behind);
+    let attributed = refused(
+        "declares its table `const CASES` behind an attribute of its own, which the reader \
+         does not weigh",
+    );
+    assert_eq!(judged(&own("#[cfg(any())]\nconst")), attributed);
+    for live in [
+        named("const"),
+        named("pub(crate) const"),
+        own("const"),
+        own("pub const"),
+        format!("#![allow(dead_code)]\n{}", named("const")),
+    ] {
+        assert_eq!(judged(&live), [], "{live}");
+    }
 }
 
 /// The inventory of the case on the gates of a module on the way: the holder `k` lists a
