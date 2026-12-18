@@ -4027,6 +4027,44 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
     );
 }
 
+/// A `TMPDIR` whose path does not resolve ends the tool 1 behind one line that names it, ahead of
+/// its work directory and of every command: the tool takes no spelling it could not resolve into
+/// the runner word. The first run names a path with no entry, the second a link to such a path.
+/// Each ends 1 with nothing on standard output, the stand-in Cargo recorded no call, and neither
+/// the named path nor the link's target stands behind the run. A tool that falls back to the
+/// spelling refuses the first with another line, of a parent it cannot read.
+#[test]
+fn a_tmpdir_whose_path_does_not_resolve_ends_the_tool_1_ahead_of_its_work_directory() {
+    let case = Case::new();
+    let planned = passing();
+    let [absent, link] = ["absent", "link"].map(|name| case.dir.join(name));
+    std::os::unix::fs::symlink(&absent, &link).expect("the link is made");
+    for named in [&absent, &link] {
+        let mut command = case.command(&tree(), &planned, &[]);
+        command
+            .env("TMPDIR", named)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
+        assert_eq!(
+            ended.err,
+            format!(
+                "suite-with-selection: the work directory's parent {} cannot be resolved: No such \
+                 file or directory (os error 2)\n",
+                named.display()
+            )
+        );
+        assert_eq!(ended.records, []);
+        let made = fs::symlink_metadata(&absent).map(|_| ());
+        assert_eq!(
+            made.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "the tool made an entry at the path it could not resolve"
+        );
+    }
+}
+
 /// The runner word holds three paths as text: the work directory's, the top level's and the tools
 /// binary's. Where one of them is no UTF-8 text, the tool ends 1 with its one line ahead of the build
 /// step, starts no command, which the stand-in Cargo's absent record shows, and leaves no directory. A
