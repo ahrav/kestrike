@@ -120,9 +120,19 @@ impl Instant {
     }
 
     /// Whether the state keeps its write from the device, a `-write` state. A `-landed` state passes the
-    /// write on and withholds its completion.
+    /// write on and withholds its completion. The match names each state, so a new one states which it is.
     pub(crate) fn keeps(self) -> bool {
-        self.name().ends_with("-write")
+        match self {
+            Self::ActivationWrite
+            | Self::RootSlotWrite
+            | Self::SegmentWrite
+            | Self::HeaderWrite
+            | Self::SuffixWrite => true,
+            Self::RootSlotLanded
+            | Self::SegmentLanded
+            | Self::HeaderLanded
+            | Self::SuffixLanded => false,
+        }
     }
 
     /// Whether the state's write is one the open issues, so that the hold stands in the cycle's first

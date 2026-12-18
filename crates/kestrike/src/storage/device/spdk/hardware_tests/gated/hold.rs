@@ -10,9 +10,10 @@
 //!   Behind each driver's attach, ahead of every line of that driver's, one line
 //!   states the attach's number, the facts the driver stated at the attach, whole, and the summary of the
 //!   profile the cache derives from them. A reading that holds no attach derives the profile again from those
-//!   facts, by the cache's own constructor and rule, and holds each write's line to it. A read
-//!   that starts in the root area has its line appended ahead of it, and a
-//!   write the inner driver refused has one behind the refusal.
+//!   facts, by the cache's own constructor and rule, and holds each write's line to it. A read of the
+//!   caller's that starts in the root area has its line appended ahead of it, and a
+//!   write the inner driver refused has one behind the refusal. The read at a hold is the wrapper's own and
+//!   has no line: the hold's line, or the line of the arming's end, states what came of it.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
 //!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
@@ -20,9 +21,11 @@
 //!   read and the inner refusal whose own line did not
 //!   sync pass on without it. A line that unwinds latches as one that fails, and so does a line due on a record
 //!   whose name no longer holds its file, alone and at the length its lines left.
-//! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on
-//!   at most once, with the status and in the order the inner driver gave it. What an inner pick pushed is handed
-//!   on ahead of that pick's unwind.
+//! - PASS-THROUGH: With no latch, every call but a hold's reaches the inner driver unchanged, and each
+//!   completion is handed on at most once, with the status and in the order the inner driver gave it. What an
+//!   inner pick pushed is handed on ahead of that pick's unwind. The hold's are the one write its instant
+//!   names, which a `-write` state keeps from the driver, and a write over the range of a landed write whose
+//!   completion is outstanding (ONE-HOLD).
 //! - ONE-RECORD-A-CYCLE: Under an instant, a tenure records only where no entry stands at the record's name, and
 //!   runs unrecorded beside the record of its own run, cycle and instant; any other entry there is a refused
 //!   input. A command that names no instant reads no record. The record's header binds it to the start that
@@ -416,7 +419,8 @@ impl Journal for Filed {
 
 /// The writes record of one tenure. A line is on stable storage before [`Writes::line`] returns `true` for it; a
 /// latched record may end in a line that did not sync, whole or in part. No line of the record passes `limit`
-/// bytes, the bound the record's reader holds a whole line to ([`LINE_LIMIT`]).
+/// bytes, the bound the record's reader holds a whole line to ([`LINE_LIMIT`]), and no hold stands whose
+/// trip record's line would pass it.
 pub(crate) struct Writes {
     journal: Box<dyn Journal>,
     next: u64,
@@ -667,8 +671,11 @@ impl Trip {
     }
 
     /// `parse` reads a trip record's line, with its line feed: `None` for a line that is not, byte for byte,
-    /// the line [`Trip::line`] writes for the hold it states, for a range of no byte, and for lists that
-    /// are not one digest for each piece of the range.
+    /// the line [`Trip::line`] writes for the hold it states. So it refuses a header's member that
+    /// [`Header::stated`] refuses, a range no device command names (a start or a length off the device's
+    /// sector, a length of no byte, an end past the last byte a start can state), a range that is not
+    /// the shape of its state's write ([`shaped`]), lists that are not one digest for each piece of the
+    /// range, and a `kept` that is not its instant's.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let digests = |member: &Value| -> Option<Vec<String>> {
@@ -686,6 +693,9 @@ impl Trip {
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
+        // The range is one a device command names, of the shape of the state's write.
+        let ranged = DeviceRange::new(trip.start, trip.len).is_ok();
+        let whole = whole && ranged && shaped(trip.of.instant, (trip.start, trip.len));
         // Whether a write is kept is its instant's: a record that states the other is none of the wrapper's.
         let whole = whole && trip.kept == trip.of.instant.keeps();
         (whole && trip.line() == line).then_some(trip)
@@ -808,32 +818,55 @@ pub(crate) struct Hold {
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
-    /// Runs between two looks for the completion of the read at the hold, with that read outstanding.
+    /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
+    /// record is latched while it runs: it calls into no driver of the tenure, which would read the
+    /// latch as the record's loss.
     pub(crate) turn: Box<dyn Fn()>,
     /// Runs once the trip record stands. A unit's never returns.
     park: Box<dyn FnMut()>,
 }
 
+/// Whether the range `(start, len)` is the shape of the write the state `instant` names, as far as the
+/// state's name tells it with no layout: the activation record is one unit at its unit, a suffix block is
+/// one unit, and a root slot's write lies inside the root area. A segment's and a header's write are of
+/// any length. The hold takes no write of another shape, and no reader takes a trip record of one.
+fn shaped(instant: Instant, (start, len): (u64, u32)) -> bool {
+    let unit = IO_UNIT as u64;
+    match instant {
+        Instant::ActivationWrite => (start, u64::from(len)) == (ACTIVATION_UNIT * unit, unit),
+        Instant::RootSlotWrite | Instant::RootSlotLanded => {
+            start + u64::from(len) <= ROOT_UNITS * unit
+        }
+        Instant::SuffixWrite | Instant::SuffixLanded => u64::from(len) == unit,
+        Instant::SegmentWrite
+        | Instant::SegmentLanded
+        | Instant::HeaderWrite
+        | Instant::HeaderLanded => true,
+    }
+}
+
 impl Hold {
-    /// `takes` is whether the write that starts at `start`, the tenure's next, is the one the hold's instant
-    /// names, by the writes a driver took ahead of it ([`Hold::passed`]). The activation record is the
+    /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
+    /// the hold's instant names, by the writes a driver took ahead of it ([`Hold::passed`]) and the shape
+    /// of the state's write ([`shaped`]). The activation record is the
     /// write at its unit. `root-slot-write` takes the first write into the root area. `root-slot-landed`
     /// takes the first write into the root area that starts elsewhere than the first one a driver took,
     /// which is the other slot's: a first slot's write that the cache submits again at its start, behind
     /// a refusal or a failed completion, is not the second slot's. The segment's take the tenure's first
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
     /// last. The header's take the first payload write that starts below the payload write before it. The
-    /// suffix's take the first write into the delta region behind a payload write.
-    fn takes(&self, start: u64) -> bool {
+    /// suffix's take the first write of one unit inside the delta region behind a payload write.
+    fn takes(&self, range: (u64, u32)) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
             return false;
         }
+        let (start, end) = (range.0, range.0 + u64::from(range.1));
         let unit = IO_UNIT as u64;
         let (root, payload) = (start < ROOT_UNITS * unit, start >= self.payload);
         let (first, filled) = (self.first_root, self.filled);
-        match self.of.instant {
-            Instant::ActivationWrite => start == ACTIVATION_UNIT * unit,
+        let named = match self.of.instant {
+            Instant::ActivationWrite => true,
             Instant::RootSlotWrite => root && first.is_none(),
             Instant::RootSlotLanded => root && first.is_some_and(|first| first != start),
             Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
@@ -841,9 +874,10 @@ impl Hold {
                 payload && filled.is_some_and(|last| start < last)
             }
             Instant::SuffixWrite | Instant::SuffixLanded => {
-                filled.is_some() && (self.delta..self.payload).contains(&start)
+                filled.is_some() && start >= self.delta && end <= self.payload
             }
-        }
+        };
+        named && shaped(self.of.instant, range)
     }
 
     /// `passed` counts the write at `start` among the writes ahead of the hold's. The wrapper calls it once
@@ -1121,7 +1155,10 @@ impl<D: Disk> HoldAt<D> {
             let mut writes = self.writes.borrow_mut();
             match writes.latched {
                 true => None,
-                false => writes.hold.take_if(|hold| hold.takes(device.start())),
+                false => {
+                    let range = (device.start(), device.byte_len());
+                    writes.hold.take_if(|hold| hold.takes(range))
+                }
             }
         };
         let Some(mut hold) = hold else {
@@ -1177,6 +1214,15 @@ impl<D: Disk> HoldAt<D> {
             old,
             new,
         };
+        // The trip record's readers take a record's text of the state directory, and no line of the
+        // tenure's records passes the record's own bound: a hold whose trip record no reader could read
+        // would stand unread, so the arming ends ahead of the hold's line and the write passes on.
+        let bound = self.writes.borrow().limit.min(state::TEXT_LIMIT);
+        if trip.line().len() > bound {
+            let why = "the hold's trip record would pass the bytes its readers take";
+            self.unheld(instant, (trip.start, trip.len), why);
+            return false;
+        }
         if trip.kept {
             self.tripped(&trip, None, hold);
             return true;
@@ -1436,6 +1482,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             return Err(LATCHED);
         }
         self.reused(token);
+        // The end of an arming under the token has a line of its own, which may not have synced.
+        if self.writes.borrow().latched() {
+            return Err(LATCHED);
+        }
         if device.start() < ROOT_UNITS * IO_UNIT as u64 {
             // The read whose own line does not sync still passes on: it changes nothing on the device.
             let line = json!({ "read": { "start": device.start(), "len": device.byte_len() } });
@@ -1520,6 +1570,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             return Err(LATCHED);
         }
         self.reused(token);
+        // The end of an arming under the token has a line of its own, which may not have synced.
+        if self.writes.borrow().latched() {
+            return Err(LATCHED);
+        }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         unsafe { self.disk.submit_reservation(token, command, memory) }
     }

@@ -205,7 +205,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
-| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: behind the read at the hold that the driver refused or the device failed, behind the refusal's line of a landed write the driver refused, and ahead of the completion's line of a landed write whose completion states no whole transfer |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
 
 A reader takes the record by these rules.
 
@@ -315,10 +315,13 @@ line on, so no later command reaches the device and no write's completion reache
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
 the read at the hold is refused or fails, where an earlier write over the held range is still with the
-driver at the hold, where the driver refuses a landed write, where a landed write's completion
+driver at the hold, where the hold's trip record would pass the bytes its readers take, which a write of
+more than about thirty mebibytes gives, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, and the
-tenure runs on as one that holds nothing; at the first four the write or its completion passes on. A write
+tenure runs on as one that holds nothing; at the first five the write or its completion passes on. The hold
+takes a write only in the shape of its state's: the activation record is one unit at unit 8, a suffix block
+is one unit inside the delta region, and a root slot's write lies inside the root area. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
 a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
