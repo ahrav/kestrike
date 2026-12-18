@@ -36,8 +36,10 @@ impl Values {
     }
 }
 
-/// A repository of its own in a new directory of mode 0700 under `CARGO_TARGET_TMPDIR`, which drop removes,
-/// with an environment that keeps the caller's Git configuration and identity out.
+/// A repository of its own in a new directory of mode 0700, which drop removes, with an environment
+/// that keeps the caller's Git configuration and identity out. [`Repository::new`] and
+/// [`Repository::of`] make that directory under `CARGO_TARGET_TMPDIR`, and [`Repository::under`]
+/// under the root its caller passes.
 pub struct Repository {
     temp: PathBuf,
     pub top: PathBuf,
