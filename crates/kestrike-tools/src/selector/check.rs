@@ -3662,9 +3662,14 @@ fn library_named(loaded: &Loaded) -> BTreeSet<Text> {
     named
 }
 
+/// `loom_named` returns the tests of the inventory's `loom` entries whose target is the kernel
+/// library: the names the kernel library's Loom build holds. A `loom` entry of another crate's
+/// target names no test of the kernel crate, so it places none in the kernel library's target and
+/// answers for none that a lane runs there.
 fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
     entries(&loaded.committed, &["loom"])
         .into_iter()
+        .filter(|(_, entry)| at(entry, &["target"]).and_then(string).as_deref() == Some("kestrike"))
         .flat_map(|(_, entry)| text_list(at(entry, &["tests"])))
         .collect()
 }
@@ -4062,21 +4067,17 @@ struct Placed {
 }
 
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
-/// library's test target: the names of [`library_named`], the tests of the inventory's `loom`
-/// entries whose target is the kernel library, of `miri` with its controls and of `miri_sweep`,
+/// library's test target: the names of [`library_named`] and of [`loom_named`], the tests of the
+/// inventory's `miri` entry with its controls and of `miri_sweep`,
 /// the cases of the hardware profiles, the callers of the barrier scan's record, the tests of the
 /// orderings record and the names of `storage` and of `host` in the lane script and the keyops
-/// driver. A `loom` entry of another crate's target places no name in the kernel library's.
+/// driver.
 fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
     let mut callers = Vec::new();
-    for (_, entry) in entries(inventory, &["loom"]) {
-        if at(entry, &["target"]).and_then(string).as_deref() == Some("kestrike") {
-            named.extend(text_list(at(entry, &["tests"])));
-        }
-    }
+    named.extend(loom_named(loaded));
     named.extend(text_list(at(inventory, &["miri", "tests"])));
     match at(inventory, &["miri", "controls"]) {
         Some(Value::Array(controls)) => {

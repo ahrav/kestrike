@@ -6567,32 +6567,57 @@ fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quo
     assert_eq!(found, expected);
 }
 
-/// A `loom` entry places its tests in its own target. An entry of the kernel library's target
-/// places a test of `host` in that target, which the rule refuses, and an entry of another
-/// crate's target places none there, whatever the name's first segment.
+/// A `loom` entry places its tests in its own target. One model of the case's own, whose test
+/// holds the model's segment, is entered twice with its `target` alone changed: as an entry of
+/// another crate's target it places no test in the kernel library's target, and as an entry of
+/// the kernel library's target it places a test of `host` there, which the rule refuses.
 #[test]
 fn a_loom_entry_of_another_crate_s_target_places_no_test_of_host_in_the_library() {
-    let committed =
-        fs::read_to_string(top().join("scripts/test-inventory.json")).expect("the inventory reads");
-    let mut committed = json::parse(&committed).expect("JSON");
-    let mut entry = |model: &str| {
-        let target = field(at_mut(&mut committed, &["loom", model]), "target").to_owned();
+    const NAME: &str = "host::placed_model::a_case_no_source_defines";
+    let entry = |target: &str| {
         let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
-            push_name(inventory, &["loom", model, "tests"], HOSTED);
+            let Value::Object(models) = at_mut(inventory, &["loom"]) else {
+                panic!("the inventory holds its loom entries");
+            };
+            let model = format!(r#"{{"target": "{target}", "tests": ["{NAME}"]}}"#);
+            models.insert("placed_model", parsed(&model));
         });
-        (target, rule(&scratch, super::host_cited))
+        rule(&scratch, super::host_cited)
     };
     let placed = format!(
-        "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
+        "the test {NAME} of host that a lane runs in the library's target by name builds in failover_unit"
     );
     assert_eq!(
-        [entry("kept_model"), entry("route_model")],
-        [
-            ("kept_threads".to_owned(), Vec::new()),
-            ("kestrike".to_owned(), vec![placed]),
-        ]
+        [entry("kept_threads"), entry("kestrike")],
+        [Vec::new(), vec![placed]]
     );
+}
+
+/// The kernel library's Loom build alone compiles the tests of a Loom-only keeper, so a name a
+/// lane runs under such a keeper is refused unless a `loom` entry of the kernel library's target
+/// names it. An entry of another crate's target answers for no test of the kernel crate: the
+/// sweep's name is refused alike with and without that entry, whose model's segment the name
+/// holds.
+#[test]
+fn a_loom_entry_of_another_crate_s_target_answers_for_no_name_a_lane_runs_in_the_library() {
+    const NAME: &str = "storage::credit_model::foreign_model::a_case_no_source_defines";
+    let swept = |foreign: bool| {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &["miri_sweep", "tests"], NAME);
+            if foreign {
+                let Value::Object(models) = at_mut(inventory, &["loom"]) else {
+                    panic!("the inventory holds its loom entries");
+                };
+                let model = format!(r#"{{"target": "kept_threads", "tests": ["{NAME}"]}}"#);
+                models.insert("foreign_model", parsed(&model));
+            }
+        });
+        rule(&scratch, super::storage_unit_cited)
+    };
+    let alone = vec![format!("the test {NAME}{LOOM_ALONE}")];
+    assert_eq!([swept(false), swept(true)], [alone.clone(), alone]);
 }
 
 #[test]
