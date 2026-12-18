@@ -480,6 +480,40 @@ fn a_spare_that_reads_lost_on_an_incomplete_view_alarms_fence_at_the_bound() {
 }
 
 #[test]
+fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent() {
+    use super::super::observe::error;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    let at = kept(&mut cell);
+    cell.fixture.world.volume(lost.active, in_use());
+    let bound = first.at + TICK_US + 3 * SETTLE_US;
+    let bounds = cell.bounds.clone();
+    let spent = bounds.clone().spent();
+    (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+    let mut alarms = 0;
+    while cell.now_us <= bound + TICK_US {
+        let waited = turn(&mut cell);
+        let expected = match waited.at >= bound {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Budget),
+        };
+        assert_eq!(verdict(&waited), Some(expected), "{}", waited.at);
+        alarms += usize::from(expected == Verdict::Alarm(Reason::Fence));
+        assert!(waited.detaches.is_empty(), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+    }
+    assert_eq!(alarms, 2);
+    (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
+    cell.fixture.world.volume(lost.active, error());
+    let turns = turns_to_flip(&mut cell, &lost);
+    assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
+    generation_once(&cell, &lost);
+}
+
+#[test]
 fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings()
 {
     let Fenced {
