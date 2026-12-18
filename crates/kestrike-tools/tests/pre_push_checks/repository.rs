@@ -65,6 +65,7 @@ impl Repository {
 
     /// `under` is [`Repository::new`] with its directory under `root`, for a caller that has judged
     /// the root's lineage and passes the root as it judged it.
+    #[cfg(target_os = "linux")]
     pub fn under(root: &Path, name: &str) -> Self {
         Self::made(root, name, &[])
     }
