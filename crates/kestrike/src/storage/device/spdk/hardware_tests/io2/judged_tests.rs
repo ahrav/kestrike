@@ -1812,19 +1812,19 @@ fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
     assert_eq!(read(empty(), capture(), 3), lines, "the arm none");
 }
 
-/// A `targets_sha256` that is a number, a boolean, a list or an object is refused at exit 0 and at exit 1, beside the class of a run with no targets file and beside the class `candidate`. The same records with a `targets_sha256` of null, or of a digest's text, are read.
+/// A `targets_sha256` that is a number, a boolean, a list or an object is refused at exit 0 and at exit 1, beside the class of a run with no targets file and beside the class `candidate`, and so is a text that is no digest: the empty text, a digest in capitals and one of 63 digits. The same records with a `targets_sha256` of null, or of a digest's text, are read. The class is held to the classes the measure case runs under: `baseline` and `noise` stand beside null and `candidate` beside a digest, and `characterization`, another text and a class that is no text are refused beside either.
 #[test]
-fn a_targets_sha256_that_is_neither_null_nor_a_text_is_refused_beside_either_class() {
+fn a_targets_sha256_that_is_neither_null_nor_a_digest_is_refused_beside_either_class() {
     let dir = holding();
     let state = dir.path();
     let digest = json!("5e".repeat(32));
-    let read = |exit: u64, class: &str, targets: &Value| {
+    let read = |exit: u64, class: &Value, targets: &Value| {
         changed(state, &|record| {
             if exit != 0 {
                 record["exit"] = exit.into();
                 record["undelivered"] = "BrokenPipe".into();
             }
-            record["class"] = class.into();
+            record["class"] = class.clone();
             record["targets_sha256"] = targets.clone();
             (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
             record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
@@ -1838,18 +1838,39 @@ fn a_targets_sha256_that_is_neither_null_nor_a_text_is_refused_beside_either_cla
         json!(true),
         json!([digest]),
         json!({"sha256": digest}),
+        json!(""),
+        json!("5E".repeat(32)),
+        json!("5e".repeat(32)[1..]),
+    ];
+    let unadmitted = [
+        json!("characterization"),
+        json!("another"),
+        json!(""),
+        json!(7),
+        Value::Null,
+        json!(["baseline"]),
     ];
     let ok = (0, Some((json!(true), json!("Unloadable"))));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     for (exit, reads) in [(0, ok), (1, cut)] {
-        let null = read(exit, "baseline", &Value::Null);
-        assert_eq!(null, reads, "exit {exit}: null beside the kind's rows");
-        let text = read(exit, "candidate", &digest);
+        for class in ["baseline", "noise"] {
+            let null = read(exit, &json!(class), &Value::Null);
+            assert_eq!(null, reads, "exit {exit}: null beside {class}");
+            let sealed = read(exit, &json!(class), &digest);
+            assert_eq!(sealed, (1, None), "exit {exit}: a digest beside {class}");
+        }
+        let text = read(exit, &json!("candidate"), &digest);
         assert_eq!(text, reads, "exit {exit}: a digest beside a candidate");
         for other in &others {
             for class in ["baseline", "candidate"] {
-                let refused = read(exit, class, other);
+                let refused = read(exit, &json!(class), other);
                 assert_eq!(refused, (1, None), "exit {exit}: {other} beside {class}");
+            }
+        }
+        for class in &unadmitted {
+            for targets in [&Value::Null, &digest] {
+                let refused = read(exit, class, targets);
+                assert_eq!(refused, (1, None), "exit {exit}: {class} beside {targets}");
             }
         }
     }

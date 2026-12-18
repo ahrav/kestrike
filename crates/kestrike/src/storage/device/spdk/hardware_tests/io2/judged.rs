@@ -5,7 +5,7 @@ use std::path::Component;
 
 use serde_json::{Value, json};
 
-use super::super::cell::inputs::Reader;
+use super::super::cell::inputs::{CLASSES, Reader};
 use super::super::cell::measure::tagged;
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::record::RECORD;
@@ -13,6 +13,7 @@ use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, limits_as_errors};
 use super::admission::KIND;
+use super::measure::class_admitted;
 use super::tenure::SHARE_PERCENT;
 
 /// The reason of a run whose record states a cut, or an exit other than 0.
@@ -80,11 +81,12 @@ directory holds no cell-record, where the record cannot be read or lacks a membe
 of another form, run, cycle or kind, or where its text is not, byte for byte, the text the measure case writes
 for the value the record parses to, with at most one line feed behind it. That rule refuses a record that
 states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
-well for a record whose targets_sha256 is neither null nor a text, for one that states the class candidate
-beside a targets_sha256 of null or another class beside a text there, for one that states a targets_sha256
-of null and, for either arm, another owed than the rows a run with no targets file owes, and for one that
-states a text there and, for either arm, an owed row that is none of the rows that arm owes with no targets
-file, or one row twice. Exit 1 as
+well for a record whose targets_sha256 is neither null nor a digest, for one whose class is no text or is none
+of baseline, noise and candidate, the classes the measure case runs under, for one that states the class
+candidate beside a targets_sha256 of null or another class beside a digest there, for one that states a
+targets_sha256 of null and, for either arm, another owed than the rows a run with no targets file owes, and
+for one that states a digest there and, for either arm, an owed row that is none of the rows that arm owes
+with no targets file, or one row twice. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
@@ -133,7 +135,7 @@ id of its line in arms.none.targets and a seen.refill_time that is not true; and
 true beside an entry of the record's spans whose phase is restart and whose hits is 0. The judge reads a
 recovered hit from a get of the restart span that hit, and the measure counts that row under the entry's hits.
 This rule reads the restart entry of spans alone, where the record holds one. The record states
-targets_sha256, as null or a text.
+targets_sha256, as null or a digest.
 Exit 1 as
 well where standard output refuses the line. Exit 2 with this text for a variable that is refused, and where
 the case cannot set the process to ignore SIGXFSZ, the signal of a write that meets the process's file size
@@ -167,14 +169,17 @@ struct Arm<'r> {
     relayed: u64,
 }
 
-/// A `candidate` record uses a string `targets_sha256` for the sealed targets file's digest and reports each arm's `owed` ids or null. Each list is held to the rows its arm can owe: every id is one of the arm's ids of [`Owed::plain`](super::relay::Owed::plain) for `kind`, and none stands twice, since a targets file's copy for an arm holds rows of that arm's measures alone and no id twice. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`.
+/// A `candidate` record states under `targets_sha256` the sealed targets file's digest, a text that [`digest`] takes, and reports each arm's `owed` ids or null. Each list is held to the rows its arm can owe: every id is one of the arm's ids of [`Owed::plain`](super::relay::Owed::plain) for `kind`, and none stands twice, since a targets file's copy for an arm holds rows of that arm's measures alone and no id twice. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`. The class is held to the classes the measure case runs under: a text among the cell's classes that [`class_admitted`](super::measure::class_admitted) takes, so `baseline`, `noise` and `candidate` stand and `characterization`, the raw volume's class, another text and a value that is no text are refused.
 fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), String> {
     let sealed = match stated(record, "targets_sha256")? {
         Value::Null => false,
-        Value::String(_) => true,
-        _ => return Err("the record's targets_sha256 is neither null nor a text".to_owned()),
+        text if digest(text) => true,
+        _ => return Err("the record's targets_sha256 is neither null nor a digest".to_owned()),
     };
-    if sealed != (stated(record, "class")? == "candidate") {
+    let class = (stated(record, "class")?.as_str())
+        .filter(|class| CLASSES.contains(class) && class_admitted(class).is_ok())
+        .ok_or("the record's class is none the measure case runs under")?;
+    if sealed != (class == "candidate") {
         return Err("the record's class and its targets_sha256 are not of one run".to_owned());
     }
     let plain = super::relay::Owed::plain(kind);
