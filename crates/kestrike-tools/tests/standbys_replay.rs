@@ -18,7 +18,7 @@ fn standbys_replays_its_frozen_cli_rows() {
             module_path: "quint/standbys_check.py",
             module_blob: "d2058c622258a25b280daa90a234e10b947a906a",
             model_path: "quint/standbys.qnt",
-            model_blob: "c90de63476596bc2981ad0637a4440d7b9250025",
+            model_blob: "2f77a044b4bfa67bd2ad0bc06c7071a5a8f2558f",
         },
         &[
             refused("typecheck-error"),
