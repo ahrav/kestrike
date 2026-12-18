@@ -1758,8 +1758,14 @@ pub(crate) struct Report {
     pub(crate) by_piece: Vec<u64>,
     pub(crate) same: Vec<u64>,
     pub(crate) profiles: Vec<Value>,
-    /// What the reading read of the unit the cycle's hold left, or `None` where no trip record stood: no
-    /// unit was held.
+    /// What the reading read of the unit the cycle's hold left. `None` where no trip record stood beside
+    /// a writes record that states no hold: the cycle held no unit, which by itself puts no reason into
+    /// `unread`. `None` as well where the reading took no trip record ([`tripped`]: a record it refuses,
+    /// or none beside a hold's line), where the road gave no read of a piece of the unit, and where the
+    /// writes record did not replay; `unread` then holds a reason, which is the reads' own where they
+    /// ended ahead of the unit, and not the trip record's. So `None` alone does not show that the cycle
+    /// held no unit. A unit whose pieces the road read in part is stated with the reads it gave, and a
+    /// piece that read short is a read of its piece: it is stated, with the class torn.
     pub(crate) held: Option<Unit>,
     pub(crate) observed: Observed,
 }
