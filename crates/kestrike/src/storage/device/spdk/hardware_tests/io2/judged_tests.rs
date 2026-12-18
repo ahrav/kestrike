@@ -1648,7 +1648,7 @@ fn restarted(record: &mut Value, hits: u64) {
     record["spans"] = spans.map(|(phase, hits)| span(phase, hits)).collect();
 }
 
-/// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`. The checker rejects the record with status 1. The checker accepts the same flag when `spans` is empty and `exit` is 0.
+/// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`, and so does a `restart` span whose `hits` are no unsigned whole number or are not stated. The checker rejects the record with status 1. The checker accepts the same flag when `spans` is empty and `exit` is 0.
 #[test]
 fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     let dir = holding();
@@ -1666,6 +1666,99 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
         record["undelivered"] = "BrokenPipe".into();
     });
     assert_eq!(exit, (1, None), "exit 1: a restart span of no hit");
+    for (what, hits) in [
+        ("null", Value::Null),
+        ("a text", json!("1")),
+        ("a negative number", json!(-1)),
+        ("a fraction", json!(1.5)),
+    ] {
+        let unread = figured(state, &|record| {
+            restarted(record, 1);
+            record["spans"][3]["hits"] = hits.clone();
+        });
+        assert_eq!(unread, (1, None), "hits that are {what}");
+    }
+    let unstated = figured(state, &|record| {
+        restarted(record, 1);
+        record["spans"][3].as_object_mut().unwrap().remove("hits");
+    });
+    assert_eq!(unstated, (1, None), "a restart span with no hits");
+}
+
+/// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to acknowledged fills, at exit 0 and at exit 1: its `completed` lies above its `fills_refused` and `fills_failed` together, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the measure case counts each fill of the refill under `completed` and a refused or a failed one under the other two as well. A span of six fills with five refused or failed stands; one with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the three counts state the most a `u64` holds.
+#[test]
+fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let refill = |exit: u64, counts: [Value; 3]| {
+        figured(state, &|record| {
+            restarted(record, 1);
+            assert_eq!(record["spans"][4]["phase"], "refill");
+            let [completed, refused, failed] = counts.clone();
+            let span = &mut record["spans"][4];
+            (span["completed"], span["fills_refused"]) = (completed, refused);
+            span["fills_failed"] = failed;
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+        })
+    };
+    let most = u64::MAX;
+    let stands = [
+        (0, json!(60250), json!(412.5)),
+        (1, Value::Null, Value::Null),
+    ];
+    for (exit, first, time) in stands {
+        let read = (0, Some((first, time)));
+        for counts in [[6, 0, 0], [6, 3, 2], [most, 0, most - 1]] {
+            let counts = counts.map(Value::from);
+            assert_eq!(
+                refill(exit, counts.clone()),
+                read,
+                "exit {exit}: {counts:?}"
+            );
+        }
+        for counts in [
+            [0, 0, 0],
+            [6, 6, 0],
+            [6, 3, 3],
+            [6, 4, 3],
+            [most, most, most],
+        ] {
+            let counts = counts.map(Value::from);
+            let refused = refill(exit, counts.clone());
+            assert_eq!(refused, (1, None), "exit {exit}: {counts:?}");
+        }
+        for counts in [
+            [Value::Null, json!(0), json!(0)],
+            [json!(6), json!("0"), json!(0)],
+            [json!(6), json!(0), json!(-1)],
+            [json!(6.5), json!(0), json!(0)],
+        ] {
+            let unread = refill(exit, counts.clone());
+            assert_eq!(unread, (1, None), "exit {exit}: {counts:?}");
+        }
+    }
+    let unstated = figured(state, &|record| {
+        restarted(record, 1);
+        let span = record["spans"][4].as_object_mut().unwrap();
+        span.remove("fills_failed");
+    });
+    assert_eq!(unstated, (1, None), "a refill span with no fills_failed");
+    // A record that states no refill as seen is held to no count of its refill span.
+    let unseen = figured(state, &|record| {
+        restarted(record, 1);
+        record["spans"][4]["completed"] = 0.into();
+        unlisted(record, "made.refill-time");
+        record["refill_time"] = Value::Null;
+        record["seen"]["refill_time"] = false.into();
+    });
+    assert_eq!(
+        unseen,
+        (0, Some((json!(60250), Value::Null))),
+        "no refill seen"
+    );
 }
 
 /// At exit 0, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`; at exit 1 the same record is admitted and both figures are null, as for every record whose exit is not 0. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
