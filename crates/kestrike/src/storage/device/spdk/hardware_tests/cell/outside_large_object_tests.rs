@@ -72,6 +72,83 @@ thread_local! {
     static COMPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `SERVED` holds the `Served` counts of the last replay on this thread.
     static SERVED: std::cell::Cell<Served> = const { std::cell::Cell::new(Served::new()) };
+    static LIFE: std::cell::Cell<Life> = const { std::cell::Cell::new(Life::new()) };
+    static SECONDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static LIVED: std::cell::Cell<Lived> = const { std::cell::Cell::new(Lived::new()) };
+}
+
+const WEEK3_SECOND: u32 = 14 * 86_400;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Life {
+    lifetime_seconds: u64,
+    renew: bool,
+    keep_seconds: u64,
+    rest_seconds: u64,
+    rewrite: bool,
+    touch: bool,
+}
+
+impl Life {
+    const fn new() -> Self {
+        Self {
+            lifetime_seconds: 0,
+            renew: false,
+            keep_seconds: 0,
+            rest_seconds: 0,
+            rewrite: false,
+            touch: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Lived {
+    miss_first: u64,
+    miss_expired: u64,
+    miss_evicted: u64,
+    renewed: u64,
+    renewed_units: u64,
+    expired: u64,
+    sweep_visits: u64,
+    most_sweep: u64,
+    sweep_calls: u64,
+    evicted: u64,
+    evicted_gone: u64,
+    evicted_fresh: u64,
+    maintain_calls: u64,
+    maintain_nanos: u64,
+    again_hit: u64,
+    again_lost: u64,
+    again_expired: u64,
+    rewritten: u64,
+    touched: u64,
+}
+
+impl Lived {
+    const fn new() -> Self {
+        Self {
+            miss_first: 0,
+            miss_expired: 0,
+            miss_evicted: 0,
+            renewed: 0,
+            renewed_units: 0,
+            expired: 0,
+            sweep_visits: 0,
+            most_sweep: 0,
+            sweep_calls: 0,
+            evicted: 0,
+            evicted_gone: 0,
+            evicted_fresh: 0,
+            maintain_calls: 0,
+            maintain_nanos: 0,
+            again_hit: 0,
+            again_lost: 0,
+            again_expired: 0,
+            rewritten: 0,
+            touched: 0,
+        }
+    }
 }
 
 /// `Served` classifies a replay hit by whether the memory tier holds the requested key.
@@ -360,6 +437,7 @@ struct Run<'s> {
     /// The domain's reading in the last maintenance call that examined it, and that call's evictions, its headroom visits and whether it left work.
     domain: Option<DomainReport>,
     last: (usize, usize, bool),
+    lived: Lived,
 }
 
 struct Flying {
@@ -382,9 +460,17 @@ impl Run<'_> {
         self.window.maintain_calls += 1;
         let start = std::time::Instant::now();
         let maintained = self.storage.maintain(&mut work);
-        self.window.maintain_nanos += start.elapsed().as_nanos() as u64;
+        let nanos = start.elapsed().as_nanos() as u64;
+        self.window.maintain_nanos += nanos;
+        self.lived.maintain_calls += 1;
+        self.lived.maintain_nanos += nanos;
         match maintained {
             Ok(Maintained::Open(report)) => {
+                self.lived.expired += report.expired as u64;
+                self.lived.sweep_visits += report.expiry.visited as u64;
+                self.lived.most_sweep = (self.lived.most_sweep).max(report.expiry.visited as u64);
+                self.lived.sweep_calls += u64::from(report.expiry.visited > 0);
+                self.lived.evicted += report.evicted as u64;
                 self.domain = report.domain.or(self.domain);
                 self.last = (report.evicted, report.headroom.visited, report.more_work);
                 self.window.evicted += report.evicted as u64;
@@ -401,8 +487,14 @@ impl Run<'_> {
                 if let (Some(member), true) = (victim, self.now > 0) {
                     let slot = member.allocation.slot_index();
                     match outside_deadline::gone(self.storage, slot, self.now) {
-                        true => self.window.evicted_gone += 1,
-                        false => self.window.evicted_fresh += 1,
+                        true => {
+                            self.window.evicted_gone += 1;
+                            self.lived.evicted_gone += 1;
+                        }
+                        false => {
+                            self.window.evicted_fresh += 1;
+                            self.lived.evicted_fresh += 1;
+                        }
                     }
                 }
             }
@@ -908,6 +1000,7 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         work,
         domain: None,
         last: (0, 0, false),
+        lived: Lived::default(),
     };
     let mut flights = Flights {
         limit: flight,
@@ -1796,16 +1889,22 @@ fn recorded(path: &std::path::Path, skip: u64, count: u64, cap: u64) -> Recorded
     let mut law = Law::default();
     let mut first: HashMap<u64, (u64, u64)> = HashMap::new();
     let mut requests = Vec::new();
+    let mut seconds = Vec::new();
     let one = extent_units(EXTENT_PAYLOAD);
     for (at, line) in lines.enumerate().skip(skip as usize).take(count as usize) {
         let line = line.unwrap_or_else(|error| panic!("line {}: {error}", at + 1));
         let mut words = line.split(' ');
-        let (Some(key), Some(bytes), None) = (words.next(), words.next(), words.next()) else {
+        let (Some(key), Some(bytes), second, None) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
             panic!("line {}: {line:?}", at + 1);
         };
         let (Ok(key), Ok(bytes)) = (key.parse::<i64>(), bytes.parse::<u64>()) else {
             panic!("line {}: {line:?}", at + 1);
         };
+        let second = second.map(|word| {
+            (word.parse::<u32>()).unwrap_or_else(|_| panic!("line {}: {line:?}", at + 1))
+        });
         let key = key as u64;
         law.lines += 1;
         law.bytes = law.bytes.saturating_add(bytes);
@@ -1819,6 +1918,7 @@ fn recorded(path: &std::path::Path, skip: u64, count: u64, cap: u64) -> Recorded
             continue;
         };
         requests.push((key, u16::try_from(units - 1).expect("a class index")));
+        seconds.extend(second);
         law.request_units += units;
         let group = &mut law.sized[SIZED.partition_point(|&bound| bound < units)];
         *group = (group.0 + 1, group.1 + units);
@@ -1829,6 +1929,17 @@ fn recorded(path: &std::path::Path, skip: u64, count: u64, cap: u64) -> Recorded
         }
     }
     assert_eq!(law.lines, count, "{path:?} behind {skip} lines");
+    assert!(
+        seconds.is_empty() || seconds.len() == requests.len(),
+        "{path:?}: {} seconds for {} requests",
+        seconds.len(),
+        requests.len()
+    );
+    assert!(
+        seconds.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{path:?}: a second below the one before"
+    );
+    SECONDS.with(|held| *held.borrow_mut() = seconds);
     for &(bytes, asked) in first.values() {
         let Some(units) = units_of(bytes, cap) else {
             law.above.0 += 1;
@@ -2287,7 +2398,23 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     TURN_WAITS.with(|setting| setting.set(256));
     FILLED.with(|filled| filled.borrow_mut().clear());
     crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
-    outside_deadline::set(0, 0, 0);
+    let life = LIFE.with(std::cell::Cell::get);
+    let seconds = SECONDS.with(|held| std::mem::take(&mut *held.borrow_mut()));
+    let clocked = !seconds.is_empty();
+    let lifetime = life.lifetime_seconds * NANOS;
+    assert!(
+        seconds.len() == requests.len() || (seconds.is_empty() && lifetime == 0),
+        "{} seconds for {} requests under a lifetime of {} s",
+        seconds.len(),
+        requests.len(),
+        life.lifetime_seconds
+    );
+    outside_deadline::set(
+        life.keep_seconds * NANOS,
+        if life.renew { lifetime } else { 0 },
+        life.rest_seconds * NANOS,
+    );
+    outside_deadline::take_renewed();
     EXPIRES_AT.with(|at| at.set(u64::MAX));
     let layout = shape.admitted().expect("an admitted layout");
     let payload = shape.payload(&layout).expect("a payload") as u64;
@@ -2325,6 +2452,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         work: 1 << 20,
         domain: None,
         last: (0, 0, false),
+        lived: Lived::default(),
     };
     let mut traced = 0u64;
     let fit = payload / unit * law.keys.max(1) / law.key_units.max(1);
@@ -2357,7 +2485,61 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let started = std::time::Instant::now();
     let from = (replay.from as usize).min(requests.len());
     let mut open = replay.open;
+    let mut filled_at: HashMap<u64, u32> = HashMap::new();
+    let mut stood: HashSet<u64> = HashSet::new();
+    let mut marked = false;
+    let lived_line = |run: &Run<'_>, tallies: &[Tally; 2], at: usize, second: u32, mark: &str| {
+        let sum = |of: fn(&Tally) -> u64| of(&tallies[0]) + of(&tallies[1]);
+        let (residents, gone) = match (mark, run.now) {
+            ("step", _) | (_, 0) => (0, 0),
+            (_, now) => outside_deadline::standing(run.storage, now),
+        };
+        let lived = run.lived;
+        println!(
+            "RS {name} life at={at} second={second} requests={} hits={} fills={} fill_units={} unfilled={} refused={} written={} free_units={} renewed={} renewed_units={} miss_first={} miss_expired={} miss_evicted={} expired={} sweep_visits={} most_sweep={} sweep_calls={} evicted={} evicted_gone={} evicted_fresh={} maintain_calls={} maintain_nanos={} again_hit={} again_lost={} again_expired={} rewritten={} touched={} residents={residents} standing_gone={gone} mark={mark}",
+            sum(|half| half.requests),
+            sum(|half| half.hits),
+            sum(|half| half.fills),
+            sum(|half| half.fill_units),
+            sum(|half| half.unfilled),
+            sum(|half| half.refused),
+            run.published,
+            free_units(run.storage),
+            lived.renewed,
+            lived.renewed_units,
+            lived.miss_first,
+            lived.miss_expired,
+            lived.miss_evicted,
+            lived.expired,
+            lived.sweep_visits,
+            lived.most_sweep,
+            lived.sweep_calls,
+            lived.evicted,
+            lived.evicted_gone,
+            lived.evicted_fresh,
+            lived.maintain_calls,
+            lived.maintain_nanos,
+            lived.again_hit,
+            lived.again_lost,
+            lived.again_expired,
+            lived.rewritten,
+            lived.touched,
+        );
+    };
     for (at, &(key, class)) in requests.iter().enumerate().skip(from) {
+        let tick = seconds.get(at).copied().unwrap_or(0);
+        if clocked && !marked && tick >= WEEK3_SECOND {
+            marked = true;
+            lived_line(&run, &tallies, at, tick, "week3");
+        }
+        if clocked {
+            run.now = NANOS * (1 + u64::from(tick));
+            run.storage.platform.ticks(&[Some(run.now)]);
+        }
+        if lifetime > 0 {
+            EXPIRES_AT.with(|cell| cell.set(run.now + lifetime));
+        }
+        let mut rewriting = false;
         if open && run.window.evicted > 0 {
             open = false;
             println!(
@@ -2400,6 +2582,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             };
             match run.one(&mut ops, get) {
                 Outcome::Hit => {
+                    if stood.remove(&key) {
+                        run.lived.again_hit += 1;
+                    }
                     tally.hits += 1;
                     tally.hit_units += units;
                     let commands = run.reads.len() as u64;
@@ -2430,7 +2615,46 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                         run.window.peak = run.window.peak.max(peak);
                     }
                 }
+                Outcome::Miss if outside_deadline::take_renewed() > 0 => {
+                    run.lived.miss_expired += 1;
+                    if stood.remove(&key) {
+                        run.lived.again_expired += 1;
+                    }
+                    if life.rewrite {
+                        run.take();
+                        let invalidate = Request {
+                            op: Op::Invalidate,
+                            ..get
+                        };
+                        let outcome = run.one(&mut ops, invalidate);
+                        assert_eq!(outcome, Outcome::Acked, "invalidate {key}");
+                        run.lived.rewritten += 1;
+                        rewriting = true;
+                        leave.push(key);
+                    } else {
+                        run.lived.renewed += 1;
+                        run.lived.renewed_units += units;
+                        filled_at.insert(key, tick);
+                        stood.insert(key);
+                    }
+                }
                 Outcome::Miss => {
+                    if stood.remove(&key) {
+                        run.lived.again_lost += 1;
+                    }
+                    if clocked {
+                        let field = match filled_at.get(&key) {
+                            None => &mut run.lived.miss_first,
+                            Some(&filled)
+                                if lifetime > 0
+                                    && u64::from(tick - filled) >= life.lifetime_seconds =>
+                            {
+                                &mut run.lived.miss_expired
+                            }
+                            Some(_) => &mut run.lived.miss_evicted,
+                        };
+                        *field += 1;
+                    }
                     if log.as_mut().is_some_and(|log| log.forget(key)) {
                         tally.log.lost += 1;
                     }
@@ -2534,6 +2758,23 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                     tally.fills += 1;
                     tally.fill_units += units;
                     tally.large.0 += u64::from(units > 32);
+                    if clocked {
+                        filled_at.insert(key, tick);
+                    }
+                    if rewriting {
+                        stood.insert(key);
+                        if life.touch {
+                            let touch = Request {
+                                op: Op::Get,
+                                version: 1,
+                                ..fill
+                            };
+                            let outcome = run.one(&mut ops, touch);
+                            assert_eq!(outcome, Outcome::Hit, "touch {key}");
+                            run.take();
+                            run.lived.touched += 1;
+                        }
+                    }
                     if let Some(memory) = memory.as_mut() {
                         memory.enter(key, units);
                     }
@@ -2608,6 +2849,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             last = now;
         }
         if replay.every > 0 && (at as u64 + 1).is_multiple_of(replay.every) {
+            if clocked {
+                lived_line(&run, &tallies, at + 1, tick, "step");
+            }
             let sum = |of: fn(&Tally) -> u64| of(&tallies[0]) + of(&tallies[1]);
             println!(
                 "RS {name} step at={} requests={} hits={} fills={} fill_units={} dropped={} refused={} unfilled={} written={} free_units={} open={}",
@@ -2672,6 +2916,13 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         memory.as_ref().map_or(0, |memory| memory.used),
     );
     SERVED.with(|last| last.set(served));
+    if clocked {
+        let second = seconds.last().copied().unwrap_or(0);
+        lived_line(&run, &tallies, requests.len(), second, "end");
+    }
+    LIVED.with(|last| last.set(run.lived));
+    outside_deadline::set(0, 0, 0);
+    EXPIRES_AT.with(|at| at.set(u64::MAX));
     tallies[1].written = run.published - base;
     tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
@@ -2711,7 +2962,10 @@ fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
         false => sketched(&name, &requests, &replay.rates, replay.salts),
     };
     let tallies = match replay.mib {
-        0 => [Tally::default(); 2],
+        0 => {
+            SECONDS.with(|held| held.borrow_mut().clear());
+            [Tally::default(); 2]
+        }
         _ => stored(&name, replay, &requests, &law),
     };
     if replay.mib > 0 {
@@ -2732,6 +2986,17 @@ fn outside_probe_replays_a_recorded_stream() {
     let tier: u64 = setting("OUTSIDE_RS_TIER", 0);
     MEMORY.with(|memory| memory.set((tier << 20) / IO_UNIT as u64));
     COMPOSED.with(|composed| composed.set(setting("OUTSIDE_RS_CELL", false)));
+    LIFE.with(|life| {
+        life.set(Life {
+            lifetime_seconds: setting("OUTSIDE_RS_LIFE", 0),
+            renew: setting("OUTSIDE_RS_RENEW", false),
+            keep_seconds: setting("OUTSIDE_RS_KEEP", 0),
+            rest_seconds: setting("OUTSIDE_RS_REST", 0),
+            rewrite: setting("OUTSIDE_RS_REWRITE", false),
+            touch: setting("OUTSIDE_RS_TOUCH", false),
+        });
+    });
+    println!("RS life {:?}", LIFE.with(std::cell::Cell::get));
     replayed(&Replay {
         path: path.into(),
         skip: setting("OUTSIDE_RS_SKIP", 0),
@@ -3512,4 +3777,193 @@ fn outside_probe_a_fill_enters_the_memory_tier() {
             ..Served::default()
         }
     );
+}
+
+fn lived(path: &std::path::Path, lines: u64, life: Life) -> (Tally, Lived) {
+    LIFE.with(|held| held.set(life));
+    let (_, [first, later], _) = replayed(&Replay {
+        path: path.to_path_buf(),
+        requests: lines,
+        ..plain(256)
+    });
+    LIFE.with(|held| held.set(Life::default()));
+    let sum = Tally {
+        requests: first.requests + later.requests,
+        hits: first.hits + later.hits,
+        fills: first.fills + later.fills,
+        fill_units: first.fill_units + later.fill_units,
+        written: first.written + later.written,
+        ..Tally::default()
+    };
+    (sum, LIVED.with(std::cell::Cell::get))
+}
+
+/// 40 rounds over 300 keys of 1 to 60 units, one round each 100 seconds, on a pool that holds every key. With no lifetime each key is filled once. Under a lifetime of 1,000 seconds each key's request in rounds 10, 20 and 30 is a miss on an expired object and fills the key again. Under the renewal with the sweep held back those requests are misses that write nothing, and under the rewrite they invalidate the standing object and fill the key again; with the touch set, one get follows each of those fills and is counted as no request.
+#[test]
+fn outside_probe_a_lifetime_fills_a_held_key_again_each_span_and_a_renewal_writes_none_of_them() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds) = (300u64, 40u64);
+    for round in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} {} {}", (key % 60) * 4096 + 100, round * 100).expect("a line");
+        }
+    }
+    drop(file);
+    let lines = keys * rounds;
+    let (none, none_lived) = lived(&path, lines, Life::default());
+    let (timed, timed_lived) = lived(
+        &path,
+        lines,
+        Life {
+            lifetime_seconds: 1000,
+            renew: false,
+            ..Life::default()
+        },
+    );
+    let (renewed, renewed_lived) = lived(
+        &path,
+        lines,
+        Life {
+            lifetime_seconds: 1000,
+            renew: true,
+            keep_seconds: 1_000_000,
+            ..Life::default()
+        },
+    );
+    assert_eq!(
+        (none.requests, none.fills, none.hits),
+        (lines, keys, lines - keys),
+        "{none:?}"
+    );
+    assert_eq!(
+        (
+            none_lived.miss_first,
+            none_lived.miss_expired,
+            none_lived.miss_evicted
+        ),
+        (keys, 0, 0),
+        "{none_lived:?}"
+    );
+    assert_eq!(
+        (none_lived.expired, none_lived.renewed),
+        (0, 0),
+        "{none_lived:?}"
+    );
+    assert_eq!(
+        (timed.fills, timed.hits, timed.fill_units, timed.written),
+        (
+            4 * keys,
+            lines - 4 * keys,
+            4 * none.fill_units,
+            4 * none.written
+        ),
+        "{timed:?} {none:?}"
+    );
+    assert_eq!(
+        (
+            timed_lived.miss_first,
+            timed_lived.miss_expired,
+            timed_lived.miss_evicted
+        ),
+        (keys, 3 * keys, 0),
+        "{timed_lived:?}"
+    );
+    assert!(
+        timed_lived.expired > 0 && timed_lived.expired <= 3 * keys,
+        "{timed_lived:?}"
+    );
+    assert_eq!(timed_lived.renewed, 0, "{timed_lived:?}");
+    assert_eq!(
+        (
+            renewed.fills,
+            renewed.hits,
+            renewed.fill_units,
+            renewed.written
+        ),
+        (keys, lines - 4 * keys, none.fill_units, none.written),
+        "{renewed:?} {none:?}"
+    );
+    assert_eq!(
+        (
+            renewed_lived.renewed,
+            renewed_lived.miss_expired,
+            renewed_lived.expired
+        ),
+        (3 * keys, 3 * keys, 0),
+        "{renewed_lived:?}"
+    );
+    assert_eq!(
+        (
+            renewed_lived.again_hit,
+            renewed_lived.again_lost,
+            renewed_lived.again_expired,
+            renewed_lived.rewritten
+        ),
+        (3 * keys, 0, 0, 0),
+        "{renewed_lived:?}"
+    );
+    let (rewritten, rewritten_lived) = lived(
+        &path,
+        lines,
+        Life {
+            lifetime_seconds: 1000,
+            renew: true,
+            keep_seconds: 1_000_000,
+            rewrite: true,
+            ..Life::default()
+        },
+    );
+    assert_eq!(
+        (rewritten.fills, rewritten.hits, rewritten.written),
+        (timed.fills, timed.hits, timed.written),
+        "{rewritten:?} {timed:?}"
+    );
+    assert_eq!(
+        (
+            rewritten_lived.rewritten,
+            rewritten_lived.again_hit,
+            rewritten_lived.again_lost,
+            rewritten_lived.renewed,
+            rewritten_lived.expired
+        ),
+        (3 * keys, 3 * keys, 0, 0, 0),
+        "{rewritten_lived:?}"
+    );
+    let (touched, touched_lived) = lived(
+        &path,
+        lines,
+        Life {
+            lifetime_seconds: 1000,
+            renew: true,
+            keep_seconds: 1_000_000,
+            rewrite: true,
+            touch: true,
+            ..Life::default()
+        },
+    );
+    assert_eq!(
+        (
+            touched.requests,
+            touched.fills,
+            touched.hits,
+            touched.written
+        ),
+        (lines, timed.fills, timed.hits, timed.written),
+        "{touched:?} {timed:?}"
+    );
+    assert_eq!(
+        (
+            touched_lived.rewritten,
+            touched_lived.touched,
+            touched_lived.again_hit
+        ),
+        (3 * keys, 3 * keys, 3 * keys),
+        "{touched_lived:?}"
+    );
+    assert_eq!(rewritten_lived.touched, 0, "{rewritten_lived:?}");
 }
