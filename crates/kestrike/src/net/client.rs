@@ -125,7 +125,7 @@ pub enum SessionState {
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
     Active,
-    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it. A late CHALLENGE reopens the handshake behind spent resends alone: a refusal of the session table retires the peer, which takes no reply, and an abandonment draws a bootstrap sequence that no CHALLENGE to the ended opening echoes.
+    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it. A late CHALLENGE reopens the handshake behind spent resends alone: a refusal of the session table means a retired peer, which takes no reply, and an abandonment draws a bootstrap sequence that no CHALLENGE to the ended opening echoes.
     Failed,
 }
 
