@@ -14,8 +14,10 @@
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
-//!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
+//!   silent past the restart grace after a status other than parked or closing, reads `Starting` or `Recovering`
+//!   after more than [`LOOP_STARTS`] incarnations in a row whose statuses read neither `Serving` nor `Standby`
+//!   (RESTART-LOOP), or has no status in the agent's table for longer than the restart grace since the first sync in
+//!   the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
 //!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
@@ -131,6 +133,8 @@ pub const RESTART_GRACE_US: u64 = 60_000_000;
 pub const STALE_US: u64 = 3 * STATUS_US;
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
+/// HOST-HEALTH reads a restart loop past this many incarnations in a row short of `Serving` and `Standby`.
+pub const LOOP_STARTS: u32 = 4;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
 /// agent's reading is one class of evidence: a silent or declared suspicion nominates on these votes while every
 /// counted vote reads silent or declared and the observer's brake on correlated declarations does not hold, and a
@@ -370,6 +374,9 @@ pub struct Agent {
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
     newest: Vec<(VolumeId, Incarnation)>,
+    /// For each volume, its incarnations in a row whose statuses read neither `Serving` nor `Standby`
+    /// (RESTART-LOOP of HOST-HEALTH).
+    short: Vec<(VolumeId, u32)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
@@ -444,6 +451,7 @@ impl Agent {
             build,
             latched: Vec::new(),
             newest: Vec::new(),
+            short: Vec::new(),
             synced: None,
         })
     }
@@ -822,9 +830,23 @@ impl Agent {
             if earlier || fell {
                 continue;
             }
+            let rose = newest.is_none_or(|at| status.incarnation > self.newest[at].1);
             match newest {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
+            }
+            // RESTART-LOOP: each later incarnation of the volume counts once, and a serving or standby status clears
+            // the count.
+            let at = (self.short.iter()).position(|&(volume, _)| volume == status.volume);
+            let at = at.unwrap_or_else(|| {
+                self.short.push((status.volume, 0));
+                self.short.len() - 1
+            });
+            let count = &mut self.short[at].1;
+            match status.phase {
+                Phase::Serving | Phase::Standby => *count = 0,
+                _ if rose => *count = count.saturating_add(1),
+                _ => {}
             }
             match status.tenure {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
@@ -1002,7 +1024,8 @@ impl Agent {
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
     /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
-    /// set another.
+    /// set another. A process loops while its status reads `Starting` or `Recovering` and its volume has started more
+    /// than [`LOOP_STARTS`] incarnations in a row whose statuses read neither `Serving` nor `Standby`.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1019,7 +1042,15 @@ impl Agent {
         let named = |kept: &Received| {
             (self.standby_named).contains(&(kept.status.shard, kept.status.volume))
         };
-        let unhealthy = unreported || (self.statuses.iter()).any(|kept| quiet(kept) && named(kept));
+        let looping = |kept: &Received| {
+            let status = &kept.status;
+            let counted =
+                |&(volume, count): &(VolumeId, u32)| volume == status.volume && count > LOOP_STARTS;
+            matches!(status.phase, Phase::Starting | Phase::Recovering)
+                && self.short.iter().any(counted)
+        };
+        let unhealthy = unreported
+            || (self.statuses.iter()).any(|kept| (quiet(kept) || looping(kept)) && named(kept));
         #[cfg(test)]
         let unhealthy = unhealthy || tests::any_hold(self.statuses.iter().any(quiet));
         !unhealthy

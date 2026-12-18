@@ -39,6 +39,8 @@ enum Fault {
     DriverAttachRefuses,
     ClockUntrusted,
     ReservationUnheld,
+    /// The vetting step refuses in this many starts, and each later start serves.
+    Clears(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,7 +277,12 @@ fn looping(fault: Fault, policy: Policy, vote: Vote) -> Looped {
             reading: watching(&hosting, &core, unwinds),
             ..Drive::plain()
         };
-        let drive = match fault {
+        let acting = match fault {
+            Fault::Clears(refused) if starts.len() < refused => Fault::VetRefuses,
+            Fault::Clears(_) => Fault::Serves,
+            fault => fault,
+        };
+        let drive = match acting {
             Fault::Serves => {
                 let mut turns = 0;
                 Drive {
@@ -324,6 +331,7 @@ fn looping(fault: Fault, policy: Policy, vote: Vote) -> Looped {
                 park_calls: u32::try_from(GRACES).unwrap(),
                 ..plain
             },
+            Fault::Clears(_) => unreachable!("a clearing fault acts as one of its two parts"),
         };
         if fault == Fault::RoleReadUnavailable {
             hosting.borrow_mut().frozen = true;
@@ -447,8 +455,24 @@ fn reports_name_no_entry(name: &str, run: &Looped) {
     assert_eq!(run.firing, missing_alone(), "{name}");
 }
 
+/// The agents' clock at the fifth start under the supervisor's own terms, after backoffs of 1, 2, 4 and 8 s.
+const FIFTH_START_US: u64 = 15_000_000;
+
+/// Asserts that the health bit of `run` first read false within 200 windows of the fifth start and at every
+/// window from then on, and returns the agents' clock at that first window.
+fn unhealthy_from_the_fifth_start(name: &str, run: &Looped) -> u64 {
+    let read = &run.read;
+    let first = read.first_unhealthy_us.expect(name);
+    assert!(
+        (FIFTH_START_US..FIFTH_START_US + 200 * H).contains(&first),
+        "{name}: {first}"
+    );
+    assert_eq!(read.unhealthy_turns, read.turns - first / H + 1, "{name}");
+    first
+}
+
 #[test]
-fn an_owner_whose_every_incarnation_ends_with_a_rerun_a_fault_or_a_signal_reads_healthy_and_is_never_nominated()
+fn an_owner_whose_every_incarnation_ends_with_a_rerun_a_fault_or_a_signal_is_nominated_at_its_fifth_start()
  {
     for (fault, exit, bumps) in loops() {
         let name = format!("{fault:?}");
@@ -456,19 +480,11 @@ fn an_owner_whose_every_incarnation_ends_with_a_rerun_a_fault_or_a_signal_reads_
         // Backoffs of 1, 2 and 4 s and then 8 s each: 40 starts in five graces of 60 s.
         assert_eq!(run.starts.len(), 40, "{name}");
         each_start_ended(&name, &run, &exit, fault == Fault::Signal);
+        let first = unhealthy_from_the_fifth_start(&name, &run);
+        assert_eq!(nominated_behind(&name, &run), first, "{name}");
         let read = &run.read;
-        assert!(read.turns >= GRACES * RESTART_GRACE_US / H, "{name}");
         assert_eq!(read.phases, [Phase::Starting], "{name}");
-        assert_eq!(
-            (read.unhealthy_turns, read.reports_unhealthy),
-            (0, 0),
-            "{name}"
-        );
-        assert_eq!(
-            (read.nominated_us, &run.kinds[..]),
-            (None, &[][..]),
-            "{name}"
-        );
+        assert!(read.reports_unhealthy > 0, "{name}");
         reports_name_no_entry(&name, &run);
         let [before, after] = run.attempts;
         let bumped = if bumps { 40 } else { 0 };
@@ -564,17 +580,13 @@ fn a_refused_restart_s_silent_park_reads_unhealthy_a_grace_later_and_is_nominate
 }
 
 #[test]
-fn the_loop_under_a_cap_past_the_grace_is_nominated_in_its_first_backoff_past_the_grace() {
+fn the_fifth_start_is_the_bound_under_a_cap_past_the_grace_as_well() {
     for (fault, exit, _) in [loops()[1].clone(), loops()[4].clone()] {
         let name = format!("{fault:?}");
         let run = looping(fault, waiting_past_the_grace(), DECLARED);
         each_start_ended(&name, &run, &exit, false);
-        // The seventh end stands 63 s of backoff behind the first start, and its backoff of 64 s passes the grace.
-        let past = 63_000_000 + RESTART_GRACE_US;
-        let first = nominated_behind(&name, &run);
-        assert!((past..past + 200 * H).contains(&first), "{name}: {first}");
-        let read = &run.read;
-        assert!(read.unhealthy_turns * 2 < read.turns, "{name}: {read:?}");
+        let first = unhealthy_from_the_fifth_start(&name, &run);
+        assert_eq!(nominated_behind(&name, &run), first, "{name}");
         reports_name_no_entry(&name, &run);
     }
 }
@@ -582,14 +594,98 @@ fn the_loop_under_a_cap_past_the_grace_is_nominated_in_its_first_backoff_past_th
 #[test]
 fn probers_that_read_a_stall_or_a_live_host_nominate_no_looping_owner() {
     for vote in [Vote::Dead(Failure::Gray), Vote::Alive] {
+        let name = format!("{vote:?}");
         let (fault, exit, _) = loops()[4].clone();
         let run = looping(fault, own_terms(), vote);
-        each_start_ended("votes", &run, &exit, false);
-        let read = &run.read;
-        assert_eq!(
-            (read.unhealthy_turns, read.nominated_us),
-            (0, None),
-            "{vote:?}"
+        each_start_ended(&name, &run, &exit, false);
+        unhealthy_from_the_fifth_start(&name, &run);
+        assert_eq!(run.read.nominated_us, None, "{name}");
+    }
+}
+
+#[test]
+fn a_fault_that_clears_within_three_starts_leaves_the_owner_healthy() {
+    let run = looping(Fault::Clears(3), own_terms(), DECLARED);
+    let served = run.starts.iter().skip(3);
+    assert!(served.clone().count() > 1);
+    assert!(served.clone().all(|start| start.exit == Exit::Stopped));
+    let read = &run.read;
+    assert_eq!(read.phases, [Phase::Starting, Phase::Serving]);
+    assert_eq!((read.unhealthy_turns, read.nominated_us), (0, None));
+}
+
+#[test]
+fn a_fifth_start_that_serves_is_nominated_ahead_of_its_first_serving_status() {
+    let run = looping(Fault::Clears(4), own_terms(), DECLARED);
+    assert_eq!(run.starts[4].exit, Exit::Stopped);
+    let read = &run.read;
+    assert_eq!(read.phases, [Phase::Starting, Phase::Serving]);
+    let first = nominated_behind("fifth", &run);
+    assert!(
+        (FIFTH_START_US..FIFTH_START_US + 200 * H).contains(&first),
+        "{first}"
+    );
+    // The bit reads true again from the fifth start's first `Serving` status on.
+    assert!((5..100).contains(&read.unhealthy_turns), "{read:?}");
+}
+
+/// Publishes `status` as the owner's process, turns both agents one window and returns the health bit.
+fn fed(hosting: &mut Hosting, status: Status) -> bool {
+    assert!(hosting.link.status.publish(status), "the cell is free");
+    hosting.turn();
+    hosting.agent.healthy(hosting.now)
+}
+
+#[test]
+fn the_loop_count_rises_once_an_incarnation_and_reads_in_the_starting_and_recovering_phases_alone()
+{
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let link: &'static Link = Box::leak(Box::default());
+    let mut hosting = Hosting::over(&world, link, DECLARED);
+    let (shard, volume) = (hosting.record.shard, hosting.record.active);
+    let status = |incarnation: u64, phase| {
+        let run = (
+            PID,
+            Incarnation::new(incarnation).expect("an incarnation above zero"),
         );
+        Status::idle(shard, volume, run, phase)
+    };
+    for incarnation in 1..=4 {
+        assert!(fed(&mut hosting, status(incarnation, Phase::Starting)));
+        for _ in 0..5 {
+            assert!(fed(&mut hosting, status(incarnation, Phase::Recovering)));
+        }
+    }
+    assert!(!fed(&mut hosting, status(5, Phase::Starting)));
+    assert!(!fed(&mut hosting, status(5, Phase::Recovering)));
+    assert!(fed(&mut hosting, status(5, Phase::Parked)));
+    assert!(fed(&mut hosting, status(5, Phase::Closing)));
+    assert!(!fed(&mut hosting, status(6, Phase::Starting)));
+    assert!(fed(&mut hosting, status(6, Phase::Standby)));
+    assert!(fed(&mut hosting, status(7, Phase::Starting)));
+}
+
+#[test]
+fn a_loop_on_a_shard_whose_record_names_no_standby_leaves_the_host_healthy() {
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: None,
+        ..record
+    });
+    let link: &'static Link = Box::leak(Box::default());
+    let mut hosting = Hosting::over(&world, link, DECLARED);
+    assert_eq!(hosting.record.standby, None);
+    let (shard, volume) = (hosting.record.shard, hosting.record.active);
+    for incarnation in 1..=8 {
+        let run = (
+            PID,
+            Incarnation::new(incarnation).expect("an incarnation above zero"),
+        );
+        let starting = Status::idle(shard, volume, run, Phase::Starting);
+        assert!(fed(&mut hosting, starting), "start {incarnation}");
     }
 }
