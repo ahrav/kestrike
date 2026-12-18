@@ -4,7 +4,7 @@
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
 //! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
-//! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows or passes the limit is refused as the configuration's, naming `entries`, with nothing allocated. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
+//! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. Nothing is allocated either way. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //!
@@ -84,7 +84,7 @@ impl Dataplane {
 
 /// What one hosted client starts from.
 ///
-/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. The start charges that product, `entries × (metadata_cap + body_cap)` bytes, to its budget of `dataplane.engine_bytes` first, ahead of the allocation and of any native step, and refuses a product that overflows or passes the budget as a configuration error that names `entries`.
+/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. The start charges that product, `entries × (metadata_cap + body_cap)` bytes, to its budget of `dataplane.engine_bytes` first, ahead of the allocation and of any native step, and refuses a product that overflows as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub dataplane: Dataplane,
@@ -145,8 +145,13 @@ pub enum ConfigError {
     Sources,
     /// Fewer entries than the client's request slots.
     Entries,
-    /// The entries' buffers do not fit the start's budget: `entries × (metadata_cap + body_cap)` bytes overflow, where `requested` reads `usize::MAX`, or pass what `dataplane.engine_bytes` leaves.
+    /// The entries' buffers cannot be counted: `entries × (metadata_cap + body_cap)` bytes overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
+    /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's buffers are it.
+    EngineBytes {
+        exceeded: EngineBudgetExceeded,
+        part: &'static str,
+    },
 }
 
 impl ConfigError {
@@ -173,6 +178,7 @@ impl ConfigError {
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
             Self::Sources => "dataplane.pools",
             Self::Entries | Self::EntryBytes(_) => "entries",
+            Self::EngineBytes { .. } => "dataplane.engine_bytes",
         }
     }
 }
@@ -277,7 +283,7 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// `EntryBytes` for a product that overflows `usize` or passes what `budget` has left; `budget` is unchanged.
+    /// `EntryBytes` for a product that overflows `usize`, and `EngineBytes` with the part `entries` for one that passes what `budget` has left; `budget` is unchanged.
     pub(crate) fn charge_entries(&self, budget: &mut EngineBudget) -> Result<(), ConfigError> {
         let room = u64::from(self.metadata_cap) + u64::from(self.body_cap);
         let bytes = (room.checked_mul(u64::from(self.entries)))
@@ -290,6 +296,11 @@ impl Config {
                 requested: usize::MAX,
             }));
         };
-        budget.charge(bytes).map_err(ConfigError::EntryBytes)
+        // A SHORTAGE NAMES THE BUDGET: the debit that passes what the budget has left is the budget's refusal, with the entries' buffers as the part past its limit.
+        let short = |exceeded| ConfigError::EngineBytes {
+            exceeded,
+            part: "entries",
+        };
+        budget.charge(bytes).map_err(short)
     }
 }
