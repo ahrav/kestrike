@@ -287,7 +287,8 @@ statements, and what does not:
   four counts ran on that host, as that user, over scratch files in the writer's form. Over a file with
   one line of each key and the looked-for values each count was `1`. With the address line twice both
   counts of the address were `2`, and with a second address line of another value the count of address
-  lines was `2`. With a carriage return or a blank behind the address the count of whole lines was `0`,
+  lines was `2`. With a carriage return, a blank, or a NUL and more bytes behind the address the count of
+  whole lines was `0`, where the same count without `-a` over the file with the NUL was `1`;
   with no address line both counts of the address were `0`, with another volume the count of whole lines
   of the volume was `0`, and over the record of an ENI alone all four were `0`. Over such a file `cat -v`
   printed a carriage return as `^M` and an escape character as `^[`. The counts and the `cat -v` ran 0
@@ -684,13 +685,14 @@ What the read does not see:
   of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
   Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye: the
   tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's
-  end (`Mappings::encoded` in `bind/mappings.rs`). `grep -c '^nvme\.volume=' {bind_state_dir}/mappings` and
-  `grep -c '^nvme\.bdf=' {bind_state_dir}/mappings` count the lines that name a volume and an address, and
-  `grep -c -x -F 'nvme.volume={volume_id}' {bind_state_dir}/mappings` and
-  `grep -c -x -F "nvme.bdf=$bdf" {bind_state_dir}/mappings` count the lines that name this bind's volume
-  and step 1's address, byte for byte. The record names `{volume_id}` at step 1's address where each of
+  end (`Mappings::encoded` in `bind/mappings.rs`). `LC_ALL=C grep -a -c '^nvme\.volume=' {bind_state_dir}/mappings` and
+  `LC_ALL=C grep -a -c '^nvme\.bdf=' {bind_state_dir}/mappings` count the lines that name a volume and an address, and
+  `LC_ALL=C grep -a -c -x -F 'nvme.volume={volume_id}' {bind_state_dir}/mappings` and
+  `LC_ALL=C grep -a -c -x -F "nvme.bdf=$bdf" {bind_state_dir}/mappings` count the lines that name this bind's volume
+  and step 1's address, byte for byte: with `-a` and under the C locale, `grep` ends a line at a line feed
+  alone and takes every other byte, a NUL among them, as a byte of the line. The record names `{volume_id}` at step 1's address where each of
   the four counts is `1`, and with any other count it does not: a record with no such line, with such a
-  line twice, or with another byte, a blank or a carriage return behind a value gives another count. Read
+  line twice, or with another byte, a blank, a carriage return or a NUL behind a value gives another count. Read
   the driver by step
   1's own variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the driver
   the controller at step 1's address is on now. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
