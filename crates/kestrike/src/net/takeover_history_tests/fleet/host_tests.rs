@@ -10742,6 +10742,74 @@ fn a_stale_role_read_after_a_published_status_regresses_and_ends_the_status() {
     assert_eq!(slots.used, [false]);
 }
 
+/// The fleet's role read names a record below the checkpoint its host adopted by the regression its alarm was
+/// raised for: `Incarnation::Unread` carries `Regression::Checkpoint` of the shard, which the restart lists as
+/// its check. H3's restart of s3 bumps the record, which names the seeded checkpoint: the bump is H3's own
+/// write, so H3's watermark adopts that checkpoint at the record's generation. The tenure the restart acquired
+/// is torn down. The store then commits the record under another owner, with H3 its standby and the same
+/// checkpoint under another unit count, which is no clear of it. The role read of H3's next incarnation fails
+/// on that record with its client's `Checkpoint` alarm raised: `begin` ends `Rerun(Records)` with no value of
+/// the error, and the fleet rebuilds it from the alarm (`owners::unread`).
+#[test]
+fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_checkpoint_regression() {
+    use super::volumes::Restarted;
+    use crate::failover::records::NamedCheckpoint;
+    use crate::storage::store::{Regression, StoreError};
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let _inline = Inline::set();
+    let (at, member) = (3, 3);
+    assert_eq!(fleet.cells[at].placement.owner, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    let members = &fleet.topology.members;
+    let (host, successor) = (members[member].host, members[member + 1].host);
+    let seeded = fleet.record_now(at);
+    assert_eq!(seeded.owner, host);
+    let adopted = seeded.checkpoint.expect("the seeded checkpoint");
+    // Two slots of H3: the restart's tenure takes one and keeps it past its teardown.
+    let grounds = [0, 1].map(|_| Grounds::over(storage_shared(1, fleet.share(at))));
+    let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member, member],
+        used: vec![false, false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
+    restarted.expect("a restart that stops on no wait");
+    let bumped = fleet.record_now(at);
+    assert_eq!(
+        (bumped.owner, bumped.attempts, bumped.checkpoint),
+        (host, seeded.attempts + 1, Some(adopted)),
+        "the restart's bump names the seeded checkpoint"
+    );
+    let serving = live[at].take().expect("the restart's tenure");
+    assert!(fleet.tear_down(at, serving), "the owner shut down");
+
+    let renamed = NamedCheckpoint {
+        units: adopted.units + 1,
+        ..adopted
+    };
+    let taken = ShardRecord {
+        owner: successor,
+        standby: Some(host),
+        attempts: bumped.attempts + 1,
+        checkpoint: Some(renamed),
+        ..bumped
+    };
+    commit_shard(&fleet, &taken);
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
+    let check = match restarted.expect("a restart that stops on no wait") {
+        Restarted::Deposed { check, .. } => check,
+        _ => panic!("the record names another owner"),
+    };
+    let unread = StoreError::Regression(Regression::Checkpoint(seeded.shard));
+    assert_eq!(check, Some(format!("{unread:?}")));
+    assert!(fleet.refused.contains_key(&(at, member)));
+    assert_eq!(fleet.cells[at].waiting, None);
+}
+
 /// An incarnation whose role read returns a role other than standby ends the `Standby` status its process published
 /// before. H3 waits as s0's standby and publishes; s0's record then names no standby, and H3's next incarnation for
 /// s0 reads the unnamed role.
