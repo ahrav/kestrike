@@ -659,8 +659,8 @@ pub struct VolumeEntry {
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
-    /// The serving state when the producer builds the entry. Without it the three flags are unavailable, and the
-    /// codec carries them only as false.
+    /// The serving state when the producer builds the entry. When the producer builds the entry without a serving
+    /// state, the codec encodes all four flags as `false`.
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -1253,6 +1253,8 @@ listed! {
 listed! {
     LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
 }
+
+const _: () = assert!(LOAD_CAUSES.len() == 3);
 
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.

@@ -718,6 +718,8 @@ pub enum WriteRefused {
     /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
     /// stops in place of retrying.
     Manifest,
+    /// [`open_suffix`] returns `Spent` when [`suffix_start`] equals `LSN_LIMIT + 1` and the tenure's session has an
+    /// empty suffix.
     Spent,
     /// The client returned an error. The write may have committed when the error followed a request: a refusal
     /// before any request leaves the set, and every other error keeps the write's slot in it. A Confirm, a chain

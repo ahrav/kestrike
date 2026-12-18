@@ -3947,6 +3947,87 @@ fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
     }
 }
 
+type SpentOpen = (
+    Result<(crate::failover::records::Ancestry, bool), WriteRefused>,
+    u64,
+    bool,
+    Option<u64>,
+);
+
+fn spent_open(record: ShardRecord, attached: u64, ends: &[(u64, u64)]) -> SpentOpen {
+    let session = SESSION + 2;
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), attached)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let store = Shared::new();
+    client(&store).create_shard(record).unwrap();
+    let own = Target {
+        attempts: record.attempts,
+        ..own()
+    };
+    let mut host = client(&store);
+    let layout = *suffix_set(2).layout();
+    let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+    let current = read(&mut host);
+    let version = current.version();
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let bounds = open_bounds();
+    let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds);
+    let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+    let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+    let moved = read(&mut client(&store)).version() != version;
+    (opened, sent, moved, s.with_suffix(|log| log.head()).ok())
+}
+
+#[test]
+fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenure_check() {
+    use crate::failover::records::Ancestry;
+    use crate::storage::LSN_LIMIT;
+    let session = SESSION + 2;
+    let end = LSN_LIMIT + 1;
+    let uncertified = suffix(SESSION, end - 4, end - 2, end);
+    let behind = ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut: end - 4,
+        ancestry: Ancestry::new(&[uncertified]).unwrap(),
+        ..record()
+    };
+    let spent = Err(WriteRefused::Spent);
+    let refused = spent_open(behind, session, &[(SESSION, end)]);
+    assert_eq!(
+        refused,
+        (spent, 0, false, Some(0)),
+        "no certification is sent"
+    );
+    let tenure = spent_open(behind, session + 2, &[(SESSION, end)]);
+    assert_eq!(
+        tenure.0,
+        Err(WriteRefused::Tenure),
+        "the tenure check comes first"
+    );
+    let cut_at = |cut| ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut,
+        ..record()
+    };
+    let at_end = spent_open(cut_at(end), session, &[]);
+    assert_eq!(
+        at_end,
+        (spent, 0, false, Some(0)),
+        "a cut at the end leaves no LSN"
+    );
+    let mine = suffix(session, LSN_LIMIT, LSN_LIMIT, end);
+    let one_left = spent_open(cut_at(LSN_LIMIT), session, &[]);
+    let chain = Ancestry::new(&[mine]).unwrap();
+    assert_eq!(
+        (one_left.0, one_left.3),
+        (Ok((chain, true)), Some(LSN_LIMIT))
+    );
+}
+
 #[test]
 fn an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check() {
     use crate::storage::LSN_LIMIT;

@@ -33,6 +33,8 @@ pub(crate) fn spent_volume() -> (Shared, Media) {
         ]
     });
     let record = shard_record(&store);
+    let reach = crate::failover::records::Reach::Shared;
+    assert_eq!(record.reach, reach, "premise: the stand-in for ebs");
     let last = record.ancestry.as_slice().last().copied();
     assert_eq!(
         last.map(|suffix| suffix.end),
@@ -57,34 +59,51 @@ pub(super) struct Spent {
 }
 
 fn commits(store: &Shared) -> usize {
-    store.0.borrow().commit_count(&Key::Shard(shard()))
+    let volume = Key::Volume(shard_record(store).active);
+    let store = store.0.borrow();
+    store.commit_count(&Key::Shard(shard())) + store.commit_count(&volume)
 }
 
-/// The run restarts over `volume`. After the open stops, the run sends GETs of objects 1 to 3, a FILL of object 9 and
-/// an INVALIDATE of object 1. The run ends when every request has completed and at least twelve view periods have
-/// elapsed since the open stopped.
+impl<S, L, P> Duties<'_, S, L, P>
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+    P: crate::storage::Platform,
+{
+    pub(crate) fn inline_opens(&self) -> Vec<Result<bool, WriteRefused>> {
+        self.lane.inline_opens()
+    }
+}
+
+fn duties_on<'w>(
+    stage: &crate::host::serve::loop_tests::Stage<'w>,
+    capture: bool,
+) -> super::capture_tests::CaptureDuties<'w> {
+    if capture {
+        let duties = capture_duties_under(stage, policy_every(1_000_000));
+        return duties.rolling(super::roll_tests::deadline());
+    }
+    let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
+    let gates = (
+        &HostGate::qualified(),
+        crate::failover::reconcile::StandbyGate::qualified(),
+    );
+    let lane = Lane::inline(client, stage.storage);
+    Duties::new(gates, lane, records(), None, bounds(), periods())
+}
+
 fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Media)) {
     staged_over(volume, |mut stage| {
-        let mut duties = if capture {
-            capture_duties_under(&stage, policy_every(1_000_000))
-        } else {
-            let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-            let gates = (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            );
-            let lane = Lane::inline(client, stage.storage);
-            Duties::new(gates, lane, records(), None, bounds(), periods())
-        };
+        let mut duties = duties_on(&stage, capture);
         let (store, storage) = (stage.store.clone(), stage.storage);
         let stopped = Cell::new(None::<(u64, usize)>);
-        let gets = RefCell::new(GetRun::new(&[1, 2, 3]));
-        let (got, ended) = (Cell::new(false), Cell::new(false));
+        let gets = RefCell::new(GetRun::new(&[1, 2, 3, 9]));
+        let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
         let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut entry_spent) = (None, None, None);
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
-                if stopped.get().is_some() && !got.get() {
+                if mutated.get() && !got.get() {
                     got.set(gets.borrow_mut().turn(rounds));
                 }
                 if ended.get() {
@@ -105,6 +124,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&object_key(1), 4, &mut budget);
                     invalidate = Some(refused.map(drop));
+                    mutated.set(true);
                 }
                 entry_spent = owner.report_entry(now, &duties.observed()).map(|e| e.spent);
                 ended.set(got.get() && invalidate.is_some() && now >= at + 12 * VIEW_US);
@@ -150,6 +170,7 @@ fn assert_stopped_on_spent(spent: &Spent, attempts: u32, case: &str) {
         (1, Fetched::Complete, replaced(1)),
         (2, Fetched::Complete, replaced(2)),
         (3, Fetched::Missing, Vec::new()),
+        (9, Fetched::Missing, Vec::new()),
     ];
     assert_eq!(spent.served, hits, "{case}: hits from the warm load");
     assert_eq!(spent.writes, 0, "{case}: no write behind the stop");
@@ -184,17 +205,7 @@ fn a_spent_refusal_settles_the_open_stopped_with_and_without_a_capture_policy_an
         crate::host::serve::tests::warm_volume_certified(0),
         |stage| {
             for capture in [true, false] {
-                let mut duties = if capture {
-                    capture_duties_under(&stage, policy_every(1_000_000))
-                } else {
-                    let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-                    let gates = (
-                        &HostGate::qualified(),
-                        crate::failover::reconcile::StandbyGate::qualified(),
-                    );
-                    let lane = Lane::inline(client, stage.storage);
-                    Duties::new(gates, lane, records(), None, bounds(), periods())
-                };
+                let mut duties = duties_on(&stage, capture);
                 (duties.open, duties.writing) = (Open::Opening, true);
                 duties.settle(Err(WriteRefused::Spent), Open::Opened, 0);
                 let owed = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);

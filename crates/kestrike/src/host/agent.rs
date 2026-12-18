@@ -57,24 +57,6 @@
 //!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
-//! - REPORT-PER-PERIOD: the agent seals a schema-3 report through its [`Writer`] at the first turn and at each turn
-//!   once the writer's period has passed, with one entry per fresh status that carries a report entry naming its
-//!   own volume, shard and tenure, and one entry per latched final held status (HELD-RESTART-LATCH), so a host whose
-//!   processes send no such entry seals an empty report. The
-//!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
-//!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
-//!   fresh status with an activated tenure, up to [`beat::MAX_ENTRIES`], under the same order: the entry of a role
-//!   the sync no longer lists takes a place only when every listed role's entry has one.
-//!   Parking ends the tenure. The agent seals a parked status's entry when the entry names the status's volume and
-//!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
-//!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
-//!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
-//!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
-//!   producer-missing gauge counts the owned roles of the last
-//!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
-//!   accepted sync. A seal the writer refuses reports its [`SealError`] in
-//!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
-//!   unchanged.
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no

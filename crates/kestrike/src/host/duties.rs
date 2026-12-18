@@ -477,6 +477,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
+    /// `settle` sets it together with `Open::Stopped` when the opening returned [`WriteRefused::Spent`].
     spent: bool,
 }
 

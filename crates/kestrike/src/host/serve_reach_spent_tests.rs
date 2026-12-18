@@ -14,6 +14,7 @@ use crate::host::{Exit, HostGate};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{collect, sourced_client};
 use crate::net::{Outcome as Fetched, Releases, RequestId, SessionState};
+use crate::storage::checkpoint::WriteRefused;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::arena_with;
 use crate::storage::owner_fixture::{reserve_at, residents};
@@ -29,6 +30,7 @@ struct Seen {
     readiness: Readiness,
     residents: usize,
     format: Option<FormatId>,
+    opens: Vec<Result<bool, WriteRefused>>,
     stopped: bool,
     spent: bool,
     rolls: (Option<bool>, Option<bool>, Option<bool>),
@@ -43,7 +45,9 @@ struct Seen {
 }
 
 fn commits(world: &World) -> usize {
-    world.store.0.borrow().commit_count(&key())
+    let volume = crate::storage::store::Key::Volume(shard_now(&world.store).1.active);
+    let store = world.store.0.borrow();
+    store.commit_count(&key()) + store.commit_count(&volume)
 }
 
 /// The owner reaches `Live` after restarting under `label`. With `duties`, serving duties run beside the owner's
@@ -64,7 +68,7 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
         (tenure, control)
     };
     let at = std::cell::Cell::new(0_u64);
-    let mut tick = || {
+    let tick = || {
         at.set(at.get() + 100);
         control.tick(64);
         at.get()
@@ -105,7 +109,7 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
     inline(|| {
         if duties {
             for _ in 0..4_000 {
-                match turn_up(&gate, &mut owner, Some(&mut renewal), &mut tick) {
+                match turn_up(&gate, &mut owner, Some(&mut renewal), tick) {
                     Rising::Initializing => {}
                     Rising::Live => break,
                     Rising::Short(exit) => panic!("the bring-up ended {exit:?}"),
@@ -120,6 +124,7 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             readiness,
             residents,
             format,
+            opens: Vec::new(),
             stopped: false,
             spent: false,
             rolls: (None, None, None),
@@ -156,8 +161,8 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             turn_up(&gate, &mut owner, Some(&mut renewal), || now);
             owner.poll(now);
             let active = getter.state() == SessionState::Active;
-            if active && stopped_at.is_some() && sent.is_none() && seen.served.len() < 3 {
-                let n = 1 + seen.served.len() as u8;
+            if active && seen.invalidate.is_some() && sent.is_none() && seen.served.len() < 4 {
+                let n = [1, 2, 3, 9][seen.served.len()];
                 let id = getter.get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000);
                 sent = Some((n, id.expect("an admitted GET"), Vec::new()));
             }
@@ -201,10 +206,11 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             }
             let entry = owner.report_entry(now, &duties.observed());
             seen.entry_spent = entry.map(|entry| entry.spent);
-            if step >= stop + 2_000 && seen.invalidate.is_some() && seen.served.len() == 3 {
+            if step >= stop + 2_000 && seen.invalidate.is_some() && seen.served.len() == 4 {
                 break;
             }
         }
+        seen.opens = duties.inline_opens();
         seen.stopped = duties.open() == crate::host::duties::Open::Stopped;
         let observed = duties.observed();
         seen.spent = observed.spent;
@@ -246,6 +252,7 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             (Readiness::Live, 3),
             "{case}: warm, with objects 1, 2 and 4 restored and object 3 invalidated"
         );
+        assert_eq!(seen.opens, [Err(WriteRefused::Spent)], "{case}: one open");
         assert_eq!((seen.stopped, seen.spent), (true, true), "{case}");
         assert_eq!(
             seen.entry_spent,
@@ -262,6 +269,7 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             (1, Fetched::Complete, replaced(1)),
             (2, Fetched::Complete, replaced(2)),
             (3, Fetched::Missing, Vec::new()),
+            (9, Fetched::Missing, Vec::new()),
         ];
         assert_eq!(seen.served, hits, "{case}: hits from the warm load");
         assert_eq!(seen.writes, 0, "{case}: no write behind the stop");
