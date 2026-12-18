@@ -685,6 +685,42 @@ fn control_a_planted_shard_reread_that_fails_ends_the_arm_before_its_volume_rere
     assert!(card.preempted.is_empty());
 }
 
+/// `Plant::ShardRereadBeforeVolume` adds one read and takes none away. Over a store that answers every read, an arm
+/// that registers issues its volume reread and then its shard reread between its Register and its lineage preempt.
+/// The planted run issues the unplanted run's requests and commands, in their order, with one shard read more
+/// directly behind the Register, so it reaches the preempt and the fencing boundary through the same two rereads.
+#[test]
+fn a_planted_shard_reread_stands_ahead_of_the_arms_two_rereads_and_replaces_neither() {
+    let shard_read = Request::Read(Key::Shard(shard()));
+    let run = |plant: Option<Plant>| {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let (result, trace) = match plant {
+            Some(plant) => with_plant(plant, || traced(&store, &mut card)),
+            None => traced(&store, &mut card),
+        };
+        assert!(result.unwrap().lineage(), "{plant:?}");
+        assert_eq!(card.preempted, [standby_pair().key], "{plant:?}");
+        trace
+    };
+    let unplanted = run(None);
+    let at = |command| {
+        unplanted
+            .iter()
+            .position(|request| *request == Request::Device(command))
+            .expect("the arm's command")
+    };
+    let (register, preempt) = (at("register"), at("lineage"));
+    assert_eq!(
+        unplanted[register + 1..preempt],
+        [Request::Read(Key::Volume(volume_id())), shard_read.clone()],
+        "{unplanted:?}"
+    );
+    let mut expected = unplanted;
+    expected.insert(register + 1, shard_read);
+    assert_eq!(run(Some(Plant::ShardRereadBeforeVolume)), expected);
+}
+
 /// Control: an arm that preempts with no bump, and one that registers and preempts before its bump, each issue the
 /// planted commands with a shard read before each preempt, so the reread check passes and only the own-bump order
 /// `own_bump_first` rejects them. The unplanted arm passes both checks.
