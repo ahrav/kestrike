@@ -411,6 +411,7 @@ impl Relisted {
 /// A volume record entry as its `AttachmentEvent`'s `(host, seq, instance)`.
 pub type BoundEntry = (Host, u32, Option<InstanceId>);
 
+/// A `Displacement` ties a shard's displaced volume to a request and attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Displacement {
     shard: Shard,
@@ -494,6 +495,7 @@ impl Displacement {
     }
 }
 
+/// `Displacement::bound` returns this type only for an `InstanceId` found in the witness's `entries` or `looked_up`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplacedInstance<'a> {
     witness: &'a Displacement,
