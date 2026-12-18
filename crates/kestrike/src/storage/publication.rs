@@ -497,7 +497,7 @@ fn install<'s, P: Platform>(
     }
     // Membership changes serialize against capture start and progress on this mutex. The hold starts after the index walk and lasts through the commit, so a pass cuts at one publication step while the walk leaves the pool-wide mutex free. The mutex and the pool gate get the same `tries` paid attempts as the shard gate.
     let mut capture_membership = || {
-        let capture = attempts(|| pool.capture_membership_lock(), tries, budget)
+        let capture = attempts(|| pool.capture_membership_guard(), tries, budget)
             .0
             .map_err(FillPublishError::from)?;
         if pool.insert_step.load(Ordering::Relaxed) == u64::MAX {
