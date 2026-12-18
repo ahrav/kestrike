@@ -8731,6 +8731,20 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     assert_eq!(verdict(&checked(dir, None, &cell).0), (true, "Warm"));
     let own = trip.line();
     let restated = |trip: &Trip| state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    // The report as the reading left it, published again ahead of the check's command: each fact of its
+    // own passes, so a code that the check prints for it is the held unit's.
+    let own_facts = |report: &Report| {
+        let replay = reading::record(dir, &start(2), u64::MAX).unwrap();
+        report.judged(&start(2), &replay)
+    };
+    assert_eq!(own_facts(&whole), None);
+    let printed = |report: &Report| {
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
+        let (result, _) = checked(dir, None, &cell);
+        let (ok, code) = verdict(&result);
+        (ok, code.to_owned())
+    };
+    let unread = (false, UNREAD.to_owned());
     let another = Trip {
         of: Header {
             ordinal: 3,
@@ -8749,6 +8763,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
             Some(UNREAD),
             "{what}, behind the reading"
         );
+        assert_eq!(printed(&whole), unread, "{what}, behind the reading");
         let unmade = read();
         let why = unmade.observed.unread.clone().expect("the reason");
         assert!(unmade.held.is_none() && why.contains(TRIP), "{what}: {why}");
@@ -8768,6 +8783,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     assert_eq!(Trip::parse(&landed), None, "a kept state's write as landed");
     std::fs::write(dir.join(TRIP), "{}\n").unwrap();
     assert_eq!(fact_of(dir, &whole), Some(UNREAD), "no trip record's line");
+    assert_eq!(printed(&whole), unread, "no trip record's line");
     assert!(hold::armed(Some(HELD), dir, (RUN, CYCLE)).is_err());
     std::fs::remove_file(dir.join(TRIP)).unwrap();
     assert_eq!(
@@ -8775,8 +8791,11 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
         Some(UNREAD),
         "a unit and no trip record"
     );
+    assert_eq!(printed(&whole), unread, "a unit and no trip record");
     std::fs::write(dir.join(TRIP), &own).unwrap();
     assert_eq!(fact_of(dir, &whole), None, "the trip record again");
+    let passed = (true, "Warm".to_owned());
+    assert_eq!(printed(&whole), passed, "the trip record again");
     // The line's class is held to what the kept reads give against the trip record's digests.
     let relabeled = Report {
         held: Some(reading::Unit {
@@ -8792,6 +8811,8 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
         Some(UNREAD),
         "a class the reads do not give"
     );
+    assert_eq!(own_facts(&relabeled), None, "the reading's own facts pass");
+    assert_eq!(printed(&relabeled), unread, "a class the reads do not give");
     // A line behind the hold's line is none of the wrapper's, and the cap holds the held range too.
     let kept = std::fs::read(dir.join(WRITES)).unwrap();
     let behind = [
