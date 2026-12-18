@@ -222,7 +222,16 @@ impl Fed {
         (units, slot_units): (usize, u32),
         (reader, capture): (u64, u32),
     ) -> Self {
-        Self::reading_under(write, units, (limits(), slot_units), 4, (reader, capture))
+        Self::in_slot_under(write, (units, slot_units), (reader, capture), limits())
+    }
+
+    pub(crate) fn in_slot_under(
+        write: crate::storage::device::BlockWrite,
+        (units, slot_units): (usize, u32),
+        (reader, capture): (u64, u32),
+        limits: super::LoadLimits,
+    ) -> Self {
+        Self::reading_under(write, units, (limits, slot_units), 4, (reader, capture))
     }
 
     fn reading(

@@ -712,6 +712,22 @@ fn compact_units_that_contradict_each_other_or_unit_0_load_the_slot_cold() {
         let mut payload = logical(write, &present[0]);
         payload[20] = 1;
         named[0] = sealed(write, CAPTURE, 0, &payload);
+        let rest = rows - least + 1 - full;
+        let shorts = [
+            ([(SHAPE, full), (SHAPE, least - 1), (SHAPE, rest)], 1),
+            ([(SHAPE, least - 1), (SHAPE, full), (SHAPE, rest)], 2),
+        ];
+        for (plan, form_0) in shorts {
+            let mut units = Slot::whole(write, &entries, &plan).units;
+            units[form_0] = present[form_0].clone();
+            let load = read(write, (CAPTURE, units_of_rows(&entries)), &every(&units), 1);
+            cases.push((
+                "a short unit beside a form-0 unit",
+                load,
+                content(1),
+                vec![],
+            ));
+        }
         cases.push((
             "a form-0 slot whose unit 0 names form 1",
             twin_slot(&named),
@@ -1016,4 +1032,36 @@ fn a_compact_slot_past_its_room_decodes_within_its_charged_bytes() {
             "unread {unread}: {peak} heap bytes at the peak beside {charged} charged"
         );
     }
+}
+
+#[test]
+fn a_compact_slot_below_its_room_held_whole_decodes_within_its_charged_bytes() {
+    let write = BlockWrite::Atomic;
+    let (units, slot_units) = (201, 1000);
+    let entries = one_tenure((units - 1) * capacity(write, ALL), |_| 2048);
+    let slot = Slot::whole(write, &entries, &fixed(write, entries.len(), ALL));
+    assert_eq!(slot.units.len(), units, "every data unit full");
+    let count = entries.len();
+    let limits = super::LoadLimits {
+        payload_end: 8 * count as u64 + 8,
+        slot_count: count + 1,
+        n_max: count + 1,
+        ..limits()
+    };
+    let named = units as u32;
+    assert_eq!(rows_bound(named, slot_units), count as u128);
+    let charged = SlotDecode::bytes((named, slot_units), &limits, 4, (units, UNIT_LEN)).unwrap();
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let mut fed = Fed::in_slot_under(write, (units, slot_units), (READER, CAPTURE), limits);
+    for at in (0..units).rev() {
+        fed.land(at, &slot.units[at][..]);
+    }
+    let load = fed.finish();
+    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    assert_eq!(whole(load), GuardedLoad::Warm(canonical(entries)));
+    assert!(
+        peak <= charged,
+        "{peak} heap bytes at the peak beside {charged} charged"
+    );
 }

@@ -1837,6 +1837,20 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         Err(ReaderRefusal::Memory),
         "a budget one byte short of the decode"
     );
+    let narrow = NamedCheckpoint { units: 2, ..ck };
+    assert!(layout.slot_units >= 2 * narrow.units, "{layout:?}");
+    let estimate = |slot_units| {
+        let windows = (WINDOWS, READ_LEN as usize);
+        SlotDecode::bytes((narrow.units, slot_units), &limits, 4, windows).unwrap()
+    };
+    let wide = estimate(layout.slot_units);
+    assert!(wide > estimate(narrow.units), "the slot's rows lift the estimate");
+    assert_eq!(reader(&layout, narrow, &EngineBudget::new(wide)), Ok(()));
+    assert_eq!(
+        reader(&layout, narrow, &EngineBudget::new(wide - 1)),
+        Err(ReaderRefusal::Memory),
+        "a narrow checkpoint is charged the rows its slot holds"
+    );
     let refused = SlotReader::new(
         Crc32c::detect(),
         &layout,
