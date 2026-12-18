@@ -267,10 +267,13 @@ impl Lookups for Sources<'_> {
 ///
 /// # Errors
 ///
-/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]: a `Crash` fault for
-/// a `blocked` mapping that names an undeclared case or an empty gate, and, where `blocked`
-/// holds a name, a `KeyError` fault for a declaration without `tests` and a `TypeError` fault
-/// for `tests` that list no names; and an `AttributeError` fault for a declaration that is no
+/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]. It is a `Crash`
+/// fault for a `blocked` member that is no object, for a mapping that names a case the
+/// declaration's `tests` do not hold, which is every case where `tests` hold none, and for a
+/// gate that is not a nonempty text. `tests` are read only where `blocked` holds a name:
+/// there it is a `KeyError` fault for a declaration without `tests`, and a `TypeError` fault
+/// for `tests` that are neither a list nor an object and for a list that holds a value that
+/// is no name. `quint_gates` returns an `AttributeError` fault for a declaration that is no
 /// object.
 pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
     crate::judge_quint::blocked_cases(members(declared)?).map_err(|error| {
@@ -289,8 +292,10 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 /// # Errors
 ///
 /// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`quint_gates`]. It returns
-/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
+/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
+/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are
+/// neither a list, an empty object nor the empty text.
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
     let declared = read_json(&path(top, QUINT))?;
     let blocked = quint_gates(&declared)?;
