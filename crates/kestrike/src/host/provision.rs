@@ -50,6 +50,10 @@
 //!   directory, which covers a sync that an earlier run did not reach. It proves no publication whose own sync
 //!   reported a failure, since what that write-back lost may be gone from the cache: such a file is proven by
 //!   removing it, with an assignment signed under an unconfirmed host key, and running the provision again.
+//!   That advice is for a file the failed run itself wrote. A file that a run only kept, and whose directory's
+//!   sync failed in that run, is reported apart (`Unsynced`): it stands as it stood, and its line tells no one
+//!   to remove it, since the provision writes no kept file again as it was: a kept key file may hold other
+//!   keys than the lab's, and a new host key is another identity.
 //! - PROVISION-LOADS: the key file's bytes are ones the key source's rules accepted for the configuration's
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
 //!   it signed.
@@ -77,8 +81,8 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, Host, LOCK_NAME, MAPPINGS_NAME, Mappings,
-    MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME,
+    Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
     check_record_name, private_canonical_outside_proc,
 };
 use crate::entropy::EntropyError;
@@ -131,12 +135,14 @@ enum Unplaced {
     Host,
     /// The state directory fails the walk: the first path the walk refused.
     State(PathBuf),
-    /// The path is not absolute or names no file.
+    /// The path is not absolute, names no file, or continues past its file's name, as a path that ends in a
+    /// separator does: the record writer writes no file under such a path.
     Path(Place),
     /// The file's name is a staging name of the record writer, which a record write removes.
     Staging(Place),
     /// A directory above the file fails the walk: the first path that another user can write or retarget, that
-    /// cannot be read, or that stands at or below a `proc` file system.
+    /// cannot be read, that is no directory, or that stands at or below a `proc` file system; or the file's
+    /// own path, where a `proc` file system is mounted at the file's name itself.
     Above(Place, PathBuf),
     /// The path runs through an entry that `init` or `reset` removes, a link or not: an entry of the state
     /// directory under a name the owner uses there or under a staging name, or an entry of the store
@@ -158,7 +164,10 @@ impl fmt::Display for Unplaced {
         match self {
             Self::Host => f.write_str("the caller's user or the mount table cannot be read"),
             Self::State(path) => write!(f, "the state directory is refused at {}", path.display()),
-            Self::Path(place) => write!(f, "the path of {place} is not absolute or names no file"),
+            Self::Path(place) => write!(
+                f,
+                "the path of {place} is not absolute, names no file or continues past its file's name"
+            ),
             Self::Staging(place) => {
                 write!(
                     f,
@@ -321,8 +330,10 @@ fn placed(
     procs: &[PathBuf],
 ) -> Result<(), Unplaced> {
     let (state, store) = (places.state, places.store);
-    let (above, name) = match (path.parent(), path.file_name()) {
-        (Some(above), Some(name)) if path.is_absolute() => (above, name),
+    // The path is split as the record writer splits it, so a path that continues past its file's name, which
+    // the writer refuses, is refused here, for the command that writes and for the one that does not.
+    let (above, name) = match HeldDirectory::split(path) {
+        Ok((above, name)) if path.is_absolute() => (above, name),
         _ => return Err(Unplaced::Path(place)),
     };
     if check_record_name(name).is_err() {
@@ -330,6 +341,17 @@ fn placed(
     }
     let above = private_canonical_outside_proc(above, user, procs)
         .map_err(|refused| Unplaced::Above(place, refused))?;
+    // The walk takes a file of the user's as its last component. The record writer opens that component as
+    // a directory, so a file there holds no file to write.
+    if !std::fs::metadata(&above).is_ok_and(|above| above.is_dir()) {
+        return Err(Unplaced::Above(place, above));
+    }
+    // The walk held each directory above the file outside the `proc` file systems. The file's own name is
+    // held to the same: a process's view mounted at the name itself is a mount point the walk never read.
+    let leaf = above.join(name);
+    if procs.iter().any(|mount| leaf.starts_with(mount)) {
+        return Err(Unplaced::Above(place, leaf));
+    }
     let read = |dir: &Path| identity(dir).map_err(|_| Unplaced::Above(place, dir.to_path_buf()));
     if read(&above)? == state {
         let spelled = name.as_bytes();
@@ -378,9 +400,9 @@ impl fmt::Display for File {
     }
 }
 
-/// Why a provision under the owner lock ended short. Every variant but the last four stands ahead of the
-/// first write; `Taken` is a publication that found its name taken; each of the last three carries the text
-/// of the error its write or its sync returned, and the last the text of the look's error behind it.
+/// Why a provision under the owner lock ended short. The variants ahead of `Taken` stand ahead of the first
+/// write. `Taken` is a publication that found its name taken, and each variant behind it carries the text of
+/// the error its write or its sync returned, the last also the text of the look's error behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unprovisioned {
     /// The lock is of another directory than the state directory whose places were admitted, by the identity
@@ -423,6 +445,8 @@ enum Unprovisioned {
     /// WHAT-STANDS: the write or the sync failed and the file's name links a file, whose publication is
     /// unconfirmed.
     Unconfirmed(File, String),
+    /// WHAT-STANDS: the run kept the file, which stands, and the sync of its directory failed in this run.
+    Unsynced(File, String),
     /// WHAT-STANDS: the write or the sync failed, and so did the look at the file's name behind it.
     Unread(File, String, String),
 }
@@ -467,6 +491,10 @@ impl fmt::Display for Unprovisioned {
                 f,
                 "{file} stands in its place and its publication is unconfirmed: {error}; it is not reported as absent, and a later run's sync of its directory does not prove it: to have it proven, remove it, with an assignment signed under an unconfirmed host key, and run init again"
             ),
+            Self::Unsynced(file, error) => write!(
+                f,
+                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; it is not to be removed, since init writes no kept file again as it was; the next run syncs its directory again, and nothing is written behind it in this run"
+            ),
             Self::Unread(file, error, look) => write!(
                 f,
                 "the write or the sync of {file} failed ({error}) and its name cannot be read behind it ({look}), so whether it stands is unknown; it is not reported as absent"
@@ -488,7 +516,7 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
 /// of the kept file's directory. A write that found the file's name taken is reported as `Taken`
 /// (ONLY-WHEN-ABSENT); every other error is reported by what `look`, the look at the file's name, finds
-/// behind it. Returns whether the file was written.
+/// behind it, a kept file that stands apart from one the run wrote. Returns whether the file was written.
 fn settled(
     file: File,
     absent: bool,
@@ -506,10 +534,11 @@ fn settled(
     let error = error.to_string();
     let looked = look();
     let unread = looked.as_ref().err().map(io::Error::to_string);
-    Err(match linked(looked) {
-        Some(true) => Unprovisioned::Unconfirmed(file, error),
-        Some(false) => Unprovisioned::Unwritten(file, error),
-        None => Unprovisioned::Unread(file, error, unread.unwrap_or_default()),
+    Err(match (linked(looked), absent) {
+        (Some(true), true) => Unprovisioned::Unconfirmed(file, error),
+        (Some(true), false) => Unprovisioned::Unsynced(file, error),
+        (Some(false), _) => Unprovisioned::Unwritten(file, error),
+        (None, _) => Unprovisioned::Unread(file, error, unread.unwrap_or_default()),
     })
 }
 
@@ -656,7 +685,8 @@ impl Provision {
     /// links an entry that is no regular file (REMOVES-RECORDS-ALONE); `KeptKeys` for a key file that stands and
     /// `KeptAssignment` for an assignment that stands (KEPT-LOADS); `Entropy` for a host key to draw, or
     /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Taken` for a name
-    /// that an entry took behind the look, or `Unwritten`, `Unconfirmed` or `Unread`.
+    /// that an entry took behind the look, or `Unwritten`, `Unconfirmed`, `Unsynced` for a kept file, or
+    /// `Unread`.
     fn written(
         &self,
         lock: &OwnerLock,

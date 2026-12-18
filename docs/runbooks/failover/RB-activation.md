@@ -65,7 +65,9 @@ byte for byte as it stood and leaves no staging file, and writes nothing behind 
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
 record, the mappings, the store directory or a retained record; another name in that directory is admitted),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
-removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
+removes, or reaches its file through a process's own view, a view mounted at the file's own name among
+them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well;
+`reset` refuses the same places ahead of the owner
 lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
 staging name, the entries of a link's target among them, through the store directory, or through the entry
 under the key file's staging name beside the key file. Neither removes an
@@ -79,7 +81,9 @@ standing with its publication unconfirmed; where the name cannot be read behind 
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
 sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
 file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
-again. A file that
+again. That advice is for a file the failed run itself wrote: a file that `init` only kept, and whose
+directory's sync failed in that run, is reported as kept with that sync failed and is not to be removed,
+since `init` writes no kept file again as it was. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,

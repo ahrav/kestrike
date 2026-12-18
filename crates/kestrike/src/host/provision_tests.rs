@@ -9,7 +9,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{File, Place, Provision, Signs, Unplaced, Unprovisioned, lab_key, line, standing};
+use super::{
+    File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_key, line,
+    placed, standing, user,
+};
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{Host, Mappings, OwnerLock};
@@ -203,11 +206,10 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     let (kept, reached) = scripted_run(&[], |_| {}, || again.written(&lock, HOST, no_draw));
     assert_eq!(kept, Ok([false; 3]));
     // A kept file is synced in its directory and neither staged nor renamed, which a replacement by the same
-    // bytes would be.
-    let synced = |(step, _): &(RecordStep, Option<Scripted>)| {
-        matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync)
-    };
-    assert!(reached.iter().all(synced), "{reached:?}");
+    // bytes would be: the run reaches the open and the sync of each kept file's directory and no other step.
+    let steps: Vec<RecordStep> = reached.iter().map(|(step, _)| *step).collect();
+    let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    assert_eq!(steps, [synced, synced, synced].concat(), "{reached:?}");
     assert_eq!(rig.entries(), before, "a second run changes no byte");
     // A run that finds the host key standing and no assignment draws nothing, signs under the key it reads
     // and writes the assignment alone, which the owner lock verifies under that key.
@@ -547,22 +549,35 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         inode: files.ino(),
     };
     // The sync behind the rename fails, and then the sync of the kept file's directory: each is the sync of
-    // the key file's own directory and not of the state directory.
-    for (publication, failed) in [("written", on_files), ("kept", on_files)] {
-        let (ended, _) = run(&[(RecordStep::DirectorySync, failed)]);
-        assert_eq!(ended, Err(unconfirmed.clone()), "{publication}");
-        assert_eq!(provision.stand(&lock), stands, "{publication}");
-        assert_eq!(
-            line(ended, || provision.stand(&lock)),
-            Err(format!(
-                "the principal key file stands in its place and its publication is unconfirmed: {eio}; it \
-                 is not reported as absent, and a later run's sync of its directory does not prove it: to \
-                 have it proven, remove it, with an assignment signed under an unconfirmed host key, and \
-                 run init again; of the three files these stand: the principal key file"
-            )),
-            "{publication}"
-        );
-    }
+    // the key file's own directory and not of the state directory. The first is a publication of this run,
+    // which is unconfirmed; the second is a file this run only kept, and its line tells no one to remove it.
+    let (ended, _) = run(&[(RecordStep::DirectorySync, on_files)]);
+    assert_eq!(ended, Err(unconfirmed.clone()), "written");
+    assert_eq!(provision.stand(&lock), stands, "written");
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "the principal key file stands in its place and its publication is unconfirmed: {eio}; it \
+             is not reported as absent, and a later run's sync of its directory does not prove it: to \
+             have it proven, remove it, with an assignment signed under an unconfirmed host key, and \
+             run init again; of the three files these stand: the principal key file"
+        )),
+        "written"
+    );
+    let (ended, _) = run(&[(RecordStep::DirectorySync, on_files)]);
+    let unsynced = Unprovisioned::Unsynced(File::Keys, eio.clone());
+    assert_eq!(ended, Err(unsynced), "kept");
+    assert_eq!(provision.stand(&lock), stands, "kept");
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "the principal key file stands and is kept as it stood, and this run's sync of its directory \
+             failed: {eio}; it is not to be removed, since init writes no kept file again as it was; the \
+             next run syncs its directory again, and nothing is written behind it in this run; of the \
+             three files these stand: the principal key file"
+        )),
+        "kept"
+    );
     let (wrote, reached) = run(&[]);
     assert_eq!(wrote, Ok([false, true, true]));
     let first = |step| reached.iter().position(|(at, _)| *at == step);
@@ -996,6 +1011,33 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         at(Path::new("owner.conf")),
         Some(Unplaced::Path(Place::Configuration))
     );
+    // A key path that continues past its file's name, which the record writer refuses, and one whose
+    // directory is a file: neither command runs over such a configuration.
+    let files = fs::canonicalize(rig.files.path("")).unwrap();
+    for past in ["principals.1/", "principals.1/."] {
+        let keys = PathBuf::from(format!("{}/{past}", files.display()));
+        assert_eq!(with_keys(keys), Some(Unplaced::Path(Place::Keys)), "{past}");
+    }
+    drop(rig.files.file("plain", b"a file", 0o600));
+    assert_eq!(
+        with_keys(files.join("plain/principals.1")),
+        Some(Unplaced::Above(Place::Keys, files.join("plain")))
+    );
+    fs::remove_file(files.join("plain")).unwrap();
+    // A process's view mounted at the key file's own name: the mount table names the file's path itself,
+    // which no walk of the directories above it reads.
+    let places = Places {
+        state: identity(&state).unwrap(),
+        store: None,
+        staged: None,
+    };
+    let user = user().unwrap();
+    let leaf = files.join("principals.1");
+    assert_eq!(
+        placed(Place::Keys, &own, &places, user, &[leaf.clone()]),
+        Err(Unplaced::Above(Place::Keys, leaf))
+    );
+    assert_eq!(placed(Place::Keys, &own, &places, user, &[]), Ok(()));
     let view = rig.files.path("view");
     symlink("/proc/self/cwd", &view).unwrap();
     for through in [
