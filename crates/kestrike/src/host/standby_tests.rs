@@ -610,6 +610,7 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
         (SpdkAttachError::Connect, kept, "SpdkAttachError::Connect"),
     ] {
         let store = store(shard_record(), with_c());
+        fence_owner(&store);
         let registry = own_holds();
         let witness = witness_of(&store);
         let now = Cell::new(0);
