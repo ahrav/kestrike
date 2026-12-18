@@ -462,8 +462,9 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 ///
 /// The ledger holds no such row; the row's judge is none of [`JUDGE_FORM`] or differs from
 /// `asked`; the row lacks a statement path below the top or a mutant of such a path, an old,
-/// a new and an expected text that holds a character other than white space and no control
-/// character; the mutant's old or new text holds a
+/// a new and an expected text that holds a character other than white space, no control
+/// character, no white space at its ends and no replacement character, so that a line of a
+/// test's output holds it as the detail publishes that line; the mutant's old or new text holds a
 /// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
 /// record by an id that is no word of a judge's values, which a detail would hold as other
 /// than one entry; or it assumes
@@ -507,6 +508,16 @@ fn stated<'a>(
     if expect.contains(char::is_control) {
         return Err(refusal(format!(
             "the row {id} holds a mutant whose expected text holds a control character, which no line of a detail holds"
+        )));
+    }
+    if expect != expect.trim() {
+        return Err(refusal(format!(
+            "the row {id} holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends"
+        )));
+    }
+    if expect.contains(char::REPLACEMENT_CHARACTER) {
+        return Err(refusal(format!(
+            "the row {id} holds a mutant whose expected text, its mutant.expect, holds the replacement character, which the reading of a line that is no UTF-8 writes into it"
         )));
     }
     if [old, new].iter().any(|text| text.contains('\n')) {

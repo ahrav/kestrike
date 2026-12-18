@@ -80,6 +80,8 @@ const SLASHED: &str = "e-names-a-directory-of-its-target-s-name";
 const EXPECT_CONTROL: &str = "e-expects-a-control-character";
 const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
 const EXPECT_ID: &str = "e-expects-its-test-s-id";
+const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
+const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
@@ -119,9 +121,10 @@ const PROJECTS: [(&str, &str); 4] = [
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
-/// names a directory of the target's name, and three whose mutant expects a text that no
-/// rejection may rest on: one with a control character, one that the copy's own path completes
-/// and one that is part of its test's id; and one that selects a test of the package's binary.
+/// names a directory of the target's name, and five whose mutant expects a text that no
+/// rejection may rest on: one with a control character, one that the copy's own path completes,
+/// one that is part of its test's id, one that opens with a space and one with the
+/// replacement character; and one that selects a test of the package's binary.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -155,6 +158,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         expects(EXPECT_CONTROL, r"moved\u0000by"),
         expects(EXPECT_PLACE, "moved by 2 in /"),
         expects(EXPECT_ID, "unit::one"),
+        expects(EXPECT_SPACED, " moved by 2"),
+        expects(EXPECT_REPLACED, r"moved\ufffdby 2"),
         plain(OF_BINARY, tests(OF_BINARY, "--test unit::one"))
             .replace("--target lib", "--target replay-tool"),
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
@@ -1019,6 +1024,12 @@ const CASES: &[Case] = &[
     Case { name: "a row whose expected text holds a control character",
         shows: "RW3: a mutant receipt with no line that holds the text: a NUL stands for each line the reader of an expected failure text leaves out, so such a text would match every failure",
         row: EXPECT_CONTROL, said: "holds a mutant whose expected text holds a control character", ..REFUSED },
+    Case { name: "a row whose expected text opens with a space",
+        shows: "RW3: a rejection's line is published without the white space at its ends, so a text with white space at an end is one no detail holds as the test printed it; exit 2 where the row is read",
+        row: EXPECT_SPACED, said: "its mutant.expect, opens or ends with white space", ..REFUSED },
+    Case { name: "a row whose expected text holds the replacement character",
+        shows: "RW3: the reading of a line that is no UTF-8 writes that character, so such a text could stand in a published line where the test printed none; exit 2 where the row is read",
+        row: EXPECT_REPLACED, said: "its mutant.expect, holds the replacement character", ..REFUSED },
     Case { name: "an option of another command",
         shows: "exit 2 for words that are not the judge's, ahead of the reading of the receipt's place",
         words: &["{judge}", "--evidence", "e"], receipt: "", said: "--evidence is no option of row", ..REFUSED },
