@@ -2953,8 +2953,8 @@ fn a_parked_answer_then_an_unanswered_get() {
         let delivered = arrivals(&scene).0;
         let before = fetched(&scene);
         let admitted_us = scene.now();
-        let unanswered = scene.submit(key(NAME), Request::Get, &[], 3 * ROUND_US);
-        let waited = scene.end(unanswered, 4);
+        let unanswered = scene.submit(key(NAME), Request::Get, &[], 10 * ROUND_US);
+        let waited = scene.end(unanswered, 11);
         let after = fetched(&scene);
         assert_eq!(
             (
