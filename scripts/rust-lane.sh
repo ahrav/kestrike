@@ -454,6 +454,8 @@ native_pc() {
 
 pins() {
   local header spdk dpdk
+  [[ :$SPDK_PKG_CONFIG_PATH: != *:[!/]* ]] \
+    || fail "SPDK_PKG_CONFIG_PATH is \`$SPDK_PKG_CONFIG_PATH\`; each of its entries must be an absolute path"
   target_dir
   # SPDK installs its headers under the bundled DPDK's prefix, and only
   # libdpdk's metadata names the include directory.
@@ -547,7 +549,7 @@ step() {
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
-  local configure_sha configure_keys measured lineage installs targets=() forms i
+  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -568,7 +570,7 @@ native_identity() {
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
   for record in "${installs[@]}"; do
-    targets+=("$(grep -m1 '^Target: ' "$record" || true)")
+    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
   done
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
@@ -577,6 +579,8 @@ native_identity() {
     [ "${forms[i + 1]:-}" != "${forms[0]}" ] || records+=("${installs[i]}")
   done
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
+  nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
+  [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
   output=$(sed -n 's/^Output: //p' "${records[0]}")
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
@@ -585,15 +589,25 @@ native_identity() {
   compilers=$(sed -n 's/^Compilers: //p' <<<"$measured")
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
-  # A record carrying the controlled build's lineage must name the pinned commits and what this install
-  # measures; the record's digest is the identity receipts and envelopes bind.
-  lineage=$(grep -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "${records[0]}" | LC_ALL=C sort || true)
+  linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
+  grep -qaE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
+  case $status in
+    0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=$(grep -aoE $'(^|\r)(Source|Patches): [^\r]*' "${records[0]}") || found=$?
+  case $found in
+    0|1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=${lineage//$'\r'/}
   if [ -n "$lineage" ]; then
-    ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
-      || fail "${records[0]} records no digest of its build inputs"
-    printf '%s\n' "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" "$measured" | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
+    lineage=$(LC_ALL=C sort <<<"$lineage")
+    { echo "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"; sed -n '/^Patches: /p' <<<"$measured"; } \
+      | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
     [ "$lineage" = "$(cat "$EVIDENCE/native-lineage.txt")" ] \
-      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source, patch set, compiler, configuration or archive needs a new controlled build record"
+      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source or patch set needs a new controlled build record"
     NATIVE_LINEAGE=$(sha256sum < "${records[0]}" | cut -c1-64)
   else
     NATIVE_LINEAGE=unrecorded
@@ -602,6 +616,8 @@ native_identity() {
   NATIVE_RECORD=${records[0]} NATIVE_OUTPUT=crates/spdk-sys/src/generated/outputs/$output
   NATIVE_SANITIZER=$sanitizer NATIVE_COMPILERS=$compilers NATIVE_LIBDIR=$libdir
   NATIVE_CONFIGURE=$configure_sha NATIVE_ARCHIVES=$archives
+  # crates/spdk-sys/build.rs reruns on a change of this value.
+  export SPDK_SYS_ARCHIVES=$linked
   PINS+=("- install record ${records[0]} lineage $NATIVE_LINEAGE")
   {
     echo "- selected install $includedir; record ${records[0]} with generated crates/spdk-sys/src/generated/outputs/$output for \`$line\`"
