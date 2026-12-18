@@ -2908,10 +2908,18 @@ fn drawing<'a>(
 
 /// `held` counts the descriptors of this process whose link text is `path`, with or without
 /// ` (deleted)` behind it. A case passes a path in its own scratch directory, so the descriptors of
-/// other test threads stay out of the count.
+/// other test threads stay out of the count. The kernel writes a link's text into `PATH_MAX` bytes
+/// and fails the read with `ENAMETOOLONG` where the text and its terminator do not fit. `held`
+/// first asserts that both texts of `path` fit, so a descriptor whose link fails so is none of
+/// `path`.
 fn held(path: &Path) -> usize {
     let named = path.as_os_str().as_bytes();
     let gone = [named, b" (deleted)"].concat();
+    assert!(
+        gone.len() < usize::try_from(libc::PATH_MAX).expect("the limit is positive"),
+        "{} reads whole as a link's text, with ` (deleted)` behind it",
+        path.display()
+    );
     let mut held = 0;
     for entry in fs::read_dir("/proc/self/fd").expect("the descriptors are listed") {
         let entry = entry.expect("a descriptor is listed").path();
@@ -2919,6 +2927,8 @@ fn held(path: &Path) -> usize {
             Ok(link) => link,
             // Another test thread closed this descriptor behind the listing.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // Another test thread holds a file whose path exceeds `PATH_MAX`.
+            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => continue,
             Err(error) => panic!("{} is read: {error}", entry.display()),
         };
         let link = link.as_os_str().as_bytes();
