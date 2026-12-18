@@ -1218,10 +1218,18 @@ pub(super) fn entry_guard(
 /// Neither the bound of a closing reading ([`CLOSINGS`]) nor this wait
 /// reads a clock: the bound counts windows, and the wait takes its span
 /// from the kernel's sleep alone. `tool::idle`, which holds an interval
-/// against the monotonic clock, is therefore not this wait, and the two
-/// differ where a host's policy refuses the system call of one: this wait
-/// fails where the policy refuses `nanosleep`, `idle` where it refuses
-/// `poll`.
+/// against the monotonic clock in `poll`, is therefore not this wait.
+/// `idle` serves `Kernel::settle` on a host, whose waits are measured on
+/// that clock by the trait's own word (`Kernel::now`): a run waits there
+/// for an instant on it (`finish_at`). A closing reading has no instant
+/// and no deadline to measure.
+///
+/// Where a host's policy answers the sleep's call with an error, this
+/// wait fails, the reading fails as [`Unanswered::Unread`] and the bind
+/// refuses under that reading's label, `rings-unread` for a ring pass and
+/// `processes-unread` for a walk: a refusal, and never a bind behind a
+/// reading that had no answer. `idle` waits on under such a policy and
+/// fails under one that refuses `poll`.
 ///
 /// # Errors
 ///
