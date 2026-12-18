@@ -2732,7 +2732,7 @@ fn a_receipt_of_another_invocation_ends_the_run_ahead_of_the_judge() {
     }
 }
 
-/// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines. Two rows hand the run the node's own check, `node_of`, over a host that shows the receipt's number under the name and under an open of that number: where the serial under that number is the probe's behind a leading space the run ends as refused, and where it is the probe's padded with spaces ahead of one line feed the run prints the eight lines.
+/// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines. Two rows hand the run the node's own check, `node_of`, over a host that shows the receipt's number under the name and under an open of that number: where the serial under that number is the probe's behind a leading space the run ends as refused, and where it is the probe's padded with spaces ahead of one line feed the run prints the eight lines. Each run is stated the serial those rows check, and a run that prints its lines names that serial in `RECORD`'s `device.serial`.
 #[test]
 fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_judge() {
     const SERIAL: &str = "vol0123456789abcdef";
@@ -2787,8 +2787,12 @@ fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_jud
             node,
             ..raw(&inputs, &tools, (&fio, &digest), limit_us)
         };
+        let probed = Stated {
+            serial: SERIAL,
+            ..stated()
+        };
         let ended = run
-            .marked(&stated(), &mut clock_us, &loaded)
+            .marked(&probed, &mut clock_us, &loaded)
             .expect("the mark");
         let started = words(state.path());
         assert_eq!(ended.record["cut"], json!(cut), "{}", ended.record);
@@ -2803,6 +2807,8 @@ fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_jud
             None => {
                 assert_eq!((ended.exit, ended.measures.len()), (0, 8));
                 assert_eq!(started.len(), 2, "both tools ran: {started:?}");
+                let named = &ended.record["device"]["serial"];
+                assert_eq!(named, &json!(SERIAL), "the volume the check read");
             }
         }
     }
