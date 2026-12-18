@@ -4957,6 +4957,59 @@ fn an_entry_that_cannot_end_its_file_s_open_last_line_starts_no_program() {
     assert_eq!(length, FILE_LIMIT);
 }
 
+/// A file whose last line a line break of more bytes than one ends takes no line feed. The stream's
+/// file stands at the file size limit of the entry's process and ends in U+0085, U+2028 or U+2029,
+/// at each of which the judge's reader ends a line: the entry writes nothing, the program starts,
+/// by its status and the file it makes, and the stream's file holds its bytes. An entry that knows
+/// the line breaks of one byte alone writes its line feed past the limit there and starts no
+/// program. The last byte of such a character with no lead byte ahead of it is no line break: the
+/// entry's line feed fails at the limit, and no program starts.
+#[test]
+fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_the_limit() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    let [maker, started] = ["maker", "started"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&maker, "#!/bin/sh\n: > \"$1\"\n");
+    let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
+    // The entry's status and line and whether the program started, over a file at the limit that
+    // ends in `ending` and holds its bytes behind the start.
+    let start = |ending: &[u8]| {
+        let mut text = vec![b'.'; limit - ending.len()];
+        text.extend_from_slice(ending);
+        fs::write(&file, &text).expect("the file at the limit is made");
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["suite-with-selection", "--test-program-runner"])
+            .args([&file, &maker, &started]);
+        // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no
+        // memory the parent shares.
+        unsafe { command.pre_exec(limit_file_size) };
+        let (status, printed, errors) = ran(command, "the entry did not end");
+        assert_eq!(printed, "", "{ending:?}");
+        let held = fs::read(&file).expect("the stream's file is read");
+        assert!(held == text, "the stream's file changed behind {ending:?}");
+        let ran = started.exists();
+        if ran {
+            fs::remove_file(&started).expect("the program's file is removed");
+        }
+        (status.code(), errors, ran)
+    };
+    for ending in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        assert_eq!(
+            start(ending.as_bytes()),
+            (Some(0), String::new(), true),
+            "{ending:?}"
+        );
+    }
+    let (code, errors, ran) = start(b"\x85");
+    assert_eq!((code, ran), (Some(1), false), "{errors}");
+    assert!(
+        errors.ends_with("its last line cannot be ended: File too large (os error 27)\n"),
+        "{errors}"
+    );
+}
+
 /// Sets the soft limit of open descriptors of the process that calls it to seven and keeps its hard
 /// limit: the process then holds the descriptors 0 to 6 and no further one.
 fn limit_descriptors() -> io::Result<()> {

@@ -37,13 +37,14 @@
 //! namespace does where the entry's user is the kernel's overflow id.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
-//! Where FILE holds a byte and its last byte ends no line, being none of the line breaks of one byte
-//! at which the judge's reader ends a line, a line feed and a carriage return among them, the entry
+//! Where FILE holds a byte and its last bytes end no line, being none of the line breaks at which
+//! the judge's reader ends a line, a line feed, a carriage return and the three of more bytes than
+//! one among them, the entry
 //! appends one line feed ahead
 //! of the start, so each program's standard error starts at a line's start: the judge's markers
 //! are whole lines, and a marker that a program writes first would else stand glued to the open last
 //! line of the program before it, where under one command a line of libtest's or of Cargo's stands
-//! between the two. The entry reads FILE's last byte once: a process that an earlier program left running
+//! between the two. The entry reads FILE's last bytes once: a process that an earlier program left running
 //! can write to FILE behind that read. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
 //! then sets that signal's disposition back, so the program gets the one Cargo gave the entry.
@@ -234,11 +235,29 @@ pub(super) fn appended_within(
     Ok(again)
 }
 
+/// Whether `tail`, the last bytes of a file, ends a line for the judge's reader: its last one, two
+/// or three bytes are the whole UTF-8 form of one character that the crate's
+/// `text::is_line_break` names. Those are the line breaks of one byte, a line feed and a carriage
+/// return among them, and U+0085, U+2028 and U+2029. A last byte of such a form that no lead byte
+/// precedes, as a lone `0x85`, is no character and ends no line: the judge's reader reads it as
+/// the replacement character.
+pub(super) fn ends_line(tail: &[u8]) -> bool {
+    (1..=tail.len().min(3)).any(|bytes| {
+        std::str::from_utf8(&tail[tail.len() - bytes..]).is_ok_and(|end| {
+            let mut characters = end.chars();
+            let last = characters.next();
+            characters.next().is_none()
+                && last.is_some_and(|last| crate::text::is_line_break(u32::from(last)))
+        })
+    })
+}
+
 /// Ends the last line of the stream's file `errors`, which is open for appending, where that line
-/// stands open: where the file holds a byte and its last byte is none of the line breaks of one
-/// byte that the crate's `text::is_line_break` names, the ones at which the judge's reader ends a
+/// stands open: where the file holds a byte and its last bytes are none of the line breaks that
+/// [`ends_line`] names, the ones at which the judge's reader ends a
 /// line, a line feed and a carriage return among them, `line_ended` appends a line feed. It reads
-/// the last byte once, at the file's length as it stands at the call, through an open
+/// the last three bytes, or as many as the file holds, once, at the file's length as it stands at
+/// the call, through an open
 /// of the file for reading that the crate's `verify_receipts::reopened` makes through the
 /// descriptor's entry and holds to the file's device and inode.
 ///
@@ -252,13 +271,16 @@ pub(super) fn appended_within(
 /// the two changes of the disposition.
 fn line_ended(mut errors: &File) -> io::Result<()> {
     let entry = errors.metadata()?;
-    let Some(last) = entry.len().checked_sub(1) else {
+    let length = entry.len();
+    if length == 0 {
         return Ok(());
-    };
-    let mut byte = [0];
-    reopened(errors, &entry)?.read_exact_at(&mut byte, last)?;
-    let [ending] = byte;
-    if ending.is_ascii() && crate::text::is_line_break(u32::from(ending)) {
+    }
+    // The longest line break that the judge's reader knows takes three bytes.
+    let start = length.saturating_sub(3);
+    let mut held = [0; 3];
+    let tail = &mut held[..usize::try_from(length - start).unwrap_or(3)];
+    reopened(errors, &entry)?.read_exact_at(tail, start)?;
+    if ends_line(tail) {
         return Ok(());
     }
     // SAFETY: `signal` sets the disposition of SIGXFSZ to ignore, which runs no handler, and returns

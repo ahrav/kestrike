@@ -4,7 +4,8 @@
 //! through the descriptor the tool made it with, and the runner's entry's [`appended`], which opens
 //! the file its look holds. Each open names its descriptor in the calling thread's own table,
 //! `/proc/thread-self/fd`, and holds the opened file to the device and inode of the descriptor. The
-//! cases hold both, the order of the entry's open and its judgment of the file it looked at. The
+//! cases hold both, the order of the entry's open, its judgment of the file it looked at and where
+//! it reads that file's last line as ended. The
 //! others hold where the entry's line goes where the entry has no copy of its standard error, ahead
 //! of its try of the replacement and behind it; what the wait does with a signal that the kernel
 //! refuses and with a command that stops under a trace; which parent of the work directory the tool
@@ -23,7 +24,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
-use super::runner::{appended, appended_within, entered, leaf_refusal};
+use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
@@ -333,6 +334,43 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
         "",
         "the entry's line stands in the stream's file"
     );
+}
+
+/// The entry takes its file's last line as ended at each line break of the judge's reader, whole:
+/// the line breaks of one byte, and U+0085, U+2028 and U+2029 in their UTF-8 forms. A byte of such
+/// a form alone, a lead byte with a part of its form, and a character that ends in the byte
+/// `0x85` and is no line break each leave the line open, as does a byte behind a line break.
+#[test]
+fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_character() {
+    let ended: [&[u8]; 10] = [
+        b"\n",
+        b"a\r",
+        b"\x0b",
+        b"\x0c",
+        b"\x1c",
+        b"\x1d",
+        b"ab\x1e",
+        "\u{85}".as_bytes(),
+        "a\u{2028}".as_bytes(),
+        "\u{2029}".as_bytes(),
+    ];
+    for tail in ended {
+        assert!(ends_line(tail), "{tail:?}");
+    }
+    let open: [&[u8]; 9] = [
+        b"",
+        b"a",
+        b"\x85",
+        b"a\x85",
+        "\u{c5}".as_bytes(),
+        "\u{516c}".as_bytes(),
+        b"\xe2\x80",
+        b"\x80\xa8",
+        b"\n.",
+    ];
+    for tail in open {
+        assert!(!ends_line(tail), "{tail:?}");
+    }
 }
 
 /// The fault's text of a [`Markers`] call, which is no other end.

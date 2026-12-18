@@ -103,7 +103,7 @@
 //! of the writes, and what a test program, or a process that inherits its standard error, writes to
 //! standard error stands in FILE, each program's from a line's start as FILE stands when the entry
 //! looks at it: the entry ends with a line feed a last line that an earlier program left open
-//! there. It looks at FILE's last byte once, so what a process that an earlier program left
+//! there. It looks at FILE's last bytes once, so what a process that an earlier program left
 //! running writes to FILE behind that look stands ahead of the program's first byte, on one line
 //! with it where it ends at no line end. libtest writes an outcome's word and its line end in two writes, and a
 //! line written between the two into the same file leaves an outcome that the judge cannot read, so the
