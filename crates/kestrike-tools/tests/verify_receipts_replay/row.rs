@@ -516,7 +516,13 @@ esac
 /// alone, and at 17 in the test's own. At 18 the output reports the first unit's test as
 /// ignored and then as failed with the row's text. At 19 it is a harness that captures no
 /// output: it runs a second test, which passes, and the first unit's test fails with the
-/// row's text on the standard error, under no header of a captured output. The
+/// row's text on the standard error, under no header of a captured output. At 20, 21 and 22
+/// the second unit's test, which a selection of both reruns first, leaves the copy changed,
+/// and the first unit's test, where it starts, leaves a file in the receipts' directory that
+/// says so: at 20 the change is a line added to a tracked file other than the target, which
+/// the later test puts back, and at 21 an empty commit, which the later test takes off the
+/// copy's `HEAD` again, both tests passing; at 22 the earlier test adds the line and fails
+/// with the row's text. The
 /// stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
@@ -571,6 +577,20 @@ case "$step:$id" in
     printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
     printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$id"
     exit 101 ;;
+  20:unit::two) printf 'a line during the first rerun\n' >> ../../verification/e/statements.md ;;
+  20:unit::one)
+    : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started"
+    git checkout -q -- ../../verification/e/statements.md || exit 9 ;;
+  21:unit::two)
+    git -c user.name=test -c user.email=test@example.invalid \
+      commit -q --allow-empty -m "a commit during the first rerun" || exit 9 ;;
+  21:unit::one)
+    : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started"
+    git reset -q --soft HEAD~1 || exit 9 ;;
+  22:unit::two)
+    printf 'a line during the first rerun\n' >> ../../verification/e/statements.md
+    failed "the counter moved by 2, the statement has 1" ;;
+  22:unit::one) : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1788,6 +1808,18 @@ const SCRATCH: &[Case] = &[
         shows: "RW3: a mutant receipt where the copy differs from the commit in another file than the target",
         mutant: [OLD, "fetch_add(6, Ordering::Relaxed)"],
         said: "the scratch copy differs from the judged commit at stray.txt, beside crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "a rerun that changes a tracked file of the copy, which the next rerun puts back",
+        shows: "RW3: a mutant receipt over a copy that was not the mutated commit while a test ran: the copy is held to the judged commit and the mutant's one line behind each rerun, ahead of the next rerun's start, so a change that a later rerun undoes is still seen; exit 2 behind the first rerun, with no receipt, and the second rerun does not start, which would leave its trace",
+        row: UNITS, mutant: [OLD, "fetch_add(20, Ordering::Relaxed)"],
+        said: "the scratch copy differs from the judged commit at verification/e/statements.md, beside crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "a rerun that moves the copy's head, which the next rerun moves back",
+        shows: "one full commit: the copy's head is held to the judged commit behind each rerun, so a head that names another commit between two reruns alone is still seen; exit 2 behind the first rerun, with no receipt, and the second rerun does not start",
+        row: UNITS, mutant: [OLD, "fetch_add(21, Ordering::Relaxed)"],
+        said: "the scratch copy's HEAD names", ..UNJUDGED },
+    Case { name: "a rerun that changes a tracked file of the copy and rejects the mutant",
+        shows: "RW3: a mutant receipt where the copy differs from the commit in another file than the target: the comparison stands ahead of the use of a rerun's verdict as ahead of the next rerun, so a rejection over a changed copy is no verdict; exit 2 with no receipt, and the second rerun does not start",
+        row: UNITS, mutant: [OLD, "fetch_add(22, Ordering::Relaxed)"],
+        said: "the scratch copy differs from the judged commit at verification/e/statements.md, beside crates/replay/src/lib.rs", ..UNJUDGED },
     Case { name: "a rejection whose line names a place outside the copy",
         shows: "RW2: a detail with an absolute path, which a second run would hold under another name; exit 2",
         mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], said: "no receipt's key holds an absolute path", ..UNJUDGED },

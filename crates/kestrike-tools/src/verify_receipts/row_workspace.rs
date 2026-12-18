@@ -1012,7 +1012,12 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     let environ = children(run.environ, &workflow(run)?, copy)?;
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
-        match step(run, copy, &environ, at, *selected)? {
+        // The copy is held to the judged commit and the mutant's one line behind each rerun
+        // that returned, ahead of any use of what the rerun said: a child that changed the
+        // copy for one test, where a later one puts it back, leaves no verdict.
+        let stepped = step(run, copy, &environ, at, *selected)?;
+        alone()?;
+        match stepped {
             Step::Passed => {}
             Step::Unrelated => {
                 unrelated.get_or_insert(selected.test);
@@ -1023,7 +1028,6 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
             }
         }
     }
-    alone()?;
     match (ended, unrelated) {
         (Some(verdict), _) => Ok(verdict),
         (None, Some(test)) => Err(refusal(format!(
