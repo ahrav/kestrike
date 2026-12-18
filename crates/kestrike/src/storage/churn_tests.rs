@@ -3649,9 +3649,10 @@ fn a_gate_refusal_scripted_for_one_reach_changes_no_reading_and_lets_the_next_ca
 /// service reading: the pass that stopped left the positions behind its
 /// stop uncovered. The reading passes the report with the flag clear and
 /// both counts full, which the control holds to pass under a text of its
-/// own, and fails each report that differs from it in the named members
-/// alone: either pass's count one short, both counts at half the
-/// positions, and last the exhaustion flag set with both counts full.
+/// own, and refuses by its violation text each report that differs from
+/// it in the named members alone: either pass's count one short, both
+/// counts at half the positions, and last the exhaustion flag set with
+/// both counts full.
 #[test]
 #[should_panic(expected = "slot service stopped short of a slot")]
 fn a_service_call_that_stopped_short_fails_the_service_reading() {
@@ -3661,9 +3662,19 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
         park_covered: SLOTS,
         ..ServiceReport::default()
     };
-    let fails = |report| catch_unwind(|| covered_every_slot(Ok(report), SLOTS)).is_err();
+    // The text by which the reading refuses a report, or `None` where it
+    // passes the report.
+    let refusal = |report| {
+        catch_unwind(|| covered_every_slot(Ok(report), SLOTS))
+            .err()
+            .map(|payload| {
+                let text = payload.downcast_ref::<String>().cloned();
+                text.or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                    .expect("the reading's panic carries a text")
+            })
+    };
     assert!(
-        !fails(full),
+        refusal(full).is_none(),
         "the full report must pass the reading ahead of every plant"
     );
     let short = [
@@ -3682,9 +3693,10 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
         },
     ];
     for report in short {
+        let refused = refusal(report);
         assert!(
-            fails(report),
-            "a report short of full coverage passed the reading: {report:?}"
+            refused.is_some_and(|text| text.contains("slot service stopped short of a slot")),
+            "the reading did not refuse a report short of full coverage by its own text: {report:?}"
         );
     }
     let flagged = ServiceReport {
