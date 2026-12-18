@@ -272,8 +272,9 @@ pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::
 /// `backed_volatile` returns whether `directory` stands on the file system of a volatile root, at or below
 /// that root's location within the file system. The mount table identifies the file-system locations of both
 /// `directory` and the volatile root, so a bind mount of a directory below a volatile root reads as volatile at
-/// every mount point. It also returns `true` for a directory on a file system that the mount table shows at or
-/// below a volatile root's path, such as a bind mount of a directory of a tmpfs mounted at `/run/lock`.
+/// every mount point. It also returns `true` when a mount-table record whose mount point lies at or below a
+/// volatile root's path carries the device of the directory's own record and a root at or above the
+/// directory's location, as for a bind mount of a directory of a tmpfs mounted at `/run/lock`.
 ///
 /// # Errors
 ///
