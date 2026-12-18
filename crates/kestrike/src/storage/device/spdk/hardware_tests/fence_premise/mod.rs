@@ -24,7 +24,12 @@
 //! fence through which the fencing side scans, which sets how long the holder waits for its fence, the window
 //! and a minute, and how soon its next trial or its stop follows, the window and five seconds behind the fence's
 //! meeting;
-//! and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. The region's first byte and its
+//! and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. A trial's window holds at most
+//! 65,536 slots, the window over the interval and one, and a run's trials at most 4,194,304 together. A
+//! scanning side keeps a row of 64 bytes for each slot of each trial to its end: 4,194,304 rows are 268,435,456
+//! bytes, at most 536,870,912 in vectors that hold up to twice their rows. With the two scans of a region at
+//! its bound, 536,870,912 bytes, and one trial's rows as its line is written, at most 16,777,216 bytes, that is
+//! 1,090,519,040 bytes, under the 2,147,483,648 bytes the bounds budget a side. The region's first byte and its
 //! length are whole counts of 16,384 bytes, the length of one stamped write, and every trial's region lies
 //! whole on the volume. A variable that is set to other than a whole number is refused by its name.
 //!

@@ -46,6 +46,18 @@ pub(super) struct Inputs {
 /// region ahead of its attach.
 pub(super) const REGION_MOST: u64 = 1 << 28;
 
+/// The most slots one trial's window holds: 65,536, the window over the interval and one.
+pub(super) const SLOTS_A_TRIAL: u64 = 1 << 16;
+
+/// The most slots a run's trials hold together: 4,194,304. A scanning side keeps a row of 64 bytes for each
+/// slot of each trial until its end, a scan or a missed slot, in vectors that hold at most twice their rows:
+/// 4,194,304 rows are 268,435,456 bytes, and at most 536,870,912 as kept. With the two scans of a region at
+/// [`REGION_MOST`], 536,870,912 bytes, and one trial's rows as its line is written, at most 16,777,216 bytes at
+/// [`SLOTS_A_TRIAL`], a side's history stays within 1,090,519,040 bytes, under the 2,147,483,648 bytes these
+/// bounds budget a side. Both sides read the same inputs, so each refuses a plan past either bound ahead of
+/// its attach.
+pub(super) const SLOTS_A_RUN: u64 = 1 << 22;
+
 impl Inputs {
     /// The inputs `lookup` holds under the names of the module documentation, with its defaults.
     ///
@@ -54,7 +66,8 @@ impl Inputs {
     /// In words that name the variable: one that is missing and has no default; one that is set to other than a
     /// whole number, text that is no UTF-8 among it, whether or not it has a default; a count of milliseconds
     /// whose nanoseconds pass 63 bits; a region that is no positive count of whole units; an interval or a trial
-    /// count of zero; trials whose regions end past 64 bits; and a region longer than [`REGION_MOST`].
+    /// count of zero; trials whose regions end past 64 bits; a region longer than [`REGION_MOST`]; and a plan of
+    /// more slots than [`SLOTS_A_TRIAL`] a trial or [`SLOTS_A_RUN`] a run.
     pub(super) fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let number = |name: &str, default: Option<u64>| {
             let name = format!("KESTRIKE_FENCE_{name}");
@@ -105,6 +118,15 @@ impl Inputs {
             let held = "a scanning side keeps two scans of a region in memory";
             return Err(format!(
                 "KESTRIKE_FENCE_REGION_BYTES is at most {REGION_MOST}: {held}"
+            ));
+        }
+        let slots = inputs.window / inputs.interval + 1;
+        if slots > SLOTS_A_TRIAL || slots * u64::from(inputs.trials) > SLOTS_A_RUN {
+            let plan = "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS";
+            let held = "a scanning side keeps a row for each slot of each trial";
+            return Err(format!(
+                "{plan} gives {slots} slots a trial, at most {SLOTS_A_TRIAL}, and with \
+                 KESTRIKE_FENCE_TRIALS at most {SLOTS_A_RUN} a run: {held}"
             ));
         }
         Ok(inputs)

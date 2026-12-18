@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::session::{Inputs, REGION_MOST, hold, holding, pair, settle, take};
+use super::super::session::{
+    Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, hold, holding, pair, settle, take,
+};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::Writer;
 use super::{MS, PLAN, Rig, drained, status};
@@ -105,6 +107,32 @@ fn a_region_longer_than_its_bound_is_refused_by_its_name() {
                    region in memory";
     let longer = bytes(REGION_MOST + u64::from(UNIT));
     assert_eq!(longer.err().as_deref(), Some(refusal));
+}
+
+/// A plan of more slots than its bounds is refused by its variables' names, ahead of any attach: a scanning
+/// side keeps a row for each slot of each trial, and the writer reads the same inputs. A window of 65,535
+/// intervals holds 65,536 slots and is taken, and one interval longer is refused. At the default window and
+/// interval a trial holds 1,201 slots: 3,492 trials hold 4,193,892 and are taken, and one trial more is
+/// refused.
+#[test]
+fn a_plan_of_more_slots_than_its_bounds_is_refused_by_its_names() {
+    let plan = |window: u64, trials: u32| {
+        let window = ("WINDOW_MS", window.to_string().into());
+        let interval = ("INTERVAL_MS", if trials == 1 { "1" } else { "100" }.into());
+        inputs(&[window, interval, ("TRIALS", trials.to_string().into())])
+    };
+    assert_eq!((SLOTS_A_TRIAL, SLOTS_A_RUN), (1 << 16, 1 << 22));
+    let refusal = |slots: u64| {
+        format!(
+            "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS gives {slots} slots a trial, at most \
+             65536, and with KESTRIKE_FENCE_TRIALS at most 4194304 a run: a scanning side keeps a row for \
+             each slot of each trial"
+        )
+    };
+    assert!(plan(65_535, 1).is_ok());
+    assert_eq!(plan(65_536, 1).err(), Some(refusal(65_537)));
+    assert!(plan(120_000, 3_492).is_ok());
+    assert_eq!(plan(120_000, 3_493).err(), Some(refusal(1_201)));
 }
 
 /// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last
