@@ -652,9 +652,9 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
 }
 
 /// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
-/// script holds the kill. Under the plant the script holds none, the run counts no crash, the killed cell's log
-/// holds its boot start and no end, both witnesses of the scenario are missing, and the volume check reads
-/// unrun under "no crash episode ran".
+/// script holds the kill. Under the plant the script holds none, the report reads planted, the run counts no
+/// crash, the killed cell's log holds its boot start and no end, both witnesses of the scenario are missing, and
+/// the volume check reads unrun under "no crash episode ran".
 #[test]
 fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
     let kills = |config: &Config| {
@@ -667,6 +667,7 @@ fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
     let config = legal.hostile(Plant::NoCrashEpisode, 0);
     assert_eq!(kills(&config), 0);
     let report = run(&config).expect("a run inside the limits");
+    assert!(report.planted, "{}", report.summary());
     assert_eq!(report.crashes, 0, "{}", report.summary());
     let log = killed_log(&report);
     assert!(
@@ -688,6 +689,46 @@ fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
         report.verdicts.keeps_volume,
         Verdict::Unrun(oracles::NO_CRASH)
     );
+}
+
+/// A hosted run reads planted where its plant took an episode out of the script the run plays. The kill
+/// scenario's script loses its kill under [`Plant::NoCrashEpisode`] and under [`Plant::FaultUnarmed`]: each
+/// report reads planted, and the flag beside the script ([`Config::script`]) stays false, as it reports a
+/// removed aimed reconciler read and nothing else. The one episode of the scripted handoff is no loss, so its
+/// script stands whole under each plant and its report reads unplanted, and the settle scenario, whose script is
+/// empty, reads unplanted once its hosts started. A fleet of the kill scenario under the no-crash plant reads
+/// planted once its hosts started, and unplanted where a test replaced its script ahead of that start: the plant
+/// took nothing out of the script that fleet plays.
+#[test]
+fn a_hosted_run_reads_planted_where_its_plant_took_an_episode_out_of_the_script_it_plays() {
+    let whole = Config::handoff(1).script().0.len();
+    assert_eq!(whole, 1);
+    assert!(Config::settle(1).script().0.is_empty());
+    for plant in [Plant::NoCrashEpisode, Plant::FaultUnarmed] {
+        let kill = Config::supervised_kill(1).hostile(plant, 0);
+        let (script, unaimed) = kill.script();
+        assert!(script.is_empty() && !unaimed, "{plant:?}");
+        let report = run(&kill).expect("a run inside the limits");
+        assert!(report.planted, "{plant:?}: {}", report.summary());
+        let handoff = Config::handoff(1).hostile(plant, 0);
+        assert_eq!(handoff.script().0.len(), whole, "{plant:?}");
+        let report = run(&handoff).expect("a run inside the limits");
+        assert!(!report.planted, "{plant:?}: {}", report.summary());
+        let settle = Config::settle(1).hostile(plant, 0);
+        assert!(!hosted(&settle).planted, "{plant:?}: an empty script");
+    }
+    let config = Config::supervised_kill(1).hostile(Plant::NoCrashEpisode, 0);
+    assert!(
+        hosted(&config).planted,
+        "the scenario's script, less its kill"
+    );
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    fleet.start_hosts();
+    assert!(!fleet.planted, "a script the test installed");
 }
 
 /// A park's end leaves the exit of the incarnation that parked as the label of its end. In the ended handoff of
