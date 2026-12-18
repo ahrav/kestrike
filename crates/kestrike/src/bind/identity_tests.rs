@@ -7571,7 +7571,9 @@ fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
 
 /// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
 /// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
-/// `Unverifiable("controllers")`.
+/// `Unverifiable("controllers")`. With no `sysfs` in the table a listing that holds the serial is read only
+/// where the fixture plants no mount ID at the base and so states nothing of the mount the base stands on; with
+/// the root file system's ID planted there the listing is refused.
 #[test]
 fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
     let fixture = Fixture::new(4096);
@@ -7635,7 +7637,14 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
     );
     assert!(
         listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
-        "a found answer with no sysfs at the base keeps today's rule"
+        "a found answer with no sysfs at the base and no mount ID planted there, where the fixture states nothing \
+         of the mount the base stands on"
+    );
+    fs::write(listed.host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
+    assert_eq!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that holds the serial, with no sysfs at the base and the base on the root file system"
     );
 }
 
@@ -8607,7 +8616,11 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
 /// that no record stands at or below. The stack is a mount at `/` whose parent the table lists, or one whose
 /// parent the table omits while another record names that parent away from `/`. The same entries read with no
 /// mount on the root directory, and an entry spelled as a descent reads under each table: the whole `proc` alone
-/// admits a `..`, and the admitted bind refuses one with no stack.
+/// admits a `..`, and the admitted bind refuses one with no stack. The asset tag reads here under tables with no
+/// record at or below `sys` because the fixture plants no mount ID at that base: a fixture's base is a plain
+/// directory and its table names no mount by an ID of the kernel's, so such a case states nothing of the mount the
+/// base stands on, and a test host over a fixture shows the entry to it. With the root file system's ID planted
+/// at the base, the rule refuses the tag under the same table: the base is then a plain directory of that mount.
 #[test]
 fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thread_s_root() {
     let fixture = Fixture::new(4096);
@@ -8651,8 +8664,17 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
         assert_eq!(
             reader.kernel_text(entry).as_deref(),
             Some(INSTANCE),
-            "premise: the asset tag spelled through {spelling}, with no record at or below sys"
+            "premise: the asset tag spelled through {spelling}, with no record at or below sys and no mount ID \
+             planted at the base, where the fixture states nothing of the mount the base stands on"
         );
+        fs::write(host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
+        assert_eq!(
+            reader.kernel_text(entry),
+            None,
+            "the asset tag spelled through {spelling}, with no record at or below sys and the base on the root \
+             file system"
+        );
+        fs::remove_file(host.sys.join(super::identity::PLANTED_BASE)).unwrap();
     }
     table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
     assert_eq!(
@@ -9036,6 +9058,404 @@ fn a_base_whose_links_pass_a_mount_below_it_is_judged_by_the_mount_it_stands_on(
             host.kernel_text(&boot).as_deref(),
             Some(BOOT),
             "a base whose links pass a mount below the whole proc they lead to, with {layout}"
+        );
+    }
+}
+
+/// The root file system, the first record of the tables of [`respelled`].
+const RESPELLED_ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+/// A whole `sysfs` at `/views/SysFS`.
+const RESPELLED_SYS: &str = "21 20 0:25 / /views/SysFS rw - sysfs sysfs rw\n";
+/// A whole `proc` at `/host/proc`.
+const RESPELLED_PROC: &str = "22 20 0:24 / /host/proc rw - proc proc rw\n";
+
+/// The fixture of the cases on a base whose mount the table names under another spelling than the base's canonical
+/// name. The layout they stand for is one where the canonical name keeps the spelling a lookup took and the table
+/// prints another, as under a directory that folds case. That reading of the layout is derived, and no fixture
+/// here holds such a directory, so the cases model it: each base is a link to a directory, `views/sysfs` and
+/// `host/PROC`, and their tables name the mounts at `/views/SysFS` and `/host/proc`, where no record stands at or
+/// below either base's canonical name. A fixture makes no mount, so a case plants at a base the ID of the mount
+/// whose root the base is.
+fn respelled() -> Fixture {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    for (base, directory) in [
+        (&fixture.host.sys, "views/sysfs"),
+        (&fixture.host.proc, "host/PROC"),
+    ] {
+        let directory = fixture.root.join(directory);
+        fs::create_dir(directory.parent().unwrap()).unwrap();
+        fs::rename(base, &directory).unwrap();
+        symlink(&directory, base).unwrap();
+    }
+    fixture
+}
+
+/// A base whose mount the table names under another spelling is judged from that mount's place. With no record at
+/// or below the base's canonical name, the rule takes the record that carries the ID of the mount whose root the
+/// base as spelled is, here the ID the case plants at the base, and holds the table's places against that record's
+/// place. A `tmpfs` over the board's asset tag below the whole `sysfs` then covers the tag, which reads under the
+/// same table without that mount. The `proc` base is judged the same way: a `tmpfs` over the `sys` directory of
+/// the whole `proc` covers the boot ID, which reads without it and under the admitted bind at that place. The
+/// binder's read of the instance and boot IDs gives the pair only where neither entry is covered.
+#[test]
+fn a_base_whose_mount_the_table_names_under_another_spelling_is_judged_from_that_mount_s_place() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let over_tag =
+        "24 21 0:40 /tag /views/SysFS/devices/virtual/dmi/id/board_asset_tag ro - tmpfs tmpfs rw\n";
+    let over_sys = "26 22 0:41 / /host/proc/sys rw - tmpfs tmpfs rw\n";
+    let bind = "23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n";
+    for (rows, entry, read, layout) in [
+        (
+            over_tag,
+            &tag,
+            None,
+            "the asset tag, a mount over it below the whole sysfs",
+        ),
+        (
+            "",
+            &tag,
+            Some(INSTANCE),
+            "the asset tag, no mount below the whole sysfs",
+        ),
+        (
+            over_sys,
+            &boot,
+            None,
+            "the boot ID, a mount over the sys directory of the whole proc",
+        ),
+        (
+            "",
+            &boot,
+            Some(BOOT),
+            "the boot ID, no mount below the whole proc",
+        ),
+        (
+            bind,
+            &boot,
+            Some(BOOT),
+            "the boot ID, the admitted bind below the whole proc",
+        ),
+    ] {
+        table(rows);
+        assert_eq!(
+            host.kernel_text(entry).as_deref(),
+            read,
+            "{layout}, each base's mount named in another case than the base's canonical name"
+        );
+    }
+    for (rows, pair, layout) in [
+        (over_tag, None, "a mount over the asset tag"),
+        (over_sys, None, "a mount over the sys directory of proc"),
+        (
+            bind,
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "the admitted bind",
+        ),
+    ] {
+        table(rows);
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            pair,
+            "the pair with {layout}, each base's mount named in another case than the base's canonical name"
+        );
+    }
+}
+
+/// With no record at or below a base's canonical name, an entry below the base shows only through the one record
+/// that carries the ID of the mount whose root the base is, only where that record is the whole mount of the
+/// base's kind, and only where the rule passes the entry from that record's place. Each refusal stands beside a
+/// row that reads: an ID that is no one number, an ID no record carries, the root file system's ID with the whole
+/// `sysfs` in the table and with none, a bind of a subtree and a mount of another kind under the base's ID, the
+/// identified mount hidden under a mount over the directory above it, a mount of another kind on top at the
+/// identified place, and the lower of two whole `sysfs` mounts stacked there. The `debugfs` base is held to the
+/// whole `debugfs` in the same way, so a base that the table names as the whole `sysfs` shows no entry as the
+/// debug file system's.
+#[test]
+fn a_base_with_no_record_at_its_name_shows_entries_only_as_the_root_of_a_whole_mount_of_its_kind() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{RESPELLED_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    let sys = &host.sys;
+    let debug = &host.sys.join("kernel/debug");
+    let tag = &host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let state = &debug.join("state");
+    let whole = RESPELLED_SYS;
+    let subtree = "21 20 0:25 /devices /views/SysFS rw - sysfs sysfs rw\n";
+    let foreign = "21 20 0:40 / /views/SysFS rw - tmpfs tmpfs rw\n";
+    let hidden = &format!("{whole}25 20 0:41 / /views rw - tmpfs tmpfs rw\n");
+    let topped = &format!("{whole}27 21 0:40 / /views/SysFS rw - tmpfs tmpfs rw\n");
+    let stacked = &format!("{whole}27 21 0:25 / /views/SysFS rw - sysfs sysfs rw\n");
+    let traced = &format!("{whole}28 21 0:7 / /views/SysFS/kernel/debug rw - debugfs debugfs rw\n");
+    for (rows, plants, entry, read, layout) in [
+        (
+            whole,
+            &[(sys, "21")][..],
+            tag,
+            Some(INSTANCE),
+            "the base on the whole sysfs",
+        ),
+        (whole, &[(sys, "")], tag, None, "an empty ID"),
+        (whole, &[(sys, "21 21")], tag, None, "an ID of two numbers"),
+        (
+            whole,
+            &[(sys, "sysfs")],
+            tag,
+            None,
+            "an ID that is no number",
+        ),
+        (whole, &[(sys, "99")], tag, None, "an ID no record carries"),
+        (
+            whole,
+            &[(sys, "20")],
+            tag,
+            None,
+            "the root file system's ID beside the whole sysfs",
+        ),
+        (
+            "",
+            &[(sys, "20")],
+            tag,
+            None,
+            "the root file system's ID with no sysfs in the table",
+        ),
+        (
+            subtree,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a bind of a subtree of sysfs under the base's ID",
+        ),
+        (
+            foreign,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a mount of another kind under the base's ID",
+        ),
+        (
+            hidden,
+            &[(sys, "21")],
+            tag,
+            None,
+            "the whole sysfs hidden under a mount over the directory above it",
+        ),
+        (
+            topped,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a mount of another kind on top of the whole sysfs at its place",
+        ),
+        (
+            stacked,
+            &[(sys, "27")],
+            tag,
+            Some(INSTANCE),
+            "two whole sysfs mounts stacked at one place, the base on the upper one",
+        ),
+        (
+            stacked,
+            &[(sys, "21")],
+            tag,
+            None,
+            "two whole sysfs mounts stacked at one place, the base on the lower one",
+        ),
+        (
+            traced,
+            &[(sys, "21"), (debug, "28")],
+            state,
+            Some("1"),
+            "a whole debugfs below the whole sysfs, the debugfs base on it",
+        ),
+        (
+            traced,
+            &[(sys, "21"), (debug, "21")],
+            state,
+            None,
+            "a whole debugfs below the whole sysfs, the debugfs base's ID naming the sysfs",
+        ),
+        (
+            whole,
+            &[(sys, "21"), (debug, "21")],
+            state,
+            None,
+            "no debugfs in the table, the debugfs base's ID naming the whole sysfs",
+        ),
+    ] {
+        table(rows);
+        for (base, id) in plants {
+            fs::write(base.join(planted), format!("{id}\n")).unwrap();
+        }
+        assert_eq!(
+            host.kernel_text(entry).as_deref(),
+            read,
+            "{layout}, no record at or below the base's canonical name"
+        );
+        for (base, _) in plants {
+            fs::remove_file(base.join(planted)).unwrap();
+        }
+    }
+}
+
+/// Outside a fixture the record that answers for a base with none at its name is the one that carries the ID of the
+/// mount whose root `statx` reports the base as spelled to be. The running host's `/sys` is the root of its `sysfs`
+/// mount, so a host with that base and a stand-in table shows an entry below it where the table names that mount
+/// by its ID as a whole `sysfs` at a place spelled otherwise, here `/SYS`. The entry counts as covered with a
+/// mount over it below that place, with a mount of another kind under that ID, and with no record of that ID. A
+/// plain directory is no mount's root. A `proc` base that is one reads the boot ID where the table names the mount
+/// that holds the directory as a whole `proc` at the directory's own name, the standing rule for a mount at the
+/// base, and counts it as covered where the table names that mount at a place spelled otherwise: the record's
+/// place is then no origin for the entry. The assertions on `/sys` read the rule's verdict and no file's text.
+#[test]
+fn a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root() {
+    let fixture = Fixture::new(4096);
+    let mount_of = |directory: &Path| -> u64 {
+        let held = File::open(directory).unwrap();
+        let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
+        let info = fs::read_to_string(info).unwrap();
+        (info.lines())
+            .find_map(|line| line.strip_prefix("mnt_id:\t"))
+            .expect("premise: procfs reports the descriptor's mount ID")
+            .parse()
+            .unwrap()
+    };
+    let checked = |host: &Host, rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", rows);
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let live = Host {
+        root: PathBuf::from("/"),
+        sys: PathBuf::from("/sys"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let on = mount_of(&live.sys);
+    let running = fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let rooted = super::identity::records(&running).flatten().any(|mount| {
+        mount.id == on && mount.at == "/sys" && mount.kind == "sysfs" && mount.root == "/"
+    });
+    assert!(
+        rooted,
+        "premise: the running host's table names the mount of /sys, {on}, as a whole sysfs at /sys"
+    );
+    let (other, omitted) = (on + 1, on + 2);
+    let entry = live.sys.join("devices");
+    let whole = format!("{on} {omitted} 0:25 / /SYS rw - sysfs sysfs rw\n");
+    for (rows, shown, layout) in [
+        (
+            whole.clone(),
+            true,
+            "a whole sysfs under the base's mount ID",
+        ),
+        (
+            format!("{whole}{other} {on} 0:40 / /SYS/devices rw - tmpfs tmpfs rw\n"),
+            false,
+            "a whole sysfs under the base's mount ID, a mount over the entry",
+        ),
+        (
+            format!("{on} {omitted} 0:40 / /SYS rw - tmpfs tmpfs rw\n"),
+            false,
+            "a mount of another kind under the base's mount ID",
+        ),
+        (
+            format!("{other} {omitted} 0:25 / /SYS rw - sysfs sysfs rw\n"),
+            false,
+            "a whole sysfs under another mount ID, no record of the base's",
+        ),
+    ] {
+        checked(&live, &rows);
+        assert_eq!(
+            live.kernel(&entry).is_ok(),
+            shown,
+            "{layout}, at a place spelled otherwise than the base's name"
+        );
+    }
+    let plain = Host {
+        root: PathBuf::from("/"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let named = fs::canonicalize(&plain.proc).unwrap();
+    let named = named
+        .to_str()
+        .expect("premise: a scratch path of plain text");
+    assert!(
+        !named.contains([' ', '\\', '\t', '\n']),
+        "premise: the table names {named} with no escape"
+    );
+    let otherwise = format!("{}/PROC", named.strip_suffix("/proc").expect("premise"));
+    let held = mount_of(&plain.proc);
+    let boot = plain.proc.join("sys/kernel/random/boot_id");
+    for (at, read, layout) in [
+        (named, Some(BOOT), "at the directory's own name"),
+        (otherwise.as_str(), None, "at a place spelled otherwise"),
+    ] {
+        checked(
+            &plain,
+            &format!("{held} {} 0:24 / {at} rw - proc proc rw\n", held + 2),
+        );
+        assert_eq!(
+            plain.kernel_text(&boot).as_deref(),
+            read,
+            "a plain directory, the mount that holds it named as a whole proc {layout}"
+        );
+    }
+}
+
+/// The mount-root attribute counts only where the kernel reports it. A `statx` record whose attribute mask lacks
+/// the bit gives no mount, whether the bit itself reads set or clear: an unreported attribute is read neither as a
+/// root nor as no root, and the rule that asks refuses. A reported bit that is clear gives no mount either, and a
+/// reported bit that is set gives the record's mount ID.
+#[test]
+fn a_mount_root_attribute_the_kernel_does_not_report_names_no_mount() {
+    let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).unwrap();
+    let mount_root = |mask: u64, attributes: u64| {
+        // SAFETY: `statx` holds integers alone, so the zeroed record is initialized.
+        let mut found = unsafe { std::mem::MaybeUninit::<libc::statx>::zeroed().assume_init() };
+        found.stx_mnt_id = 41;
+        found.stx_attributes_mask = mask;
+        found.stx_attributes = attributes;
+        super::identity::mount_root(&found)
+    };
+    for (mask, attributes, mount, layout) in [
+        (root, root, Some(41), "reported and set"),
+        (root, 0, None, "reported and clear"),
+        (0, root, None, "not reported, the bit set"),
+        (0, 0, None, "not reported, the bit clear"),
+        (
+            !root,
+            u64::MAX,
+            None,
+            "every other attribute reported, every bit set",
+        ),
+    ] {
+        assert_eq!(
+            mount_root(mask, attributes),
+            mount,
+            "the mount-root attribute {layout}"
         );
     }
 }

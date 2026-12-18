@@ -162,7 +162,11 @@
 //!   mount table read inside a container is outside that evidence, and the
 //!   table's other records there, the container's root, the runtime's
 //!   other binds and masks and the mount at `/sys` among them, are judged
-//!   as every record is.
+//!   as every record is. A path under a base that the table lists no mount
+//!   at or below is evidence only where the base is the root of a mount,
+//!   the table names that mount by its ID as the whole file system of the
+//!   base's kind, and `Host::shown` passes the path from that mount's
+//!   place.
 //!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under

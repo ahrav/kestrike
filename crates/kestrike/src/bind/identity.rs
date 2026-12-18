@@ -45,7 +45,8 @@ const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 #[cfg(test)]
 pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
 /// The file a case plants in a base of a fixture to state the ID of the
-/// mount that base stands on, which [`Host::stands_on`] reads there.
+/// mount that base stands on, which [`Host::stands_on`] reads there, and
+/// [`Host::base_mount`] as the ID of the mount whose root the base is.
 #[cfg(test)]
 pub(super) const PLANTED_BASE: &str = ".base-mount-id";
 
@@ -2015,7 +2016,12 @@ impl Host {
     /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
     /// strictly below `sys` counts as coverage regardless of type, and a
     /// mount at `sys` counts unless it is a `sysfs` mount whose root is
-    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Resolution
+    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Where the
+    /// table holds no record at or below the resolved `sys` on that way,
+    /// the entry counts as coverage unless `sys` as spelled is the root of
+    /// a mount, the table names that mount by its ID as a `sysfs` mount
+    /// whose root is `/`, and these rules pass the entry from that mount's
+    /// place, as [`covered`](Self::covered) states. Resolution
     /// failures and paths outside `sys` also count as
     /// coverage.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
@@ -2085,8 +2091,10 @@ impl Host {
     /// other read-only binds and masks below `proc` and `sys` cover the
     /// entries below them; and a mount on top at `sys` passes only as the
     /// whole `sysfs`, while a lookup with no record at or below `sys` in
-    /// the table has none there to be judged by, so whether `sys` stands
-    /// there as the whole `sysfs` stays unread.
+    /// the table is judged by the record that carries the ID of the mount
+    /// whose root `sys` as spelled is: it passes only where `sys` is a
+    /// mount's root, that record is the whole `sysfs` and the rule passes
+    /// the lookup from that record's place.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
@@ -2274,12 +2282,26 @@ impl Host {
     /// candidates are chosen by the canonical name of `base`, and the read
     /// starts on the mount that `base` as spelled reaches.
     ///
+    /// The canonical name of `base` and the place the table prints for a
+    /// mount are two texts, so a table with no record at or below that name
+    /// on the entry's lookup is no evidence that no mount stands there: it
+    /// can name the mount `base` stands on, and a mount over the entry,
+    /// under another spelling. Such an entry counts as covered unless
+    /// `base` as spelled is the [root of a mount](Self::base_mount), one
+    /// record of the table carries that mount's ID, that record is the
+    /// whole mount of `own`, and the entry, [judged once
+    /// more](Self::covered_at) with [that record's place](Self::mounted_at)
+    /// in the place of the canonical name, has a candidate that passes it
+    /// by the rules above. That place is the origin of the second
+    /// judgment, and it is the place of `base` only where `base` is the
+    /// mount's root: for a plain directory inside the mount the table
+    /// gives no origin.
+    ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
-        let table = &mounts.table;
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -2319,6 +2341,43 @@ impl Host {
         else {
             return true;
         };
+        let judge =
+            |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups);
+        if let Some(covered) = judge(&named) {
+            return covered;
+        }
+        // A fixture's base is a plain directory and its table names no
+        // mount by an ID of the kernel's, so a case that plants no ID at
+        // the base states nothing of the mount there. A test host over a
+        // fixture shows the entry to such a case.
+        #[cfg(test)]
+        if self.unplanted(base) {
+            return false;
+        }
+        // One second pass at the most: an entry it does not pass stays
+        // covered.
+        (self.mounted_at(mounts, base, own)).is_none_or(|place| judge(&place).unwrap_or(true))
+    }
+
+    /// [`covered`](Self::covered) with the table's places held against
+    /// `named`, a place of `base` relative to the root. `inside` is the
+    /// entry's resolved path below `base`, and `lookups` holds each place
+    /// below `base` where a name is looked up on the way to it. `None`
+    /// where no rule refuses the entry and no record of the table, reached
+    /// or hidden, stands at or below `named` on that way, so that no mount
+    /// there answers for it.
+    #[expect(clippy::too_many_arguments)]
+    fn covered_at(
+        &self,
+        mounts: &Mounts<'_>,
+        base: &Path,
+        own: &str,
+        entry: &Path,
+        named: &Path,
+        inside: &Path,
+        lookups: &[PathBuf],
+    ) -> Option<bool> {
+        let table = &mounts.table;
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
         // `Some(at_base)` marks a candidate at or below `base`.
         let mut on_path = Vec::new();
@@ -2338,7 +2397,7 @@ impl Host {
                 continue;
             };
             let at = at.strip_prefix("/").unwrap_or(&at);
-            if let Ok(below) = at.strip_prefix(&named) {
+            if let Ok(below) = at.strip_prefix(named) {
                 if inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below))
                 {
@@ -2357,7 +2416,7 @@ impl Host {
         let strays =
             !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
         if strays && indices.iter().any(|&index| mounts.on_root(index)) {
-            return true;
+            return Some(true);
         }
         let hidden = mounts.hidden(&indices);
         let reached: Vec<usize> = (indices.iter().zip(&hidden))
@@ -2365,16 +2424,18 @@ impl Host {
             .map(|(&index, _)| index)
             .collect();
         if mounts.tied(&reached) {
-            return true;
+            return Some(true);
         }
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
             .collect();
         if candidates.is_empty() {
-            return on_path.iter().any(|&(_, at_base)| at_base.is_some());
+            return (on_path.iter())
+                .any(|&(_, at_base)| at_base.is_some())
+                .then_some(true);
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
-        match mounts.on_top(&indices) {
+        Some(match mounts.on_top(&indices) {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
                 if at_base {
@@ -2391,7 +2452,51 @@ impl Host {
                 }
             }
             Top::Ambiguous | Top::Absent => true,
+        })
+    }
+
+    /// The place, relative to the root as the table names places, of the
+    /// whole mount of `own` whose root `base` as spelled is. `None` where
+    /// `base` is [no mount's root that can be read](Self::base_mount),
+    /// where no record of the table or more than one carries the mount's
+    /// ID, and where the record that carries it is no mount of `own` with
+    /// root `/`: `base` is then the root of a mount of another kind or of
+    /// a bind of a subtree.
+    fn mounted_at(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<PathBuf> {
+        let id = self.base_mount(base)?;
+        let mut carrying = mounts.table.iter().filter(|mount| mount.id == id);
+        let (Some(mount), None) = (carrying.next(), carrying.next()) else {
+            return None;
+        };
+        let at = unescaped(mount.at).filter(|_| mount.whole(own))?;
+        Some(at.strip_prefix("/").unwrap_or(&at).to_owned())
+    }
+
+    /// The ID of the mount whose root `base` as spelled is, the mount a
+    /// read through `base` starts on: one `statx` on that spelling, which
+    /// gives the mount ID [`stands_on`](Self::stands_on) holds a record's
+    /// ID against and the [mount-root attribute](mount_root). `None` where
+    /// the call fails or reports no mount ID, where it does not report the
+    /// attribute, and where `base` is a plain directory inside its mount.
+    fn base_mount(&self, base: &Path) -> Option<u64> {
+        // A fixture makes no mount, so a case's plant at a base states
+        // both: the ID of a mount, and that the base is its root.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok()?;
+            return planted.trim_end().parse().ok();
         }
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        mount_id(libc::AT_FDCWD, &spelled, 0).and_then(|found| mount_root(&found))
+    }
+
+    /// Whether this is a test host over a fixture whose case planted no
+    /// mount ID at `base`.
+    #[cfg(test)]
+    fn unplanted(&self, base: &Path) -> bool {
+        let planted = fs::read_to_string(base.join(PLANTED_BASE));
+        (self.file_nodes || self.root != Path::new("/"))
+            && planted.is_err_and(|unplanted| unplanted.kind() == io::ErrorKind::NotFound)
     }
 
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
@@ -3076,6 +3181,17 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     // initialized to zero ahead of the call.
     let found = unsafe { found.assume_init() };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
+}
+
+/// The ID of the mount whose root the file of `found` is: the record's
+/// mount ID where the kernel reports the mount-root attribute and sets it.
+/// `None` for a file that is no mount's root, and for a record whose
+/// attribute mask lacks the bit: an attribute the kernel does not report
+/// is read neither as a root nor as no root.
+pub(super) fn mount_root(found: &libc::statx) -> Option<u64> {
+    let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
+    let reported = found.stx_attributes_mask & root != 0;
+    (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
 }
 
 /// Whether `opened` is a block device whose device number is `number`.
