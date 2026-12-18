@@ -708,7 +708,10 @@ impl Fleet<'_> {
     /// takes this turn as the link side takes a cell: one a volume at most, and none of a volume whose next
     /// child announced since the hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a
     /// hand-over whose first publish try waited runs here first, behind its successor's start. A status that
-    /// an incarnation published stays in its cell for [`Fleet::announced`].
+    /// an incarnation published stays in its cell for [`Fleet::announced`]. A take the cell refuses, held by its
+    /// publishing side at that instant, leaves the status in the cell as the hand-over's: the supervisor's
+    /// marker of it stands until a take returns the status, so the next turn takes it here and
+    /// [`Fleet::announced`] reads it as no incarnation's.
     pub(super) fn handed_over(&self, member: usize) -> Vec<Status> {
         let host = self.topology.members[member].host;
         let mut supervisors = self.supervisors.borrow_mut();
@@ -724,8 +727,11 @@ impl Fleet<'_> {
                 };
                 self.cells[at].supervised.borrow_mut().push(closed);
             }
-            if std::mem::take(&mut supervisor.handed) {
-                taken.extend(supervisor.wire.link.status.take());
+            if supervisor.handed
+                && let Some(status) = supervisor.wire.link.status.take()
+            {
+                supervisor.handed = false;
+                taken.push(status);
             }
         }
         taken

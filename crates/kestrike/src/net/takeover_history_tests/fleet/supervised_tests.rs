@@ -1184,6 +1184,43 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
     );
 }
 
+/// A handed-over final status whose take the cell refused stays the hand-over's, on a seeded fleet. H0's
+/// supervisor for s1 hands a final status over, and the agent's turn finds the volume's cell held, as the
+/// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
+/// hands the agent no status of the volume. The status stands in the cell and is no incarnation's
+/// announcement. The next turn takes it as the hand-over's and hands it to the agent as the volume's one
+/// status of the turn, under the ended run, and the cell is empty behind the take. The agent receives it once:
+/// the turn behind it holds the `Withdrawn` status the fleet makes for a status of its own whose publication
+/// stopped, which follows no announcement, and the turn behind that holds no status of the volume.
+#[test]
+fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_the_hand_over_s() {
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let first = fleet.start_run(0, KILLED);
+    let placement = fleet.cells[KILLED].placement;
+    let volume = placement.volume;
+    let last = Status::idle(placement.shard, volume, first, Phase::Serving);
+    fleet.end_child(0, KILLED, Some(Box::new(last)));
+    let wire = fleet.wire(0, KILLED);
+    {
+        let held = wire.link.status.hold();
+        assert_eq!(taken(&mut fleet, 0, volume), [], "the cell refused the take");
+        assert_eq!(*held, Some(last), "the refused take left the status");
+    }
+    assert!(
+        fleet.announced(0).is_empty(),
+        "the status that stands in the cell is no incarnation's announcement"
+    );
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
+    assert!(!wire.link.status.waiting(), "the take emptied the cell");
+    assert_eq!(
+        taken(&mut fleet, 0, volume),
+        [(first, Phase::Withdrawn)],
+        "the final status was the fleet's own status of the volume in the turn that took it"
+    );
+    assert_eq!(taken(&mut fleet, 0, volume), []);
+}
+
 /// A replacement keeps what the link side took for a host's agent that runs on, and a host's boot drops it, on
 /// a seeded fleet. An incarnation of H0's process for s1 publishes `Starting`, and the link side takes the
 /// status ahead of the agent's turn. Where the cell's supervisors then end with a displaced volume
