@@ -45,11 +45,11 @@
 //! object of this harness has one size, so the fill's header passes the checks ahead of its key. In the control the
 //! same GET returns the entry's exact bytes.
 //!
-//! The case's assertions are each load's own report, the two resident sets, the record header on the lost entry's
-//! payload unit and the blocks of C's suffix on the media, and the client's outcome; the history oracle's verdict
-//! on the history lies outside them. The fault is the history's own, armed by [`attached_under_a_corrupt_read`]
-//! outside the world's list of lies ([`World::lies`]), which holds a lie for a history's last successor alone, and
-//! the history holds no damage row for it: here a second successor follows the one whose read is faulted.
+//! The case's assertions are each load's own report, the two resident sets, the record on the lost entry's payload
+//! unit and the blocks of C's suffix on the media, and the client's outcome; the history oracle's verdict on the
+//! history lies outside them. The fault is the history's own, armed by [`attached_under_a_corrupt_read`] outside
+//! the world's list of lies ([`World::lies`]), which holds a lie for a history's last successor alone, and the
+//! history holds no damage row for it: here a second successor follows the one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
@@ -77,8 +77,9 @@ enum Arm {
 /// # Panics
 ///
 /// When C's takeover is refused, when a read of the bootstrap that covers `unit` starts elsewhere or is not one
-/// unit long, when the bootstrap runs past its 2,000 rounds, when other than one read was armed with the fault,
-/// and when the unit's bytes on the media differ behind the bootstrap from those ahead of it.
+/// unit long, when the device refuses the fault, when the bootstrap runs past its 2,000 rounds, when other than
+/// one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap from
+/// those ahead of it.
 fn attached_under_a_corrupt_read<'w>(
     world: &mut World,
     ground: (&'w Grounds, &'w Pools<'w>),
@@ -193,14 +194,17 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
     } else {
         assert!(serving.fill(world, FILLED), "premise: C publishes the fill");
         let unit = unit_of(&serving, FILLED).expect("premise: the fill is resident");
-        let taken = (lost.iter().copied()).find(|&n| u64::from(world.units(n).1) == unit);
-        taken.unwrap_or_else(|| {
-            let units: Vec<(u8, u32)> = lost.iter().map(|&n| (n, world.units(n).1)).collect();
+        let units: Vec<(u8, u32)> = lost.iter().map(|&n| (n, world.units(n).1)).collect();
+        let taken = units
+            .iter()
+            .find(|&&(_, payload)| u64::from(payload) == unit);
+        let Some(&(asked, _)) = taken else {
             panic!(
                 "{arm:?}: C's fill took unit {unit}, the payload unit of no object its load lost, each with its \
                  unit: {units:?}"
-            )
-        })
+            );
+        };
+        asked
     };
     if arm == Arm::Removed {
         serving.capture_pass();
@@ -228,12 +232,13 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 /// # Panics
 ///
 /// Beside the panics of [`first_successor`]: when the store's record names other suffixes than C's one; when the
-/// record header on the asked object's payload unit names another key and session than the arm leaves there, the
-/// fill's under C's session or, in the control, the object's own under A's; when the media behind C's end hold
-/// other whole blocks of C's suffix than the arm's, none or, in `Removed`, the fill's insert on that unit and the
-/// filled entry's removal for an invalidation, each in a block of its own; when D's load ends other than open with
-/// no failed and no unread unit, no damage named and 50 entries installed; and when D holds the asked object
-/// elsewhere than on the payload unit its checkpoint row names, ahead of the GET or behind it.
+/// asked object's payload unit holds another record than the arm leaves there, the fill's under C's session or, in
+/// the control, the object's own under A's, by the key and session its header names and by the object's bytes in
+/// the unit; when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in
+/// `Removed`, the fill's insert on that unit and the filled entry's removal for an invalidation, each in a block
+/// of its own; when D's load ends other than open with no failed and no unread unit, no damage named and 50
+/// entries installed; and when D holds the asked object elsewhere than on the payload unit its checkpoint row
+/// names, ahead of the GET or behind it.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
     let asked = first_successor(&mut world, arm);
@@ -242,16 +247,18 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let [suffix] = ancestry.as_slice() else {
         panic!("premise: the record names C's suffix alone: {ancestry:?}");
     };
-    let header = crate::storage::record::framing(&world.unit(held));
-    let left = match arm {
-        Arm::Unwritten | Arm::Removed => (object_key(FILLED), suffix.session),
-        Arm::NoFill(_) => (object_key(asked), world.a.named.session),
+    let (written, session) = match arm {
+        Arm::Unwritten | Arm::Removed => (FILLED, suffix.session),
+        Arm::NoFill(_) => (asked, world.a.named.session),
     };
-    assert_eq!(
-        header.map(|(key, session, ..)| (key, session)),
-        Some(left),
-        "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, names the key and the session of \
-         the record the arm leaves there"
+    let unit = world.unit(held);
+    let payload = content(written, first(written));
+    let named = crate::storage::record::framing(&unit).map(|(key, writer, ..)| (key, writer));
+    assert!(
+        named == Some((object_key(written), session))
+            && unit.windows(payload.len()).any(|bytes| bytes == payload),
+        "{arm:?}: unit {held}, object {asked}'s payload unit, holds the record of object {written}: its header \
+         names that key and its writer's session, and the unit holds the object's bytes: {named:?}"
     );
     let whole: Vec<Vec<SuffixRecord>> = (suffix.start..suffix.end)
         .filter_map(|lsn| whole_block_records(&world.unit(block_unit(lsn)), suffix.session, lsn))
@@ -268,7 +275,8 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     };
     assert!(
         blocks,
-        "{arm:?}: the whole blocks of C's suffix on the media are the arm's, an insert's on unit {held}: {whole:?}"
+        "{arm:?}: the whole blocks of C's suffix on the media are the arm's, none or in `Removed` the fill's \
+         insert on unit {held} and its removal: {whole:?}"
     );
     world.designate_fresh();
     let (outcome, bytes) = serve_taken(&mut world, d_host(), |_, serving, load| {
@@ -280,7 +288,8 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         );
         assert!(
             load == MetadataOutcome::Open && loss == (0, 0, None) && report.installed == 50,
-            "{arm:?}: D's load opens, reports no failed unit and installs the 50 entries: {load:?}, {report:?}"
+            "{arm:?}: D's load opens, reports no failed and no unread unit, names no damage and installs the 50 \
+             entries: {load:?}, {report:?}"
         );
         let resident = Some(u64::from(held));
         assert_eq!(
