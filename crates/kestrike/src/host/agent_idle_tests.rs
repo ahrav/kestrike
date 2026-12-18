@@ -5,6 +5,7 @@
 //! it was sent in, and a message to one that turned earlier arrives in the next window.
 
 use super::*;
+use crate::failover::report::{HostState, VolumeEntry};
 use crate::host::agent::tests::{boot_of, record as shard_record, status as made_status};
 use crate::host::serve::loop_tests::{ROUND_CAP, ROUND_US};
 use crate::storage::gate_fixture::{REPORT_PERIOD_US, REPORT_TIMEOUT_US};
@@ -145,6 +146,8 @@ struct Fleet {
     mail: Vec<Mail>,
     nominations: usize,
     windows: Vec<Window>,
+    a_reports: Vec<(HostState, Vec<VolumeEntry>)>,
+    a_healthy: Vec<bool>,
 }
 
 fn agent_at(own: Host, neighbours: usize, h: u64) -> Agent {
@@ -191,6 +194,8 @@ impl Fleet {
             mail: (0..n + 4).map(|_| Mail::default()).collect(),
             nominations: 0,
             windows: Vec::new(),
+            a_reports: Vec::new(),
+            a_healthy: Vec::new(),
         };
         for at in 0..n + 4 {
             fleet.mail[at] = Mail::default();
@@ -289,6 +294,12 @@ impl Fleet {
             for (_, message) in &out.messages {
                 let _ = self.a_link.inbox.deliver(*message);
             }
+            if let Some(report) = &out.report {
+                let report = Reader::default().accept(report, reader_key).unwrap();
+                self.a_reports.push((report.host, report.entries.clone()));
+            }
+            let healthy = self.a.as_ref().is_some_and(|a| a.healthy(self.now));
+            self.a_healthy.push(healthy);
         } else {
             self.mail[0] = Mail::default();
         }
@@ -808,3 +819,6 @@ fn an_owner_that_answers_requests_reads_stalled_under_a_status_period_of_four_wi
         assert_eq!(served.fleet.nominations, 0);
     }
 }
+
+#[path = "agent_stall_tests.rs"]
+mod stalled;
