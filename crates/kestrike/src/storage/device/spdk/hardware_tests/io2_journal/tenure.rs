@@ -63,7 +63,7 @@ pub(super) enum Journal {
 
 /// The state of `storage`'s suffix log, or `None` where the storage is no longer live or one try of the capture mutex does not take it. The try is the one a membership change makes: on a poisoned mutex it closes the log, as that change would.
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
-    let capture = storage.live_pool()?.capture_membership_lock().ok()?;
+    let capture = storage.live_pool()?.capture_membership_guard().ok()?;
     Some(read(&capture.suffix).0)
 }
 
@@ -340,6 +340,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         revoke(&device, rig.serial())
             .and_then(|()| state::retire(&dir, state::OWNER))
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
+        // The cold tenure writes its checkpoint under the plan's layout, which its attach binds.
+        let authority = super::super::cell::binding::cold_authority(authority, plan.layout);
         let volume = cold(rig, storage, authority).map_err(Cut::from)?;
         Ok(Tenure {
             volume,
@@ -633,7 +635,7 @@ fn drain<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy:
         return Drain::Failed(Cut::new(format!("volume readiness {readiness:?}")));
     }
     let pool = volume.storage().live_pool();
-    let taken = pool.and_then(|pool| pool.capture_membership_lock().ok());
+    let taken = pool.and_then(|pool| pool.capture_membership_guard().ok());
     match (taken.as_deref().map(|capture| read(&capture.suffix)), busy) {
         (Some((Journal::Open, Some(log))), _) if log.sealed == log.written => Drain::Done,
         (Some((Journal::Open, Some(log))), _) => Drain::Going(Some(log.written)),
