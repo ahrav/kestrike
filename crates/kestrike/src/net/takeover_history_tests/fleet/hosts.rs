@@ -1177,15 +1177,18 @@ fn owners(action: Action) -> Episode {
 
 fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
     use super::restarting::{Cell, DOWN_ROUNDS};
+    let crashed = super::ended::member().unwrap_or(FAULTED);
     let down = |trigger, rounds| Episode {
         trigger,
-        scope: vec![FAULTED],
+        scope: vec![crashed],
         action: Action::Crash,
         heal: Some(rounds),
     };
     let acknowledged = |fleet: &Fleet<'_>| fleet.cells.iter().all(|cell| cell.acknowledged);
-    let mut script = vec![down(Trigger::When(acknowledged), DOWN_ROUNDS)];
-    let window = cell.window().map(|action| Episode {
+    let rounds = super::ended::down().unwrap_or(DOWN_ROUNDS);
+    let mut script = vec![down(Trigger::When(acknowledged), rounds)];
+    let plain = super::ended::plain();
+    let window = cell.window().filter(|_| !plain).map(|action| Episode {
         trigger: Trigger::When(acknowledged),
         ..super::degraded::window(
             vec![super::restarting::owner_actor(FAULTED) as usize],
@@ -4662,9 +4665,11 @@ impl<'c> Fleet<'c> {
                     // The drawn cycles count each host crash here and read its window where the tenures drop.
                     self.cycles.crashes += u32::from(self.config.scenario == Scenario::Cycles);
                     lost.extend(self.lose_host(live, member, Up::Down)?);
+                    self.ended_boot(member, super::ended::Boot::Crash);
                 }
                 Effect::Return(member) => {
                     returned = true;
+                    self.ended_boot(member, super::ended::Boot::Return);
                     self.boot_host(member);
                     self.queue_returns(member);
                 }

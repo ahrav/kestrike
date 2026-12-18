@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::ended::{CASE, Case, Ended, Seen};
+use super::ended::{Boot, CASE, Case, Ended, Seen};
 use super::*;
 
 const OBSERVE: u64 = 400;
@@ -345,5 +345,157 @@ fn self_arm(case: &Case, form: Ended) {
             _ => &[],
         };
         assert_eq!(&commands[3..], reclaimed, "{:?}", case.trace);
+    }
+}
+
+const UNHELD: &[&str] = &["Unheld"];
+const PARKED: &[&str] = &["producer-missing"];
+const ZONE_RETURN: [&str; 4] = [
+    "fresh-held-zone-host",
+    "host-silent",
+    "need-fresh",
+    "shard-silent",
+];
+
+/// The restart scenario with no store fault: `member` crashes, or H3 for `None`, and returns `down` rounds later.
+fn rebooted(root: u64, boot: Boot, down: u64, member: Option<usize>) -> Row {
+    let case = Case {
+        boot: Some(boot),
+        down: Some(down),
+        plain: true,
+        member,
+        observe: OBSERVE,
+        ..Case::default()
+    };
+    armed(&Config::restart(root, restarting::Cell::Latency), case)
+}
+
+/// Holds `row` to its takeovers, to `dark[cell]` rounds with no live endpoint and the blocker `Unheld` exactly on
+/// the cells that read [`OBSERVE`] such rounds, and to its alarm rows.
+fn settled(row: &Row, taken: &[Taken], dark: &[u32], alarms: &[&str]) {
+    let (case, report) = (&row.case, &row.report);
+    let expected: Vec<_> = taken.iter().map(|&(s, h, r, c)| (s, h, r, c)).collect();
+    assert_eq!(takeovers(report), expected, "{:?}", case.trace);
+    assert_eq!(case.not_live, dark, "{:?}", case.trace);
+    for (cell, shard) in report.shards.iter().enumerate() {
+        let blockers: &[&str] = match u64::from(dark[cell]) == OBSERVE {
+            true => UNHELD,
+            false => &[],
+        };
+        assert_eq!(shard.blockers, blockers, "cell {cell}");
+        let emptied = case.tables[cell] == "-[]t0";
+        assert_eq!(emptied, u64::from(dark[cell]) == OBSERVE, "cell {cell}");
+    }
+    assert!(case.flips.iter().all(|&flips| flips == 0));
+    assert_eq!(fired(report), rows_of(alarms));
+    for verdict in [&report.verdicts.one_owner, &report.verdicts.keeps_volume] {
+        assert!(!matches!(verdict, Verdict::Fail(..)), "{verdict:?}");
+    }
+}
+
+/// H3 owns shard 4 and returns under a new boot 2 rounds after its crash, ahead of any suspicion. With its
+/// registration kept through the boot its restart serves 18 rounds behind the crash. With the registration ended at
+/// the crash or at the return, the restart refuses `Unheld`, no takeover starts and the shard has no live endpoint
+/// for the [`OBSERVE`] rounds read.
+#[test]
+fn a_rebooted_owner_s_shard_has_no_tenure_where_its_registration_ends_at_the_boot() {
+    for root in ROOTS {
+        let kept = rebooted(root, Boot::Kept, 2, None);
+        println!("{}", shown("reboot", root, &kept));
+        settled(&kept, &[], &[0, 0, 0, 18, 0, 0], &[]);
+        assert!(kept.case.boots.is_empty());
+        for boot in [Boot::Return, Boot::Crash] {
+            let ended = rebooted(root, boot, 2, None);
+            println!("{}", shown("reboot", root, &ended));
+            settled(&ended, &[], &[0, 0, 0, 400, 0, 0], PARKED);
+            assert_eq!(ended.case.removed, [(3, true)]);
+        }
+    }
+}
+
+/// H0 owns shards 1 to 3. Its reboot moves all three as H3's moves one.
+#[test]
+fn a_rebooted_host_s_three_shards_have_no_tenure_where_its_registrations_end_at_the_boot() {
+    for root in ROOTS {
+        let kept = rebooted(root, Boot::Kept, 2, Some(0));
+        settled(&kept, &[], &[18, 18, 18, 0, 0, 0], &[]);
+        for boot in [Boot::Return, Boot::Crash] {
+            let ended = rebooted(root, boot, 2, Some(0));
+            println!("{}", shown("reboot of three", root, &ended));
+            settled(&ended, &[], &[400, 400, 400, 0, 0, 0], PARKED);
+            assert_eq!(ended.case.removed, [(0, true), (1, true), (2, true)]);
+        }
+    }
+}
+
+/// H3 stays down 100 rounds. Its standby's takeover writes the record 5 rounds behind the crash. A registration that
+/// stands until then is preempted and the shard serves 21 rounds behind the crash, as with the registration kept. One
+/// that ends 4 rounds behind the crash or sooner leaves the takeover's Report #1 with nobody holding: it refuses
+/// `Holder`, and the shard has no live endpoint for the rounds read.
+#[test]
+fn a_takeover_serves_only_where_it_preempts_ahead_of_the_end_of_the_registration() {
+    let done: &[Taken] = &[(4, 1001, None, DONE)];
+    let refused: &[Taken] = &[(4, 1001, Some("Holder"), ONE_REPORT)];
+    for root in ROOTS {
+        for boot in [Boot::Kept, Boot::Return, Boot::After(5), Boot::After(40)] {
+            let row = rebooted(root, boot, 100, None);
+            settled(&row, done, &[0, 0, 0, 21, 0, 0], &[]);
+            assert!(row.case.removed.is_empty(), "{boot:?}");
+        }
+        for boot in [Boot::Crash, Boot::After(1), Boot::After(4)] {
+            let row = rebooted(root, boot, 100, None);
+            println!("{}", shown("reboot under a takeover", root, &row));
+            settled(&row, refused, &[0, 0, 0, 400, 0, 0], PARKED);
+            assert_eq!(row.case.removed, [(3, true)], "{boot:?}");
+        }
+    }
+}
+
+/// Every host of zone 1 stops and returns. With the registrations kept each of the zone's six shards serves 76
+/// rounds behind the stop. With them ended at the stop or at the return, each restart refuses `Unheld` and none of
+/// the six has a live endpoint for the rounds read; the two shards of the other zone serve throughout.
+#[test]
+fn a_returned_zone_s_shards_have_no_tenure_where_the_registrations_end_at_the_boots() {
+    for root in ROOTS {
+        let case = |boot| Case {
+            boot: Some(boot),
+            observe: OBSERVE,
+            ..Case::default()
+        };
+        let kept = armed(&Config::zone_loss(root), case(Boot::Kept));
+        settled(&kept, &[], &[76, 76, 76, 76, 76, 76, 0, 0], &ZONE_RETURN);
+        for boot in [Boot::Return, Boot::Crash] {
+            let ended = armed(&Config::zone_loss(root), case(boot));
+            println!("{}", shown("zone return", root, &ended));
+            let mut alarms = ZONE_RETURN.to_vec();
+            alarms.extend_from_slice(PARKED);
+            settled(&ended, &[], &[400, 400, 400, 400, 400, 400, 0, 0], &alarms);
+            assert_eq!(ended.case.removed.len(), 6);
+        }
+    }
+}
+
+/// The stand-in of `Fleet::ended_acquire` runs 30 rounds behind H3's crash: the restart behind it serves 17 rounds
+/// later.
+#[test]
+fn a_restart_behind_the_stand_in_serves_17_rounds_later_behind_a_reboot() {
+    for root in ROOTS {
+        for boot in [Boot::Return, Boot::Crash] {
+            let case = Case {
+                boot: Some(boot),
+                down: Some(2),
+                plain: true,
+                acquire: Some(30),
+                observe: OBSERVE,
+                ..Case::default()
+            };
+            let row = armed(&Config::restart(root, restarting::Cell::Latency), case);
+            println!("{}", shown("stand-in behind a reboot", root, &row));
+            assert_eq!(row.case.not_live, [0, 0, 0, 47, 0, 0]);
+            let mut later = from_event(&row.case, &row.case.lives);
+            later.retain(|seen| seen.3 > 0);
+            assert_eq!(later, [(3, 1004, 6, 47)]);
+            assert_eq!(row.case.acquired, [(3, 1004)]);
+        }
     }
 }

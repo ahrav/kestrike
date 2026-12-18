@@ -20,6 +20,19 @@ pub(crate) enum Ended {
     Unheld,
 }
 
+/// The instant of a host's reboot at which its registrations end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Boot {
+    /// At the crash: the registrations end ahead of the host's return, as a reboot from inside the guest read.
+    Crash,
+    /// At the return: the registrations stand while the host is down and end at its start.
+    Return,
+    /// This many rounds behind the crash, while the host is down.
+    After(u64),
+    /// The registrations stand through the boot.
+    Kept,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Case {
     /// `None` keeps every registration.
@@ -27,6 +40,19 @@ pub(crate) struct Case {
     /// `(cell, lead)`: the event is a detach of the cell's boot owner `lead` rounds after boot. `None`: the event is
     /// the scenario's loss of member 0.
     pub(crate) detach: Option<(usize, u64)>,
+    /// `Some(at)` makes the case's event a host's new boot: the host's registrations leave every table at its crash or
+    /// at its return, as `at` says, and `detach` is unread.
+    pub(crate) boot: Option<Boot>,
+    /// The rounds the restart scenario's host stays down, in place of `restarting::DOWN_ROUNDS`.
+    pub(crate) down: Option<u64>,
+    /// The member the restart scenario crashes, in place of H3.
+    pub(crate) member: Option<usize>,
+    /// The restart scenario runs with no store fault.
+    pub(crate) plain: bool,
+    /// The members whose crash the case saw.
+    pub(crate) crashed: Vec<usize>,
+    /// `(round, member)` of each boot that ended registrations.
+    pub(crate) boots: Vec<(u64, usize)>,
     pub(crate) observe: u64,
     /// `Some(n)` schedules `Fleet::ended_acquire` for `n` rounds after the event. `None` skips the call.
     pub(crate) acquire: Option<u64>,
@@ -62,6 +88,21 @@ thread_local! {
 
 fn with<T>(read: impl FnOnce(&mut Case) -> T) -> Option<T> {
     CASE.with(|case| case.borrow_mut().as_mut().map(read))
+}
+
+/// The rounds the restart scenario's host stays down, where the armed case names them.
+pub(super) fn down() -> Option<u64> {
+    with(|case| case.down).flatten()
+}
+
+/// The member the restart scenario crashes, where the armed case names one.
+pub(super) fn member() -> Option<usize> {
+    with(|case| case.member).flatten()
+}
+
+/// Whether the armed case runs the restart scenario with no store fault.
+pub(super) fn plain() -> bool {
+    with(|case| case.plain).unwrap_or(false)
 }
 
 pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
@@ -134,7 +175,49 @@ impl Fleet<'_> {
         open.unwrap_or(false)
     }
 
+    /// If `case.event` is `None`, an armed boot case records the current round in `case.event`, whatever `at` is.
+    /// When `case.boot == Some(at)`, the call removes `member`'s registrations from every cell's table.
+    pub(super) fn ended_boot(&mut self, member: usize, at: Boot) {
+        let Some(form) = with(|case| case.boot).flatten() else {
+            return;
+        };
+        let round = self.round;
+        let cells = self.cells.len();
+        let mut removed = Vec::new();
+        if form == at {
+            for (of, cell) in self.cells.iter().enumerate() {
+                if let Some(held) = release(cell, &pairs_of(cell, member), Ended::Removed) {
+                    removed.push((of, held));
+                }
+            }
+        }
+        with(|case| {
+            case.trace.push(format!(
+                "round {round}: host {member} at its {at:?}, removed {removed:?}"
+            ));
+            if at == Boot::Crash {
+                case.crashed.push(member);
+            }
+            if form == at {
+                case.boots.push((round, member));
+                case.removed.extend(removed);
+            }
+            if case.armed.is_none() {
+                case.armed = Some(round);
+                case.not_live = vec![0; cells];
+                case.flips = vec![0; cells];
+            }
+            if case.event.is_none() {
+                case.event = Some(round);
+                case.done = Some(round + case.observe);
+            }
+        });
+    }
+
     fn ended_event(&mut self, live: &Live<'_>, round: u64) {
+        if with(|case| case.boot.is_some()) == Some(true) {
+            return;
+        }
         let Some((detach, ended)) = with(|case| (case.detach, case.ended)) else {
             return;
         };
@@ -254,6 +337,27 @@ impl Fleet<'_> {
                 case.armed = Some(round);
                 case.not_live = vec![0; cells];
                 case.flips = vec![0; cells];
+            });
+        }
+        let late = with(|case| match (case.boot, case.event) {
+            (Some(Boot::After(rounds)), Some(event)) if round >= event + rounds => {
+                case.boots.is_empty().then(|| case.crashed.clone())
+            }
+            _ => None,
+        });
+        for member in late.flatten().unwrap_or_default() {
+            let mut removed = Vec::new();
+            for (of, cell) in self.cells.iter().enumerate() {
+                if let Some(held) = release(cell, &pairs_of(cell, member), Ended::Removed) {
+                    removed.push((of, held));
+                }
+            }
+            with(|case| {
+                case.trace.push(format!(
+                    "round {round}: host {member} down, removed {removed:?}"
+                ));
+                case.boots.push((round, member));
+                case.removed.extend(removed);
             });
         }
         if with(|case| case.event.is_none()) == Some(true) {
