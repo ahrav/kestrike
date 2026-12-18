@@ -1,8 +1,9 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Three more pin the limit of a handshake whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session, later than it no session opens while the owner ends the one the client holds, and one get whose wait ends ahead of its reply starts that beside a session that served.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Four more pin the limit of a handshake whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it no session opens while the owner ends the one the client holds, and one get whose wait ends ahead of its reply starts that beside a session that served; and where a resend train ends in a CONFIRM, the READY that answers it opens the session however late it comes.
 //!
 //! No case here opens a session: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session.
 
 use crate::failover::route::HighWater;
+use crate::net::CONFIRM_REPEATS;
 use crate::net::client::{ClientConfig, SessionState};
 use crate::net::driver::{
     Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
@@ -17,7 +18,8 @@ use crate::storage::owner_fixture::SimControl;
 use crate::storage::{CacheVersion, EngineBudget};
 
 use super::{
-    OPEN_US, POLICY, Plant, ROUND_US, Scene, config, plant, refusal, scene_built, slot_zero,
+    OPEN_US, POLICY, Plant, ROUND_US, SIZES, Scene, Sizes, config, plant, refusal, scene_built,
+    scene_sized, slot_zero,
 };
 
 /// The time of every row of the decision's table.
@@ -2261,10 +2263,10 @@ fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
     }
 }
 
-/// Opens the first session over a prompt link, then delivers every datagram `rounds` rounds late in each direction and shows the policy a lost session, which opens at once. Returns what the scene holds 20 opening times on. The owner is healthy throughout and answers every frame in the round that delivers it, so a reply reaches the driver `2 × rounds` rounds behind the frame it answers.
-fn an_opening_over_a_late_link(rounds: u64) -> Late {
+/// Opens the first session of a scene of `sizes` over a prompt link, then delivers every datagram `rounds` rounds late in each direction and shows the policy a lost session, which opens at once. Returns what the scene holds 20 of the fixtures' opening times on. The owner is healthy throughout and answers every frame in the round that delivers it, so a reply reaches the driver `2 × rounds` rounds behind the frame it answers.
+fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> Late {
     let mut left = None;
-    scene_built(0x1A7E, slot_zero, &[], 0, |mut scene| {
+    scene_sized(0x1A7E, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         let first_epoch = scene.driver.client().session_epoch();
         assert_eq!(
@@ -2286,7 +2288,7 @@ fn an_opening_over_a_late_link(rounds: u64) -> Late {
 /// The control of the limit of late handshake replies: a round trip of 4 ms stands inside the 5 ms between two bootstrap frames, so each reply echoes the last frame sent, and the one opening brings the second session at both ends.
 #[test]
 fn handshake_replies_inside_one_resend_interval_open_the_session() {
-    let left = an_opening_over_a_late_link(20);
+    let left = an_opening_over_a_late_link(20, SIZES);
     assert_eq!(
         (
             left.generation,
@@ -2301,7 +2303,7 @@ fn handshake_replies_inside_one_resend_interval_open_the_session() {
 /// The limit of handshake replies later than one resend interval. A round trip of 6 ms passes the 5 ms between two bootstrap frames by one, and stands four times inside the opening time of 25 ms. Each CHALLENGE and each READY then reaches the client behind its next bootstrap frame, which bears a fresh bootstrap sequence, and the client refuses it as stale; only the CHALLENGE to the last HELLO of a spent train is taken, and the READY to the CONFIRM it brings is late again. No session opens in 20 opening times. The owner takes that CONFIRM each time and activates a session, which ends the one the client still holds, and each failed opening is reopened by its own late CHALLENGE, so no backoff stands between two of them.
 #[test]
 fn handshake_replies_later_than_one_resend_interval_open_no_session_and_end_the_owners_session() {
-    let left = an_opening_over_a_late_link(30);
+    let left = an_opening_over_a_late_link(30, SIZES);
     assert_eq!(
         (left.generation, left.client_epoch),
         (1, left.first_epoch),
@@ -2314,6 +2316,30 @@ fn handshake_replies_later_than_one_resend_interval_open_no_session_and_end_the_
     assert!(
         left.activations >= 10 && left.stale > 0,
         "the owner activated a session behind each train, and the client refused the replies as stale: {left:?}"
+    );
+}
+
+/// The other side of the limit, where a resend train ends in a CONFIRM. With [`CONFIRM_REPEATS`] bootstrap resends the train behind a CHALLENGE is the CONFIRM and its repeats, and its failure draws no frame. Over the same round trip of 6 ms the READY that answers the last repeat is read behind that failure, echoes the client's last bootstrap frame and activates: the one opening brings the second session at both ends, with one activation at the owner behind the first, though the client refused the earlier replies as stale.
+#[test]
+fn a_late_ready_to_the_last_confirm_of_a_spent_train_opens_the_session() {
+    let sizes = Sizes {
+        bootstrap_attempts: CONFIRM_REPEATS,
+        ..SIZES
+    };
+    let left = an_opening_over_a_late_link(30, sizes);
+    assert_eq!(
+        (
+            left.generation,
+            left.client_epoch == left.owner_epoch,
+            left.client_epoch == left.first_epoch,
+            left.activations
+        ),
+        (2, true, false, 2),
+        "{left:?}"
+    );
+    assert!(
+        left.stale > 0,
+        "premise: replies reached the client behind its next bootstrap frame: {left:?}"
     );
 }
 

@@ -188,19 +188,21 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, and the PUTs the owner lets the driver's principal run at once.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, and the client's bootstrap resends for each opening or accepted CHALLENGE.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
     entries: u32,
     peer_puts: u32,
+    bootstrap_attempts: u32,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries and the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer and the four bootstrap resends [`OPEN_US`] counts on.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
     peer_puts: OWNER.put.peer_puts,
+    bootstrap_attempts: 4,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
@@ -310,6 +312,7 @@ fn scene_of(
     let config = DriverConfig {
         client: ClientConfig {
             batch: sizes.batch,
+            bootstrap_attempts: sizes.bootstrap_attempts,
             ..client_config(0)
         },
         entries: sizes.entries,
