@@ -2976,7 +2976,7 @@ fn a_parked_answer_then_an_unanswered_get() {
     });
 }
 
-/// The composed case of the eighth place of the hosted client's published contract. It holds that place as worded: with the old session up and its route unchanged, an accepted PARKED answer followed by the end of the get's wait arms no silence deadline and sends no HELLO by itself; a get of the same slot whose first frame the transport took, left unanswered until its wait ends, with turns that advance and no accepted traffic between, starts one opening at the floor. The control of a get the caller cancels ahead of its engine wait stands as [`a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one`].
+/// A wait that ends behind an accepted PARKED answer arms nothing, and an unanswered get opens at the floor ([`a_parked_answer_then_an_unanswered_get`]): with the first session up and its route unchanged, an accepted PARKED answer followed by the end of the get's wait arms no silence deadline and sends no HELLO by itself; a get of the same slot whose first frame the transport took, left unanswered until its wait ends, with turns that advance and no datagram delivered toward the driver between, starts one opening at the floor. The control of a get the caller cancels ahead of its engine wait stands as [`a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one`].
 #[test]
 fn a_wait_that_ends_behind_a_parked_answer_arms_nothing_and_an_unanswered_get_opens_at_the_floor() {
     a_parked_answer_then_an_unanswered_get();
