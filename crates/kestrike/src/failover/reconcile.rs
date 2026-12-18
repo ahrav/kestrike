@@ -3089,3 +3089,7 @@ fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord>
 #[cfg(test)]
 #[path = "reconcile_supersession_tests.rs"]
 mod supersession_tests;
+
+#[cfg(test)]
+#[path = "reconcile_volume_race_tests.rs"]
+mod volume_race_tests;
