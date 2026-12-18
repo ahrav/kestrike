@@ -860,6 +860,8 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 /// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
 /// ends in a load other than the warm load of those entries, so the load follows the slot the store's record names.
 /// The record's cut is 0 and its ancestry is empty under both readers, which differ by the checkpoint's slot alone.
+/// The outstanding write starts at the reserved slot's first unit and each reader's first read at the first unit of
+/// the slot its record names, by the test's own slot arithmetic.
 #[test]
 fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
@@ -972,7 +974,12 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         .stage_unit_write(&possible, &mut next, 0)
         .unwrap();
     poll(&mut dev);
-    let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    let (token, outstanding) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    assert_eq!(
+        outstanding,
+        slot_range(&layout, next.slot()).start,
+        "the outstanding write went to the reserved slot's first unit"
+    );
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..64 {
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
@@ -1021,7 +1028,8 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         Some(named),
         "the store names the checkpoint the stage published"
     );
-    // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix.
+    // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix, with the
+    // device start of the reader's first read.
     let recovered = || {
         let record = stored(&store).1;
         let checkpoint = record.checkpoint.expect("the record names a checkpoint");
@@ -1035,23 +1043,40 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
             routing(4),
         )
         .unwrap();
+        let mut first_read = None;
         while let Some(range) = reader.next_read() {
+            first_read = first_read.or(Some(range.start()));
             let start = range.start() as usize;
             reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
         }
-        reader.load()
+        (reader.load(), first_read)
     };
     let warm = GuardedLoad::Warm(entries);
-    assert_eq!(whole(recovered()), warm);
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(named_range.start),
+        "the reader's first read starts at the slot the record names"
+    );
+    assert_eq!(whole(slot_load), warm);
+    let redirected = (slot + 1) % layout.slots;
     rewrite(&store, |record| ShardRecord {
         checkpoint: Some(NamedCheckpoint {
-            slot: (slot + 1) % layout.slots,
+            slot: redirected,
             ..named
         }),
         ..record
     });
+    // The control's two assertions: the reader of the rewritten record starts at the next slot and does not load the
+    // named checkpoint's entries.
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(slot_range(&layout, redirected).start),
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
     assert!(
-        recovered().load() != warm,
+        slot_load.load() != warm,
         "control: a record that names the next slot does not load the named checkpoint's entries"
     );
 }
