@@ -551,11 +551,13 @@ fn settled(
     })
 }
 
-/// A provision whose places [`Provision::admitted`] accepted: the identity of the state directory they were
-/// admitted for, read once at the admission, the key file's path and its bytes, and the configuration's
+/// A provision whose places [`Provision::admitted`] accepted: the state directory they were admitted for, held
+/// by a descriptor from the admission on, with its identity as that descriptor read it; the key file's path
+/// and its bytes; and the configuration's
 /// clients and PUT grant, under which a key file that stands is loaded.
 #[derive(Debug)]
 struct Provision {
+    held: HeldDirectory,
     state: Identity,
     keys: PathBuf,
     text: Vec<u8>,
@@ -610,9 +612,14 @@ impl Provision {
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
         let canonical =
             private_canonical_outside_proc(&config.state, user, &procs).map_err(Unplaced::State)?;
-        // Both identities are read once, here. A store directory that is absent is no store yet; one that
-        // cannot be read refuses the configuration.
-        let state = identity(&canonical).map_err(|_| Unplaced::State(canonical.clone()))?;
+        // Both identities are read once, here. The admitted directory is held from here on: while the
+        // descriptor stands its device and inode numbers are given to no other directory, so the pair the
+        // lock is compared with names this directory alone, whatever is removed or made at its path. A store
+        // directory that is absent is no store yet; one that cannot be read refuses the configuration.
+        let unheld = |_| Unplaced::State(canonical.clone());
+        let held = HeldDirectory::open(&canonical).map_err(unheld)?;
+        let state = held.metadata().map_err(unheld)?;
+        let state = (state.dev(), state.ino());
         let named = canonical.join(STORE_DIR);
         let store = match identity(&named) {
             Ok(store) => Some(store),
@@ -650,6 +657,7 @@ impl Provision {
         }
         PrincipalKeys::parsed(&text, &principals, &config.put).map_err(Unplaced::Keys)?;
         Ok(Self {
+            held,
             state,
             keys: config.keys.clone(),
             text,
@@ -671,18 +679,22 @@ impl Provision {
 
     /// Whether `lock` is the owner lock of the state directory whose places were admitted, by the identity
     /// the admission read: a directory that took the admitted one's path since is another directory. The
-    /// identity is the pair of the directory's device and inode numbers, and the provision holds no
-    /// descriptor of the directory: the pair names the admitted directory while that directory stands, and
-    /// a directory made behind its removal can be given the same pair, which this comparison does not see.
+    /// identity is the pair of the directory's device and inode numbers, read here through the descriptor
+    /// the provision holds of the admitted directory: while that descriptor stands the pair is given to no
+    /// other directory, so a directory made at the path behind the admitted one's removal is another one,
+    /// whatever numbers a file system would hand out again.
     ///
     /// # Errors
     ///
-    /// `Lock` for another directory's lock and for a lock whose directory cannot be read.
+    /// `Lock` for another directory's lock and for a lock, or a held directory, whose identity cannot be read.
     fn locked(&self, lock: &OwnerLock) -> Result<(), Unprovisioned> {
-        let held = lock.directory().metadata();
-        match held.map(|held| (held.dev(), held.ino()) == self.state) {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(Unprovisioned::Lock),
+        let pair = |held: io::Result<std::fs::Metadata>| held.map(|held| (held.dev(), held.ino()));
+        match (
+            pair(lock.directory().metadata()),
+            pair(self.held.metadata()),
+        ) {
+            (Ok(locked), Ok(admitted)) if locked == admitted && admitted == self.state => Ok(()),
+            _ => Err(Unprovisioned::Lock),
         }
     }
 
@@ -944,7 +956,8 @@ impl LabProvision {
     /// nothing is seeded, as [`emptied`] states it. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
-    /// directory alone is held to the lock, by its device and inode numbers, and the store directory and the
+    /// directory alone is held to the lock, through the descriptor the provision holds of it, and the store
+    /// directory and the
     /// key file's directory are resolved by their names at the reset. A move of the configuration, of its key
     /// file's directory or of the store's path behind the admission, which the same user or root can make, is
     /// not seen, and it asks for a new admission. The caller holds

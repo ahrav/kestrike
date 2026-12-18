@@ -21,8 +21,9 @@
 //!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. No
-//!   item of the door resets a directory whose places were not admitted, by the device and inode numbers the
-//!   admission read of it; the store directory and the key file's directory are resolved by their names at
+//!   item of the door resets a directory whose places were not admitted: the provision holds the admitted
+//!   state directory by a descriptor from its admission on and compares the lock's directory with it; the
+//!   store directory and the key file's directory are resolved by their names at
 //!   the reset, so a move of either behind the admission, which the same user or root can make, is not seen.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose

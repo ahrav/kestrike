@@ -379,6 +379,40 @@ fn a_directory_that_took_the_admitted_one_s_path_is_another_directory() {
     fs::remove_dir_all(&aside).unwrap();
 }
 
+/// The same under a directory made at the admitted one's path behind its removal: the provision holds the
+/// admitted directory from its admission on, so the directory's device and inode numbers are given to no
+/// later directory, and under the new directory's lock the provision writes nothing. A file system that
+/// hands a removed directory's numbers to the next one would otherwise pass the new directory for the
+/// admitted one; the case holds the provision to the descriptor itself, whichever file system it runs on.
+#[test]
+fn a_directory_made_behind_the_admitted_one_s_removal_is_another_directory() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let state = rig.state.path("");
+    let state = Path::new(state.to_str().unwrap().trim_end_matches('/'));
+    let admitted = fs::metadata(state).map(|state| (state.dev(), state.ino()));
+    let admitted = admitted.unwrap();
+    fs::remove_dir_all(state).unwrap();
+    // The removed directory is still the one the provision holds, and no path names it.
+    let held = provision.held.metadata().unwrap();
+    assert_eq!(((held.dev(), held.ino()), held.nlink()), (admitted, 0));
+    fs::DirBuilder::new().mode(0o700).create(state).unwrap();
+    sample(None).write(&state.join("mappings")).unwrap();
+    let lock = rig.lock();
+    let before = rig.entries();
+    assert_eq!(
+        provision.written(&lock, HOST, draws()),
+        Err(Unprovisioned::Lock)
+    );
+    assert_eq!(rig.entries(), before, "nothing is written");
+    let made = fs::metadata(state).map(|state| (state.dev(), state.ino()));
+    assert_ne!(
+        made.unwrap(),
+        admitted,
+        "the held directory keeps its numbers"
+    );
+}
+
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
 /// lock the provision ends ahead of its first write, and both hosts' directories stand as they stood.
 #[test]
