@@ -1,7 +1,7 @@
 //! Whether the workspace lane's test build compiles a test or a module on each of its two
 //! architectures, read from a crate root's text and its module files, and the witnesses and
-//! ignores that build lists. Every answer holds for the one architecture asked, and a `cfg` the
-//! lane's tables hold no value for refuses the answer.
+//! ignores that build lists. Every answer holds for the one architecture asked, and a `cfg`
+//! refuses the answer where the options with a value leave its predicate undecided.
 //!
 //! A [`Fault`] of this module carries one of three kinds by its class: [`unweighed`] holds for a
 //! `cfg` the reader cannot weigh, [`no_scope`] for a module path or a name that leads to no

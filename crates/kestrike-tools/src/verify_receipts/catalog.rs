@@ -600,8 +600,9 @@ impl<'a> Catalog<'a> {
     /// `origin` names, a target that runs its own harness, or `None` where the table of cases
     /// in that root holds the case: the entry itself, and not the same spelling elsewhere in
     /// the source. The table is read for each build of `builds`, once a root: a build counts
-    /// where it compiles the table with every module that encloses it, and a case of one such
-    /// build is a case, as a test that one build holds is a test.
+    /// where it compiles the table with every module that encloses it and where its one
+    /// `main` passes the table to a call, and a case of one such build is a case, as a test
+    /// that one build holds is a test.
     ///
     /// # Errors
     ///
