@@ -12,8 +12,9 @@ use super::burst::Port;
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, PortClaim, PortError, RESET_CAUSES, Written,
-    errno_of, llq, on_reset, qualify, received, reset_due, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
+    Written, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due, rx_ring_for,
+    uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -983,4 +984,15 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             drop(receive);
         },
     );
+}
+
+/// The port's bound on a receive buffer's room, at the predicate its start and the hosted configuration both read: the least room that holds a frame is the headroom, the MTU and the Ethernet header, and one byte less holds none.
+#[test]
+fn a_receive_room_holds_a_frame_at_the_port_s_mtu_behind_the_headroom_and_not_a_byte_below() {
+    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+    let least = headroom + MTU + 14;
+    assert!(holds_frame(least));
+    assert!(!holds_frame(least - 1), "one byte short of the frame");
+    assert!(holds_frame(u16::MAX));
+    assert!(!holds_frame(0), "a room below the headroom holds nothing");
 }

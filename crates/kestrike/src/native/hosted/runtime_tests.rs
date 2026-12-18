@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_start, process_latch};
-use super::super::ena::{CAUSE_TURNS, Cadence};
+use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
+use super::super::mempool::mbuf_room;
 use super::config::{Config, ConfigError};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
@@ -19,7 +20,7 @@ use super::runtime::{
 };
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::{ClientError, EntropyError, FRAGMENT_LEN, Status};
+use crate::net::{ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN, Status};
 use crate::storage::{EngineBudget, PoolKind, PoolSpec};
 
 const KEY: [u8; 32] = [9; 32];
@@ -263,6 +264,8 @@ fn link_start(
     let valid = config.validate().map_err(StartError::Config)?;
     let shell = Shell::new(valid.table());
     let gate = Arc::clone(gate);
+    let response = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let sources = (valid.config.dataplane.pools.iter().find(response)).map_or(0, |pool| pool.count);
     spawn(shell, move |shell, tell| {
         PLANT.set(plant);
         let pools = valid.config.dataplane.pools.clone();
@@ -295,7 +298,7 @@ fn link_start(
                 releases,
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), SOURCES);
+            assert_eq!(source_slots(arena), sources);
             if custody == Custody::RefusedTwice {
                 let mut early = valid.clone();
                 early.config.entries = 0;
@@ -327,7 +330,7 @@ fn link_start(
                 assert_eq!(refused, Err((Stage::Driver, Failure::Driver(entropy))));
             }
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
-            assert_eq!(free(), SOURCES, "a refused build returned its source slots");
+            assert_eq!(free(), sources, "a refused build returned its source slots");
             let lent = || drop(tell.send(Ok(Vec::new())));
             let served = serve(
                 &valid,
@@ -342,7 +345,7 @@ fn link_start(
                         owner.turn(shell.lock.now_us());
                     }
                     gate.sources
-                        .store((SOURCES - free()) as usize, Ordering::SeqCst);
+                        .store((sources - free()) as usize, Ordering::SeqCst);
                     gate.pass();
                 },
             );
@@ -763,7 +766,17 @@ fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
 
 /// A runtime over the simulated link whose session serves: the start awaited no session, so the case waits here, by gets of a key nothing holds, until the owner answers one.
 fn link_up(plant: Option<Plant>, gate: &Arc<Gate>, custody: Custody) -> Runtime {
-    let runtime = link_start(link_config(), plant, gate, custody).expect("the link starts");
+    link_up_over(link_config(), plant, gate, custody)
+}
+
+/// [`link_up`] from `config`.
+fn link_up_over(
+    config: Config,
+    plant: Option<Plant>,
+    gate: &Arc<Gate>,
+    custody: Custody,
+) -> Runtime {
+    let runtime = link_start(config, plant, gate, custody).expect("the link starts");
     let (handle, began) = (runtime.handle(), Instant::now());
     while fetched(&handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
         assert!(began.elapsed() < PROMPT, "the session opens");
@@ -865,8 +878,17 @@ fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
 
 /// A put of one byte over a link whose polling thread does `custody`: the put publishes, every `ReadResponse` buffer of the arena the receive view stands over is out of its pool as a source slot of the runtime's one uploading client, and a get reads the byte back.
 fn one_byte_publication(custody: Custody) {
+    one_byte_publication_from(SOURCES, custody);
+}
+
+/// A put of one byte and its read-back over a link whose arena holds `sources` `ReadResponse` buffers: every one of them is a source slot of the one client while the runtime serves.
+fn one_byte_publication_from(sources: u32, custody: Custody) {
     let gate: Arc<Gate> = Arc::default();
-    let runtime = link_up(None, &gate, custody);
+    let mut config = link_config();
+    let response = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = config.dataplane.pools.iter_mut().find(response);
+    pool.expect("a read-response pool").count = sources;
+    let runtime = link_up_over(config, None, &gate, custody);
     let handle = runtime.handle();
     let published = put(&handle, KEY, 1, b"b", 0);
     assert_eq!(published.outcome(), Outcome::Published);
@@ -874,7 +896,7 @@ fn one_byte_publication(custody: Custody) {
     gate.passed(1);
     assert_eq!(
         gate.sources.load(Ordering::SeqCst),
-        SOURCES as usize,
+        sources as usize,
         "every read-response buffer of the lent arena is a source slot of the one client"
     );
     let read = fetched(&handle, KEY);
@@ -894,6 +916,93 @@ fn one_byte_publication(custody: Custody) {
 #[test]
 fn a_put_of_one_byte_publishes_from_the_lent_arena_s_read_response_buffers() {
     one_byte_publication(Custody::Lent);
+}
+
+/// The control of the refusal of a start with no buffer a put can send from: with one `ReadResponse` buffer of one fragment, a put of one byte lent by the handle ends published and a get reads the byte back.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn one_read_response_buffer_carries_a_put_of_one_byte_and_its_read_back() {
+    one_byte_publication_from(1, Custody::Lent);
+}
+
+/// The hosted configuration's row on the buffers a put sends from, through the start: an arena with no `ReadResponse` buffer and one whose buffers are shorter than one fragment are each refused as the configuration's, naming the pools, with no stage called and no start spent; buffers of one fragment then start in the same process.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_with_no_buffer_a_put_can_send_from_is_refused_ahead_of_any_stage() {
+    let scene = Scripted::new();
+    let mut none = config();
+    (none.dataplane.pools).retain(|pool| pool.kind != PoolKind::ReadResponse);
+    let mut short = config();
+    config_tests::resize(&mut short, PoolKind::ReadResponse, FRAGMENT_LEN / 2);
+    for (bound, refused) in [("no buffer", none), ("4,096 bytes a buffer", short)] {
+        let refused = scene.start(refused, None, None).err();
+        let Some(StartError::Config(error)) = refused else {
+            panic!("{bound} is refused as a configuration: {refused:?}");
+        };
+        assert_eq!(error, ConfigError::Sources, "{bound}");
+        assert_eq!(error.field(), "dataplane.pools", "{bound}");
+        assert_eq!(
+            scene.reached.load(Ordering::SeqCst),
+            0,
+            "{bound}: no stage ran"
+        );
+    }
+    let mut least = config();
+    config_tests::resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
+    let runtime = (scene.start(least, None, None)).expect("8,192 bytes a buffer starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The hosted configuration's row on a packet buffer's room, through the start, over strides of 8, 16, 32, 64 and 128 KiB. A receive stride of 8 KiB is refused by the endpoint's validator, whose frame it cannot hold, as the port's own predicate also would; one of 128 KiB by the native pool's predicate, whose room an mbuf cannot state; a header stride of 128 KiB by the same predicate. Each is refused as the configuration's, naming the pools, with no stage called and no start spent. The three strides between pass the predicate and the configuration's checks, and the bring-up cases' own stride of 16 KiB then starts in the same process.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage() {
+    let scene = Scripted::new();
+    let sized = |kind, kib: u32| {
+        let mut config = config();
+        config_tests::resize(&mut config, kind, kib << 10);
+        config
+    };
+    let (receive, header) = (PoolKind::PacketReceive, PoolKind::PacketHeader);
+    let refused = |config: Config| match scene.start(config, None, None).err() {
+        Some(StartError::Config(error)) => {
+            assert_eq!(error.field(), "dataplane.pools", "{error:?}");
+            assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
+            error
+        }
+        other => panic!("the stride is refused as a configuration: {other:?}"),
+    };
+    let room = |error| {
+        matches!(
+            error,
+            ConfigError::Endpoint(EndpointConfigError::ReceiveRoom { .. })
+        )
+    };
+    assert!(room(refused(sized(receive, 8))), "8 KiB holds no frame");
+    let stated = mbuf_room(8 << 10).expect("8 KiB has a room an mbuf states");
+    assert!(!holds_frame(stated), "the port's predicate refuses it too");
+    assert_eq!(
+        refused(sized(receive, 128)),
+        ConfigError::PacketRoom(receive)
+    );
+    assert_eq!(refused(sized(header, 128)), ConfigError::PacketRoom(header));
+    for kib in [16, 32, 64] {
+        let stated = mbuf_room((kib as usize) << 10);
+        assert!(stated.is_some_and(holds_frame), "{kib} KiB");
+        let taken = sized(receive, kib).validate();
+        assert!(taken.is_ok(), "{kib} KiB: {:?}", taken.err());
+    }
+    let runtime = (scene.start(sized(receive, 16), None, None)).expect("16 KiB starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
 /// The control of the source slots' arena: a body that takes its source slots from a foreign arena leaves the lent arena's `ReadResponse` pool whole, and fails the same check. The link copies a source's bytes and so carries them; the native burst refuses a source of another arena than its payload pool's.
