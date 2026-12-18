@@ -781,7 +781,9 @@ fn stays_below(depth: usize, path: &str) -> bool {
 static INCLUDE_CALL: LazyLock<Regex> = LazyLock::new(|| compiled(r"include!\s*[(\[{]"));
 
 /// The literal of each `include!` call that `source` spells in its code and whose literal holds
-/// a backslash, as the source spells the literal. A call is found in the masked code, so one
+/// a backslash, as the source spells the literal. A call is the touching spelling `include!`
+/// alone, the one the reader's splice takes: a call whose `!` white space or a comment parts
+/// from the word is none here. A call is found in the masked code, so one
 /// spelled in a comment or in a string is none, and its literal is the first string behind its
 /// opening delimiter, with white space and comments alone between the two. A source whose text
 /// holds no `include!` is not masked.
@@ -990,7 +992,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// would read another text than the compiler. A root's `include!` call names its sibling by a
 /// literal whose escapes the compiler decodes and the reader does not: the reader still splices
 /// the file that the literal spells, another file than the compiler's where both stand, so the
-/// case holds that no `include!` call of those sources spells a backslash in its literal. The
+/// case holds that no call of those sources in the touching spelling `include!`, the one the
+/// splice takes, spells a backslash in its literal; a call whose `!` stands apart from the
+/// word is not judged. The
 /// walk takes the path of a `#[path]` attribute up to the first quote that a `]` follows, and a
 /// raw literal can hold such a quote ahead of its end: the walk still follows that shorter
 /// path, another file than the compiler's, so the case holds that no `#[path]` attribute of
