@@ -48,8 +48,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point fired, or an entry point's report entry was read by hand.
 - **Target proof:** the shard number from the alarm's series, the `status.json` row, or the report entry's
-  `entries.shard`. Where `shard-blocked` fired, the document's `zone` is the zone the alarm's series names: that
-  alarm counts a zone's shards and names none.
+  `entries.shard`. Where the alarm's series names a zone, as that of `shard-blocked` does, the document's `zone` is
+  that zone: such an alarm counts over a zone and names no shard.
 - **Action:** list every row of `status.json` whose `class` reads `Blocked`, from one read of the document
   ([reading the reconciler status](README.md#reading-the-reconciler-status) gives the command), and record beside
   the list that document's `format`, `zone`, `tick` and `observed_at_us`. A row's `class` is the class its tick
@@ -95,9 +95,9 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   `status.json`, read the next documents, and escalate to `{escalation_owner}` with them when the blocker stays.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the alarm's time where an alarm fired; the list of rows of class `Blocked` with its document's
-  `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the alarm's
-  time; and each row read outside the list with its own document's `tick` and `observed_at_us`.
+- **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked` with its
+  document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the
+  alarm's time; and each row read outside the list with its own document's `tick` and `observed_at_us`.
 
 ### Step 2: Read the owner's recovery fields
 
