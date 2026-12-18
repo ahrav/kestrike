@@ -46,7 +46,7 @@ use super::units::{
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.

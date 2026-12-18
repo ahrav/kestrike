@@ -28,7 +28,7 @@ use super::timed::Sample;
 use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
 

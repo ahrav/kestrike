@@ -19,9 +19,9 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
