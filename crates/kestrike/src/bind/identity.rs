@@ -2015,7 +2015,7 @@ impl Host {
     /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
     /// strictly below `sys` counts as coverage regardless of type, and a
     /// mount at `sys` counts unless it is a `sysfs` mount whose root is
-    /// `/`. Resolution failures and paths outside `sys` also count as
+    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Resolution failures and paths outside `sys` also count as
     /// coverage.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
@@ -2024,7 +2024,8 @@ impl Host {
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
-    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`.
+    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`
+    /// and `proc` as spelled [stands on](Self::stands_on) it.
     ///
     /// One layout below `proc` shows the kernel's own entries and counts as
     /// no cover. The entry's lookup reaches one mount below `proc`, and
@@ -2045,17 +2046,23 @@ impl Host {
     /// mode is no part of it: the bind ahead of its read-only remount shows
     /// the same directory. The layout answers for an entry spelled as a
     /// descent alone. An entry whose path names a `..`, below `proc` or in
-    /// the spelling of `proc` itself, counts as covered under the bind: the
-    /// lookups step such a name back lexically, where the kernel's step up
-    /// to the thread's root directory enters a mount stacked on it. The
-    /// guard reads the entry's own path: a `..` in the text of a link on
-    /// the way is stepped as every lookup steps it.
+    /// the spelling of `proc` itself, counts as covered under the bind. The
+    /// rule resolves `proc` to its canonical name, so its lookups walk no
+    /// `..` of that spelling, and they step a `..` below `proc` back
+    /// lexically; the kernel's step up to the thread's root directory
+    /// enters a mount on that directory. The guard reads the entry's own
+    /// path: a `..` in the text of a link on the way is stepped as every
+    /// lookup steps it.
     ///
-    /// Every other mount the lookup reaches below `proc` counts:
+    /// Where the candidate [on top](Mounts::on_top) stands below `proc`,
+    /// every other layout counts:
     ///
     /// - a mount of another type at `proc/sys`;
     /// - a `proc` mount there with another root, another device or another
     ///   parent;
+    /// - that bind where `proc` as spelled does not
+    ///   [stand on](Self::stands_on) the whole `proc` mount it is attached
+    ///   to;
     /// - a second mount the lookup reaches below `proc`. On top of the bind
     ///   or on another branch of the lookup, a name looked up inside it is
     ///   that mount's entry. Under the bind, the bind is attached to it,
