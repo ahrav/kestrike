@@ -69,7 +69,9 @@
 //!    spellings there and no construction: the provider's name stands four times, at its declaration, in its
 //!    two implementations and where `lab_clock` constructs it, and `Self`, which makes a value of a unit type
 //!    inside its `impl`, stands nowhere, so a further mention of the name, a type annotation among them,
-//!    fails the clause. The lab clock is the one provider of that module a lab build has, `lab_clock` is the
+//!    fails the clause. `lab_clock` stands once, at its declaration, so no constant, closure, function or
+//!    import of that file forwards to it. The lab clock is the one provider of that module a lab build has,
+//!    `lab_clock` is the
 //!    one item that hands it out, and a default build has none.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
@@ -1578,8 +1580,9 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
 /// source the clause would not read; an implementation of the clock trait there, by any path or bound, for
 /// another type than the lab clock's provider; and another set of functions there than [`PROVIDED`] lists, a
 /// second public item, a fifth place that names the provider beside its declaration, its two implementations
-/// and its construction in `lab_clock`, or a `Self`, which constructs the provider inside its `impl` under no
-/// name.
+/// and its construction in `lab_clock`, a `Self`, which constructs the provider inside its `impl` under no
+/// name, or a second place that names `lab_clock`, as a constant that holds the function or a closure that
+/// calls it does without a function of its own.
 fn item_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
@@ -1671,7 +1674,8 @@ fn item_findings(files: &Files) -> Vec<String> {
     held.sort_unstable();
     let public = behind("pub").iter().filter(|next| **next != "(").count();
     let count = |name: &str| untested.iter().filter(|token| **token == name).count();
-    if held != PROVIDED || public != 1 || count(PROVIDER) != 4 || count("Self") != 0 {
+    let spelled = count(PROVIDER) != 4 || count("Self") != 0 || count("lab_clock") != 1;
+    if held != PROVIDED || public != 1 || spelled {
         found.push(format!(
             "clause 6: {SCRIPTED}: a build without test compiles another constructor of the lab clock than lab_clock"
         ));
@@ -1861,7 +1865,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 116] = [
+    let plants: [(&str, &str, &str, &str); 118] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2053,6 +2057,18 @@ fn each_planted_opening_fails_its_own_clause() {
             SCRIPTED,
             "    fn read(&mut self) -> Reading {\n        Reading {",
             "    fn read(&mut self) -> Reading {\n        let _spare = Self;\n        Reading {",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) const SECOND: &dyn Fn() -> Box<dyn PhysicalClock> = &lab_clock;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) const SECOND: &dyn Fn() -> Box<dyn PhysicalClock> = &(|| lab_clock());\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             CONSTRUCTOR_FINDING,
         ),
         (
