@@ -1021,6 +1021,19 @@ fn the_entry_sets_limits_as_errors_ahead_of_the_case() {
     assert_eq!(source.matches("libc::").count(), 0);
 }
 
+/// The checker shares the cell's digest format through `digest_formed`.
+#[test]
+fn the_checker_reads_a_digest_by_the_cell_s_digest_formed() {
+    let source = include_str!("judged.rs");
+    let mut parts = source.split("\nfn digest(value: &Value) -> bool {\n");
+    let body = parts.nth(1).expect("the function");
+    let body = body.split("\n}\n").next().unwrap();
+    assert_eq!(body.trim(), "value.as_str().is_some_and(digest_formed)");
+    let imported = "use super::super::cell::units::digest_formed;\n";
+    assert_eq!(source.matches(imported).count(), 1);
+    assert_eq!(source.matches("is_ascii_digit").count(), 0, "a second rule");
+}
+
 /// The case ends with exit 1 and no line where the state directory holds no record, a record of another cycle or run, a record that is no regular file, or a record it cannot read as a run's of this module: no JSON text, or one that lacks a member the case reads.
 #[test]
 fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line() {

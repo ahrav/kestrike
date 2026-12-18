@@ -12,6 +12,7 @@ use super::super::cell::record::RECORD;
 use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, limits_as_errors};
+use super::super::cell::units::digest_formed;
 use super::admission::KIND;
 use super::measure::class_admitted;
 use super::tenure::SHARE_PERCENT;
@@ -287,11 +288,9 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     })
 }
 
-/// Whether `value` is a text that spells a SHA-256 as the cell's records do: 64 lowercase hexadecimal digits.
+/// The checker shares the cell's digest format through [`digest_formed`].
 fn digest(value: &Value) -> bool {
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    let formed = |text: &str| text.len() == 64 && text.bytes().all(hex);
-    value.as_str().is_some_and(formed)
+    value.as_str().is_some_and(digest_formed)
 }
 
 /// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` equal to `relayed`, the count of the target ids the two arms state as relayed: the measure case counts the lines it relays, each relayed line states one id, and no road of a run that ends with exit 0 states another count. A printed arm states one id or more, so the count is no less than the number of printed arms. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires at the record's top level a `samples_sha256` that [`digest`] takes.
