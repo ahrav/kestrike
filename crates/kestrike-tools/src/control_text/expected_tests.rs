@@ -366,6 +366,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "below a function of another name that the reader's mask alone shows, on a line the compiler reads as a comment",
+            "#!/usr/bin/env tool \"\n// \" fn u() {}\n#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
