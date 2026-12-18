@@ -126,8 +126,8 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `dataplane.port` | This host's base UDP port. The transport sends from the 8 consecutive ports that start there. | |
 | `dataplane.hugepage_dir` | The hugepage mount the native environment uses. | |
 | `dataplane.dma` | Whether this host may run with no IOMMU (`allow_no_iommu`). | |
-| `dataplane.recovery` | The deadline of each in-place recovery of the port. | |
-| `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | |
+| `dataplane.recovery` | The deadline of each in-place recovery of the port: the time after which the recovery's watchdog asks for containment, not the time by which the polling thread polls again ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)). | `dataplane.recovery`: a deadline of zero, which the watchdog reads as one already passed. |
+| `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | `dataplane.teardown`: a deadline of zero, with which a release that runs as it should would be held at its first watched stage and containment asked for. A positive deadline is no promise that a release ends within it. |
 | `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `clients`: any count of peers but one. |
 | `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. | `entries`: the table's buffers do not fit ([The table's memory](#the-tables-memory)). |
 | `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start holds that directory's lock while the dataplane is up. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the lock could not be taken, the file could not be read, or it records another host's or another boot's devices. |
@@ -143,7 +143,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
-The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
+The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
 
 Two of these checks read the pools ahead of any native step, and each names `dataplane.pools`.
 
@@ -655,6 +655,10 @@ On the native transport, the base flow in each direction runs from the sender's 
 - After its predecessor retires, a fresh serial GET takes the lowest free wire slot for the peer at admission. That can be the slot its predecessor just released. A GET sent in a datagram of its own uses the outbound flow of that slot's flow pair. The first 64 DATA fragments of the reply, by fragment index, use the return flow for the GET's own wire slot. A packed GET leaves on the flow of its datagram's first frame. Each later stripe of the reply leaves one flow further, wrapping within the owner's source-port range.
 - If the preceding GET has not retired, a fresh GET to that peer can be admitted only on another free slot. The owner can refuse a fresh GET whose wire slot it still binds.
 - The evidence for the lab pair includes neither a run nor a provider statement showing that one of its flows can fail while the others carry traffic. The contract promises neither recovery over another flow nor a retry on another slot or flow.
+
+### A recovery of the client's own port
+
+The client's own port recovers in place on the polling thread, at the end of a turn's poll, and no further turn runs until the recovery returns. A caller's deadline does not move for it, so a waiting get can spend the rest of its wait without another receive. A get the engine admits in the turn in which the port came back carries that turn's time, which was read ahead of the recovery, so its first retry can be due ahead of its first send, and the frame that then leaves is counted as a resend. `dataplane.recovery` sets the watchdog's deadline for asking for containment, not the time by which the thread polls again.
 
 ## Counters
 
