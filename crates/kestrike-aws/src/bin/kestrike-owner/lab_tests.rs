@@ -277,11 +277,18 @@ fn own_file(path: &Path) -> bool {
         .is_ok_and(|entry| entry.file_type().is_file() && entry.nlink() == 1)
 }
 
+/// The bytes of `path` where it names the fixture's own file ([`own_file`]) at this look, and `None` for any
+/// other entry, which is not opened: each read of a file by its name takes the look anew.
+fn read_own(path: &Path) -> Option<Vec<u8>> {
+    own_file(path).then(|| std::fs::read(path).ok()).flatten()
+}
+
 /// The fixture's own rules, which the cases rest on. The scratch base is the home where it is absolute and
 /// the package's directory otherwise. Two calls of [`state_dir`] for one row give two directories, and the
 /// second call and its directory's removal leave a file of the first as it was. [`own_file`] takes a regular
 /// file with one link and refuses a link to it, the file once it has a second name, a directory and an
-/// absent name.
+/// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
+/// has a second name.
 fn fixture_rules() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for home in [None, Some(""), Some("relative/home")] {
@@ -300,18 +307,22 @@ fn fixture_rules() {
     let (link, twin) = (first.join("link"), first.join("twin"));
     std::os::unix::fs::symlink(&sentinel, &link).expect("a link");
     let own = [&sentinel, &link, &first, &twin].map(|path| own_file(path));
+    let read = [&sentinel, &link].map(|path| read_own(path));
     std::fs::hard_link(&sentinel, &twin).expect("a second name");
     let shared = [&sentinel, &twin].map(|path| own_file(path));
+    let unread = [&sentinel, &twin].map(|path| read_own(path));
     std::fs::remove_dir_all(&first).expect("the first directory's removal");
     assert_ne!(first, second, "two calls for one row");
     let kept = Some(b"kept".to_vec());
-    assert_eq!((beside, behind), (kept.clone(), kept));
+    assert_eq!((beside, behind), (kept.clone(), kept.clone()));
     assert_eq!(
         own,
         [true, false, false, false],
         "the file, a link to it, a directory, an absent name"
     );
     assert_eq!(shared, [false, false], "a file with two names");
+    assert_eq!(read, [kept, None], "the file's bytes, and a link unopened");
+    assert_eq!(unread, [None, None], "a file with two names is not opened");
 }
 
 /// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
@@ -357,8 +368,9 @@ const DAMAGED: &[u8] = b"damaged";
 /// outlives owns the client, the store holds
 /// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
 /// stood; and an open over a damaged watermark is refused and leaves its bytes. The case reads and damages
-/// the watermark by its name only where the first open returned a client, the store is a directory and the
-/// watermark is the fixture's own regular file with one link ([`own_file`]); [`fixture_rules`] holds the
+/// the watermark by its name only where the open ahead of each step returned a client, the store is a
+/// directory and a look taken anew at each step finds the fixture's own regular file with one link there
+/// ([`own_file`], [`read_own`]); [`fixture_rules`] holds the
 /// fixture's helpers to their own rules first.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
@@ -439,11 +451,17 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         let store = state.join(kestrike::soak::STORE_DIR);
         let watermark = store.join("watermark");
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
-        // scope the lock outlives owns the client meanwhile.
+        // scope the lock outlives owns the client until the caller's read is done, which the closed channel
+        // tells it.
         let first = lab_client(&mut lock, &nvme).map(|(view, client, _)| {
             std::thread::scope(|lanes| {
-                let lane = lanes.spawn(move || drop(client));
+                let (done, read_done) = std::sync::mpsc::channel::<()>();
+                let lane = lanes.spawn(move || {
+                    let _ = read_done.recv();
+                    drop(client);
+                });
                 let read = view.mappings().ok().and_then(|mappings| mappings.nvme);
+                drop(done);
                 lane.join().expect("the lane's thread");
                 read
             })
@@ -452,34 +470,33 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             .map(|entry| entry.is_dir())
             .map_err(|error| error.kind());
         // Behind an admitted open: what it left, a second open, and an open over a damaged watermark. The
-        // case reads and writes the watermark by its name only where the open it expects is the open it got
-        // and the name is the fixture's own file, so a constructor that left another entry there fails the
-        // row below and no file is read or truncated through it.
-        let own = refusal.is_none() && first.is_ok() && made == Ok(true) && own_file(&watermark);
-        let reopened = own.then(|| {
-            let seeded = (stored(&store), std::fs::read(&watermark).ok());
+        // steps run only where the open the row expects is the open it got. Each read of the watermark by
+        // its name stands behind a look, taken anew, that finds the fixture's own file there ([`read_own`]),
+        // and the write that damages it behind such a look and behind a second open that returned a client:
+        // an open that left another entry there is not read or truncated through, and the row fails below.
+        let reopened = (refusal.is_none() && first.is_ok() && made == Ok(true)).then(|| {
+            let seeded = (stored(&store), read_own(&watermark));
             let second = lab_client(&mut lock, &nvme).map(drop);
-            let kept = (stored(&store), std::fs::read(&watermark).ok());
-            let damaged = std::fs::write(&watermark, DAMAGED)
-                .map_err(|error| error.to_string())
-                .and_then(|()| lab_client(&mut lock, &nvme).map(drop));
-            (
-                seeded,
-                second,
-                kept,
-                damaged,
-                std::fs::read(&watermark).ok(),
-            )
+            let kept = (stored(&store), read_own(&watermark));
+            let damaged = match (&second, own_file(&watermark)) {
+                (Ok(()), true) => std::fs::write(&watermark, DAMAGED)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| lab_client(&mut lock, &nvme).map(drop)),
+                _ => Err("the watermark is not damaged behind this second open".to_owned()),
+            };
+            (seeded, second, kept, damaged, read_own(&watermark))
         });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
         let Some(text) = refusal else {
             assert_eq!((first, made), (Ok(Some(nvme)), Ok(true)), "{row}");
-            let (seeded, second, kept, damaged, left) = reopened
-                .expect("the watermark of an admitted open is a regular file with one link");
+            let (seeded, second, kept, damaged, left) = reopened.expect("an admitted row");
             let names = Ok(vec!["watermark".to_owned()]);
             assert_eq!(seeded.0, names, "{row}: a store with no record");
-            assert!(seeded.1.is_some(), "{row}: the watermark reads");
+            assert!(
+                seeded.1.is_some(),
+                "{row}: the watermark is the store's own file and reads"
+            );
             assert_eq!(second, Ok(()), "{row}: a second open of the store");
             assert_eq!(
                 kept, seeded,
