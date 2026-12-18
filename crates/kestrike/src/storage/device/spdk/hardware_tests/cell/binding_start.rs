@@ -259,10 +259,10 @@ pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u6
     (report.writes_submitted, report.writes_submitted)
 }
 
-macro_rules! forward_single_reach {
+macro_rules! forward_reach_and_loss {
     () => {};
 }
-pub(crate) use forward_single_reach;
+pub(crate) use forward_reach_and_loss;
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {};

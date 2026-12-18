@@ -521,9 +521,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "begin_replay",
         "window_open",
         "head_form",
-        "forward_single_reach",
+        "forward_reach_and_loss",
     ];
-    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
+    const MACROS: [&str; 3] = ["head_form", "forward_reach_and_loss", "refusal_cases"];
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut named = std::collections::BTreeSet::new();
@@ -705,16 +705,22 @@ fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_
     assert_eq!(flat.matches(rule).count(), 1, "the recipe's rule");
 }
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
+/// `forward_reach_and_loss!` lets both binding forms share the capped driver's `Disk` impl.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let stated = "macro_rules! forward_single_reach {\n    () => {\n        \
+    let stated = "macro_rules! forward_reach_and_loss {\n    () => {\n        \
                   fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n            \
-                  self.disk.single_reach()\n        }\n    };\n}\npub(crate) use forward_single_reach;\n";
-    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+                  self.disk.single_reach()\n        }\n\n        \
+                  fn lost(&self) -> bool {\n            \
+                  self.disk.lost()\n        }\n\n        \
+                  fn loss_word(&self) -> Option<crate::storage::LossWord> {\n            \
+                  self.disk.loss_word()\n        }\n    };\n}\npub(crate) use forward_reach_and_loss;\n";
+    let absent = "macro_rules! forward_reach_and_loss {\n    () => {};\n}\npub(crate) use forward_reach_and_loss;\n";
     let forward_of = |source: &'static str| {
-        let from = source.find("macro_rules! forward_single_reach {").unwrap();
-        let end = "pub(crate) use forward_single_reach;\n";
+        let from = source
+            .find("macro_rules! forward_reach_and_loss {")
+            .unwrap();
+        let end = "pub(crate) use forward_reach_and_loss;\n";
         let to = source[from..].find(end).unwrap() + end.len();
         &source[from..from + to]
     };
@@ -726,7 +732,7 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
         assert_eq!(source.matches("macro_rules!").count(), 3);
-        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
+        for name in ["forward_reach_and_loss", "head_form", "refusal_cases"] {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -735,7 +741,7 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     }
     let cap = include_str!("cap.rs");
     assert_eq!(cap.matches("binding::").count(), 1);
-    assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_reach_and_loss!();\n"));
 }
 
 const ADAPTER: &str = "adapter";
@@ -873,8 +879,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 59] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach and loss forwards and their tests; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
+const REPLACEMENTS: [(&str, &str, &str); 58] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1143,15 +1149,18 @@ const REPLACEMENTS: [(&str, &str, &str); 59] = [
     ),
     (
         FORWARD,
-        "/// `Capped` preserves the inner driver's single-reach statement.\n",
-        "",
-    ),
-    (
-        FORWARD,
         concat!(
             "    () => {\n",
             "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
             "            self.disk.single_reach()\n",
+            "        }\n",
+            "\n",
+            "        fn lost(&self) -> bool {\n",
+            "            self.disk.lost()\n",
+            "        }\n",
+            "\n",
+            "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
+            "            self.disk.loss_word()\n",
             "        }\n",
             "    };\n",
         ),
@@ -1178,6 +1187,96 @@ const REPLACEMENTS: [(&str, &str, &str); 59] = [
             "        );\n",
             "        let reach = capped.single_reach().map(|reach| reach.own());\n",
             "        assert_eq!(reach, Some(gate_fixture::own()));\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "mod loss_tests {\n",
+            "    use super::super::cap::Capped;\n",
+            "    use super::super::ops::{Op, Outcome};\n",
+            "    use super::super::owner::{Opened, Shape, Storages, open, stop};\n",
+            "    use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, shape};\n",
+            "    use super::super::shape::Record;\n",
+            "    use super::super::sim::Sim;\n",
+            "    use super::super::state;\n",
+            "    use crate::storage::device::sim::Captured;\n",
+            "    use crate::storage::owner_fixture::TestPlatform;\n",
+            "    use crate::storage::volume_fixture::{attached, config_for};\n",
+            "    use crate::storage::{Classification, Disk, IO_UNIT, Operation};\n",
+            "\n",
+            "    #[test]\n",
+            "    fn the_capped_driver_reports_the_loss_the_inner_driver_latched_and_shares_its_loss_word() {\n",
+            "        let (disk, control) = attached(config_for(7));\n",
+            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
+            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
+            "        let word = capped.loss_word().expect(\"the inner driver's loss word\");\n",
+            "        assert!(!capped.lost() && !word.is_lost());\n",
+            "        control.set_gone();\n",
+            "        assert!(capped.lost() && word.is_lost());\n",
+            "    }\n",
+            "\n",
+            "    #[test]\n",
+            "    fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file() {\n",
+            "        let text = r#\"{\"read_ops\":2,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"write_join\":16384}\"#;\n",
+            "        let record = Record::parse(text.as_bytes()).unwrap();\n",
+            "        let shape = Shape {\n",
+            "            record: Some(record),\n",
+            "            ..shape()\n",
+            "        };\n",
+            "        let scratch = Scratch::new();\n",
+            "        let dir = scratch.path();\n",
+            "        let arena = shape.arena(TestPlatform::heap(4096));\n",
+            "        let mut rig = Sim::new(&arena, shape.bytes);\n",
+            "        let storages = Storages::default();\n",
+            "        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));\n",
+            "        assert_eq!(first.open, Opened::Cold, \"{first:?}\");\n",
+            "        let mut tenure = tenure.unwrap();\n",
+            "        let filled = drive(&mut rig, dir, &mut tenure, &all(Op::Fill));\n",
+            "        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);\n",
+            "        let run = tenure.volume().checkpoint_run() * IO_UNIT as u32;\n",
+            "        let control = rig.control().unwrap().clone();\n",
+            "        control.clear_capture();\n",
+            "        control.latch_gone_at_pick();\n",
+            "        let stopped = clean_stop(&mut rig, tenure);\n",
+            "        let prefix = shape.layout().unwrap().units * IO_UNIT as u64;\n",
+            "        let capture = control.capture();\n",
+            "        let mut writes = capture.events.iter().filter_map(|event| match event {\n",
+            "            Captured::Submitted {\n",
+            "                token,\n",
+            "                operation: Operation::Write,\n",
+            "                device,\n",
+            "                ..\n",
+            "            } if device.start() < prefix => Some((*token, device.byte_len())),\n",
+            "            _ => None,\n",
+            "        });\n",
+            "        let (token, len) = writes.next().expect(\"the stop's checkpoint-unit write\");\n",
+            "        assert_eq!(writes.next(), None, \"premise: the stop submits one write\");\n",
+            "        assert!(len < run, \"premise: the stage's units end the run: {len}\");\n",
+            "        let delivered = capture.events.iter().find_map(|event| match event {\n",
+            "            Captured::Delivered { token: at, status } if *at == token => Some(*status),\n",
+            "            _ => None,\n",
+            "        });\n",
+            "        assert_eq!(\n",
+            "            delivered.map(|status| status.classify(len)),\n",
+            "            Some(Classification::Success),\n",
+            "            \"premise: the device delivers the write's success\"\n",
+            "        );\n",
+            "        assert!(control.gone(), \"premise: that pick latches the loss\");\n",
+            "        assert_eq!(\n",
+            "            state::read(dir, state::OWNER).unwrap(),\n",
+            "            None,\n",
+            "            \"a run whose success lands with the device lost publishes no owner file\"\n",
+            "        );\n",
+            "        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);\n",
+            "        let cut = stopped.unwrap_err();\n",
+            "        let failed = format!(\n",
+            "            \"checkpoint-unit Some(Failed {{ slot: 0, unit: 0, count: {} }})\",\n",
+            "            len / IO_UNIT as u32\n",
+            "        );\n",
+            "        assert_eq!(cut.what, failed);\n",
+            "        let storages = Storages::default();\n",
+            "        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));\n",
+            "        assert_eq!(second.open, Opened::Cold, \"{second:?}\");\n",
+            "        stop(&mut rig, tenure.unwrap()).unwrap();\n",
             "    }\n",
             "}\n",
         ),

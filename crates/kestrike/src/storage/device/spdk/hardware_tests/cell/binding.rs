@@ -337,15 +337,22 @@ mod verdict_tests {
     }
 }
 
-/// `Capped` preserves the inner driver's single-reach statement.
-macro_rules! forward_single_reach {
+macro_rules! forward_reach_and_loss {
     () => {
         fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
             self.disk.single_reach()
         }
+
+        fn lost(&self) -> bool {
+            self.disk.lost()
+        }
+
+        fn loss_word(&self) -> Option<crate::storage::LossWord> {
+            self.disk.loss_word()
+        }
     };
 }
-pub(crate) use forward_single_reach;
+pub(crate) use forward_reach_and_loss;
 
 mod reach_tests {
     use super::super::cap::Capped;
@@ -364,6 +371,96 @@ mod reach_tests {
         );
         let reach = capped.single_reach().map(|reach| reach.own());
         assert_eq!(reach, Some(gate_fixture::own()));
+    }
+}
+
+mod loss_tests {
+    use super::super::cap::Capped;
+    use super::super::ops::{Op, Outcome};
+    use super::super::owner::{Opened, Shape, Storages, open, stop};
+    use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, shape};
+    use super::super::shape::Record;
+    use super::super::sim::Sim;
+    use super::super::state;
+    use crate::storage::device::sim::Captured;
+    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::volume_fixture::{attached, config_for};
+    use crate::storage::{Classification, Disk, IO_UNIT, Operation};
+
+    #[test]
+    fn the_capped_driver_reports_the_loss_the_inner_driver_latched_and_shares_its_loss_word() {
+        let (disk, control) = attached(config_for(7));
+        let cap = disk.geometry().capacity - IO_UNIT as u64;
+        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+        let word = capped.loss_word().expect("the inner driver's loss word");
+        assert!(!capped.lost() && !word.is_lost());
+        control.set_gone();
+        assert!(capped.lost() && word.is_lost());
+    }
+
+    #[test]
+    fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file() {
+        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
+        let record = Record::parse(text.as_bytes()).unwrap();
+        let shape = Shape {
+            record: Some(record),
+            ..shape()
+        };
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        let storages = Storages::default();
+        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let mut tenure = tenure.unwrap();
+        let filled = drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
+        let run = tenure.volume().checkpoint_run() * IO_UNIT as u32;
+        let control = rig.control().unwrap().clone();
+        control.clear_capture();
+        control.latch_gone_at_pick();
+        let stopped = clean_stop(&mut rig, tenure);
+        let prefix = shape.layout().unwrap().units * IO_UNIT as u64;
+        let capture = control.capture();
+        let mut writes = capture.events.iter().filter_map(|event| match event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() < prefix => Some((*token, device.byte_len())),
+            _ => None,
+        });
+        let (token, len) = writes.next().expect("the stop's checkpoint-unit write");
+        assert_eq!(writes.next(), None, "premise: the stop submits one write");
+        assert!(len < run, "premise: the stage's units end the run: {len}");
+        let delivered = capture.events.iter().find_map(|event| match event {
+            Captured::Delivered { token: at, status } if *at == token => Some(*status),
+            _ => None,
+        });
+        assert_eq!(
+            delivered.map(|status| status.classify(len)),
+            Some(Classification::Success),
+            "premise: the device delivers the write's success"
+        );
+        assert!(control.gone(), "premise: that pick latches the loss");
+        assert_eq!(
+            state::read(dir, state::OWNER).unwrap(),
+            None,
+            "a run whose success lands with the device lost publishes no owner file"
+        );
+        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
+        let cut = stopped.unwrap_err();
+        let failed = format!(
+            "checkpoint-unit Some(Failed {{ slot: 0, unit: 0, count: {} }})",
+            len / IO_UNIT as u32
+        );
+        assert_eq!(cut.what, failed);
+        let storages = Storages::default();
+        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(second.open, Opened::Cold, "{second:?}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
     }
 }
 
