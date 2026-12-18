@@ -3180,7 +3180,9 @@ const ARCHED: &str = r#"{"baseline": "b1",
   "ordinary": {"kestrike": {"targets": ["kestrike"], "ignored": {}}}}"#;
 
 /// The sources of [`ARCHED`]: a test and a Kani harness that the build for each architecture
-/// holds alone, and under the sanitizer's `cfg` a test for each architecture.
+/// holds alone, and under the sanitizer's `cfg` a test for each architecture. Three parts
+/// keep the path of each harness's attribute off every line of this file, which the census
+/// of Kani harness files reads: the file holds a fixture's text and no harness.
 const ARCHED_SOURCES: [(&str, &str); 3] = [
     (
         "crates/kestrike/Cargo.toml",
@@ -3198,9 +3200,13 @@ const ARCHED_SOURCES: [(&str, &str); 3] = [
             "    fn arm_sanitized() {\n        assert!(arm_report())\n    }\n\n",
             "    #[cfg(all(kestrike_asan, target_arch = \"x86_64\"))]\n    #[test]\n",
             "    fn intel_sanitized() {\n        assert!(intel_report())\n    }\n\n",
-            "    #[cfg(all(kani, target_arch = \"aarch64\"))]\n    #[kani::proof]\n",
+            "    #[cfg(all(kani, target_arch = \"aarch64\"))]\n    #[kani",
+            "::",
+            "proof]\n",
             "    fn arm_harness() {\n        assert!(arm_proof())\n    }\n\n",
-            "    #[cfg(all(kani, target_arch = \"x86_64\"))]\n    #[kani::proof]\n",
+            "    #[cfg(all(kani, target_arch = \"x86_64\"))]\n    #[kani",
+            "::",
+            "proof]\n",
             "    fn intel_harness() {\n        assert!(intel_proof())\n    }\n}\n",
         ),
     ),
