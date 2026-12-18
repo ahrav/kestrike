@@ -341,6 +341,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "below a qualifier that other code precedes on its line in the reader's mask alone",
+            "#!/usr/bin/env tool \"\n#[should_panic(expected = \"a text\")]\n#[test]\n/* \" s(); */ pub\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "below an interpreter line and code that both masks show alike, which ends the run",
             "#!/usr/bin/env tool\nuse a::b;\n#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
             text("a text"),
