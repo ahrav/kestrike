@@ -505,6 +505,10 @@ pub(crate) fn sources_within(
             let entered = fs::metadata(&path).unwrap();
             assert!(same(&seen, &entered), "{name}: replaced behind its type");
             sources_within(root, &path, limit, found);
+            // A directory moved out from under its name while the scan
+            // read its entries leaves the read entries' parent unknown.
+            let left = fs::symlink_metadata(&path).unwrap();
+            assert!(same(&seen, &left), "{name}: replaced during its listing");
             continue;
         }
         assert!(kind.is_file(), "{name}: no regular file");
