@@ -111,8 +111,9 @@ pub(crate) fn sweep_at(
 }
 
 /// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
-/// recognize. It reports `Keeping::Spelling` unless stripping [`STAGING_SUFFIX`] from the name yields the exact
-/// record bytes; for an exact match it delegates removal to [`removed_staging`]. It reports each retained
+/// recognize as they stand or in ASCII lowercase. It reports `Keeping::Spelling` unless the first matching family
+/// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; for an
+/// exact match it delegates removal to [`removed_staging`]. It reports each retained
 /// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
 pub(crate) fn swept(
     directory: &HeldDirectory,
@@ -129,10 +130,18 @@ pub(crate) fn swept(
         let Some(record) = staged_record(name.as_bytes()) else {
             continue;
         };
-        let Some(family) = families.iter().find(|family| (family.names)(record)) else {
+        let folded = record.to_ascii_lowercase();
+        let Some((family, spelled)) = families.iter().find_map(|family| {
+            match ((family.names)(record), (family.names)(&folded)) {
+                (true, _) => Some((family, true)),
+                (false, true) => Some((family, false)),
+                (false, false) => None,
+            }
+        }) else {
             continue;
         };
-        let exact = name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
+        let exact =
+            spelled && name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
         let judged = match exact {
             true => removed_staging(directory, &name, owner, family),
             false => Err(Keeping::Spelling),

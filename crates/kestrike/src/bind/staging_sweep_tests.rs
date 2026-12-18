@@ -72,7 +72,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 24] = [
+const ROWS: [(&str, Plant, Swept); 27] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -161,6 +161,17 @@ const ROWS: [(&str, Plant, Swept); 24] = [
         Swept::Kept("a FIFO"),
     ),
     ("mappings.TMP", |at| private(at, b""), Swept::Kept(SPELLING)),
+    ("MAPPINGS.tmp", |at| private(at, b""), Swept::Kept(SPELLING)),
+    (
+        "Authority.tmp",
+        |at| private(at, &authority_bytes()),
+        Swept::Kept(SPELLING),
+    ),
+    (
+        "authority-refused-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.tmp",
+        |at| private(at, b""),
+        Swept::Kept(SPELLING),
+    ),
     (
         "authority.tmp.",
         |at| private(at, b""),
