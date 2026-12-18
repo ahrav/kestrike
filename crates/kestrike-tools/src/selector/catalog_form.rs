@@ -208,9 +208,7 @@ fn judged_within(
     let found = match unordered(records) {
         Some((index, id, before)) => Outside::Order(index, id, before),
         None => {
-            let mut layout = json::try_indented_in_order_by(document, 2).map_err(unfit)?;
-            layout.try_reserve(1).map_err(|_| no_room(1))?;
-            layout.push('\n');
+            let layout = json::try_indented_in_order_by(document, 2).map_err(unfit)?;
             match differing_line(text, &layout) {
                 Some(found) => Outside::Line(found),
                 None => return Ok(None),
@@ -400,35 +398,49 @@ fn unordered(records: &[Value]) -> Option<(usize, &Text, &Text)> {
     })
 }
 
-/// `differing_line` names the first line of `text` that is not the line of `layout` at its place,
-/// with what each holds from the first code point that differs. A line counts with its line feed,
-/// and a text that ends before the other holds an empty line there.
+/// `differing_line` names the first line of `text` that is not the line of the form at its place,
+/// with what each holds from the first code point that differs. The form is `layout`, the
+/// writer's layout of the document, and one line feed behind its last line. The comparison reads
+/// that line feed where it stands, so the layout is written once and no request grows it to hold
+/// one byte more. A line counts with its line feed, and a text that ends before the other holds
+/// an empty line there.
 fn differing_line(text: &str, layout: &str) -> Option<Text> {
-    let mut held = text.split_inclusive('\n');
-    let mut written = layout.split_inclusive('\n');
+    let mut lines = text.split_inclusive('\n');
+    let mut layouts = layout.split_inclusive('\n').peekable();
     let mut number = 1_usize;
     loop {
-        let (held, written) = match (held.next(), written.next()) {
+        let (held, written) = (lines.next(), layouts.next());
+        // The layout ends with its last line and no line feed; the form writes one behind it.
+        let last = written.is_some() && layouts.peek().is_none();
+        let equal = match (held, written) {
             (None, None) => return None,
-            (held, written) if held == written => {
-                number += 1;
-                continue;
-            }
-            (held, written) => (held.unwrap_or_default(), written.unwrap_or_default()),
+            (Some(held), Some(written)) if last => held.strip_suffix('\n') == Some(written),
+            (held, written) => held == written,
+        };
+        if equal {
+            number += 1;
+            continue;
+        }
+        let held = held.unwrap_or_default();
+        let written = || {
+            written
+                .unwrap_or_default()
+                .chars()
+                .chain(last.then_some('\n'))
         };
         let same = held
             .chars()
-            .zip(written.chars())
+            .zip(written())
             .take_while(|(held, written)| held == written)
             .count();
-        let rest = |line: &str| shown(line.chars().skip(same).map(u32::from));
+        let rest = |line: &mut dyn Iterator<Item = char>| shown(line.skip(same).map(u32::from));
         return Some(text!(
             "the catalog's line ",
             number,
             " holds ",
-            rest(held),
+            rest(&mut held.chars()),
             " where its layout writes ",
-            rest(written),
+            rest(&mut written()),
             ", from character ",
             same + 1
         ));
