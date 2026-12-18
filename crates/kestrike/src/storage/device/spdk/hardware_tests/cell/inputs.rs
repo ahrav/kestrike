@@ -135,7 +135,8 @@ the owner file, its scope line and the authorization stay as they stood. The sto
 For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
-or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and
+cell-owner-scope kept where it stands. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
 directory. A clean stop also publishes, ahead of cell-owner-scope,
@@ -251,7 +252,8 @@ generator is null or of any other form ends with exit 1 and the cut generator, w
 line, so a record of exit 0 holds a generator of the probe's form.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
+driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that
+failed, or found the stop mark of such a run of this boot, and the device is still bound: reboot
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.

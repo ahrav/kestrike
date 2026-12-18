@@ -2607,6 +2607,8 @@ fn floor_zero_log(
     };
     let storage = crate::storage::warm_sim::storage(1);
     storage.set_attached_pair((shard(), session)).unwrap();
+    // The storage stands in for an attach that bound the layout the log opens over and each step's set names.
+    storage.set_attached_layout(layout()).unwrap();
     storage.set_block_write(write).unwrap();
     let store = restart_tests::store(
         ShardRecord {

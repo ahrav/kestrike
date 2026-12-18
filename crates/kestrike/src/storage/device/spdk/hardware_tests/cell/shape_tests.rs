@@ -787,9 +787,10 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
-        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.".to_owned(),
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and cell-owner-scope kept where it stands.".to_owned(),
         "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
         "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
+        "A run whose RECORD holds `unstopped` ended with a driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that failed, or found the stop mark of such a run of this boot".to_owned(),
     ] {
         assert!(folded.contains(&sentence), "{sentence}");
     }
@@ -876,11 +877,15 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         (device, "            requested(self.depth),\n"),
         (
             device,
-            "io_shape(storage, self.arena, self.depth, reserved)",
+            "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",
         ),
         (
             device,
-            "            authority,\n            self.depth,\n            TICK,",
+            "io_shape(storage, self.arena, table_depth, reserved)",
+        ),
+        (
+            device,
+            "            authority,\n            table_depth,\n            tick,\n            &mut budget,",
         ),
     ];
     for (source, line) in carried {
