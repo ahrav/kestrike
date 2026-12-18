@@ -3765,11 +3765,12 @@ fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
     loaded_from(narrow, written(2), 0, pages)
 }
 
-/// Runs a warm load of the two entries a writer captured, `written` as [`written`] returns them, on a relaunch of
-/// `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as premises that keys 1 and 2
-/// lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and that of key 2 at version
-/// 0, then that the load ends open and that its recovery report holds the warm attempt's own installed and omitted
-/// counts. Returns what the load counted and what a read of each captured key showed, in key order.
+/// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
+/// them, on a relaunch of `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as
+/// premises that keys 1 and 2 lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and
+/// that of key 2 at version 0, then that the load ends open and that its recovery report holds the warm attempt's own
+/// installed and omitted counts. Returns what the load counted and what a read of each captured key showed, in key
+/// order.
 fn loaded_from(
     make: fn() -> Storage<TestPlatform>,
     (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
@@ -3976,9 +3977,9 @@ fn a_served_member_of_a_saturated_page_at_a_later_version_fails_the_judge_of_the
 }
 
 /// [`narrow`] under a hasher that routes key 1 to destination `ONE` and key 2 to destination `TWO` of the slot
-/// reader's [`DESTINATIONS`]: the first key pair `(n, !n)` under which the two keys' fingerprints reduce so. A storage
-/// draws its hash keys from the host when it starts, so a relaunch of [`narrow`] routes the two captured entries, and
-/// with them fills the conversion's pieces, differently from run to run.
+/// reader's [`DESTINATIONS`]: the first key pair `(n, !n)`, of `n` below 4096, under which the two keys' fingerprints
+/// reduce so. A storage draws its hash keys from the host when it starts, so a relaunch of [`narrow`] routes the two
+/// captured entries, and with them fills the conversion's pieces, differently from run to run.
 fn routed<const ONE: usize, const TWO: usize>() -> Storage<TestPlatform> {
     use crate::index::{KeyHasher, LANES, reduce};
     let destination = |hasher: &KeyHasher, n: u8| {
@@ -3986,7 +3987,7 @@ fn routed<const ONE: usize, const TWO: usize>() -> Storage<TestPlatform> {
         hasher.fingerprints(std::slice::from_ref(&key(n)), &mut words);
         reduce(words[0], DESTINATIONS)
     };
-    let hasher = (0u64..)
+    let hasher = (0u64..1 << 12)
         .map(|n| KeyHasher::with_key_pair(n, !n))
         .find(|hasher| (destination(hasher, 1), destination(hasher, 2)) == (ONE, TWO));
     let mut storage = narrow();
@@ -3994,7 +3995,8 @@ fn routed<const ONE: usize, const TWO: usize>() -> Storage<TestPlatform> {
     storage
 }
 
-/// [`routed`] for each of the nine ways the slot reader's three destinations can hold keys 1 and 2.
+/// [`routed`] for each of the nine ways the slot reader's three destinations can hold keys 1 and 2, in the order of
+/// key 1's destination and then key 2's: routing `r` sends key 1 to destination `r / 3` and key 2 to `r % 3`.
 const ROUTED: [fn() -> Storage<TestPlatform>; 9] = [
     routed::<0, 0>,
     routed::<0, 1>,
@@ -4011,8 +4013,9 @@ const ROUTED: [fn() -> Storage<TestPlatform>; 9] = [
 /// reader routes the two captured entries: for each choice of the saturated pages among the two, page 1 alone, page 0
 /// alone, both and neither, and under each of the nine routings of [`ROUTED`], the load installs the entries off the
 /// saturated pages, omits and counts the entries on them, leaves one unit free for each omitted entry, and the judge
-/// accepts what it showed against the page values and the published bytes. Asserts as a premise that a slot reader
-/// under each routing's storage decodes keys 1 and 2 into the destinations the routing names.
+/// accepts what it showed against the page values and the published bytes. Asserts as a premise that a slot reader of
+/// the session after the writer's, under each routing's storage, decodes keys 1 and 2 into the destinations the
+/// routing names.
 #[test]
 fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_entries() {
     let (_, zero) = saturating(0, [4, 6]);
@@ -4031,7 +4034,7 @@ fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_en
             let holds = |chunk: &Chunk| {
                 chunk
                     .placed()
-                    .any(|(_, held, _)| held.identity.key == key(n))
+                    .any(|(_, entry, _)| entry.identity.key == key(n))
             };
             (load.shards.iter()).position(|chunks| chunks.iter().any(holds))
         };
