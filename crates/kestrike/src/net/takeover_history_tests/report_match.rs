@@ -1991,7 +1991,8 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// report must count none, whatever unread units it counts itself; a unit beside the damaged one of which the
 /// device delivered no read leaves the damaged unit counted. The units a device delivered no
 /// read of are those no successful read covers whole: a read that ended in an error, a write, a write delivered
-/// under the token of that failed read, and a read of a neighbouring unit deliver none.
+/// under the token of that failed read, a read of a neighbouring unit, and a read of half a unit, alone or with
+/// the whole unit beside it, deliver none.
 ///
 /// A load whose account the owner holds as undecided is left unjudged where its note names the units of its
 /// checkpoint. Where the note names no range, for a layout that does not hold the checkpoint's units or for
@@ -2115,6 +2116,26 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     ];
     assert_eq!(undelivered(&capture, &(9..14)), [10, 11], "9 to 13");
     assert_eq!(undelivered(&capture[..1], &(9..10)), [9], "no delivery");
+    // A successful read that covers part of a unit delivers no read of the unit: the first half of unit 14, and
+    // the second half of unit 15 with the whole of unit 16.
+    let half = IO_UNIT as u32 / 2;
+    let short = BoundaryEvent::Submitted {
+        token: 6,
+        write: false,
+        start: 14 * unit,
+        len: half,
+        ordinal: 6,
+    };
+    let across = BoundaryEvent::Submitted {
+        token: 7,
+        write: false,
+        start: 15 * unit + u64::from(half),
+        len: half + IO_UNIT as u32,
+        ordinal: 7,
+    };
+    let partial = [short, delivered(6, true), across, delivered(7, true)];
+    let unread = undelivered(&partial, &(14..17));
+    assert_eq!(unread, [14, 15], "a read of part of a unit");
 }
 
 /// The failed-units leg counts a damaged unit until the harness landed it again, on eight histories. In each, units
