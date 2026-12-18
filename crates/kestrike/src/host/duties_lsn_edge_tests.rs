@@ -487,21 +487,30 @@ const NONE: [String; 0] = [];
 
 #[test]
 fn the_tenure_that_reaches_the_last_lsn_rolls_and_its_restart_serves_what_it_acknowledged() {
-    let mut world = World::at(LSN_LIMIT - 12);
-    let warm = world.held.clone();
-    let last = world.run(Identity::owner(), ROLLS);
-    assert_eq!(last.mismatches(&warm), NONE);
-    assert!(last.fills > 0 && last.removals > 0, "{:?}", last.refusals);
-    assert_eq!(last.blocks, 12, "the tenure sealed every LSN that was left");
-    let refused = &last.refusals;
-    assert!(refused.contains_key("invalidate History"), "{refused:?}");
-    assert_eq!(last.exit, Exit::Rerun(Rerun::Planned));
-    assert_eq!(suffix_start(&last.after), LSN_LIMIT + 1);
-    let acknowledged = world.held.clone();
-    let behind = world.run(Identity::owner(), ROLLS);
-    assert_eq!(behind.served.len(), 12);
-    assert_eq!(behind.mismatches(&acknowledged), NONE);
-    assert_eq!(behind.acked(), 0);
+    for left in [12_u64, 5] {
+        let mut world = World::at(LSN_LIMIT - left);
+        let warm = world.held.clone();
+        let last = world.run(Identity::owner(), ROLLS);
+        assert_eq!(last.mismatches(&warm), NONE, "{left}");
+        let refused = &last.refusals;
+        assert!(last.fills > 0 && last.removals > 0, "{left}: {refused:?}");
+        assert_eq!(
+            last.blocks,
+            i128::from(left),
+            "the tenure sealed every LSN left"
+        );
+        assert!(
+            refused.contains_key("invalidate History"),
+            "{left}: {refused:?}"
+        );
+        assert_eq!(last.exit, Exit::Rerun(Rerun::Planned), "{left}");
+        assert_eq!(suffix_start(&last.after), LSN_LIMIT + 1, "{left}");
+        let acknowledged = world.held.clone();
+        let behind = world.run(Identity::owner(), ROLLS);
+        assert_eq!(behind.served.len(), 12, "{left}");
+        assert_eq!(behind.mismatches(&acknowledged), NONE, "{left}");
+        assert_eq!(behind.acked(), 0, "{left}");
+    }
 }
 
 #[test]
