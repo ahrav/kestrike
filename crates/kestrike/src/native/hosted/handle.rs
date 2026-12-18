@@ -87,7 +87,7 @@ impl Shell {
 
 /// What a take or a wait of a ticket found.
 #[derive(Debug)]
-#[must_use = "a completion holds its entry until it drops"]
+#[must_use = "the take removed the request's one completion: unread, its outcome and bytes are lost and the ticket reads `Gone`"]
 pub enum Taken {
     /// The request has no terminal yet; a wait never answers so.
     Pending,
@@ -104,8 +104,8 @@ pub struct Counters {
     pub fetch: Option<FetchReport>,
     /// The engine's refusals of a get at admission, as the last finished turn left them; absent until a turn has finished. Each field counts refused offers of a get for that cause, repeat offers of one waiting get among them: neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals.
     pub refusals: Option<AdmissionRefusals>,
-    /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return.
-    pub entries_in_use: u32,
+    /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. A count, at the width the contract gives every count.
+    pub entries_in_use: u64,
     /// Calls refused `Busy`.
     pub busy: u64,
     /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect. The sum of the two counts saturates at the largest value.
@@ -118,6 +118,13 @@ pub struct Counters {
 #[derive(Clone)]
 pub struct Handle {
     shell: Arc<Shell>,
+}
+
+/// A handle prints as its name alone: it holds no value of its own beside the runtime's shared table.
+impl std::fmt::Debug for Handle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handle").finish_non_exhaustive()
+    }
 }
 
 impl Handle {
@@ -202,7 +209,7 @@ impl Handle {
         Counters {
             fetch: engine.map(|engine| engine.fetch),
             refusals: engine.map(|engine| engine.refusals),
-            entries_in_use: table.entries_in_use,
+            entries_in_use: u64::from(table.entries_in_use),
             busy: table.busy,
             late_results: table.late_results.saturating_add(late),
         }
@@ -305,7 +312,7 @@ impl std::fmt::Debug for Lent {
 }
 
 /// One request's completion. It holds its entry, and for a complete get the entry's buffer with the object's bytes, until it drops; held across a stop it stays valid. It is read once: the take that returned it removed it from the table.
-#[must_use = "a completion holds its entry until it drops"]
+#[must_use = "a completion is its request's one answer and holds its entry until it drops: unread, its outcome and bytes are lost and the ticket reads `Gone`"]
 pub struct Completion {
     shell: Arc<Shell>,
     /// The table's own record of the terminal, until the drop returns it.

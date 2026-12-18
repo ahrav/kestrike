@@ -15,7 +15,7 @@
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), and a wait that gives its timer no deadline (callers with no polling actor).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the polling side's expiry of a queued request with the wake it gives that request's waiters, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`.
 
@@ -267,10 +267,7 @@ impl Actor {
         }
         // The table takes each report of a polling actor that answers each start once.
         let refused = match self.polling {
-            Polling::WithoutWake => {
-                publish_without_wake(shared, &mut self.reports);
-                0
-            }
+            Polling::WithoutWake => publish_without_wake(shared, &mut self.reports),
             _ => shared.publish(&mut self.reports),
         };
         assert_eq!(refused, 0, "the table refused a terminal of the turn");
@@ -290,10 +287,11 @@ impl Actor {
     }
 }
 
-/// The [`Shared::publish`] control applies reports with waiter signaling disabled.
-fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) {
+/// The [`Shared::publish`] control applies reports with waiter signaling disabled. It differs from the production call in the signal alone: it returns the count of the reports the table refused, so the turn's check that the table took each report holds this path too, and the control's deadlock is a missed wake and no request left without its terminal.
+fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> usize {
     let mut table = shared.lock();
     let end_us = shared.timer.now_us();
+    let mut refused = 0;
     for report in reports.drain(..) {
         match report {
             Report::Admitted {
@@ -301,13 +299,12 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) {
                 admitted_us,
             } => table.admitted(started, admitted_us),
             Report::Ended { started, terminal } => {
-                let _ = table.publish(started, terminal, end_us);
+                refused += usize::from(table.publish(started, terminal, end_us).is_err());
             }
-            Report::Retired { started } => {
-                table.retired(started);
-            }
+            Report::Retired { started } => refused += usize::from(!table.retired(started)),
         }
     }
+    refused
 }
 
 /// The [`Shared::wait`] control uses `u64::MAX` as the deadline for each timer wait.
