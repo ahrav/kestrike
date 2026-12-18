@@ -2045,6 +2045,61 @@ fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standar
     });
 }
 
+#[test]
+fn the_soak_store_refuses_a_binding_that_breaks_several_rules_by_the_first_of_kind_volume_id_identity_namespace_geometry()
+ {
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let rows = [
+        (
+            NvmeBinding {
+                pci: (0x1d0f, 0xcd01),
+                volume: "not-a-volume".into(),
+                ..sample.clone()
+            },
+            "the mappings record kind ebs, which the driver does not attach",
+        ),
+        (
+            NvmeBinding {
+                volume: "not-a-volume".into(),
+                serial: "vol0fedcba9876543210".into(),
+                ..sample.clone()
+            },
+            "soak store: the mappings' volume ID",
+        ),
+        (
+            NvmeBinding {
+                serial: "vol0fedcba9876543210".into(),
+                nsid: 0,
+                ..sample.clone()
+            },
+            "the mappings record kind ebs with serial \"vol0fedcba9876543210\", whose identity row the driver refuses for volume vol-0123456789abcdef0",
+        ),
+        (
+            NvmeBinding {
+                nsid: 0,
+                sector_size: 0,
+                ..sample.clone()
+            },
+            "the mappings record namespace ID 0x0, which names no single namespace",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 0,
+                ..sample.clone()
+            },
+            "the mappings record sector size 0 and capacity 68719476736, which no attach accepts",
+        ),
+    ];
+    for (binding, text) in rows {
+        assert_eq!(
+            attachable(&binding).map(|_| ()),
+            Err(text.to_owned()),
+            "{binding:?}"
+        );
+    }
+    assert!(attachable(&sample).is_ok(), "control: the sample attaches");
+}
+
 const NO_LOCK: i32 = 20;
 const SAME_MOUNT_REFUSED: i32 = 21;
 const NO_STORE_DIRECTORY: i32 = 22;

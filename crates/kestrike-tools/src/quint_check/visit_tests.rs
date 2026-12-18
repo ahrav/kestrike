@@ -9,7 +9,7 @@ use crate::paths::tests::Scratch;
 const DOCUMENT: &str = include_str!("visit_recorded.json");
 
 #[test]
-fn the_visit_cases_texts_and_commands_are_the_recorded_rows() {
+fn the_visit_cases_texts_and_commands_follow_the_recorded_rows() {
     cases_follow("visit", DOCUMENT, 25, "8");
 }
 

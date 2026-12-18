@@ -125,7 +125,7 @@ Pull requests and pushes to `main` run, in dependency order:
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name; and
-   `storage_unit`, which holds the tests of `storage` but those of the 34
+   `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs and
    whose release build is the executable each measurement runs, and the
@@ -205,14 +205,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7, 11,
+   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
    18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, and the 18 minutes of each of
+   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
+   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   the 18 minutes of each of
    `build-library`, `build-tools-library` and `build` are twice the 532,
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
@@ -292,7 +294,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -327,10 +329,12 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   ahead of that step's 2 minutes. The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
-   to judge that deadline by.
+   to judge that deadline by. The census tool's check ahead of `clippy`
+   has 3 minutes for the same check and the start of
+   `classify-atomics --help`.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -1205,17 +1209,34 @@ when the step's test selection or the nightly pin changes.
   host's `-march=native` build. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
-  holds its target line, header digest and output and no lineage, as the
-  other records do: a
-  lineage names one build's archives, and the build script and the lanes
-  refuse an install that measures other archives, the stub installs of
-  `crates/kestrike-tools/tests/rust_lane_asan_qemu/` and
-  `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
-  its build's lineage into the checkout's record; leave that change
+  holds its target line, header digest and output and no lineage. A
+  record's lineage is two lines, `Source` and `Patches`: the pinned SPDK
+  and DPDK commits and the digest of the patch set under
+  `crates/spdk-sys/native/patches/`. The lineage names the source and the
+  patches a build starts from and neither its build inputs nor an archive,
+  so each `install.sh build` of that source and patch set writes the same
+  two lines on whatever host and in whatever tree it builds, a Graviton5
+  build that passes ` -Dplatform=v2` among them.
+  The measurement of one build, with the digest of its
+  `share/spdk-sys/build-inputs.txt`, its compilers, its configure
+  settings and a digest for each archive, stays in that install's
+  `share/spdk-sys/build.txt`. The lanes end where a record's lineage
+  names other commits than the pinned ones or another digest than the
+  checkout's patch set measures, and the
+  build script and the lanes refuse a record that holds a `Build inputs`,
+  `Compilers`, `Configure` or `Archive` line. This record holds no lineage
+  until `install.sh record` writes one from an install that
+  `install.sh build` made.
+  `install.sh build` ends by writing its build's lineage into the
+  checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
+  `regenerate.sh` writes a record as its target line, header digest and
+  output alone, so it takes the lineage out of a record that held one;
+  `crates/spdk-sys/native/install.sh record`, run behind it on an install
+  that `install.sh build` made, writes the two lineage lines again.
 - The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
   program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
   and a qemu receipt names its harness scripts/guest-binder.py in
@@ -5779,8 +5800,10 @@ act is the operator's and stands outside `install.sh`. The install under
 occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
 Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
-of an install record's lineage, and the `spdk-sys` build script, the native
-lanes, and the envelope and receipt scripts verify it. Provision the install
+of an install record's lineage. The `spdk-sys` build script refuses a record
+whose lineage is incomplete or holds a line of one build's measurement, the
+native lanes compare the lineage with the pinned commits and the checkout's patch set, and the
+envelope and receipt tools bind the record's digest. Provision the install
 before a registration takes jobs; the first job that reads it fails otherwise.
 
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,

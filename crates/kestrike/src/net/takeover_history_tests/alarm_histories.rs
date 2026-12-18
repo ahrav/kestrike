@@ -353,6 +353,7 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
         run: crate::host::link::tests::run(1),
         status_us: STATUS_VIEWS * super::fleet::DUTY_VIEW_US,
         recovery: Some(driver.recovery),
+        ended: None,
     };
     let taken = taken.expect("the takeover");
     let ended = serve(

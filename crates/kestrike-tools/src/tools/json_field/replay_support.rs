@@ -227,6 +227,8 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
     }
 }
 
+/// [`rerun_with_open_input`] passes the start token's directory to the second run in `OPEN_INPUT`,
+/// and a successful token claim through `restart::started_again` identifies the second run.
 pub(crate) const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
 
 /// [`rerun_with_open_input`] kills the second run if a poll finds it still running and elapsed
@@ -235,9 +237,20 @@ const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60)
 
 /// `rerun_with_open_input` reruns `module`'s test `name` in this test executable; `module` is a
 /// value of `module_path!()`. The second run's standard input is an open, empty pipe.
+/// The call returns `Some(Ok(()))` when the parent observes exit status 0 before taking the timeout branch, the
+/// run's standard output holds `test result: ok. 1 passed` and `Start::taken` holds for that start.
+/// Every other ending returns `Some(Err(report))`, where `report` holds the fault and both streams.
 /// If `name` matches no test, the second run exits 0 with zero tests passed, so
 /// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
 /// returns `None`, so the test can continue with the open input pipe.
+/// When `restart::started_again(OPEN_INPUT)` returns `Some(_)`, the call first asserts that
+/// standard input is a FIFO.
+///
+/// # Panics
+///
+/// The first run panics where it cannot make or read the files of the second run's streams, where
+/// the test executable does not start, where a wait on the second run fails, and where the kill or
+/// the reap at `OPEN_INPUT_LIMIT` fails.
 pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
     use std::io::{Read as _, Seek as _};
     use std::os::fd::AsFd as _;

@@ -9,7 +9,7 @@ fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation
     for length in [3_usize, 31, 1 << 16] {
         let source = vec![7_u8; length + 2];
         let reported = length as u64;
-        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let bytes = reserved(length).expect("reserved");
         let (grown, bytes_asked) = asked(|| filled(&source[..], bytes, reported));
         let refused = grown.expect_err("the source grew").to_string();
         assert_eq!(
@@ -17,11 +17,11 @@ fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation
             "the file yields more bytes than the length it reported"
         );
         refusals.push(bytes_asked);
-        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let bytes = reserved(length).expect("reserved");
         let (whole, bytes_asked) = asked(|| filled(&source[..length], bytes, reported));
         assert_eq!(whole.expect("the source reads"), source[..length]);
         assert_eq!(bytes_asked, 0, "a source of {length} bytes");
-        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let bytes = reserved(length).expect("reserved");
         let shrunk = filled(&source[..length - 1], bytes, reported);
         assert_eq!(shrunk.expect("the source reads").len(), length - 1);
     }
@@ -114,16 +114,15 @@ mod on_64_bit_pointers {
         assert_eq!(opened.kind(), std::io::ErrorKind::NotFound);
     }
 
-    /// A length of `u64::MAX / 2` asks for `isize::MAX + 1` bytes. `Vec::try_reserve_exact` fails
+    /// A length of `isize::MAX` asks for `isize::MAX + 1` bytes. `Vec::try_reserve_exact` fails
     /// that request in its capacity check, ahead of the allocator, and `reserved` returns the
     /// failure as `ErrorKind::OutOfMemory`.
     #[test]
     fn a_reservation_above_the_largest_capacity_of_a_vector_reads_as_out_of_memory() {
-        let refused = reserved(u64::MAX / 2)
-            .expect("the length fits a usize")
-            .expect_err("the reservation is refused");
+        let largest = usize::try_from(isize::MAX).expect("isize::MAX fits a usize");
+        let refused = reserved(largest).expect_err("the reservation is refused");
         assert_eq!(refused.kind(), std::io::ErrorKind::OutOfMemory);
-        let small = reserved(10).expect("fits").expect("reserved");
+        let small = reserved(10).expect("reserved");
         assert!(small.capacity() >= 11 && small.is_empty());
     }
 }

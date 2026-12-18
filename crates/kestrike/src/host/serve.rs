@@ -1,5 +1,6 @@
 //! [`bring_up`] takes the [`Tenure`] that [`recover`](super::recover::recover) returned to a `Live` owner endpoint
-//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down, and
+//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down,
+//! [`turn`] is one serving turn of that loop, for a caller that steps its owners itself, and
 //! [`wait`] holds a process with no tenure, rereading its role once per view period.
 //!
 //! Invariants:
@@ -57,6 +58,7 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cause;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
@@ -149,6 +151,10 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
     /// commit.
     pub unpublished: Option<Box<Status>>,
+    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
+    /// every other end. A refused facade issue, registration, owner start or coverage install reaches the result
+    /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
+    pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -274,7 +280,8 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when `HostGate::admit`,
 /// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
 /// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
-/// attach untouched.
+/// attach untouched; a refused attach also returns its `AttachError` in [`Unbrought::cause`], beside a fault text
+/// that keeps the error's `Debug` form.
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -334,10 +341,36 @@ where
         Ok(Some(exit)) => exit,
         Err(_) => Exit::Rerun(Rerun::Unwound),
     };
+    Err(ended_short(owner, exit, held, at))
+}
+
+/// `ended_short` prepares a rise that stopped short of `Live` for its one cold fallback
+/// ([`fall_back`](super::fallback::fall_back)). It takes the fallback's verdict from the owner first
+/// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
+/// reading of its turn clock. Under a verdict of [`Verdict::Drop`] it retains that status for the fallback;
+/// otherwise it calls [`hand_over`] on `held.status` and stores any status that [`hand_over`] returns in
+/// [`Unbrought::unpublished`] (HELD-LOAD). If the verdict unwinds, `ended_short` returns
+/// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
+///
+/// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
+/// once per short rise: after the [`turn_up`] that returned [`Rising::Short`], with that exit, or after a turn
+/// that unwound, with [`Rerun::Unwound`]. The caller calls `ended_short` before any further poll of `owner`.
+pub(crate) fn ended_short<'s, 'a, 'm, P, D, T>(
+    owner: Owner<'s, 'a, 'm, P, D, T>,
+    exit: Exit,
+    held: Handover<'_>,
+    at: u64,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
     let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
+        cause: None,
         withheld: None,
         verdict: None,
     };
@@ -347,7 +380,7 @@ where
             Ok(decided) => unbrought.verdict = decided,
             Err(_) => {
                 unbrought.exit = Exit::Rerun(Rerun::Unwound);
-                return Err(Box::new(unbrought));
+                return Box::new(unbrought);
             }
         }
     }
@@ -374,7 +407,7 @@ where
         unbrought.unpublished =
             last.and_then(|status| hand_over(held.status, status, held.tries).err());
     }
-    Err(Box::new(unbrought))
+    Box::new(unbrought)
 }
 
 /// Where one [`turn_up`] left a bring-up.
@@ -395,10 +428,8 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
-    let enrolled = records
-        .as_deref()
-        .and_then(Renewal::enrolled)
-        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    let enrolled =
+        (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
     if labeled && records.is_none() {
         return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
@@ -518,7 +549,8 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     let target = owner.tenure().target();
     let held = Formatted::Held(Exit::Held { recovery: target });
-    let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
+    let Some(records) = records.filter(|records| enrollment(records, owner.tenure()).is_some())
+    else {
         return held;
     };
     let id = match nonce_from(os_entropy) {
@@ -557,7 +589,9 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let Some(records) = records else {
         return Err(held);
     };
-    let Some(Label { state, id }) = records.enrolled().and_then(|read| read.value().label) else {
+    let Some(Label { state, id }) =
+        enrollment(records, owner.tenure()).and_then(|read| read.value().label)
+    else {
         return Err(held);
     };
     if owner.volume_format_id() != Some(id) {
@@ -576,6 +610,15 @@ enum Formatted {
     Accepted,
     Refused,
     Held(Exit),
+}
+
+/// `enrollment` requires the enrolled record to match `tenure` on shard, `(g, owner, E)`, and active volume, for
+/// every `sent_at` value.
+fn enrollment<'r>(
+    records: &'r Renewal<'_>,
+    tenure: &crate::storage::Session,
+) -> Option<&'r Read<ShardRecord>> {
+    records.enrolled().filter(|read| read.names_tenure(tenure))
 }
 
 #[cfg(test)]
@@ -688,6 +731,7 @@ where
             exit: Exit::Fault(text),
             custody,
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         })
@@ -707,10 +751,12 @@ where
     let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
         Ok(volume) => volume,
         Err((error, disk)) => {
-            return Err(fault(
+            let mut refused = fault(
                 format!("volume attach: {error:?}"),
                 Custody::Driver { disk, transport },
-            ));
+            );
+            refused.cause = Some(cause::Cause::Open(OpenReason::Attach(error)));
+            return Err(refused);
         }
     };
     let issued = storage
@@ -769,6 +815,7 @@ where
             exit: Exit::Held { recovery },
             custody: Custody::Owner(Box::new(owner)),
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         }));
@@ -824,9 +871,10 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// for that write.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
-/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. A write
-/// error is neither retried nor reported, so the sink may hold a partial line, and a tenure that ends before its
-/// first safe hit writes no line.
+/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
+/// attempt is one `write` call that carries the whole line with its line feed. A write
+/// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
+/// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 pub fn serve<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
@@ -847,30 +895,13 @@ where
     let turns = contain(|| {
         loop {
             let at = now();
-            owner.poll(at);
-            let duty = duties(&mut owner, at);
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            if let Some(exit) = ended(&owner).or(duty) {
+            let line = (&mut recorded, &mut *record);
+            if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
-            }
-            if stop.load(Ordering::Acquire) {
-                break Exit::Stopped;
             }
         }
     });
-    let exit = turns.unwrap_or_else(|_| {
-        // The turn that unwound takes the reading a completed turn takes: the line of a span its poll closed,
-        // then the exits, whose first reading of a lost volume withdraws the storage's readiness.
-        let _ = contain(|| {
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            ended(&owner)
-        });
-        Exit::Rerun(Rerun::Unwound)
-    });
+    let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
@@ -880,19 +911,97 @@ where
     }
 }
 
+/// One serving turn of `owner` at `at`, the body of [`serve`]'s loop. The turn polls the owner, runs `duties` on
+/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, and returns the exit that ends
+/// the tenure, if any: the exit [`ended`] names for the owner's state, ahead of the exit `duties` returned, or
+/// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
+/// that writes the line.
+///
+/// `owner` is a `Live` owner with its tenure's coverage installed, as [`bring_up`] returns it and as a rise
+/// stepped through `turn_up` leaves it: a serving turn advances no bring-up. A turn latches no exit: a later
+/// turn polls and runs the duties again and may return `None` or another exit, so the caller acts on the first
+/// exit and calls no turn behind it.
+///
+/// A caller that steps turns itself owes what [`serve`] owes for `at`, `duties` and `record`, contains a turn's
+/// unwind as `serve` does, and tears the owner down behind the first exit. It keeps that exit while a
+/// [`teardown`] hands the owner back with its blockers, as [`Served::Kept`] states: the process neither parks nor
+/// ends on the exit until a teardown returns the owner's parts. Behind a turn that unwound it calls
+/// [`unwound`], which makes the readings `serve` makes before its teardown and returns the tenure's exit.
+///
+/// The turn inlines into its caller, so the serving loop holds no call of it.
+#[inline(always)]
+#[must_use = "the exit ends the tenure: the caller acts on the first one and calls no turn behind it"]
+pub fn turn<'s, 'a, 'm, P, D, T>(
+    _gate: &HostGate,
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    stop: &AtomicBool,
+    at: u64,
+    duties: &mut impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, u64) -> Option<Exit>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Option<Exit>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    owner.poll(at);
+    let duty = duties(owner, at);
+    if !*recorded {
+        record_line(owner, recorded, record);
+    }
+    if let Some(exit) = ended(owner).or(duty) {
+        return Some(exit);
+    }
+    if stop.load(Ordering::Acquire) {
+        return Some(Exit::Stopped);
+    }
+    None
+}
+
+/// The readings behind a serving turn that unwound, and the exit that ends its tenure, [`Rerun::Unwound`]:
+/// [`serve`] calls this behind its unwind boundary, and a caller that steps [`turn`] itself calls it behind a
+/// turn whose unwind it contained, ahead of its teardown. The turn that unwound takes the readings a completed
+/// turn takes: the tenure's one attempt at its [`recovery_line`], for a span that turn's poll closed and no turn
+/// wrote, and then the volume's loss ([`Owner::lost`]), whose first reading of a lost volume withdraws the
+/// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
+/// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
+/// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure.
+#[must_use = "the exit ends the tenure whose turn unwound"]
+pub fn unwound<'a, P, D, T>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Exit
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    if !*recorded {
+        let _ = contain(|| record_line(owner, recorded, record));
+    }
+    // The loss reading, whatever ended the turn: [`ended`] returns for a poisoned owner ahead of it, and a poll
+    // that unwound ahead of the volume's tick poisons the owner with a lost device unread.
+    let _ = contain(|| owner.lost());
+    Exit::Rerun(Rerun::Unwound)
+}
+
 /// Writes `owner`'s [`recovery_line`] to `record` once the line exists. It sets `recorded` before the write, so a
-/// write that unwinds is still the tenure's one attempt. It inlines into the serving loop, where a turn before the
-/// first safe hit costs the one read [`recovery_line`] starts with.
+/// write that unwinds is still the tenure's one attempt, and offers the line in one `write` call, so a sink that
+/// answers `Interrupted` or takes a part of the line is offered it no second time. It inlines into the serving
+/// loop, where a turn before the first safe hit costs the one read [`recovery_line`] starts with.
 #[inline(always)]
 fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     recorded: &mut bool,
     record: &mut dyn std::io::Write,
 ) {
-    if let Some(line) = recovery_line(owner) {
+    if let Some(mut line) = recovery_line(owner) {
         *recorded = true;
-        // The line is an operator record; a sink that refuses it changes no serving decision.
-        let _ = writeln!(record, "{line}");
+        line.push('\n');
+        // The line is an operator record; a sink that refuses it changes no serving decision. `writeln!` would
+        // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
+        let _ = record.write(line.as_bytes());
     }
 }
 
@@ -1114,15 +1223,16 @@ fn clock_line(
     )
 }
 
-/// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
-/// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
-/// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
+/// Holds a process with no tenure while it parks in `waiting`: the role its caller expects the records to name
+/// for this host behind the attempt that ended, which is `Restart` after a tenure or an acknowledged bump or
+/// takeover of this host, `Fresh` after a fresh refusal before its bump or with a bump of unknown reply, and
+/// `Retired` for a retired volume. Once per view period it calls `period`, which
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's recovery returns
 /// [`Recovery::Waits`](super::recover::Recovery::Waits) and its caller runs
 /// [`stand_by`](super::recover::stand_by), which holds the work of those two roles. A set `stop` ends the park
-/// with [`Exit::Stopped`].
+/// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed
 /// role read on a withdrawn client ends the park with [`Rerun::Records`], so the next incarnation reads the role
@@ -1156,8 +1266,10 @@ pub type Surveyed = Result<(Role, VolumeRecord, ShardRecord), StoreError>;
 /// [`wait`] and [`stand_by`](super::recover::stand_by) share this loop. If `stop` is set, the loop returns
 /// [`Exit::Stopped`] before reading the role. The loop returns the first value `act` produces. If the role read
 /// fails and `client.withdrawn()` is true, `wait_with` returns `Err(Exit::Rerun(Rerun::Records))` before calling
-/// `act`. For all other role reads, `act` decides whether to end the wait and handles enrollment for the unnamed
-/// host or takeover for the standby.
+/// `act`. A role read that unwinds, in the store or in its watermark log, ends the wait
+/// `Err(Exit::Rerun(Rerun::Unwound))`: the read runs inside an unwind boundary, and `period` and `act` run
+/// outside it. For all other role reads, `act` decides whether to end the wait and handles enrollment for the
+/// unnamed host or takeover for the standby.
 pub fn wait_with<S: Store, L: WatermarkLog, X>(
     _gate: &HostGate,
     (shard, holder): (Shard, &Holder),
@@ -1171,7 +1283,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
         if stop.load(Ordering::Acquire) {
             return Err(Exit::Stopped);
         }
-        let read = survey(client, shard, holder);
+        let Ok(read) = contain(|| survey(client, shard, holder)) else {
+            return Err(Exit::Rerun(Rerun::Unwound));
+        };
         if read.is_err() && client.withdrawn() {
             return Err(Exit::Rerun(Rerun::Records));
         }
@@ -1184,6 +1298,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
 mod clock_line_tests;
+#[cfg(test)]
+#[path = "serve_deadline_tests.rs"]
+mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;

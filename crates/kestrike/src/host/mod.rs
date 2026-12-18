@@ -15,6 +15,9 @@
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
+//! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
+//! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
+//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -53,12 +56,14 @@
 //!   role again.
 
 pub mod agent;
+pub mod cause;
 pub mod config;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
 pub mod fencer;
 pub mod gate;
+pub mod incarnation;
 pub mod inputs;
 pub mod keys;
 pub mod lane;
@@ -67,7 +72,9 @@ pub mod recover;
 pub mod renewal;
 pub mod serve;
 pub mod supervise;
-#[cfg(test)]
+#[cfg(kani)]
+mod supervise_kani;
+#[cfg(any(test, kani))]
 mod supervise_rules;
 
 pub use agent::Agent;
@@ -76,6 +83,7 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
+pub use incarnation::{Incarnated, incarnate};
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};

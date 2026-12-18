@@ -17,7 +17,7 @@ use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchd
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
-use crate::storage::device::connect::{self, Unready, hold, stop};
+use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
     BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
@@ -251,11 +251,19 @@ fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
 }
 
+/// The calling thread blocks `SIGXFSZ` before writing, so a line written past the file size limit fails with
+/// `EFBIG`. The default action of `SIGXFSZ` ends the process. A thread whose mask call fails skips the write.
+pub fn complain(line: impl std::fmt::Display) {
+    if file_size_signal_blocked() {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
+}
+
 const STAT_BYTES: u64 = 4096;
 
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
 /// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
-pub(super) fn current_cpu() -> Option<u32> {
+pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
@@ -464,12 +472,22 @@ fn storage_indexed(
 /// stop that failed at the device-stopped record, the watchdog, unregistration
 /// or detach, return their error directly and drop the storage unfinalized, so
 /// the storage's mappings stay mapped until the process exits.
+///
+/// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
+/// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
+/// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
+/// its inputs or takes its owner lock.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
+    if !file_size_signal_blocked() {
+        return Err(
+            "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
+        );
+    }
     let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
     })
@@ -621,9 +639,14 @@ pub(super) fn torn_down<E: std::fmt::Debug>(
     finish: impl FnOnce(&Watchdog) -> Result<(), E>,
     release: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let finished = finish(&watchdog).map_err(|error| format!("environment finish: {error:?}"));
+    let finished = finish(&watchdog);
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
     drop(watchdog);
-    finished.and_then(|()| release())
+    finished
+        .map_err(|error| format!("environment finish: {error:?}"))
+        .and_then(|()| release())
 }
 
 /// Whether the last component of `mappings`, compared byte for byte, is `mappings`. A path that ends in `mappings/`
@@ -706,8 +729,7 @@ pub(super) struct Recorded {
 ///
 /// # Errors
 ///
-/// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
-/// recorded value, or the mappings lack an NVMe binding.
+/// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
     let recorded = lock
         .mappings()
@@ -720,10 +742,12 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 ///
 /// # Errors
 ///
-/// The host cannot supply both identifiers, the instance or boot differs from the recorded value, or the mappings
-/// lack an NVMe binding.
+/// `instance and boot` when the host shows no instance and boot as the binder stamps them
+/// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
+/// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
+/// mappings lack an NVMe binding.
 fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
-    let (instance, boot) = host.instance_and_boot().ok_or("instance and boot")?;
+    let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| format!("mappings: {error:?}"))?;

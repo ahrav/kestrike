@@ -1101,11 +1101,34 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
-/// A soak over an `nvme` or `hdd` binding of single reach refuses by its reach
-/// code, and one over a kind and PCI pair the driver does not attach refuses
-/// by the attach check, each before its session: a state directory without a
-/// soak store gains none, and a store an `ebs` run left keeps every byte, so
-/// the next `ebs` run takes the session that follows the first `ebs` run's.
+/// A refusal must preserve the soak store's presence and contents both before and after the first `usable` run.
+/// The result lists each refusal that differs from the expected one or changes the store, with the epochs of the
+/// two `usable` sessions.
+fn refused_around_one_run<S, C>(
+    subject: &mut S,
+    state: &Path,
+    cases: &[C],
+    mut refused: impl FnMut(&mut S, &C) -> (bool, String),
+    mut usable: impl FnMut(&mut S) -> u32,
+) -> (Vec<String>, (u32, u32)) {
+    assert_eq!(store_files(state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |subject: &mut S, stage: &str| {
+        let before = store_files(state);
+        for case in cases {
+            let (as_expected, refusal) = refused(subject, case);
+            if !as_expected || store_files(state) != before {
+                wrong.push(format!("{stage}, {refusal}"));
+            }
+        }
+    };
+    refuse_each(subject, "no store");
+    let first = usable(subject);
+    refuse_each(subject, "a store of one run");
+    let second = usable(subject);
+    (wrong, (first, second))
+}
+
 #[test]
 fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_soak_store() {
     let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
@@ -1156,32 +1179,28 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
     ];
     let state = state("unusable-binding");
     let mut lock = OwnerLock::acquire(&state).unwrap();
-    assert_eq!(store_files(&state), None, "premise: no soak store");
-    let mut wrong = Vec::new();
-    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
-        let before = store_files(&state);
-        for (nvme, named) in &unusable {
+    let (wrong, epochs) = refused_around_one_run(
+        &mut lock,
+        &state,
+        &unusable,
+        |lock, (nvme, named)| {
             let refused = session(lock, nvme).map(|session| session.epoch().get());
             let names = refused.as_ref().is_err_and(|error| error.contains(named));
-            if !names || store_files(&state) != before {
-                wrong.push(format!("{stage}, {named} {refused:?}"));
-            }
-        }
-    };
-    refuse_each(&mut lock, "no store");
-    let first = session(&mut lock, &ebs).unwrap().epoch().get();
-    refuse_each(&mut lock, "a store of one run");
-    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+            (names, format!("{named} {refused:?}"))
+        },
+        |lock| session(lock, &ebs).unwrap().epoch().get(),
+    );
     drop(lock);
     remove(&state);
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(
-        (first, second),
-        (2, 4),
-        "the bump is the usable binding's alone"
-    );
+    assert_eq!(epochs, (2, 4), "the bump is the usable binding's alone");
 }
 
+/// The reach check rejects single-reach `nvme` and `hdd` bindings with their
+/// reach code, and the attach check rejects crossed mappings: `nvme` on the
+/// EBS PCI pair and `ebs` on either instance-store PCI pair. Both checks
+/// precede the session and preserve the soak store's presence and contents,
+/// so the two `ebs` runs receive sessions 2 and 4.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
     use super::policy::Refused;
@@ -1195,43 +1214,51 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
         (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
         (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
         (DeviceKind::Nvme, 0x8061, None),
+        (DeviceKind::Ebs, 0xcd01, None),
+        (DeviceKind::Ebs, 0xcd02, None),
     ];
+    for (kind, device, reach) in unattachable {
+        assert_eq!(
+            crate::bind::identity_row(kind, (0x1d0f, device)).map(|row| row.reach),
+            reach,
+            "premise: {kind} on {device:04x} is an identity row of that reach, or a crossed mapping"
+        );
+    }
     let mut setup = Setup::new();
     let host = setup.host().clone();
-    let mut open = |setup: &mut Setup| {
+    let state = setup.state.clone();
+    let open = |setup: &mut Setup| {
         store_opened(&host, &mut setup.lock).map(|(_, _, opened, _)| opened.session.epoch().get())
     };
-    assert_eq!(store_files(&setup.state), None, "premise: no soak store");
-    let mut wrong = Vec::new();
-    let mut refuse_each =
-        |setup: &mut Setup, open: &mut dyn FnMut(&mut Setup) -> _, stage: &str| {
-            let before = store_files(&setup.state);
-            for (kind, device, reach) in unattachable {
-                mapped(setup, kind, (0x1d0f, device));
-                let refused: Result<u32, String> = open(setup);
-                let expected = match reach {
-                    Some(reach) => Refused {
-                        kind: kind.name(),
-                        code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-                    }
-                    .to_string(),
-                    None => {
-                        format!("the mappings record kind {kind}, which the driver does not attach")
-                    }
-                };
-                if refused.as_ref() != Err(&expected) || store_files(&setup.state) != before {
-                    wrong.push(format!("{stage}, {kind} on {device:04x}: {refused:?}"));
+    let (wrong, epochs) = refused_around_one_run(
+        &mut setup,
+        &state,
+        &unattachable,
+        |setup, &(kind, device, reach)| {
+            mapped(setup, kind, (0x1d0f, device));
+            let refused: Result<u32, String> = open(setup);
+            let expected = match reach {
+                Some(reach) => Refused {
+                    kind: kind.name(),
+                    code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
                 }
-            }
-        };
-    refuse_each(&mut setup, &mut open, "no store");
-    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
-    let first = open(&mut setup).unwrap();
-    refuse_each(&mut setup, &mut open, "a store of one run");
-    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
-    let second = open(&mut setup).unwrap();
+                .to_string(),
+                None => {
+                    format!("the mappings record kind {kind}, which the driver does not attach")
+                }
+            };
+            (
+                refused.as_ref() == Err(&expected),
+                format!("{kind} on {device:04x}: {refused:?}"),
+            )
+        },
+        |setup| {
+            mapped(setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+            open(setup).unwrap()
+        },
+    );
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!((first, second), (2, 4));
+    assert_eq!(epochs, (2, 4));
 }
 
 #[test]
@@ -1274,8 +1301,11 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     drop(claim);
 }
 
-#[test]
-fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
+/// `receipted` must return the single-reach refusal before the callback can truncate an existing receipt.
+fn each_single_reach_row_ends_by_its_reach_code(
+    context: &str,
+    prepare: impl Fn(&crate::bind::authority_tests::Setup) -> crate::bind::Host,
+) {
     use super::bound::receipted;
     use super::policy::Refused;
     use super::policy::tests::mapped;
@@ -1290,40 +1320,45 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback
     ];
     for (kind, device, reach) in rows {
         let mut setup = Setup::new();
-        let host = setup.host().clone();
         mapped(&setup, kind, (0x1d0f, device));
+        let host = prepare(&setup);
+        let receipt = setup.state.join("receipt");
+        fs::write(&receipt, EARLIER_RECEIPT).unwrap();
         let called = Cell::new(false);
         let ended = receipted(&host, &mut setup.lock, |_| {
             called.set(true);
-            Ok(())
+            fs::File::create(&receipt)
+                .map(drop)
+                .map_err(|error| error.to_string())
         });
         let expected = Refused {
             kind: kind.name(),
             code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
         };
-        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
-        assert!(
-            !called.get(),
-            "{kind} on {device:04x}: the callback is unreached"
+        let at = format!("{kind} on {device:04x}{context}");
+        assert_eq!(ended.map(drop), Err(expected.to_string()), "{at}");
+        assert!(!called.get(), "{at}: the callback is unreached");
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            EARLIER_RECEIPT,
+            "{at}: the standing receipt's bytes"
         );
-        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+        assert_eq!(store_files(&setup.state), None, "{at}: no soak store");
     }
+}
+
+const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
+
+#[test]
+fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
+    each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
 }
 
 #[test]
 fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_with_no_receipt() {
     use super::bound::receipted;
-    use super::policy::Refused;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
-    use crate::failover::single_reach::SingleReachCheck;
-    use crate::storage::OpenReason;
-    let rows = [
-        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
-        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached),
-    ];
     let moved = |setup: &Setup, boot: bool| {
         let mut mappings = setup.lock.mappings().unwrap();
         match boot {
@@ -1333,38 +1368,10 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     for boot in [true, false] {
-        for (kind, device, reach) in rows {
-            let mut setup = Setup::new();
-            let host = setup.host().clone();
-            mapped(&setup, kind, (0x1d0f, device));
-            moved(&setup, boot);
-            let receipt = setup.state.join("receipt");
-            let seeded = b"an earlier run's receipt\n";
-            fs::write(&receipt, seeded).unwrap();
-            let called = Cell::new(false);
-            let ended = receipted(&host, &mut setup.lock, |_| {
-                called.set(true);
-                fs::File::create(&receipt)
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            });
-            let expected = Refused {
-                kind: kind.name(),
-                code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-            };
-            assert_eq!(
-                ended.map(drop),
-                Err(expected.to_string()),
-                "{kind}, boot={boot}"
-            );
-            assert!(!called.get(), "{kind}, boot={boot}: no receipt is opened");
-            assert_eq!(
-                fs::read(&receipt).unwrap(),
-                seeded,
-                "{kind}, boot={boot}: the standing receipt's bytes"
-            );
-            assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
-        }
+        each_single_reach_row_ends_by_its_reach_code(&format!(", boot={boot}"), |setup| {
+            moved(setup, boot);
+            setup.host().clone()
+        });
         let mut setup = Setup::new();
         let host = setup.host().clone();
         mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
@@ -1388,12 +1395,8 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
 fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_code_with_no_receipt()
 {
     use super::bound::receipted;
-    use super::policy::Refused;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
-    use crate::failover::single_reach::SingleReachCheck;
-    use crate::storage::OpenReason;
     let unidentified = |setup: &Setup| {
         let host = setup.host().clone();
         fs::remove_file(host.sys.join("devices/virtual/dmi/id/board_asset_tag")).unwrap();
@@ -1405,43 +1408,12 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
         );
         host
     };
-    let seeded = b"an earlier run's receipt\n";
-    let rows = [
-        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
-        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached),
-    ];
-    for (kind, device, reach) in rows {
-        let mut setup = Setup::new();
-        mapped(&setup, kind, (0x1d0f, device));
-        let host = unidentified(&setup);
-        let receipt = setup.state.join("receipt");
-        fs::write(&receipt, seeded).unwrap();
-        let called = Cell::new(false);
-        let ended = receipted(&host, &mut setup.lock, |_| {
-            called.set(true);
-            fs::File::create(&receipt)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        });
-        let expected = Refused {
-            kind: kind.name(),
-            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-        };
-        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
-        assert!(!called.get(), "{kind}: the callback is unreached");
-        assert_eq!(
-            fs::read(&receipt).unwrap(),
-            seeded,
-            "{kind}: the standing receipt's bytes"
-        );
-        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
-    }
+    each_single_reach_row_ends_by_its_reach_code("", unidentified);
     let mut setup = Setup::new();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let host = unidentified(&setup);
     let receipt = setup.state.join("receipt");
-    fs::write(&receipt, seeded).unwrap();
+    fs::write(&receipt, EARLIER_RECEIPT).unwrap();
     let ended = receipted(&host, &mut setup.lock, |_| {
         fs::File::create(&receipt)
             .map(drop)
@@ -1454,6 +1426,79 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
         "control: an ebs mapping reaches the receipt first"
     );
     assert_eq!(store_files(&setup.state), None, "control: no soak store");
+}
+
+/// A mount over the board asset tag's file or the boot ID's refuses the bound read with `instance and boot`, though
+/// the covered file reads the value the mappings file records: the soak takes no mappings file as current on a host
+/// it cannot hold the file to.
+#[test]
+fn the_bound_read_refuses_instance_and_boot_where_a_mount_covers_the_host_s_instance_or_boot() {
+    use crate::bind::authority_tests::{Setup, covering_tables};
+    let read = covering_tables().map(|table| {
+        let setup = Setup::new();
+        setup.cover(&table);
+        super::bound::recorded(setup.host(), &setup.lock).map(drop)
+    });
+    let refused: Result<(), String> = Err("instance and boot".to_owned());
+    assert_eq!(
+        read,
+        [refused.clone(), refused],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// On a host whose mount table cannot be read the bound read refuses with `instance and boot`, though both
+/// identifier files read the values the mappings file records.
+#[test]
+fn the_bound_read_refuses_instance_and_boot_where_the_host_s_mount_table_cannot_be_read() {
+    use crate::bind::authority_tests::{Setup, remove_mount_table};
+    let setup = Setup::new();
+    remove_mount_table(&setup);
+    let read = super::bound::recorded(setup.host(), &setup.lock).map(drop);
+    assert_eq!(read, Err("instance and boot".to_owned()));
+}
+
+/// Under each cover, and on a host whose mount table cannot be read, the bound run's read of a shared mapping
+/// refuses with `instance and boot` behind its receipt and makes no soak store: the refusal stands ahead of the
+/// store's open. The control runs the same read on a host with no cover, where it opens the store.
+#[test]
+fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{Setup, covering_tables, remove_mount_table};
+    /// The read's result, whether it reached the receipt and whether a soak store stands behind it.
+    type Row = (Result<(), String>, bool, bool);
+    let run = |world: &dyn Fn(&Setup)| -> Row {
+        let mut setup = Setup::new();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        world(&setup);
+        let host = setup.host().clone();
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let stored = store_files(&setup.state).is_some();
+        (ended.map(drop), called.get(), stored)
+    };
+    let [tag, boot] = covering_tables();
+    let rows = [
+        run(&|setup| setup.cover(&tag)),
+        run(&|setup| setup.cover(&boot)),
+        run(&remove_mount_table),
+    ];
+    let refused: Row = (Err("instance and boot".to_owned()), true, false);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused.clone(), refused],
+        "under the board asset tag's cover, under the boot ID's, then with no mount table"
+    );
+    assert_eq!(
+        run(&|_| {}),
+        (Ok(()), true, true),
+        "control: on a host with no cover the read opens the soak store"
+    );
 }
 
 #[test]

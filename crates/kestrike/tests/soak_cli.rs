@@ -18,6 +18,13 @@ use std::process::{Command, Output};
 )]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -405,7 +412,7 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
 
-fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+fn acceptance_command(selector: &str, mappings: Option<&Path>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     command
         .env_clear()
@@ -413,7 +420,90 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
     if let Some(mappings) = mappings {
         command.env("KESTRIKE_MAPPINGS", mappings);
     }
-    command.output().unwrap()
+    command
+}
+
+fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+    acceptance_command(selector, mappings).output().unwrap()
+}
+
+/// Between the fork and the exec, the child sets `SIGXFSZ` to its default action, unblocks it and lowers its soft
+/// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
+/// writes there raises the signal. `capped` returns the child's status and the file's length.
+fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
+    use std::os::unix::process::CommandExt;
+    fn cap() -> std::io::Result<()> {
+        let done = |done: bool| {
+            if done {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        // SAFETY: `SIG_DFL` installs no handler. `signal` is a zeroed set that `sigemptyset` and `sigaddset`
+        // fill before `sigprocmask` reads it, and a null old mask is valid. `limit` is writable storage for one
+        // `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0)?;
+            limit.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0)
+        }
+    }
+    let path = dir.join(name);
+    let errors = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    // SAFETY: `cap` runs in the forked child ahead of the exec. It makes system calls on its own stack, takes no
+    // lock and allocates nothing.
+    unsafe { command.pre_exec(cap) };
+    let output = command.stderr(errors).output().unwrap();
+    (output.status, fs::metadata(&path).unwrap().len())
+}
+
+/// Each row reaches one final line of the binary and exits 2 behind it. With standard error on a regular file at
+/// the soft file size limit and `SIGXFSZ` at its default action, the write of that line fails with `EFBIG` and
+/// the run still exits 2: the writing thread blocks the signal ahead of the write.
+#[test]
+fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_exit_status() {
+    let dir = scratch("capped-standard-error");
+    let absent = dir.join("absent/mappings");
+    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    usage.env_clear();
+    let rows = [
+        ("acceptance-selector", acceptance_command("2", None)),
+        ("acceptance-usage", acceptance_command("1", None)),
+        ("acceptance-error", acceptance_command("1", Some(&absent))),
+        ("soak-usage", usage),
+        (
+            "soak-mappings",
+            soak_command(Path::new("notes"), Path::new("receipt"), "1"),
+        ),
+        (
+            "soak-error",
+            soak_command(&absent, &dir.join("receipt"), "1"),
+        ),
+    ];
+    for (row, mut command) in rows {
+        command.current_dir("/");
+        let written = command.output().unwrap();
+        let line = String::from_utf8_lossy(&written.stderr);
+        assert_eq!(written.status.code(), Some(2), "{row}: {line}");
+        assert!(
+            line.starts_with("kestrike-soak: ") && line.ends_with('\n'),
+            "{row}: the run reaches its line: {line:?}"
+        );
+        let (status, taken) = capped(&mut command, &dir, row);
+        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert_eq!(taken, 0, "{row}: the capped file took no byte");
+    }
 }
 
 #[test]
@@ -826,7 +916,7 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// Cargo builds the crate's three binaries without `cfg(test)`, so none
+    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
     /// compiles the chaos points' catalog, decisions or armed state, or the
     /// simulated worlds whose scenario lookup every control run passes, and
     /// none holds the bytes of the catalog's mark or the worlds' control mark.
@@ -846,6 +936,7 @@ mod chaos {
         );
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
+            env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];

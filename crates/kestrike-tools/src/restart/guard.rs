@@ -232,7 +232,8 @@ pub(crate) fn runs_its_own_rows(
 }
 
 /// `passes_under` runs the case alone in a test executable that `/usr/bin/env` starts with
-/// `options`, which set the signal state the case inherits.
+/// `options`. `env` takes each word as an option of its own, such as `--ignore-signal=CHLD`, or as
+/// a `NAME=VALUE` assignment, and the case inherits the signal state and the variables they set.
 ///
 /// # Panics
 ///

@@ -77,7 +77,7 @@ fn write(top: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
+pub(super) fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
     match result {
         Ok(_) => panic!("the call returns a crash"),
         Err(crash) => crash.to_string(),
@@ -88,7 +88,7 @@ fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
 /// the space-joined arguments after `-C <top>` to `log` and executes the first `case` arm in
 /// `answers` that matches that text. If execution reaches `esac`, the stand-in restores `PATH`
 /// from [`environ`] and delegates to `git`.
-fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+pub(super) fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     let mut environ = environ();
     let path = get(&environ, "PATH").cloned().unwrap_or_default();
     script(
@@ -106,7 +106,7 @@ fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     environ
 }
 
-fn blob_id(top: &Path, commit: &str, name: &str) -> String {
+pub(super) fn blob_id(top: &Path, commit: &str, name: &str) -> String {
     let id = git(top, &["rev-parse", &format!("{commit}:{name}")]).stdout;
     String::from_utf8(id).unwrap().trim().to_owned()
 }
