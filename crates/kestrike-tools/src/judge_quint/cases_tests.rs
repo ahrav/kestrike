@@ -1100,3 +1100,128 @@ fn a_pin_that_is_no_object_is_a_type_error_for_a_passing_tlc_case_alone() {
     let entry = Value::Object(Object::new());
     assert!(matches!(pin_of(&tlc, &entry), Ok(Some(_))));
 }
+
+const JUDGED: &str = "ffffffffffffffffffffffffffffffffffffffff";
+const EARLIER: &str = "1111111111111111111111111111111111111111";
+
+/// `stopped` is the recorded row of a single run of two cases with the runner's exit `exit` in
+/// its `quint.exit` and, by `results`, its `results.json` rewritten or left out: `None` leaves
+/// the run with no results, and a pair replaces the judged revision by the first text and the
+/// null failure by the second.
+fn stopped(exit: &str, results: Option<(&str, &str)>) -> Object {
+    let recorded = result_rows()
+        .find(|row| string(get(row, "change")) == "a single run of two cases")
+        .expect("the document holds the single run");
+    let mut files = Vec::new();
+    for entry in array(get(recorded, "files")).iter().map(object) {
+        let mut entry = entry.clone();
+        match (string(get(&entry, "path")), results) {
+            ("evidence/quint.exit", _) => {
+                entry.insert("text", text_value(format!("{exit}\n")));
+            }
+            ("evidence/results.json", None) => continue,
+            ("evidence/results.json", Some((revision, failure))) => {
+                let text = string(get(&entry, "text"));
+                let (judged, null) = (format!("\"{JUDGED}\""), "\"failure\": null");
+                assert!(text.contains(&judged) && text.contains(null), "{text}");
+                let text = text
+                    .replace(&judged, &format!("\"{revision}\""))
+                    .replace(null, &format!("\"failure\": {failure}"));
+                entry.insert("text", text_value(text));
+            }
+            _ => {}
+        }
+        files.push(Value::Object(entry));
+    }
+    let mut row = recorded.clone();
+    row.insert("files", Value::Array(files));
+    row
+}
+
+/// A run that was interrupted or that failed is held to the judged revision wherever its runner
+/// wrote `results.json`: results of another revision are the tool failure of a run of mixed
+/// commits, ahead of the incomplete refusal and of the mismatch, so no judgment of such a run
+/// names a commit the run was not made at. With the judged revision in its results the run ends
+/// as the lane files alone end it, and so does a run that was stopped ahead of its results,
+/// which states no revision. Each row also holds the judgment to its reads: `results.json` is
+/// read where it stands, an interrupted run's as well.
+#[test]
+fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_results_stand() {
+    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let mixed = format!("runner revision '{EARLIER}' differs from receipt revision '{JUDGED}'");
+    let interrupted = "the run was interrupted (exit 124)";
+    let failed = "the runner exited 1: it refused made-a by its outcome: its outcome";
+    let unrecorded = "the runner exited 1 before recording a case outcome";
+    let rows: [(&str, &str, Option<(&str, &str)>, (u64, &str, &str)); 8] = [
+        (
+            "an interrupted run with results of another revision",
+            "124",
+            Some((EARLIER, "null")),
+            (2, "tool failure", &mixed),
+        ),
+        (
+            "a failed run with results of another revision",
+            "1",
+            Some((EARLIER, refused)),
+            (2, "tool failure", &mixed),
+        ),
+        (
+            "a failed run that recorded no case, with results of another revision",
+            "1",
+            Some((EARLIER, "null")),
+            (2, "tool failure", &mixed),
+        ),
+        (
+            "an interrupted run with results of the judged revision",
+            "124",
+            Some((JUDGED, "null")),
+            (3, "timeout", interrupted),
+        ),
+        (
+            "a failed run with results of the judged revision",
+            "1",
+            Some((JUDGED, refused)),
+            (1, "completed", failed),
+        ),
+        (
+            "a failed run that recorded no case, with results of the judged revision",
+            "1",
+            Some((JUDGED, "null")),
+            (2, "tool failure", unrecorded),
+        ),
+        (
+            "an interrupted run that left no results",
+            "124",
+            None,
+            (3, "timeout", interrupted),
+        ),
+        (
+            "a failed run that left no results",
+            "1",
+            None,
+            (2, "tool failure", unrecorded),
+        ),
+    ];
+    for (shows, exit, results, (code, completion, sentence)) in rows {
+        let scratch = Scratch::new("judge-quint-stopped");
+        let row = stopped(exit, results);
+        let Set {
+            found,
+            reads,
+            written,
+        } = judged_set(&row, scratch.0.as_path());
+        let error = found.expect_err(shows);
+        let wanted = members(vec![
+            ("class", text_value("Refusal")),
+            ("code", Value::Integer(Integer::from(code))),
+            ("completion", text_value(completion)),
+            ("sentence", text_value(sentence)),
+        ]);
+        assert_eq!(raised(&error), wanted, "{shows}");
+        let mut read = vec![text_value("quint.argv"), text_value("quint.exit")];
+        if results.is_some() {
+            read.push(text_value("results.json"));
+        }
+        assert_eq!(reads, reads_of(&Value::Array(read), &written), "{shows}");
+    }
+}

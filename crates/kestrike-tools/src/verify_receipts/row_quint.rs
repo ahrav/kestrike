@@ -12,6 +12,12 @@
 //! the caller's environment, so a lane run that is a join of shards is judged as the run that
 //! environment names, which is the join's own run where the caller states it as the join did.
 //!
+//! A stored run states the commit it was made at in the `results.json` that the lane's runner
+//! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
+//! that file. A run that was stopped ahead of it states no revision, and the judge ends it as
+//! incomplete at any commit whose bound files are the run's, so the arm refuses such a run:
+//! no receipt of a row names a commit for it.
+//!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
 //! its declared outcome is what they cause: a violation of the property they break or, for a
@@ -30,7 +36,8 @@
 //! text ends its line and holds its declared outcome whole, so a rejection states the
 //! outcome the row expects of its mutant, and the expected text chooses among no controls.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::QUINT;
@@ -51,6 +58,11 @@ mod tests;
 
 /// The arm of the Quint lane.
 pub(super) struct Quint;
+
+/// The file in which a run of the lane's runner states its revision, written at the run's end.
+const RESULTS: &str = "results.json";
+/// The directory of a join's evidence that holds one directory for each of its shards' runs.
+const SHARDS: &str = "shards";
 
 /// `rejection` is the line by which the lane's run rejects the row's mutant: `control <case>:
 /// <declared outcome>`, for the one control of the row's record that is the mutant. A control
@@ -158,6 +170,42 @@ impl Arm for Quint {
             Ok(found) => Ok(format!("{name}: {}", found.outcome)),
             Err(reason) => Err(refusal(format!(
                 "a detail holds no declared outcome of a case of the row's record: {reason}"
+            ))),
+        }
+    }
+
+    /// A stored run of the lane states its revision in the `results.json` of its evidence, one
+    /// for a run of one job and one in each shard's directory of a join. The arm reads none of
+    /// it: the lane's judge compares it with the judged commit wherever it stands.
+    ///
+    /// # Errors
+    ///
+    /// The evidence, or a shard's directory below its `shards`, holds no regular file
+    /// `results.json`: the run was stopped ahead of its results and states no revision. A
+    /// `shards` that cannot be listed is refused as well.
+    fn bound(&self, evidence: &Path) -> Result<(), Fault> {
+        let shards = evidence.join(SHARDS);
+        let runs: Vec<(String, PathBuf)> = match shards.is_dir() {
+            false => vec![(String::new(), evidence.to_owned())],
+            true => {
+                let unlisted = |error| {
+                    refusal(format!(
+                        "the shards of the stored lane run cannot be listed: {error}"
+                    ))
+                };
+                let mut runs = Vec::new();
+                for entry in fs::read_dir(&shards).map_err(unlisted)? {
+                    let entry = entry.map_err(unlisted)?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    runs.push((format!(" in its shard {name}"), entry.path()));
+                }
+                runs
+            }
+        };
+        match runs.iter().find(|(_, run)| !run.join(RESULTS).is_file()) {
+            None => Ok(()),
+            Some((place, _)) => Err(refusal(format!(
+                "the stored lane run states no revision{place}: it holds no {RESULTS} there, which the lane's runner writes at its end, so the run was stopped ahead of it and no receipt names a commit for it"
             ))),
         }
     }

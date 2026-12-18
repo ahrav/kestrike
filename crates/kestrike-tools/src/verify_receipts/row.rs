@@ -150,7 +150,8 @@ impl Verdict {
 /// evidence is [`verdict`]'s for every arm, from `credit`'s refusals and, for exact tests, the
 /// names the run passed under the judge's own target, and the pointer
 /// rule holds the lane's comparison. No method of an arm gives a verdict on a lane run: an arm
-/// says how its run stopped, and its own verdict is the mutant's.
+/// says which stored run it cannot bind to the judged commit and how its own run stopped, and
+/// its own verdict is the mutant's.
 pub(super) trait Arm {
     /// The jobs the arm serves.
     fn jobs(&self) -> &'static [&'static str];
@@ -159,6 +160,14 @@ pub(super) trait Arm {
     /// alone.
     fn exact(&self) -> bool {
         false
+    }
+
+    /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
+    /// its own, so that no receipt names the judged commit for a run that nothing holds to it.
+    /// The default refuses none: it stands for a lane whose judge holds a run of every ending
+    /// to the judged revision.
+    fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
+        Ok(())
     }
 
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
@@ -476,7 +485,8 @@ pub(super) fn verdict(
 
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
-/// `stored` names, or a run of the lane's own recipe in a clean scratch copy of the judged
+/// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
+/// own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
 /// incomplete run.
 fn live(
@@ -494,6 +504,7 @@ fn live(
         verdict(run, arm, &lane, assumed)
     };
     if let Some(evidence) = stored {
+        arm.bound(evidence)?;
         return judged_from(evidence);
     }
     Scratch::within(run.top, run.environ, run.commit, |copy| {

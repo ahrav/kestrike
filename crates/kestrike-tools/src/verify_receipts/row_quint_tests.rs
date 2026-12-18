@@ -595,3 +595,49 @@ fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
         (Outcome::Mismatch, line)
     );
 }
+
+/// A stored run of the lane is bound to a commit by the results its runner writes at its end:
+/// a run of one job that holds them and a join whose shards each hold them are taken, and a
+/// run or a shard that holds none, as a runner that was stopped leaves it, is refused in words
+/// that name no place of the evidence but the shard, so no receipt names a commit for a run
+/// that states no revision. The arm reads nothing of the results.
+#[test]
+fn a_stored_run_that_states_no_revision_is_refused() {
+    let scratch = Scratch::new("row-quint-bound");
+    let made = |path: &str| {
+        let directory = scratch.0.join(path);
+        fs::create_dir_all(&directory).expect("a directory is made");
+        directory
+    };
+    let results = |directory: &Path| {
+        fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
+    };
+    let bound = |evidence: &Path| {
+        let bound = Quint.bound(evidence);
+        bound.map_err(|refused| refused.reason().to_string())
+    };
+    let stopped = made("stopped");
+    fs::write(stopped.join("quint.exit"), "124\n").expect("the exit is written");
+    let refused = bound(&stopped).expect_err("no results");
+    assert!(
+        refused.starts_with("the stored lane run states no revision: it holds no results.json"),
+        "{refused}"
+    );
+    assert!(!refused.contains("row-quint-bound"), "{refused}");
+    results(&stopped);
+    assert_eq!(bound(&stopped), Ok(()));
+    let join = made("join");
+    let (first, second) = (made("join/shards/first"), made("join/shards/second"));
+    results(&first);
+    let refused = bound(&join).expect_err("a shard with no results");
+    assert!(
+        refused.starts_with("the stored lane run states no revision in its shard second: "),
+        "{refused}"
+    );
+    assert!(!refused.contains("row-quint-bound"), "{refused}");
+    results(&second);
+    assert_eq!(bound(&join), Ok(()));
+    let directory = made("directory");
+    fs::create_dir(directory.join("results.json")).expect("a directory of the results' name");
+    assert!(bound(&directory).is_err(), "a directory is no results");
+}

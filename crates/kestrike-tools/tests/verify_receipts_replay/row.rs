@@ -534,11 +534,14 @@ struct Case {
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
     stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
-    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Four
+    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Six
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
     /// temporary directory, `shared-receipts` the receipts' directory, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index. A value that
+    /// replace ref, `assume-unchanged` marks the statement file in the index,
+    /// `quint-results` writes a `results.json` into the evidence, as a runner of the Quint
+    /// lane leaves one at its end, and `quint-stopped` the exit of such a runner that a
+    /// deadline stopped, with no results. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
     /// The row the command names.
@@ -763,6 +766,13 @@ fn ran(case: &Case) -> Ran {
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
     edited(&work, case.evidence);
+    // A stored run of the Quint lane states its revision in the results its runner writes at
+    // its end, and the arm takes no stored run without them.
+    match case.standin {
+        "quint-results" => planted(&work, "e/results.json", Value::String("{}\n".into())),
+        "quint-stopped" => planted(&work, "e/quint.exit", Value::String("124\n".into())),
+        _ => {}
+    }
     let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
     // A file of the evidence is named through `beneath`, so the fixture reads none, and names
     // none to the tool, that a link of the recorded evidence leads to.
@@ -1557,7 +1567,9 @@ const SCRATCH: &[Case] = &[
 /// records of the catalog, which the built tool lists its runner's cases over. The table's
 /// fixture holds no run of the Quint lane, which the lane's own judge credits only with a
 /// result of every case of the runner, so each row ends at exit 2: ahead of the lane's
-/// judgment, or by that judgment of a stored run of another lane. The outcomes of a row over
+/// judgment, where the arm refuses the row or a stored run that states no revision, or by
+/// that judgment of a stored run of another lane, which holds a `results.json` and no more
+/// of a Quint lane's run. The outcomes of a row over
 /// a judged lane run stand in the arm's unit cases.
 #[rustfmt::skip]
 const QUINT: &[Case] = &[
@@ -1588,12 +1600,20 @@ const QUINT: &[Case] = &[
         said: "does not stand in the line by which the lane's run rejects the mutant: control binder-mutant-release-skips-network: violation UnlinkOnlyAfterRestores", ..UNJUDGED },
     Case { name: "a row of the Quint lane over a stored run that is no run of its lane",
         shows: "RW1: exit 0 on a record the run did not judge: the row is judged through the read-only path of credit with the lane's own judge, which derives no credit of the record from another lane's evidence; exit 2, a tool failure of the lane's judgment",
-        row: MODEL_ROW,
+        row: MODEL_ROW, standin: "quint-results",
         said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..REFUSED },
     Case { name: "the control selected, over a stored run that is no run of its lane",
         shows: "RW3: a mutant receipt with no credited lane run under it: the plan stands, and the control is the mutant's rejection only behind a live judgment that credited the record; exit 2 and no receipt",
-        row: MODEL_ROW,
+        row: MODEL_ROW, standin: "quint-results",
         said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..UNJUDGED },
+    Case { name: "a stored run of the Quint lane that was stopped ahead of its results",
+        shows: "one full commit: a run whose runner was stopped holds no results.json and states no revision, and the lane's judge ends it as incomplete at any commit whose bound files are the run's, so the arm refuses it ahead of the lane's judgment; exit 2 and no receipt",
+        row: MODEL_ROW, standin: "quint-stopped",
+        said: "the stored lane run states no revision: it holds no results.json there, which the lane's runner writes at its end", ..REFUSED },
+    Case { name: "the control selected, over a stored run that was stopped ahead of its results",
+        shows: "one full commit, under --mutant: the plan stands, and the run that states no revision is refused as the live run is; exit 2 and no receipt",
+        row: MODEL_ROW, standin: "quint-stopped",
+        said: "the stored lane run states no revision: it holds no results.json there", ..UNJUDGED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
