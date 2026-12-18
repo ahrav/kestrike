@@ -18,6 +18,7 @@ use crate::storage::checkpoint::WriteRefused;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::arena_with;
 use crate::storage::owner_fixture::{reserve_at, residents};
+use crate::storage::page_coverage::Interval;
 use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
@@ -37,8 +38,13 @@ struct Seen {
     entry_spent: Option<bool>,
     fill: Option<Result<(), FillPublishError>>,
     invalidate: Option<Result<(), InvalidateError>>,
+    /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
+    absent: Option<Result<(), InvalidateError>>,
+    wire_sent: Option<bool>,
+    invalidated: bool,
+    held: usize,
     served: Vec<(u8, Fetched, Vec<u8>)>,
-    /// The shard record's commits from the open's stop to the run's end.
+    /// The shard record's, the volume record's and the coverage pages' commits from the open's stop to the run's end.
     writes: usize,
     attempts: u32,
     exit: Option<Exit>,
@@ -46,16 +52,17 @@ struct Seen {
 
 fn commits(world: &World) -> usize {
     let volume = crate::storage::store::Key::Volume(shard_now(&world.store).1.active);
+    let paged = crate::host::duties::spent_tests::page_commits(&world.store);
     let store = world.store.0.borrow();
-    store.commit_count(&key()) + store.commit_count(&volume)
+    store.commit_count(&key()) + store.commit_count(&volume) + paged
 }
 
-/// The owner reaches `Live` after restarting under `label`. With `duties`, serving duties run beside the owner's
-/// turns. After the open stops, the run tries a FILL of object 9 and an INVALIDATE of object 1, and it ends 2,000
-/// turns past the stop.
-fn spent_incarnation(world: &World, duties: bool) -> Seen {
+/// The owner reaches `Live` after a restart over `world`. With `serving` enabled, serving duties run beside the
+/// owner's turns, and the run tries four operations after the open stops: a FILL of object 9, an INVALIDATE of object
+/// 1, and an INVALIDATE of object 9 through both `invalidate_interval` and the wire.
+fn spent_incarnation(world: &World, serving: bool) -> Seen {
     let arena = arena_with(16, 9);
-    let (tenure, control) = if duties {
+    let (tenure, control) = if serving {
         let media = world.media.as_ref().expect("a warm world");
         let (recovery, control) = recovered(&world.store, (media, true), &arena);
         (tenure(recovery), control)
@@ -107,7 +114,7 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
     inline(|| {
-        if duties {
+        if serving {
             for _ in 0..4_000 {
                 match turn_up(&gate, &mut owner, Some(&mut renewal), tick) {
                     Rising::Initializing => {}
@@ -131,12 +138,16 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             entry_spent: None,
             fill: None,
             invalidate: None,
+            absent: None,
+            wire_sent: None,
+            invalidated: false,
+            held: 0,
             served: Vec::new(),
             writes: 0,
             attempts: shard_now(&world.store).1.attempts,
             exit: None,
         };
-        if !duties {
+        if !serving {
             return seen;
         }
         let records = Records {
@@ -160,7 +171,12 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             getter.poll(now);
             turn_up(&gate, &mut owner, Some(&mut renewal), || now);
             owner.poll(now);
+            seen.invalidated |= getter.take_invalidated().is_some();
             let active = getter.state() == SessionState::Active;
+            if active && seen.invalidate.is_some() && seen.wire_sent.is_none() {
+                let (low, high) = crate::host::duties::spent_tests::ABSENT;
+                seen.wire_sent = Some(getter.invalidate(object_key(9), low, high).is_ok());
+            }
             if active && seen.invalidate.is_some() && sent.is_none() && seen.served.len() < 4 {
                 let n = [1, 2, 3, 9][seen.served.len()];
                 let id = getter.get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000);
@@ -203,10 +219,17 @@ fn spent_incarnation(world: &World, duties: bool) -> Seen {
             } else if seen.invalidate.is_none() {
                 let refused = owner.invalidate(&object_key(1), 4, &mut work);
                 seen.invalidate = Some(refused.map(drop));
+                let (low, high) = crate::host::duties::spent_tests::ABSENT;
+                let interval = Interval::new(CacheVersion(low), CacheVersion(high));
+                let interval = interval.expect("an ordered interval");
+                let refused = owner.invalidate_interval(&object_key(9), interval, 4, &mut work);
+                seen.absent = Some(refused.map(drop));
             }
+            seen.held = owner.held_invalidations();
             let entry = owner.report_entry(now, &duties.observed());
             seen.entry_spent = entry.map(|entry| entry.spent);
-            if step >= stop + 2_000 && seen.invalidate.is_some() && seen.served.len() == 4 {
+            let sent = seen.wire_sent.is_some();
+            if step >= stop + 2_000 && sent && seen.invalidate.is_some() && seen.served.len() == 4 {
                 break;
             }
         }
@@ -259,6 +282,18 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             Some(true),
             "{case}: the owner entry reads spent"
         );
+        assert_eq!(seen.wire_sent, Some(true), "{case}: the wire INVALIDATE");
+        assert!(
+            !seen.invalidated,
+            "{case}: no INVALIDATED reaches the client"
+        );
+        assert_eq!(seen.held, 0, "{case}: the owner holds no INVALIDATE");
+        assert_eq!(seen.writes, 0, "{case}: no write behind the stop");
+        assert_eq!(
+            seen.absent,
+            Some(Err(InvalidateError::History)),
+            "{case}: object 9"
+        );
         assert_eq!(seen.fill, Some(Err(FillPublishError::History)), "{case}");
         assert_eq!(
             seen.invalidate,
@@ -272,7 +307,6 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             (9, Fetched::Missing, Vec::new()),
         ];
         assert_eq!(seen.served, hits, "{case}: hits from the warm load");
-        assert_eq!(seen.writes, 0, "{case}: no write behind the stop");
         assert_eq!(
             seen.rolls,
             (None, Some(false), None),

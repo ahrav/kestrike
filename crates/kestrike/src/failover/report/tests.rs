@@ -2841,8 +2841,6 @@ fn report_grants_no_authority() {
             let entry = scene.owner.report_entry(at, &observed).unwrap();
             let sealed = writer.seal(&state, &[entry], at, at).unwrap();
             assert_eq!(reader.accept(&sealed, key_of).unwrap().entries, [entry]);
-            // Foreign entries for the owner's shard carry every schema-3 field: a completed takeover at a later
-            // tenure with a clear watermark, and a named standby on another volume.
             let claimed = VolumeEntry {
                 volume: entry.volume,
                 shard: entry.shard,

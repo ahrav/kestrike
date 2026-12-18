@@ -3623,6 +3623,7 @@
             "storage::checkpoint::tests::streamed_guard_equals_batch_guard",
             "storage::checkpoint::tests::the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps",
             "storage::checkpoint::tests::the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget",
+            "storage::checkpoint::tests::the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenure_check",
             "storage::checkpoint::tests::the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory",
             "storage::claim_exit_tests::a_refused_cancel_abandons_its_extent_to_service",
             "storage::claim_exit_tests::a_return_to_another_storage_parks_the_slot_on_its_own_storage",

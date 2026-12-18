@@ -571,6 +571,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Whether `page_entries` are the entries of a page write in flight, from [`Owner::cover_begin`] until
     /// [`Owner::cover_end`] ends its step.
     covering: bool,
+    /// [`Owner::refuse_mutations`] sets this latch for the rest of the tenure. Each INVALIDATE then refuses `History`
+    /// before any removal or coverage hold.
+    mutations_refused: bool,
     /// Poll-gap observations use the last turn's start time, the source counters at that start, and the last
     /// ended turn's activity.
     last_poll_us: Option<u64>,
@@ -1598,6 +1601,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
             covering: false,
+            mutations_refused: false,
             last_poll_us: None,
             turn_start: TurnSources::default(),
             last_turn: TurnSources::default(),
@@ -2245,8 +2249,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// retention account is present once the warm load commits, or ends `Unloadable`, `Collided` or
     /// `MetadataFailed` after its stage recorded the decoded load's account, and then fixed for the attach.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
-    /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
-    /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
+    /// quarantine gauge, the owed publication as `publication_due`, the roll flags, and the `spent` flag, which the
+    /// entry copies directly; a quarantine gauge whose count exceeds its limit reads unavailable.
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
     /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
     /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
@@ -4175,7 +4179,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. After [`Owner::refuse_mutations`] it returns `History`. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
     pub fn invalidate(
         &mut self,
         key: &[u8; 32],
@@ -4185,9 +4189,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
             return Err(InvalidateError::Closed);
         }
+        if self.mutations_refused {
+            return Err(InvalidateError::History);
+        }
         let invalidation = self.volume.storage().invalidate(key, tries, budget)?;
         self.maintain_rest_until_us = None;
         Ok(invalidation)
+    }
+
+    /// `refuse_mutations` sets `mutations_refused` for the rest of the tenure. [`Owner::invalidate`],
+    /// [`Owner::invalidate_interval`] and a wire INVALIDATE then refuse `History` before any removal or coverage hold,
+    /// and [`Owner::cover_open`] returns `false`. The owner continues to serve GETs.
+    pub(crate) fn refuse_mutations(&mut self) {
+        self.mutations_refused = true;
     }
 
     /// The installed fencing governs FILL admission and INVALIDATE writes for the tenure's coverage pages. Installation requires `PutReport::published` to be zero and `published_locally` to be false, placing it before the owner's first published wire PUT or local fill. Under a warm bootstrap the fencing's coverage must stay as the restart or takeover returned it, with no `hold`, `cover_begin` or `cover_page` before the warm load's `LoadComplete`: the warm source checks restored entries against the coverage as it stood then, and the owner keeps it so by refusing every coverage hold while the readiness reads `Detached` or `Loading`.
@@ -4328,7 +4342,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when `INVALIDATIONS` pairs are queued and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
+    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when `INVALIDATIONS` pairs are queued and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It returns `History` after [`Owner::refuse_mutations`], and it propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
     pub fn invalidate_interval(
         &mut self,
         key: &[u8; 32],
@@ -4365,6 +4379,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if self.readiness().initializing() && self.volume.warms() {
             return Err(InvalidateError::Contended);
+        }
+        if self.mutations_refused {
+            return Err(InvalidateError::History);
         }
         let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));
         let joins = |held: &Held| {
@@ -4442,11 +4459,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         !self.invalidations.is_empty() || self.covering
     }
 
-    /// Whether coverage page writes may go on: after unwind observation, `mutation_open` succeeds and authority is `Serving`. While it is `PreBoundary` or `Recovering` the held entries stay held; when `mutation_open` fails or authority is `Withdrawn` or `Closed`, every held entry is discarded unacknowledged. Either `false` ends the page write in flight, if any, with nothing acknowledged, so a caller holding a follow-up request of that write drops it.
+    /// After unwind observation, coverage page writes can proceed when `mutation_open` succeeds, `mutations_refused` is clear, and authority is `Serving`. A failed `mutation_open`, a set `mutations_refused` latch, or `Withdrawn` or `Closed` authority discards all held entries unacknowledged. Otherwise, `PreBoundary` and `Recovering` retain held entries. A `false` result ends any in-flight page write without acknowledgement; the caller drops any follow-up request for that write.
     pub fn cover_open(&mut self) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
-        let open = self.mutation_open().is_ok();
+        let open = self.mutation_open().is_ok() && !self.mutations_refused;
         match self.volume.authority_state() {
             State::Serving if open => return true,
             State::PreBoundary | State::Recovering if open => {}

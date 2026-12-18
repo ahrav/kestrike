@@ -599,7 +599,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut paged = false;
         if let Some(done) = self.lane.poll() {
             paged = matches!(done, Done::Page { .. });
-            if let Some(exit) = self.adopt(owner, done, now) {
+            let exit = self.adopt(owner, done, now);
+            if self.spent {
+                owner.refuse_mutations();
+            }
+            if let Some(exit) = exit {
                 self.publish(owner, now, true);
                 return Some(exit);
             }

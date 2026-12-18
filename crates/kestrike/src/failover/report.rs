@@ -1254,7 +1254,10 @@ listed! {
     LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
 }
 
-const _: () = assert!(LOAD_CAUSES.len() == 3);
+const _: () = assert!(
+    LOAD_CAUSES.len() == 3,
+    "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
+);
 
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.

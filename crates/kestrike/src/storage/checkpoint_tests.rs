@@ -3954,7 +3954,11 @@ type SpentOpen = (
     Option<u64>,
 );
 
-fn spent_open(record: ShardRecord, attached: u64, ends: &[(u64, u64)]) -> SpentOpen {
+fn spent_open(
+    record: ShardRecord,
+    (attached, layout): (u64, Layout),
+    ends: &[(u64, u64)],
+) -> SpentOpen {
     let session = SESSION + 2;
     let s = suffix_storage();
     s.set_attached_pair((shard(), attached)).unwrap();
@@ -3967,8 +3971,7 @@ fn spent_open(record: ShardRecord, attached: u64, ends: &[(u64, u64)]) -> SpentO
         ..own()
     };
     let mut host = client(&store);
-    let layout = *suffix_set(2).layout();
-    let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+    let mut possible = PossiblyNamed::new((shard(), session), layout, record.checkpoint);
     let current = read(&mut host);
     let version = current.version();
     let requests = store.0.borrow().requests(&Key::Shard(shard()));
@@ -3995,13 +3998,33 @@ fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenu
         ..record()
     };
     let spent = Err(WriteRefused::Spent);
-    let refused = spent_open(behind, session, &[(SESSION, end)]);
+    let loaded = *suffix_set(2).layout();
+    let refused = spent_open(behind, (session, loaded), &[(SESSION, end)]);
     assert_eq!(
         refused,
         (spent, 0, false, Some(0)),
         "no certification is sent"
     );
-    let tenure = spent_open(behind, session + 2, &[(SESSION, end)]);
+    let wider = Layout {
+        units: loaded.units + 1,
+        ..loaded
+    };
+    let past = ShardRecord {
+        checkpoint: Some(named(loaded.slots, 0)),
+        ..behind
+    };
+    for (record, layout, refusal) in [
+        (behind, wider, WriteRefused::Layout),
+        (past, loaded, WriteRefused::Manifest),
+    ] {
+        let opened = spent_open(record, (session, layout), &[(SESSION, end)]);
+        assert_eq!(
+            opened,
+            (Err(refusal), 0, false, Some(0)),
+            "{refusal:?} comes ahead of Spent"
+        );
+    }
+    let tenure = spent_open(behind, (session + 2, loaded), &[(SESSION, end)]);
     assert_eq!(
         tenure.0,
         Err(WriteRefused::Tenure),
@@ -4013,14 +4036,14 @@ fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenu
         cut,
         ..record()
     };
-    let at_end = spent_open(cut_at(end), session, &[]);
+    let at_end = spent_open(cut_at(end), (session, loaded), &[]);
     assert_eq!(
         at_end,
         (spent, 0, false, Some(0)),
         "a cut at the end leaves no LSN"
     );
     let mine = suffix(session, LSN_LIMIT, LSN_LIMIT, end);
-    let one_left = spent_open(cut_at(LSN_LIMIT), session, &[]);
+    let one_left = spent_open(cut_at(LSN_LIMIT), (session, loaded), &[]);
     let chain = Ancestry::new(&[mine]).unwrap();
     assert_eq!(
         (one_left.0, one_left.3),

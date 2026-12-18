@@ -666,14 +666,6 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn inline_opens(&self) -> Vec<Result<bool, WriteRefused>> {
-        match &self.mode {
-            Mode::Inline(inline) => inline.opens.clone(),
-            Mode::Thread { .. } => panic!("a threaded lane"),
-        }
-    }
-
     /// Queues `job`.
     ///
     /// # Errors

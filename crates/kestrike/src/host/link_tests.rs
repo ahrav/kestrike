@@ -153,6 +153,10 @@ fn codec_rows() -> Result<(), String> {
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("wrong version of {message:?}"));
         }
+        version[..2].copy_from_slice(&(VERSION - 1).to_be_bytes());
+        if decode(&version) != Err(LinkError::Version) {
+            return Err(format!("the previous version of {message:?}"));
+        }
     }
     Ok(())
 }
