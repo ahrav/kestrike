@@ -34,6 +34,17 @@ impl Scratch {
         }
     }
 
+    pub(crate) fn checked() -> Self {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        Self::selected(&std::env::temp_dir(), home.as_deref())
+    }
+
+    fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
+        let owner = super::commands_tests::euid();
+        let base = crate::scratch::select(temp, home, owner);
+        Self::under(&base.unwrap_or_else(|refusal| panic!("{refusal}")))
+    }
+
     pub(crate) fn under(root: &std::path::Path) -> Self {
         Self(super::device_tests::BuildScratch::made(root, "cell"))
     }
@@ -68,6 +79,27 @@ impl Scratch {
 
 const SEED: u64 = 6;
 pub(super) const KEYS: u64 = 12;
+
+#[test]
+fn a_cell_scratch_below_a_directory_that_others_can_write_takes_the_home_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let outer = Scratch::checked();
+    let open = outer.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let temp = open.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let home = std::env::var_os("HOME").expect("premise: HOME is set");
+    let home = std::path::PathBuf::from(home);
+    let owner = super::commands_tests::euid();
+    let fallback = crate::scratch::select(&temp, Some(&home), owner);
+    let fallback = fallback.expect("premise: the home fallback is admitted");
+    assert!(!fallback.starts_with(&open), "{}", fallback.display());
+    let inner = Scratch::selected(&temp, Some(&home));
+    assert_eq!(inner.path().parent(), Some(fallback.as_path()));
+    let made = std::fs::read_dir(&temp).unwrap().count();
+    assert_eq!(made, 0, "nothing is made below the open directory");
+}
 
 pub(super) fn zero<'a, R: CellRig<'a>>(
     rig: &mut R,
@@ -212,6 +244,9 @@ pub(super) fn marked<'a, T>(
 ) -> (T, Vec<Mark>) {
     use std::cell::RefCell;
     use std::rc::Rc;
+    assert!(rig.watch.is_none(), "marked takes the rig's watch");
+    let scripted_ahead = SCRIPT.with(|slot| slot.borrow().is_some());
+    assert!(!scripted_ahead, "marked takes the record script");
     let writes = |control: &SimControl| control.accepted(Operation::Write);
     let log = Rc::new(RefCell::new(Vec::new()));
     let live = Rc::new(RefCell::new(rig.control().cloned()));
@@ -241,6 +276,11 @@ pub(super) fn marked<'a, T>(
     assert_eq!(landed.count(), scripted_steps, "{reached:?}");
     rig.watch = None;
     (value, log.take())
+}
+
+pub(super) fn turns(marks: &[Mark]) -> Vec<Mark> {
+    let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
+    marks.iter().filter(turn).copied().collect()
 }
 
 fn retired(marks: &[Mark]) -> usize {
@@ -3502,10 +3542,6 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let sync = RecordStep::DirectorySync;
     let unsynced = || vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
     let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
-    let turns = |marks: &[Mark]| -> Vec<Mark> {
-        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
-        marks.iter().filter(turn).copied().collect()
-    };
     let at = |marks: &[Mark], writes: Option<usize>| {
         (marks.iter()).all(|mark| matches!(mark, Mark::Step(_, seen) if *seen == writes))
     };
@@ -3825,10 +3861,6 @@ fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     rig.media.borrow_mut()[..prefix].fill(0xA5);
-    let turns = |marks: &[Mark]| -> Vec<Mark> {
-        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
-        marks.iter().filter(turn).copied().collect()
-    };
 
     state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
     let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
@@ -4562,14 +4594,11 @@ fn a_zeroing_refuses_a_driver_that_reports_a_volatile_write_cache() {
         rig.facts = Some(facts);
         let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| zero(rig, dir, &shape()));
         assert_eq!(zeroed, Err(Cut::new(refused)));
-        let turns: Vec<_> = (marks.iter())
-            .filter(|mark| !matches!(mark, Mark::Step(..)))
-            .collect();
         let stopped = Mark::Stop {
             store: true,
             writes: 0,
         };
-        assert_eq!(turns, [&Mark::Driver { owner: false }, &stopped]);
+        assert_eq!(turns(&marks), [Mark::Driver { owner: false }, stopped]);
         assert!(!rig.attached());
         let kept = rig.media.borrow()[..prefix]
             .iter()

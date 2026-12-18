@@ -9219,11 +9219,15 @@ impl Bound {
     }
 
     pub(crate) fn record(&self) -> Option<Vec<u8>> {
-        match std::fs::read(mappings_path(&self.state)) {
-            Ok(record) => Some(record),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => panic!("the mappings record: {error}"),
-        }
+        standing_record(&self.state)
+    }
+}
+
+pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
+    match super::binding::read_bytes(&mappings_path(state), 1 << 20, |_| true) {
+        Ok(record) => Some(record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the mappings record: {error}"),
     }
 }
 

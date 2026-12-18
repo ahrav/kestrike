@@ -316,6 +316,7 @@ impl Local {
     }
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
+        tests::stated_location_called();
         if serial != self.stated.serial {
             let reason = LocationMismatch::Serial(serial.to_owned());
             return Err(StatedLocationError::Mismatch(reason));
@@ -1024,7 +1025,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// `stopping` reads the record without locking; `stop` rereads it under the owner lock. If the record matches the host's boot ID, release resolves the stated serial under that lock. If the record is missing or its boot ID differs, `stopping` calls `stated_location` with `local.stated.serial`, so the serial comparison passes. A later `Mismatch` ends preflight before polling. An `Identity` error lets preflight continue; after stopping the unit, `stop` polls the block node until it responds or the deadline expires. On either path, `stopping` rejects a readable identity record with a different serial. If the identity record is unreadable and the remaining preflight checks pass, `stop` ends the unit and leaves the record and device unchanged.
+/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1066,15 +1067,17 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
-fill and check have one case for every kind, the case that the usage text of owner, start, fill, stop and check
-names, and read that usage text's variables alone.
+fill and check have one case for every kind, storage::device::spdk::hardware_tests::cell::commands::fill and
+storage::device::spdk::hardware_tests::cell::commands::check, and read the variables of the usage text of owner,
+start, fill, stop and check alone.
 While the record of a directly attached disk stands, from start's bind to the release behind stop, the read of
 the record by fill and check admits it where the disk's stated serial is the serial of its cache name, and fill
 and check exit 2 with any other stated serial: that read holds a record of kind hdd to the serial of its volume
 ID, and a cache name's serial is the name without its hyphen.
-A disk whose Identify data reports a volatile write cache binds, a release behind a driver that attached it
-follows that driver's proven stop, and its volume's open and the measure's zeroing refuse it at the persistence
-profile.";
+A disk whose Identify data reports a volatile write cache binds. The owner's and the measure's own hand-back of
+it behind a driver that attached it follows that driver's proven stop; stop's release of it holds the mark of an
+unproven driver stop in this boot as a refusal, beside its checks of the lock, the record and the device. Its
+volume's open and the measure's zeroing refuse it at the persistence profile.";
 
 const PARTING: &str = "\
 Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text
