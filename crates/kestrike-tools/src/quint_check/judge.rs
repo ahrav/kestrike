@@ -138,7 +138,7 @@ patterns! {
     SUMMARY = r"(?m)^[ \t]*[^\s]* states generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
-    HEADING = r"(?m)^State[ \t]+[^\s:]+[ \t]*:.?";
+    HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }
 
 macro_rules! refuse {
@@ -233,11 +233,16 @@ fn summary(log: &str) -> Result<Option<regex::Captures<'_>>, &str> {
         .ok_or_else(|| log[at..].split('\n').next().unwrap_or_default())
 }
 
-/// `stray_header` returns the first line of `log` that opens as a state header does, with `State`, spaces
-/// or tabs, a label, spaces or tabs and a colon, in another form than `State <label>: `: a header whose
-/// colon no space follows, or whose label stands behind a tab or a second space or ahead of either. It
-/// returns the line through the character behind the colon. Neither [`blocks`] nor the labels of
-/// [`violated`] count such a line, so a trace that holds one would be read as shorter than it is.
+/// `stray_header` returns the first line of `log` that opens as a state header does in another form than
+/// `State <label>: ` at the line's start. A line opens as one where, behind spaces or tabs or none,
+/// `State` and spaces or tabs stand ahead of one of three: a label and a colon, with spaces or tabs
+/// between them or none; a colon with no label, where a space, a tab or the line's end follows it; or a
+/// number with no colon behind it. So the strays are an indented header, a header with no label, a
+/// header that lost its colon, a header whose colon no space follows, and a header whose label stands
+/// behind a tab or a second space or ahead of either. A line that opens with `State = ` or `State :>`
+/// opens as no header. `stray_header` returns the line through the character behind the colon, or behind
+/// the number where no colon follows the number. Neither [`blocks`] nor the labels of [`violated`] count
+/// such a line, so a trace that holds one would be read as shorter than it is.
 fn stray_header(log: &str) -> Option<&str> {
     let label = |at: usize| LABEL.find_at(log, at);
     let canonical = |at: usize| label(at).is_some_and(|label| label.start() == at);

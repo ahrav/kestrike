@@ -280,6 +280,45 @@ fn a_final_summary_with_an_unreadable_count_refuses_the_log_as_does_a_cut_or_an_
     }
 }
 
+/// A trace's states are its headers of the form `State <label>: ` at a line's start. A trace one state past
+/// the bound is refused where its last header is indented, holds no label or has lost its colon: the judge
+/// refuses that header, and does not fold the state's body into the state ahead of it and count 17 states.
+/// The same 17 states with that body and no such header pass, and the body's lines `State = 18` and
+/// `State :> value` open as no header. A header of the canonical form whose label is no number is not
+/// refused as a header: the order of the trace's labels refuses it.
+#[test]
+fn an_indented_an_unlabelled_and_a_colonless_last_header_each_refuse_a_trace_past_the_bound() {
+    let cases = listed();
+    let deep: usize = BOUND.parse().unwrap();
+    let body = "/\\ now = 17\nState = 18\nState :> value\n";
+    let headers = [
+        (" State 18: made\n", "' State 18: '"),
+        ("State : made\n", "'State : '"),
+        ("State 18 made\n", "'State 18 '"),
+    ];
+    for witness in WITNESSES {
+        let reach = case_named(&cases, &format!("starting-reach-{witness}"));
+        let ended = |header: &str| {
+            let log = format!("{}{header}{body}", traced(deep + 1));
+            judged(reach, &log, 1)
+        };
+        assert!(ended("").is_ok(), "{witness}");
+        let refused = |(_, shown)| {
+            Err(Refused::Mismatch(format!(
+                "starting-reach-{witness}: the violation's trace holds the state header {shown}, not one \
+                 of the form 'State <label>: '"
+            )))
+        };
+        assert_eq!(
+            headers.map(|(header, _)| ended(header)),
+            headers.map(refused),
+            "{witness}"
+        );
+        let labelled = sentence(ended("State last: made\n"));
+        assert!(labelled.contains(" states labelled ["), "{labelled}");
+    }
+}
+
 /// The bounds follow the cases' names. A listing in another order gives each case the bound it has in the
 /// family's own order: the safety case the depth of `BOUND` steps, each witness's reach case a trace past
 /// its first state, and no other case either. A listing that lacks a reach case or holds the safety case
