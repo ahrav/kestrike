@@ -28,7 +28,7 @@ use super::super::device::{
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
-use super::super::prefetch::{LINE, hint_read};
+use super::super::prefetch::{LINE, hint_read_far};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
@@ -36,7 +36,9 @@ use super::read::{
     Verifying,
 };
 
-const ARRIVAL_HINTS: usize = 2;
+/// Bytes one burst of far hints asks for, and bytes one verification step folds: 64 lines.
+/// On a Neoverse V2 a burst of 96 second-level requests lands whole and a burst of 131 lands in part, and a burst of first-level requests lands whole up to 16 lines.
+const ARRIVAL_BURST: usize = 64 * LINE;
 
 /// `WithdrawOnUnwind` withdraws readiness while the call it guards unwinds.
 pub(super) struct WithdrawOnUnwind<'w>(pub(super) &'w super::super::readiness::Word);
@@ -421,12 +423,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 record.command = ahead.command;
                 record.token = ahead.token;
                 record.stage = match ahead.arrived {
-                    Some(Ok(done)) => Stage::Verifying(Verifying {
-                        done,
-                        cursor: ahead.command.first,
-                        fed: 0,
-                        running: self.crc.start(),
-                    }),
+                    Some(Ok(done)) => {
+                        // Promotion asks for the first burst when an arrived command ahead becomes the read's next command to verify.
+                        hint_arrived(done.bytes(), 0..ARRIVAL_BURST);
+                        Stage::Verifying(Verifying {
+                            done,
+                            cursor: ahead.command.first,
+                            fed: 0,
+                            running: self.crc.start(),
+                        })
+                    }
                     Some(Err(status)) => Stage::Ending(status),
                     None => Stage::Reading,
                 };
@@ -728,11 +734,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 self.ready.set(slot, true);
             }
             (Stage::Reading, Terminal::Read { done, .. }) => {
-                // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
-                let start = done.bytes().as_ptr();
-                for line in 0..ARRIVAL_HINTS {
-                    hint_read(start.wrapping_add(line * LINE));
-                }
+                // The terminal requests the first device-written burst so fetching can overlap the remaining terminals. Verification requests later bursts.
+                hint_arrived(done.bytes(), 0..ARRIVAL_BURST);
                 record.stage = Stage::Verifying(Verifying {
                     done,
                     cursor: record.command.first,
@@ -923,13 +926,23 @@ fn verify<'a>(
     } = verifying;
     let bytes = done.bytes();
     // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
+    // Each one-burst fold step requests the burst two steps ahead so fetching can overlap folding. At byte zero, the fold also requests the second burst.
     let mut fold = |range: Range<usize>, header: bool| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
-        if header {
-            feed_header(running, &bytes[..range.end], piece);
-        } else {
-            running.update(&bytes[piece]);
+        let mut at = piece.start;
+        while at < piece.end {
+            let step = at..(at + ARRIVAL_BURST).min(piece.end);
+            if at == 0 {
+                hint_arrived(bytes, ARRIVAL_BURST..2 * ARRIVAL_BURST);
+            }
+            hint_arrived(bytes, at + 2 * ARRIVAL_BURST..step.end + 2 * ARRIVAL_BURST);
+            at = step.end;
+            if header {
+                feed_header(running, &bytes[..range.end], step);
+            } else {
+                running.update(&bytes[step]);
+            }
         }
         *fed += take;
         *budget -= take;
@@ -1036,6 +1049,15 @@ fn verify<'a>(
     // An extent that handed off its last chunk passes the read to the next.
     if failed.is_none() && last && follows {
         record.advance(&verified);
+    }
+}
+
+/// Asks for the lines of `bytes` that `range` covers, by far hints; the part of `range` beyond `bytes` asks for nothing.
+fn hint_arrived(bytes: &[u8], range: Range<usize>) {
+    let end = range.end.min(bytes.len());
+    let at = range.start - range.start % LINE;
+    if at < end {
+        hint_read_far(bytes.as_ptr().wrapping_add(at), end - at);
     }
 }
 

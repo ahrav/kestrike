@@ -301,14 +301,14 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RTerminal",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "ac62bb412eae6aaa8a92444786fb595453be839ade8cd665903f97fa26153285"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "7386e1b6c4cc647b4e283bdade01ce55cc31f5aa71746ab15730a3cc97f0f3e1"}
       ],
       "note": "`apply_read` takes a read command's terminal: the current command's bytes move to verification and a command ahead's wait as `arrived`. The model's terminal has no failure; the code's failed, short and quiesced terminals end the read."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RChunk",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "e82da471deba3769fb627c4873962c88d15c2a29b2795371e189c9c2b7798ea4"},
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "9b3d04c89c6454ca2ef09e23b04a0670b3c02aaffa4eb0e4b47bcf88adad3415"},
         {"path": "crates/kestrike/src/storage/volume/read.rs", "quote": "pub(super) fn hand_off(", "digest": "3099f826ddf00ebc68b3c3477d7dd96a794d28307651e10793dc5164688830e4"}
       ],
       "note": "`verify` checks the header and then the chunks in order within the tick's byte budget, and `hand_off` exposes a buffer's verified chunks, the model's chunk after its terminal in payload order. `verify` also ends the read on a header or chunk mismatch, which the model's `RChunk` does not."

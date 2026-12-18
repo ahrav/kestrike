@@ -10,6 +10,13 @@
 //! shared-cache round trip each. Requesting the lines for writing first turns
 //! the same stores into local hits and the release into a local drain.
 //!
+//! A far read hint asks for lines that a load reads only behind other work,
+//! such as bytes a device wrote into a buffer the processor has not read. It
+//! names the second-level cache, so a burst of them fetches a run of lines
+//! while the caller works and the later load reads each line from that cache.
+//! Measured on a Neoverse V2, a burst of 96 such requests lands whole, a burst
+//! of 131 in part, and a burst of first-level requests whole up to 16 lines.
+//!
 //! A prefetch is a hint: it reads and writes nothing the program can observe
 //! and never faults, whatever the address, so a target without one (or an
 //! interpreter such as Miri) gets a no-op with identical behavior.
@@ -44,6 +51,12 @@ thread_local! {
     /// [`hint_read`] calls made on this thread.
     pub(crate) static READ_HINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 
+    /// The runs [`hint_read_far`] was called with on this thread while a test
+    /// keeps a log here, in call order: each run's first address and its
+    /// length in bytes. `None`, the initial value, records nothing.
+    pub(crate) static FAR_LOG: std::cell::RefCell<Option<Vec<(usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
+
     /// The hints issued on this thread while a test keeps a log here, in call
     /// order: each hint's address and whether it asked for a store
     /// ([`hint`]) or for a load ([`hint_read`]). `None`, the initial value,
@@ -61,6 +74,65 @@ fn log_hint(address: *const u8, for_store: bool) {
         }
     });
 }
+
+/// Appends one far run to this thread's [`FAR_LOG`] when a test keeps one.
+#[cfg(test)]
+fn log_far(start: *const u8, len: usize) {
+    FAR_LOG.with(|log| {
+        if let Some(log) = log.borrow_mut().as_mut() {
+            log.push((start.addr(), len));
+        }
+    });
+}
+
+/// Hints that the `len` bytes at `start` are loaded behind other work: one
+/// request for each [`LINE`] bytes goes to the second-level cache and asks for
+/// a shared copy, as [`hint_read`] does. The addresses are only addresses:
+/// never dereferenced, so any run is fine. [`HINT_LOG`] records the hints of
+/// [`hint`] and [`hint_read`] alone; a far run is one entry of [`FAR_LOG`].
+#[inline]
+pub(crate) fn hint_read_far(start: *const u8, len: usize) {
+    #[cfg(test)]
+    log_far(start, len);
+    let mut at = 0;
+    while at < len {
+        far_hint(start.wrapping_add(at));
+        at += LINE;
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[inline(always)]
+fn far_hint(address: *const u8) {
+    // SAFETY: `prfm` is a hint with no architectural memory effect and cannot
+    // fault; the operand is only an address and is never dereferenced.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl2keep, [{0}]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+}
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline(always)]
+fn far_hint(address: *const u8) {
+    // SAFETY: `prefetcht1` is a hint with no architectural memory effect and
+    // cannot fault; the operand is only an address and is never dereferenced.
+    unsafe {
+        core::arch::asm!(
+            "prefetcht1 [{0}]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+}
+
+/// Interpreters and other targets have no hint to issue.
+#[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[inline(always)]
+fn far_hint(_address: *const u8) {}
 
 /// Hints that the line at `address` is about to be stored to. The address is
 /// only an address: never dereferenced, so any value is fine.
@@ -156,13 +228,18 @@ pub(crate) fn hint_read(_address: *const u8) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LINE, hint_read};
+    use super::{LINE, hint_read, hint_read_far};
 
-    /// A read hint reads nothing and cannot fault, so any address is safe to
-    /// hint: hints at the null address and in the kernel half both return.
+    /// A read hint of either kind reads nothing and cannot fault, so any address
+    /// is safe to hint: hints at the null address and in the kernel half return.
     #[test]
     fn read_hints_never_fault() {
         hint_read(std::ptr::null());
         hint_read(std::ptr::without_provenance(usize::MAX - LINE + 1));
+        hint_read_far(std::ptr::null(), 2 * LINE);
+        hint_read_far(
+            std::ptr::without_provenance(usize::MAX - 2 * LINE + 1),
+            2 * LINE,
+        );
     }
 }

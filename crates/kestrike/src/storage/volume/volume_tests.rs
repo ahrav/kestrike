@@ -944,55 +944,78 @@ fn a_flipped_chunk_byte_hands_off_only_earlier_chunks_and_an_unfinished_buffer_e
     assert_eq!((report.chunk_mismatch, report.header_mismatch), (1, 0));
 }
 
-/// Hint counting excludes the checksum paths: a byte budget of 320 keeps every folded piece under the x86 streaming mechanism's 384-byte threshold, and that mechanism is the one checksum path that hints.
+/// The 320-byte budget caps verification at five lines' worth of bytes per tick, less than one 64-line far-hint burst. The test checks cumulative hint coverage across ticks.
 #[test]
-fn an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_nothing() {
-    let hints = || super::super::prefetch::READ_HINTS.with(std::cell::Cell::get);
-    let storage = storage(2);
-    let arena = arena();
-    let tick = TickConfig {
-        validate_bytes: 320,
-        ..TICK
-    };
-    let (mut volume, control) = attach(&storage, &arena, tick);
-    let two = record(3, 100, 2 * CHUNK + 5, SESSION, 1);
-    place(&storage, &control, &two);
-    let op = volume.read_raw(&two.read, u64::MAX).expect("admitted");
-    let before = hints();
-    let mut out = Vec::with_capacity(8);
-    let mut status = None;
-    for _ in 0..256 {
-        turn(&mut volume, &control, 8, &mut out);
-        for event in out.drain(..) {
-            match event {
-                ReadEvent::Chunk { op: of, .. } => {
-                    assert_eq!(of, op);
-                    // The last chunk's grant finds the operation ended.
-                    let _ = volume.grant_read(op);
+fn an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks_for_none() {
+    use super::super::prefetch::{FAR_LOG, LINE};
+    let take_log = || FAR_LOG.with(|log| log.borrow_mut().replace(Vec::new()));
+    for storage in [storage(2), storage_reading_ahead_by(2, 1)] {
+        let arena = arena();
+        let tick = TickConfig {
+            validate_bytes: 320,
+            ..TICK
+        };
+        let (mut volume, control) = attach(&storage, &arena, tick);
+        let two = record(3, 100, 2 * CHUNK + 5, SESSION, 1);
+        place(&storage, &control, &two);
+        let op = volume.read_raw(&two.read, u64::MAX).expect("admitted");
+        let _ = volume.grant_read(op);
+        take_log();
+        let mut out = Vec::with_capacity(8);
+        let mut status = None;
+        let mut verified = Vec::new();
+        for _ in 0..256 {
+            turn(&mut volume, &control, 8, &mut out);
+            for event in out.drain(..) {
+                match event {
+                    ReadEvent::Chunk { op: of, chunk, .. } => {
+                        assert_eq!(of, op);
+                        verified.push((chunk.bytes().as_ptr().addr(), chunk.bytes().len()));
+                        // The last chunk's grant finds the operation ended.
+                        let _ = volume.grant_read(op);
+                    }
+                    ReadEvent::Done { status: ended, .. } => status = Some(ended),
                 }
-                ReadEvent::Done { status: ended, .. } => status = Some(ended),
+            }
+            if status.is_some() {
+                break;
             }
         }
-        if status.is_some() {
-            break;
+        assert_eq!(status, Some(ReadStatus::Complete));
+        assert_eq!(submits(&control), 2);
+        let asked: std::collections::BTreeSet<usize> = take_log()
+            .expect("the log this case started")
+            .into_iter()
+            .flat_map(|(start, len)| (start..start + len).step_by(LINE))
+            .collect();
+        let folded: usize = verified.iter().map(|(_, len)| len).sum();
+        assert_eq!(folded, 100 + 2 * CHUNK as usize + 5, "every payload byte");
+        for (start, len) in verified {
+            for byte in (start..start + len).step_by(LINE).chain([start + len - 1]) {
+                assert!(
+                    asked
+                        .range(..=byte)
+                        .next_back()
+                        .is_some_and(|line| byte - line < LINE),
+                    "byte {} of the chunk at {start:#x} lies on a line no hint asked for",
+                    byte - start
+                );
+            }
         }
+        let failed = record(0, 0, CHUNK, SESSION, 7);
+        place(&storage, &control, &failed);
+        let op = volume.read_raw(&failed.read, u64::MAX).expect("admitted");
+        control.fault(
+            last_submitted(&control),
+            Fault::Status(DeviceStatus::Kernel(-5)),
+        );
+        assert_eq!(
+            drive(&mut volume, &control, op).status,
+            ReadStatus::DeviceError
+        );
+        let after_failure = FAR_LOG.with(|log| log.borrow_mut().take());
+        assert_eq!(after_failure, Some(Vec::new()));
     }
-    assert_eq!(status, Some(ReadStatus::Complete));
-    assert_eq!(submits(&control), 2);
-    assert_eq!(hints() - before, 2 * 2, "two lines per arrived command");
-    let failed = record(0, 0, CHUNK, SESSION, 7);
-    place(&storage, &control, &failed);
-    let op = volume.read_raw(&failed.read, u64::MAX).expect("admitted");
-    control.fault(
-        last_submitted(&control),
-        Fault::Status(DeviceStatus::Kernel(-5)),
-    );
-    let before = hints();
-    assert_eq!(
-        drive(&mut volume, &control, op).status,
-        ReadStatus::DeviceError
-    );
-    assert_eq!(hints() - before, 0);
 }
 
 #[test]
@@ -2998,7 +3021,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_full_device_queue_ends_the_ticks_submit_attempts,
     a_permanent_device_refusal_of_a_later_command_ends_the_read,
     a_read_ends_at_its_record_s_last_sector_and_a_short_tail_mismatches_its_lengths,
-    an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_nothing,
+    an_arrived_read_command_asks_for_every_line_it_verifies_and_a_failed_one_asks_for_none,
     an_output_with_fewer_than_two_spare_slots_takes_no_terminal,
     an_unmapped_terminal_is_counted_stale_and_changes_nothing,
     commands_stay_within_a_max_transfer_below_the_buffer_length,
