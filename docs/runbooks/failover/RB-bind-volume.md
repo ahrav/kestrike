@@ -690,7 +690,7 @@ What the read does not see:
   of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
   Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye: the
   tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's
-  end (`Mappings::encoded` in `bind/mappings.rs`). `LC_ALL=C grep -a -c -- '^nvme\.volume=' "$record"` and
+  end (`Mappings::encoded`). `LC_ALL=C grep -a -c -- '^nvme\.volume=' "$record"` and
   `LC_ALL=C grep -a -c -- '^nvme\.bdf=' "$record"` count the lines that start with the respective key
   and `=`, and `LC_ALL=C grep -a -c -x -F -- 'nvme.volume={volume_id}' "$record"` and
   `LC_ALL=C grep -a -c -x -F -- "nvme.bdf=$bdf" "$record"` count the whole lines equal to those
