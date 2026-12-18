@@ -2220,9 +2220,15 @@
             "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses",
             "failover::zone_loop::tests::takeover_fence::a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings",
             "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_waits_for_the_standby_s_nomination",
             "failover::zone_loop::tests::takeover_fence::a_lost_standby_starts_no_fence_of_its_owner",
+            "failover::zone_loop::tests::takeover_fence::a_nominated_standby_fences_its_owner_at_every_verdict",
+            "failover::zone_loop::tests::takeover_fence::a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_new_standby",
+            "failover::zone_loop::tests::takeover_fence::a_routine_designation_with_no_nomination_asks_no_detach_of_a_live_or_lost_owner",
+            "failover::zone_loop::tests::takeover_fence::an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence",
             "failover::zone_loop::tests::takeover_fence::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end",
-            "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop"
+            "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop",
+            "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended"
           ]
         },
         "kestrike": {

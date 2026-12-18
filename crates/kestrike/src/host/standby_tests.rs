@@ -19,6 +19,7 @@ use crate::failover::identity::Key as ReservationKey;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::report::Recovery;
 use crate::failover::report::{RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
 use crate::failover::restart::tests::{
@@ -2236,7 +2237,11 @@ fn a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance() {
     attach.unwrap().instance = Some(instance_of(c_host()));
     let role = |instance| {
         let holder = holder_on(volume_id(), c_host(), instance);
-        let status = super::recover::standing((&holder, shard(), run(7)), &volume, &record);
+        let status = super::recover::standing(
+            (&holder, shard(), run(7)),
+            (&volume, &record),
+            Recovery::UNAVAILABLE,
+        );
         status.entry.and_then(|entry| entry.role)
     };
     assert_eq!(role(instance_of(c_host())), Some(RecordedRole::Standby));
@@ -2257,7 +2262,11 @@ fn a_standby_entry_reads_standby_only_on_a_named_volume_neither_retired_nor_dele
         let volume = VolumeRecord { state, ..with_c() };
         assert_eq!(record.active, volume.volume, "the named volume");
         assert!(volume.enrolled(c_host()).is_some());
-        let status = super::recover::standing((&holder, shard(), run(7)), &volume, &record);
+        let status = super::recover::standing(
+            (&holder, shard(), run(7)),
+            (&volume, &record),
+            Recovery::UNAVAILABLE,
+        );
         let entry = status.entry.unwrap();
         (entry.role, entry.volume_state)
     };
@@ -2505,6 +2514,58 @@ fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
 /// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
 /// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
 /// unknown reply reads next step `restart` as it ends the incarnation.
+#[test]
+fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_read() {
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let stale = Revalidated {
+        target: Target {
+            attempts: witness.target.attempts - 1,
+            ..witness.target
+        },
+        ..witness
+    };
+    let link = super::Link::default();
+    let now = Cell::new(0);
+    let seen = RefCell::new(Vec::new());
+    let on_wait = |_: u64| seen.borrow_mut().extend(link.status.take());
+    let waited = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            on_wait: Some(&on_wait),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| match period {
+            2 => Some(stale),
+            4 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(waited.exit, Some(Exit::Stopped));
+    let parts: Vec<Recovery> = (seen.into_inner().into_iter())
+        .map(|status| status.entry.unwrap().recovery)
+        .collect();
+    assert_eq!(parts.first(), Some(&Recovery::UNAVAILABLE), "{parts:?}");
+    let last = parts.last().unwrap();
+    assert_eq!(
+        (last.kind, last.outcome, last.attempts),
+        (
+            Some(RecoveryKind::Takeover),
+            Some(RecoveryOutcome::Refused),
+            Some(1)
+        ),
+        "{parts:?}"
+    );
+    assert!(last.age_us.is_some(), "{parts:?}");
+}
+
 #[test]
 fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_where_it_ends() {
     use crate::failover::report::{Recovery, RecoveryOutcome, StoreClass};
