@@ -66,6 +66,20 @@ A clearing of the state directory or of its identity record from outside the cel
 not guarded: the run's tenure then retires and zeroes in that directory while the run's own output is withheld.
 Over the start form of the cell, whose own measure takes no lifecycle lock, the one guard is that an operator
 runs one command at a time on a state directory.
+Beside the checks of an input's spelling, a run compares the device and inode of each level of each input
+path, and of each level of the target of a link the path leads through, with the reserved entries of the state
+directory its owner lock holds and with every entry of the cell's device directory, /var/lib/kestrike-cell.
+An input that is such an entry, lies below one or is reached through a link that is one is refused by its
+variable with exit 2, whatever spelling leads there: a hard link, another mount of the state directory and a
+link at a staging name read the same numbers. The check runs under the owner lock ahead of the device's read,
+and again ahead of the removal of an earlier run's files. The reserved entries of the state directory are
+cell-record, cell-samples, cell-samples-capture, cell-identity, mappings, cell-unstopped, cell-owner,
+cell-owner-scope, cell-release, soak-store, soak-store.kept and soak-store.removed, each also with .tmp behind
+its name; mappings, mappings.tmp and bind.lock inside cell-release; and every entry whose name ahead of its
+first dot is soak-store. An input with a level that cannot be read, otherwise than as a missing entry, or
+whose path leads through more than forty links nested one in another, is refused by its variable as well. A
+reserved entry that cannot be read, a device directory that stands and cannot be listed among them, refuses
+the run by KESTRIKE_CELL_STATE.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
