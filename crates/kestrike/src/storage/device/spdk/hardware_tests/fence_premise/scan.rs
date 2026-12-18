@@ -344,9 +344,13 @@ impl Scans {
         match read {
             Ok((scan, bytes, file)) => {
                 let units = bytes.chunks(UNIT as usize).map(<[u8]>::to_vec);
+                let image: Vec<Vec<u8>> = units.collect();
+                // The readback is freed ahead of the scan, so a closing scan keeps two images of the region in
+                // memory, as a watch's scan does.
+                drop(bytes);
                 closing.newest = Some(Imaged {
                     scan,
-                    image: units.collect(),
+                    image,
                     file: Some(file),
                 });
                 // SAFETY: the caller's contract is this function's.
