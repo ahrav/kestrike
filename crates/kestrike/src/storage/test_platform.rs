@@ -180,6 +180,12 @@ impl Log {
         self.0.lock().unwrap().status_lens.clone()
     }
 
+    /// How many heap ranges are mapped now: neither released nor freed by
+    /// the platform's drop.
+    pub(crate) fn live(&self) -> usize {
+        self.0.lock().unwrap().live.len()
+    }
+
     /// Bases and extents of every successful mapping of either kind, in
     /// order, for release oracles that cover hugepage mappings too.
     pub(crate) fn mapped(&self) -> Vec<(usize, usize)> {

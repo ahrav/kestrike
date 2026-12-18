@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_spdk_version, link_plan,
-    modules_link_from,
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
+    check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -576,6 +576,84 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
     assert_eq!(plan.archives, archives);
     assert_eq!(plan.bundled, names(&["isal"]));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
+#[test]
+fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let env = member("env.o", "spdk_malloc T 0 4c\nrte_malloc U         \n");
+    let patched = member(
+        "init.o",
+        "ERR_print_errors_cb U         \nopenssl_error_logged t 1210 68\nspdk_env_init T 1278 540\n",
+    );
+    let unpatched = member(
+        "init.o",
+        "ERR_print_errors_fp U         \nspdk_env_init T 1210 540\n",
+    );
+    let other = member("other.o", "ERR_print_errors_fp U         \n");
+    for admitted in [
+        std::format!("{env}{patched}"),
+        std::format!("{patched}{env}"),
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+    ] {
+        assert_eq!(check_env_init_log(archive, &admitted), Ok(()), "{admitted}");
+    }
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a's member init.o defines spdk_env_init and names \
+                 ERR_print_errors_fp, so the init writes OpenSSL's errors past SPDK's log; rebuild \
+                 with crates/spdk-sys/native/install.sh";
+    for refused in [
+        std::format!("{env}{unpatched}"),
+        std::format!("{unpatched}{env}"),
+    ] {
+        assert_eq!(
+            check_env_init_log(archive, &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let late = member(
+        "late.o",
+        "ERR_print_errors_fp U         \nspdk_env_init T 0 10\n",
+    );
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a's member late.o defines spdk_env_init and names \
+                 ERR_print_errors_fp";
+    for refused in [
+        std::format!("{patched}{late}"),
+        std::format!("{late}{patched}"),
+    ] {
+        let reason = check_env_init_log(archive, &refused).unwrap_err();
+        assert!(reason.starts_with(named), "{refused}: {reason}");
+    }
+    let undefined = member(
+        "init.o",
+        "ERR_print_errors_cb U         \nspdk_env_init U         \n",
+    );
+    assert_eq!(
+        check_env_init_log(archive, &std::format!("{env}{undefined}")),
+        Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
+    );
+}
+
+#[test]
+fn an_archive_that_opens_with_another_magic_than_ar_s_is_refused_by_its_path() {
+    let archive = Path::new("/opt/spdk/lib/librte_eal.a");
+    assert_eq!(check_archive_members(archive, b"!<arch>\n"), Ok(()));
+    for opening in [
+        b"!<thin>\n".as_slice(),
+        b"\x7fELF\x02\x01\x01\0",
+        b"!<arch>",
+    ] {
+        let refused = check_archive_members(archive, opening).unwrap_err();
+        let named = std::format!(
+            "/opt/spdk/lib/librte_eal.a opens with {:?}, not the `!<arch>` magic",
+            String::from_utf8_lossy(opening)
+        );
+        assert!(refused.starts_with(&named), "{refused}");
+    }
 }
 
 /// What the eight queries print for an install under `/opt/spdk` whose

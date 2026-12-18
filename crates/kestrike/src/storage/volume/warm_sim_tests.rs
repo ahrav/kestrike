@@ -938,6 +938,19 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
     key(n)
 }
 
+/// The index shard that the key of object `n` routes to under `storage`'s hasher and geometry, and the first slot of
+/// the key's placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window, or
+/// the first free slot after it when the window holds none.
+pub(crate) fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
+    let route = (storage.route(&key(n))).expect("an indexed storage with an enabled shard");
+    let slots = storage.pool().descriptor().slot_count;
+    let window = crate::storage::free::window_of(route.fingerprint(), slots);
+    (
+        route.shard().0,
+        window.expect("a pool of one window or more"),
+    )
+}
+
 /// The device unit that holds the slot row of the entry at `index` of `named`'s capture order: a slot of one-extent
 /// entries holds [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) rows a data unit, after its unit 0.
 pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
@@ -1083,6 +1096,20 @@ pub(crate) type Successor<'s, 'a> = Volume<'s, 'a, TestPlatform, Reserving>;
 pub(super) fn takeover<R>(
     records: &Shared,
     store: &Media,
+    successor: (
+        crate::failover::records::Host,
+        &mut Card,
+        &restart_tests::Stored,
+    ),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> R {
+    takeover_with(1, records, store, successor, body)
+}
+
+pub(crate) fn takeover_with<R>(
+    commands: u32,
+    records: &Shared,
+    store: &Media,
     (host, card, local): (
         crate::failover::records::Host,
         &mut Card,
@@ -1101,8 +1128,16 @@ pub(super) fn takeover<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
-    let buffers = super::super::gate_fixture::arena_with(4, 9);
+    let storage = storage_shaped(commands, None, None, (65, [32, 32]), |config| {
+        config.volume.read_commands -= commands - 1;
+    });
+    let buffers = crate::storage::volume_fixture::pools_maintained(
+        TestPlatform::heap(4096),
+        (4, crate::storage::volume_fixture::BUFFER),
+        (9, crate::storage::volume_fixture::BUFFER),
+        (commands, 4096),
+        2,
+    );
     let (mut volume, control, _) = attach_successor(&storage, &buffers, store, authority, own);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);
