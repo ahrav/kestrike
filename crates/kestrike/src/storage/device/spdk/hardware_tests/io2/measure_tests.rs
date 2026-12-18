@@ -1331,16 +1331,28 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
 /// `asked_within` calls `ask` at least once. It sleeps for 1 ms before each retry and returns the latest answer when `transient` is false or elapsed time reaches `bound`.
 pub(super) fn asked_within<T>(
     bound: std::time::Duration,
-    mut ask: impl FnMut() -> T,
+    ask: impl FnMut() -> T,
     transient: impl Fn(&T) -> bool,
 ) -> T {
     let asked = std::time::Instant::now();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
+    asked_within_by(bound, ask, transient, || asked.elapsed(), pause)
+}
+
+/// `asked_within_by` calls `ask` at least once and returns the answer at once when `transient` is false. For each transient answer it calls `elapsed` once and returns that answer if the reading reaches `bound`; otherwise it calls `pause` once before it asks again.
+fn asked_within_by<T>(
+    bound: std::time::Duration,
+    mut ask: impl FnMut() -> T,
+    transient: impl Fn(&T) -> bool,
+    mut elapsed: impl FnMut() -> std::time::Duration,
+    mut pause: impl FnMut(),
+) -> T {
     loop {
         let answer = ask();
-        if !transient(&answer) || asked.elapsed() >= bound {
+        if !transient(&answer) || elapsed() >= bound {
             return answer;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        pause();
     }
 }
 
@@ -1355,32 +1367,49 @@ fn would_block<T>(taken: &std::io::Result<T>) -> bool {
         .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
 }
 
-/// `asked_within` returns the first non-transient answer, and returns a transient answer once `bound` has elapsed. The 1 ms sleep limits a 100 ms bound to 101 asks.
+/// The 10 ms clock steps make call counts independent of scheduling. With the real clock, each retry requires at least 1 ms of sleep, so `asked_within` calls `ask` at most four times for a 3 ms bound. A scheduling delay can exhaust the bound before the first retry.
 #[test]
 fn a_transient_answer_is_asked_again_behind_a_pause_until_another_answer_or_the_bound() {
     use std::time::{Duration, Instant};
-    let asks = Cell::new(0u32);
+    let (asks, pauses, readings) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
     let nth = || {
         asks.set(asks.get() + 1);
         asks.get()
     };
-    let began = Instant::now();
-    let third = asked_within(Duration::from_secs(10), nth, |ask| *ask < 3);
-    let took = began.elapsed();
-    assert_eq!((third, asks.take()), (3, 3), "the first other answer");
-    assert!(took >= Duration::from_millis(2), "two pauses: {took:?}");
-    assert_eq!(asked_within(Duration::from_secs(10), nth, |_| false), 1);
-    assert_eq!(asks.take(), 1, "an answer that is not transient");
+    let pause = || pauses.set(pauses.get() + 1);
+    let stepped = || {
+        readings.set(readings.get() + 1);
+        Duration::from_millis(10) * readings.get()
+    };
+    let counted = || (asks.take(), pauses.take(), readings.take());
+    let far = Duration::from_secs(10);
 
-    let bound = Duration::from_millis(100);
+    let third = asked_within_by(far, nth, |ask| *ask < 3, stepped, pause);
+    assert_eq!((third, counted()), (3, (3, 2, 2)), "the first other answer");
+    let first = asked_within_by(far, nth, |_| false, stepped, pause);
+    assert_eq!((first, counted()), (1, (1, 0, 0)), "not transient");
+    let last = asked_within_by(Duration::from_millis(35), nth, |_| true, stepped, pause);
+    assert_eq!(
+        (last, counted()),
+        (4, (4, 3, 4)),
+        "a reading past the bound"
+    );
+    let last = asked_within_by(Duration::from_millis(30), nth, |_| true, stepped, pause);
+    assert_eq!((last, counted()), (3, (3, 2, 3)), "a reading at the bound");
+    let last = asked_within_by(Duration::ZERO, nth, |_| true, || Duration::ZERO, pause);
+    assert_eq!((last, counted()), (1, (1, 0, 0)), "the bound has passed");
+
+    assert_eq!(asked_within(far, nth, |_| false), 1);
+    assert_eq!(asks.take(), 1, "an answer that is not transient");
+    assert_eq!(asked_within(Duration::ZERO, nth, |_| true), 1);
+    assert_eq!(asks.take(), 1, "one ask where the bound has passed");
+    let bound = Duration::from_millis(3);
     let began = Instant::now();
     let last = asked_within(bound, nth, |_| true);
     let took = began.elapsed();
     assert_eq!(last, asks.take(), "the answer of the last ask");
     assert!(took >= bound, "{took:?}");
-    assert!((2..=101).contains(&last), "{last} asks in {took:?}");
-    assert_eq!(asked_within(Duration::ZERO, nth, |_| true), 1);
-    assert_eq!(asks.take(), 1, "one ask where the bound has passed");
+    assert!((1..=4).contains(&last), "{last} asks in {took:?}");
 }
 
 /// `acquired_once_free` retries only `WouldBlock`. A lock attempt beneath a regular file produces a different error, which `acquired_once_free` returns on the first attempt.
@@ -1389,13 +1418,12 @@ fn an_owner_lock_s_error_of_another_kind_than_would_block_is_not_asked_again() {
     let dir = Dir::new();
     let file = dir.path().join("a-file");
     std::fs::write(&file, "").unwrap();
-    let began = std::time::Instant::now();
-    let refused = acquired_once_free(&file).map(drop);
-    let took = began.elapsed();
+    let attempts = Cell::new(0u32);
+    let refused = acquired_attempting(&file, || attempts.set(attempts.get() + 1)).map(drop);
     let kind = refused.map_err(|error| error.kind());
     assert!(kind.is_err(), "premise: no lock below a regular file");
     assert_ne!(kind, Err(std::io::ErrorKind::WouldBlock));
-    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert_eq!(attempts.get(), 1, "the first attempt's error is returned");
 }
 
 /// `once_free` with `lock_busy` retries an admission while another descriptor holds the owner lock, and asks once when the refusal is `GUARDED_ELSEWHERE`.
@@ -2235,7 +2263,15 @@ fn resealed_pinned(
 }
 
 fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
-    once_free(|| OwnerLock::acquire(held), would_block)
+    acquired_attempting(held, || ())
+}
+
+fn acquired_attempting(held: &Path, mut attempt: impl FnMut()) -> std::io::Result<OwnerLock> {
+    let acquire = || {
+        attempt();
+        OwnerLock::acquire(held)
+    };
+    once_free(acquire, would_block)
 }
 
 /// The first tuple element distinguishes skipped acquisition (`None`) from acquisition failure (`Some(Err(kind))`); the second holds the lock [`resealed_by`] returns. The helper retries `WouldBlock` while less than ten seconds have elapsed since the first attempt.
