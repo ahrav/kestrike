@@ -2277,10 +2277,11 @@ struct Capacity {
 /// second tenure, whose device is gone, with no device command.
 ///
 /// `Beside` and `Past` give the tenure's suffix a well-formed record the tenure never appended, at the sequence
-/// number behind the tenure's one record: the removal of an identity of [`STRAY`], which no entry holds. A replay
-/// of that removal excludes no entry, so the third tenure's load ends as it does in the history without the plant,
-/// and the tenure's own count of the records it appended stays one. `Rows` changes the checkpoint the record
-/// names, which the second tenure never wrote.
+/// number behind the tenure's one record: the removal of an identity of [`STRAY`], which no entry holds. The
+/// tenure's own count of the records it appended stays one. Under `Beside` a replay of that removal excludes no
+/// entry, so the third tenure's load ends as it does in the history without the plant. Under `Past` the reading of
+/// the landed suffix fails ahead of the third tenure. `Rows` changes the checkpoint the record names, which the
+/// second tenure never wrote.
 #[derive(Clone, Copy)]
 enum Plant {
     /// The one landed block of the tenure's suffix, the block below its durable prefix, is written again with the
@@ -2692,6 +2693,17 @@ fn a_fill_beside_an_omitted_entry_that_brings_the_next_load_to_the_unit_capacity
 )]
 fn negative_control_a_second_record_in_the_landed_block_fails_the_judgment_of_the_one_record() {
     let seen = capacity_history((48, First::default()), (&[1], 0), 1, Some(Plant::Beside));
+    let third = &seen.third;
+    assert_eq!(
+        (
+            third.outcome,
+            third.report.installed,
+            third.report.omitted,
+            &third.lost
+        ),
+        (MetadataOutcome::Open, 48, 1, &Vec::new()),
+        "premise: the third tenure's load ends as in the history without the plant"
+    );
     judge_served(&seen, (48, 1));
 }
 
