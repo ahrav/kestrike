@@ -283,8 +283,15 @@ statements, and what does not:
   for the host's own NVMe controller, and printed a link that ends in `/nvme`. The read of the entry's
   type, `LC_ALL=C stat -c %F`, ran 4 times on an aarch64 host (Linux 6.12), as an unprivileged user, on
   scratch entries: it printed `regular file`, `fifo` and `symbolic link` for a file, a FIFO and a link to
-  a file, and an error for a name with no entry. It ran 0 times on the record of a state directory. The `cat` of a record ran 0
-  times, and no release has run behind a compare.
+  a file, and an error for a name with no entry. It ran 0 times on the record of a state directory. The
+  four counts ran on that host, as that user, over scratch files in the writer's form. Over a file with
+  one line of each key and the looked-for values each count was `1`. With the address line twice both
+  counts of the address were `2`, and with a second address line of another value the count of address
+  lines was `2`. With a carriage return or a blank behind the address the count of whole lines was `0`,
+  with no address line both counts of the address were `0`, with another volume the count of whole lines
+  of the volume was `0`, and over the record of an ENI alone all four were `0`. Over such a file `cat -v`
+  printed a carriage return as `^M` and an escape character as `^[`. The counts and the `cat -v` ran 0
+  times on a record that a bind wrote and 0 times as root, and no release has run behind a compare.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -668,27 +675,38 @@ What the read does not see:
   its driver with step 1's evidence, and release nothing without that compare: a release restores the
   devices its record names, whichever they are. As root, first read the type of the entry at the record's
   name, following no link: `LC_ALL=C stat -c %F {bind_state_dir}/mappings`. Where it prints `regular file`,
-  `cat {bind_state_dir}/mappings` prints the record,
-  whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Where it prints
+  `cat -v {bind_state_dir}/mappings` prints the record, with each control byte but a tab and a line's end in
+  a visible form, as `^M` for a carriage return, so that no byte of the record redraws the terminal. Its
+  lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Where it prints
   another type, as `fifo`, or an error, or where the `cat` does not return within `{bind_wait}`, the record
   cannot be read: the refusal shows an entry at that name and no file that a reader can take, and a `cat`
   of a FIFO waits for a writer. Type no text
   of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
-  Compare the recorded address with the one step 1's block printed as text, and read the driver by step
-  1's own variable, in step 1's shell: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the driver
+  Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye: the
+  tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's
+  end (`Mappings::encoded` in `bind/mappings.rs`). `grep -c '^nvme\.volume=' {bind_state_dir}/mappings` and
+  `grep -c '^nvme\.bdf=' {bind_state_dir}/mappings` count the lines that name a volume and an address, and
+  `grep -c -x -F 'nvme.volume={volume_id}' {bind_state_dir}/mappings` and
+  `grep -c -x -F "nvme.bdf=$bdf" {bind_state_dir}/mappings` count the lines that name this bind's volume
+  and step 1's address, byte for byte. The record names `{volume_id}` at step 1's address where each of
+  the four counts is `1`, and with any other count it does not: a record with no such line, with such a
+  line twice, or with another byte, a blank or a carriage return behind a value gives another count. Read
+  the driver by step
+  1's own variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the driver
   the controller at step 1's address is on now. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
-  and its network state. Where the record names `{volume_id}` at the address step 1's block printed, the
+  and its network state. Where each of the four counts is `1`, the
   driver link ends in `/nvme`, as it did in that block's line, and the record holds no `eni.` line or its
   `eni.id=` names the ENI this command named, the record is this bind's and its controller is on `nvme`
-  now: keep the record as printed and the link's output in `{evidence_store}`, run the release of this
+  now: keep the record as printed, the four counts and the link's output in `{evidence_store}`, run the release of this
   step's Rollback, with the same `--other-state-dir`
   arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
   A release that prints anything else follows the Rollback, and where the Rollback states no path for
-  what it printed, escalate to `{escalation_owner}` with the output. Where the record names another
-  volume or another address, holds no `nvme.` line, as the record of an ENI alone does, names an ENI that
+  what it printed, escalate to `{escalation_owner}` with the output. Where one of the four counts is not
+  `1`, as for a record that names another volume or another address, that names one twice, or that holds
+  no `nvme.` line, as the record of an ENI alone does; where the record names an ENI that
   this command did not name, or cannot be
-  read, or where the driver link reads otherwise than in step 1's line: release nothing, start no bind in
-  that directory, and escalate to `{escalation_owner}` with the record, step 1's line and the output.
+  read; or where the driver link reads otherwise than in step 1's line: release nothing, start no bind in
+  that directory, and escalate to `{escalation_owner}` with the record, the counts, step 1's line and the output.
   Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
