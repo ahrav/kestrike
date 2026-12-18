@@ -52,6 +52,13 @@ const STATE: &str = "startingCase::starting::st";
 const TRIES: u32 = 2;
 const BACKOFF: u64 = 1;
 const PID: u32 = 7;
+/// The model's text of the two witnesses that read its history incarnations, which [`witnessed`]
+/// evaluates on a trace's state.
+const WITNESSES: [&str; 2] = [
+    "  val witnessStartingBehindHandOver =\n    st.ev.act == \"announce\" and st.handed == st.child - 1 and \
+     st.agent == {inc: st.handed, phase: \"Parked\"}\n",
+    "  val witnessUntakenReplaced =\n    st.ev.act == \"announce\" and st.covered != 0 and st.covered < st.child\n",
+];
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {
@@ -642,6 +649,24 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
+/// The two predicates of [`WITNESSES`] on one state of a trace, in their order: whether an `announce` is the
+/// direct successor's behind an accepted hand-over whose final status the agent's row holds, and whether it
+/// replaced an untaken status of an earlier incarnation.
+///
+/// # Errors
+///
+/// `witnessed` refuses a state as [`n`] and [`held`] do.
+fn witnessed(model: &Value) -> Result<[bool; 2], String> {
+    let announce = model["ev"]["act"] == "announce";
+    let (child, handed) = (n(model, "child")?, n(model, "handed")?);
+    let covered = n(model, "covered")?;
+    let row = held(&model["agent"])?;
+    let behind_hand_over =
+        handed.checked_add(1) == Some(child) && row == Some((handed, Phase::Parked));
+    let replaced = covered != 0 && covered < child;
+    Ok([announce && behind_hand_over, announce && replaced])
+}
+
 fn fixture(name: &str) -> &'static str {
     FIXTURES
         .iter()
@@ -855,6 +880,61 @@ fn the_fixture_list_names_every_committed_trace() {
         .collect();
     assert_eq!(listed.len(), FIXTURES.len(), "a name stands twice");
     assert_eq!(listed, committed);
+}
+
+/// The two witnesses that read the model's history incarnations, evaluated by the model's own text on
+/// every state of the committed traces. `witnessStartingBehindHandOver` holds on one state, the
+/// successor's `announce` behind the accepted hand-over of `hand_over_then_start`, and
+/// `witnessUntakenReplaced` on the three `announce` states whose cell held an earlier incarnation's
+/// untaken status. Each is false on the states that its earlier text held on and it does not, a text
+/// that read `behind` and the agent's row where the history fields now stand: the `announce` behind the
+/// published leave of `published_leave`, where no publish try was accepted, and the `announce` into an
+/// empty cell of `step_b` and of `step_e`. The case evaluates the predicates in Rust and holds the
+/// model to their text; it runs no Quint.
+#[test]
+fn each_history_witness_is_false_on_the_states_its_earlier_text_held_on() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    for text in WITNESSES {
+        assert!(model.contains(text), "the model states no {text:?}");
+    }
+    let mut held_on = [Vec::new(), Vec::new()];
+    let mut earlier = [Vec::new(), Vec::new()];
+    for (name, json) in FIXTURES {
+        let mut trace: Value = serde_json::from_str(json).unwrap();
+        plain(&mut trace).unwrap();
+        for (at, state) in trace["states"].as_array().unwrap().iter().enumerate() {
+            let model = &state[STATE];
+            let holds = witnessed(model).unwrap();
+            let announce = model["ev"]["act"] == "announce";
+            let row = held(&model["agent"]).unwrap();
+            let child = n(model, "child").unwrap();
+            let parked_ahead =
+                row.is_some_and(|(run, phase)| run + 1 == child && phase == Phase::Parked);
+            let held_earlier = [
+                announce && model["behind"] == "leave" && parked_ahead,
+                announce && row.is_none() && child > 1,
+            ];
+            for (witness, (holds, held_earlier)) in holds.into_iter().zip(held_earlier).enumerate()
+            {
+                if holds {
+                    held_on[witness].push((name, at));
+                } else if held_earlier {
+                    earlier[witness].push((name, at));
+                }
+            }
+        }
+    }
+    assert_eq!(held_on[0], [("hand_over_then_start", 9)]);
+    assert_eq!(
+        held_on[1],
+        [
+            ("kill_restart", 8),
+            ("abandoned_hand_over", 8),
+            ("step_e", 9)
+        ]
+    );
+    assert_eq!(earlier[0], [("published_leave", 7)]);
+    assert_eq!(earlier[1], [("step_b", 13), ("step_e", 6)]);
 }
 
 #[test]
