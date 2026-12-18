@@ -2004,6 +2004,21 @@ fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
     assert_eq!((left.steps, left.starts), (0, 0));
 }
 
+/// A step refused for a bad manifest stops the duties' shard-record writes, as the opening's refusal for the same
+/// cause stops the open. The duties keep the read whose named checkpoint the step refused, and a later step over it
+/// would be refused again: no later step goes out and no capture pass starts under a policy that is due.
+#[test]
+fn a_step_refused_for_its_manifest_stops_the_steps_and_the_passes() {
+    let left = planted_step_refusal(WriteRefused::Manifest, Some(policy_every(1_000)));
+    assert_eq!(left.refusal, Some(WriteRefused::Manifest));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
+    assert_eq!(
+        (left.open, left.steps, left.starts),
+        (Open::Stopped, 0, 0),
+        "the open stops, and the step periods behind the refusal submit no step and start no pass"
+    );
+}
+
 /// A step refused before any request for its chain keeps the duties' read, so the next step goes out over it with no
 /// view between, and a later step clears the refusal.
 #[test]

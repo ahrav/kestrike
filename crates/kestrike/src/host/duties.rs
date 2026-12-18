@@ -207,7 +207,8 @@ pub enum Open {
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
     /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
-    /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
+    /// A suffix step ends the open when it returns `WriteRefused::Tenure`, `WriteRefused::Layout` or
+    /// `WriteRefused::Manifest`.
     Stopped,
 }
 
@@ -1394,7 +1395,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
-    /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
+    /// `WriteRefused::Layout`, `WriteRefused::Tenure` and `WriteRefused::Manifest` each end job submission for the
+    /// open.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1413,8 +1415,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.read = Some(read);
             }
             Err(WriteRefused::Store(_)) => self.read = None,
-            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists.
-            Err(WriteRefused::Tenure | WriteRefused::Layout) => self.open = Open::Stopped,
+            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists. A `Manifest`
+            // refusal persists as well: later steps reuse the read whose named checkpoint the step refused, and the
+            // opening stops the open for the same cause.
+            Err(WriteRefused::Tenure | WriteRefused::Layout | WriteRefused::Manifest) => {
+                self.open = Open::Stopped;
+            }
             Err(_) => {}
         }
         #[cfg(test)]
