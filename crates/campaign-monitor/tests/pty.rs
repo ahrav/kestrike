@@ -156,6 +156,12 @@ fn a_usage_error_echoes_its_argument_without_control_characters() {
     assert_eq!(output.status.code(), Some(64));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown option --bogus"), "{stderr}");
+    let last = stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("campaign-monitor: unknown option --bogus"),
+        "the error is the last line, below the usage: {stderr}"
+    );
+    assert!(stderr.starts_with("usage: campaign-monitor"), "{stderr}");
     assert!(
         !stderr.contains('\u{1b}') && !stderr.contains('\u{7}'),
         "{stderr:?}"

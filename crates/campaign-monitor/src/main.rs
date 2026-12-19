@@ -22,10 +22,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(Usage::Error(error)) => {
-            eprint!(
-                "campaign-monitor: {}\n{}",
-                check::printable(&error),
-                cli::USAGE
+            eprintln!(
+                "{}campaign-monitor: {}",
+                cli::USAGE,
+                check::printable(&error)
             );
             return ExitCode::from(cli::EXIT_USAGE);
         }
