@@ -322,7 +322,11 @@ fn a_set_under_another_layout_than_the_attach_bound_stages_no_unit_write() {
             unit_command(attach, loaded, false),
             Staged {
                 staged: Ok(()),
-                ended: Some(UnitDone::Written { slot: 1, unit: 0 }),
+                ended: Some(UnitDone::Written {
+                    slot: 1,
+                    unit: 0,
+                    count: 1
+                }),
                 accepted: (vec![13], Vec::new()),
                 named_kept: true,
                 marked_written: true,

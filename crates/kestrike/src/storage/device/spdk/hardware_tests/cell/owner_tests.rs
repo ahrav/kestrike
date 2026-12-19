@@ -11414,3 +11414,132 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 }
 
 mod reach;
+
+/// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
+#[test]
+fn a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries() {
+    super::binding::head_form! {
+        /// The key count yields one count unit and four data units.
+        fn stopped_in_runs(join: u32) -> (Vec<u32>, u32, u64) {
+            use crate::storage::device::sim::Captured;
+            let keys = 3 * crate::failover::records::UNIT_ENTRIES + 7;
+            let text = format!(
+                r#"{{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":{join}}}"#
+            );
+            let record = super::shape::Record::parse(text.as_bytes()).unwrap();
+            let shape = Shape {
+                keys: keys + 1,
+                record: Some(record),
+                ..shape()
+            };
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let arena = shape.arena(TestPlatform::heap(4096));
+            let mut rig = Sim::new(&arena, shape.bytes);
+            zero(&mut rig, dir, &shape).unwrap();
+            let storages = Storages::default();
+            let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(first.open, Opened::Cold, "{first:?}");
+            let mut tenure = tenure.unwrap();
+            let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
+            let acked = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &fills);
+            assert!(
+                acked.iter().all(|&outcome| outcome == Outcome::Acked),
+                "{acked:?}"
+            );
+            let run = tenure.volume().checkpoint_run();
+            let control = rig.control().unwrap().clone();
+            control.clear_capture();
+            let file = clean_stop(&mut rig, tenure).unwrap();
+            let prefix = shape.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+            let capture = control.capture();
+            assert!(!capture.overflow);
+            let writes: Vec<u32> = (capture.events.iter())
+                .filter_map(|event| match event {
+                    Captured::Submitted {
+                        operation: Operation::Write,
+                        device,
+                        ..
+                    } if device.start() < prefix => Some(device.byte_len()),
+                    _ => None,
+                })
+                .collect();
+            let units = file.captured.named.units;
+            assert_eq!(writes.iter().sum::<u32>(), units * 4096, "{writes:?}");
+            assert!(writes.iter().all(|&len| len <= run * 4096), "{writes:?}");
+            let storages = Storages::default();
+            let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(second.open, Opened::Warm, "{second:?}");
+            let mut tenure = tenure.unwrap();
+            let installed = tenure.volume().recovery_report().warm.installed;
+            let gets: Vec<Request> = (0..keys).map(|key| request(Op::Get, key)).collect();
+            let hits = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &gets);
+            assert!(
+                hits.iter().all(|&outcome| outcome == Outcome::Hit),
+                "{hits:?}"
+            );
+            stop(&mut rig, tenure).unwrap();
+            (writes, units, installed)
+        }
+        let (single, units, installed) = stopped_in_runs(0);
+        assert_eq!(units, 5, "premise: a count unit and four data units");
+        assert_eq!(single, [4096; 5]);
+        let (runs, joined_units, joined_installed) = stopped_in_runs(16384);
+        assert_eq!(runs, [16384, 4096]);
+        assert_eq!((joined_units, joined_installed), (units, installed));
+    }
+}
+
+#[test]
+fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold() {
+    super::binding::head_form! {
+        use crate::storage::device::sim::Captured;
+        let keys = 3 * crate::failover::records::UNIT_ENTRIES + 7;
+        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
+        let record = super::shape::Record::parse(text.as_bytes()).unwrap();
+        let shape = Shape {
+            keys: keys + 1,
+            record: Some(record),
+            ..shape()
+        };
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        zero(&mut rig, dir, &shape).unwrap();
+        let storages = Storages::default();
+        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let mut tenure = tenure.unwrap();
+        let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
+        let acked = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &fills);
+        assert!(
+            acked.iter().all(|&outcome| outcome == Outcome::Acked),
+            "{acked:?}"
+        );
+        assert_eq!(tenure.volume().checkpoint_run(), 4, "premise: a run of four units");
+        let control = rig.control().unwrap().clone();
+        control.clear_capture();
+        control.set_halted(true);
+        control.set_quiesce(QuiesceMode::Reset);
+        let cut = clean_stop(&mut rig, tenure).unwrap_err();
+        let prefix = shape.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+        let capture = control.capture();
+        let runs = (capture.events.iter())
+            .filter(|event| matches!(event, Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() < prefix && device.byte_len() == 16384))
+            .count();
+        assert_eq!(runs, 1, "premise: the stop's first joined run is submitted");
+        assert_eq!((cut.what.as_str(), cut.unproven), ("checkpoint-unit None", false));
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "a cut run publishes no owner file");
+        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
+        control.set_halted(false);
+        let storages = Storages::default();
+        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(second.open, Opened::Cold, "{second:?}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
+}

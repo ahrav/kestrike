@@ -67,7 +67,8 @@ fio no SIGUSR1 while it runs: the usage text of measure-judge states the rule, a
 fio-run starts fio with SIGUSR1 blocked.
 fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does. The shape
 file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
-and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
+and metadata_commands, and optionally write_join, which sets no option of the job file, each an
+integer inside its type (u32, u32, u8, u32, u16, u32, u32). The devices
 file begins with no byte order mark and holds 1 to 64 names, one a line, each ended by a line feed,
 each once, of at most 4,095 bytes and a word the rules of DEVICE admit with no '$' and no byte
 order mark: in an option's value of a job file fio replaces ${NAME} with the environment's value of

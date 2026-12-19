@@ -131,7 +131,8 @@ fn judge_failed(seen: &Seen, kind: &str) {
         seen.ended,
         [UnitDone::Failed {
             slot: SLOT,
-            unit: UNIT
+            unit: UNIT,
+            count: 1
         }],
         "a {kind} the device ended with a failed status yields UnitDone::Failed exactly once"
     );
@@ -153,7 +154,8 @@ fn judge_failed(seen: &Seen, kind: &str) {
         seen.next,
         [UnitDone::Written {
             slot: SLOT,
-            unit: NEXT_UNIT
+            unit: NEXT_UNIT,
+            count: 1
         }],
         "after a failed {kind} the next unit ends Written"
     );
@@ -183,6 +185,7 @@ fn the_same_unit_commands_without_the_fault_end_once_as_written_and_read() {
             UnitDone::Written {
                 slot: SLOT,
                 unit: UNIT,
+                count: 1,
             },
         ),
         (
@@ -211,7 +214,8 @@ fn the_same_unit_commands_without_the_fault_end_once_as_written_and_read() {
             seen.next,
             [UnitDone::Written {
                 slot: SLOT,
-                unit: NEXT_UNIT
+                unit: NEXT_UNIT,
+                count: 1
             }],
             "sibling, read-back {read}"
         );
@@ -292,7 +296,8 @@ fn a_unit_write_outstanding_at_the_volumes_close_ends_once_as_failed() {
         closed.through,
         [UnitDone::Failed {
             slot: SLOT,
-            unit: UNIT
+            unit: UNIT,
+            count: 1
         }],
         "a unit write outstanding at the volume's close yields UnitDone::Failed exactly once"
     );
@@ -308,7 +313,8 @@ fn a_unit_write_that_ended_before_the_close_yields_nothing_at_the_close() {
         closed.before,
         [UnitDone::Written {
             slot: SLOT,
-            unit: UNIT
+            unit: UNIT,
+            count: 1
         }],
         "sibling: an unfaulted unit write ends once as Written before the close"
     );

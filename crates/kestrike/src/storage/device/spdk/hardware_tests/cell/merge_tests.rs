@@ -93,6 +93,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         samples: Samples::bounded(0),
         opens: Vec::new(),
         drained: Vec::new(),
+        restart_wait_us: None,
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -921,6 +922,13 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
                 .as_u64()
                 .is_some_and(|share| share < BOUND_PPM)
         );
+        assert!(
+            record["restart_wait_us"]
+                .as_u64()
+                .is_some_and(|wait| wait > 0),
+            "unit {}: a gated unit records the restart gate's wait: {record}",
+            k + 1
+        );
     }
     assert_ne!(records[0]["cpus"]["owner"], records[1]["cpus"]["owner"]);
     assert_ne!(dirs[0], dirs[1]);
@@ -1178,7 +1186,7 @@ fn shape(digest: &str, read_ahead: u64) -> Value {
 }
 
 #[test]
-fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_digest() {
+fn units_compare_by_the_members_of_their_shape_and_each_keeps_its_file_s_digest() {
     let mut pair = Pair::golden();
     set(&mut pair, 0, "shape", shape("a", 0));
     set(&mut pair, 1, "shape", shape("b", 0));
@@ -2740,7 +2748,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 37] = [
+const RECORD_KEYS: [&str; 38] = [
     "form",
     "run",
     "cycle",
@@ -2766,6 +2774,7 @@ const RECORD_KEYS: [&str; 37] = [
     "hugepages",
     "opens",
     "gets_reported_from_draining",
+    "restart_wait_us",
     "cut",
     "teardown",
     "unstopped",
@@ -2855,7 +2864,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 27] = [
+    let typed: [(&str, Value); 29] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2878,6 +2887,8 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         (counts, json!({"load": {"hit": 0}})),
         ("cut", 1.into()),
         ("limit", json!({})),
+        ("restart_wait_us", "0".into()),
+        ("restart_wait_us", (-1).into()),
         ("warm", Value::Null),
         ("warm", 16.into()),
         ("warm", json!({})),
@@ -3187,6 +3198,89 @@ fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String>
         std::fs::write(&whole["KESTRIKE_CELL_WORKLOAD"], workload).unwrap();
     }
     super::inputs_tests::refusal(&whole, &[("SHAPE", file.to_str().unwrap())])
+}
+
+#[test]
+fn a_nonzero_write_join_is_admitted_by_the_head_form_and_refused_by_the_start_form_at_the_input_check_and_the_merge()
+ {
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let mut joined = shape("a", 0);
+    assert_eq!(
+        joined["buffer_bytes"], 16_384,
+        "premise: the golden shape's buffer"
+    );
+    joined["write_join"] = 16_384.into();
+    let checked = input_refusal(&joined);
+    let planned = "write_join: the start form joins no checkpoint units";
+    let refused_at_plan = checked.as_ref().is_some_and(|why| why.contains(planned));
+    assert_eq!(
+        (checked.is_none(), refused_at_plan),
+        (head, !head),
+        "the input check: {checked:?}"
+    );
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", joined.clone());
+    set(&mut pair, 1, "shape", joined.clone());
+    let (exit, record) = pair.merged(None);
+    let other = "cell-record is not of the form the measure command writes";
+    match head {
+        true => assert_eq!((exit, &record["shape"]), (0, &joined), "{record}"),
+        false => {
+            let refusal = refused(&pair, None);
+            let named = refusal.starts_with("unit 1 ") && refusal.ends_with(other);
+            assert!(exit != 0 && named, "the merge: {exit} {refusal}");
+        }
+    }
+}
+
+#[test]
+fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
+    super::binding::head_form! {
+        let other = "cell-record is not of the form the measure command writes";
+        let unit = IO_UNIT as u64;
+        let changed = |join: u64, buffer: u64| {
+            let mut shape = shape("a", 0);
+            shape["write_join"] = join.into();
+            shape["buffer_bytes"] = buffer.into();
+            shape
+        };
+        let (small, large) = (4 * unit, 1 << 21);
+        let transfer = u64::from(crate::storage::device::spdk::MAX_COMMAND);
+        for (join, buffer) in [(unit + unit / 2, small), (5 * unit, small), (transfer + unit, large)] {
+            let shape = changed(join, buffer);
+            let checked = input_refusal(&shape);
+            let agreed = checked.as_ref().is_some_and(|why| why.starts_with("shape-record: WriteJoin"));
+            assert!(agreed, "{join}: {checked:?}");
+            let refusal = form_refused("shape", shape);
+            assert!(refusal.ends_with(other), "{join}: {refusal}");
+        }
+        let zero = changed(0, small);
+        assert_eq!(input_refusal(&zero), None);
+        let refusal = form_refused("shape", zero);
+        assert!(refusal.ends_with(other), "a stated zero join: {refusal}");
+        let mut null = changed(0, small);
+        null["write_join"] = Value::Null;
+        let refusal = form_refused("shape", null);
+        assert!(refusal.ends_with(other), "a null join: {refusal}");
+        for (join, buffer) in [(4 * unit, small), (transfer, large)] {
+            let shape = changed(join, buffer);
+            assert_eq!(input_refusal(&shape), None, "{join}");
+            let mut pair = Pair::golden();
+            reshaped(&mut pair, &shape);
+            shape_admitted(&pair, &shape);
+        }
+        let mut pair = Pair::golden();
+        let mut joined = shape("a", 0);
+        joined["write_join"] = 16_384.into();
+        set(&mut pair, 0, "shape", shape("a", 0));
+        set(&mut pair, 1, "shape", joined.clone());
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
+        assert!(named, "{refusal}");
+        set(&mut pair, 0, "shape", joined.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["shape"]), (0, &joined), "{record}");
+    }
 }
 
 #[test]

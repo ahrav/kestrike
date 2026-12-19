@@ -244,6 +244,42 @@ pub(crate) fn membership(
     storage.pool().capture_membership_lock()
 }
 
+pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
+    let _ = volume;
+    match join {
+        0 => Ok(()),
+        _ => Err("write_join: the start form joins no checkpoint units".to_owned()),
+    }
+}
+
+pub(crate) fn joins(join: u32) -> bool {
+    join == 0
+}
+
+pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> u32 {
+    let _ = volume;
+    1
+}
+
+pub(crate) fn stage_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    possible: &crate::storage::checkpoint::PossiblyNamed,
+    stage: &mut crate::storage::checkpoint::StagedCheckpoint,
+    (unit, count): (u32, u32),
+) -> Result<(), crate::storage::UnitRefused> {
+    match count {
+        1 => volume.stage_unit_write(possible, stage, unit),
+        _ => Err(crate::storage::UnitRefused::Range),
+    }
+}
+
+pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::UnitDone {
+    let _ = count;
+    crate::storage::UnitDone::Written { slot, unit }
+}
+
 macro_rules! forward_single_reach {
     () => {};
 }

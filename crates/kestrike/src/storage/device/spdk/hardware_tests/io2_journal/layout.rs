@@ -13,9 +13,10 @@ use crate::storage::device::BlockWrite;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{PART_HEADER, room_under};
 use crate::storage::{
-    CpuSet, EXTENT_PAYLOAD, HostShare, IO_UNIT, NodeMask, PlacementConfig, RecordConfig,
-    RecoveryLimits, Storage, StorageConfig, TEST_CLOCK, TEST_FEED, ValidatedConfig, VolumeConfig,
+    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
 };
+
+use super::volume_form::{joined, volume_on};
 
 /// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that displaces a member, the visible object of its key's fingerprint, appends both in one REPLACE, the widest record of a fill; a fill that displaces none appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
 const REMOVE_BYTES: usize = 57;
@@ -64,41 +65,6 @@ pub(super) fn arena(largest: usize, slots: usize, payload: usize) -> Result<usiz
     let roots = roots.and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok());
     let roots = roots.filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
     roots.ok_or_else(|| "classes: the sequence arena".to_owned())
-}
-
-/// The volume of a plan whose shape states its CPU pair: `payload` bytes behind `units` metadata units over a pool of `slots` slots, with the recovery helpers on `cpus`. Its values are those of the storage's test volume, the fixture that a shape with no pair takes, written out as the cell's binding in its start form writes its volume on a CPU set. The module is also laid over the tree that this kind's baseline executor is built from, whose cell chooses no fixture by the shape, whose binding holds no volume on a CPU set and whose storage holds no test volume on one, so the module calls none of the three; a case holds the values to that fixture. No call of it reads the thread's affinity.
-pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
-    VolumeConfig {
-        raw_bytes: payload + units as usize * IO_UNIT,
-        metadata_units: units,
-        slot_count: slots,
-        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),
-        read_ops: 2,
-        read_commands: 2,
-        read_ahead: 0,
-        metadata_commands: 1,
-        metadata_retries: 2,
-        clock: TEST_CLOCK,
-        feed: TEST_FEED,
-        block_roots: 0,
-        reserve_units: 1,
-        record: RecordConfig { chunk_len: 8192 },
-        nodes: NodeMask::from_nodes(&[0]).expect("node zero fits"),
-        maintenance: None,
-        recovery: RecoveryLimits {
-            cpus,
-            helpers: 2,
-            jobs: 4,
-            input_bytes: 4 * 4096,
-            output_bytes: 4 * 4096 * 24,
-            adopt: 4,
-            io: HostShare {
-                bytes: 1 << 40,
-                interval: 1,
-                owners: 1,
-            },
-        },
-    }
 }
 
 /// The plan of a journal tenure: the cell's shape, whose keys size the pool, the layout with its journal blocks, and the bounds the tenure's suffix opens under.
@@ -157,7 +123,7 @@ impl Planned {
     ///
     /// # Errors
     ///
-    /// The cell's refusal of the shape's payload or of its largest class, `keys: past usize`, the refusal of [`arena`], `storage config` or `index config` with the product's refusal of that configuration, or `storage` with the refusal of the engine's charge.
+    /// `configs` propagates errors from `shape.payload`, `shape.largest`, [`joined`] and [`arena`]. It returns `keys: past usize` when `shape.keys` exceeds `usize::MAX`. It labels storage and index configuration errors `storage config` and `index config`, and engine charge errors `storage`.
     pub(super) fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
         let (shape, layout) = (&self.shape, self.layout);
         let payload = shape.payload(&layout)?;
@@ -176,6 +142,7 @@ impl Planned {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
+        joined(&mut volume, values)?;
         volume.block_roots = arena(largest, slots, payload)?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

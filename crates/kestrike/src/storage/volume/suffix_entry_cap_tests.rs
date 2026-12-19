@@ -440,7 +440,11 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
         let slot = stage.slot();
         assert_eq!(
             done,
-            Some(UnitDone::Written { slot, unit }),
+            Some(UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }),
             "premise: the unit is written"
         );
         dev.volume

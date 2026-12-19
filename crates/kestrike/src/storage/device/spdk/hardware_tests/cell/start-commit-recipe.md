@@ -62,6 +62,11 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
 | `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
+| `joined` | the volume's checkpoint-unit write join, set to the shape's `write_join` | a `write_join` of 0 alone: the plan refuses any other, since the start commit's volume joins no checkpoint units |
+| `joins` | `true`: the merge admits every `write_join` its other bounds admit | whether `write_join` is 0, so the merge of the start form refuses a record with a join its plan refuses |
+| `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
+| `stage_run` | the volume's run staging, one checkpoint-unit write over the run's units | the unit write of the run's one unit, and `Range` for a run of another count |
+| `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -72,16 +77,20 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
-single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
-module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
-and two items of the binding cases (`cell/binding_tests.rs`). The first is the five block-device methods of the
-case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
-the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
-`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
-gated rig of `hardware_tests/gated/`, a module the start tree does not hold.
-The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/sim.rs`, one in `cell/owner_tests/reach.rs` and two in `cell/binding_tests.rs`, and none in any other
+`head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
+(`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
+plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), two items of the
+binding cases (`cell/binding_tests.rs`), and the bodies of the cases of a nonzero `write_join`. The first item of
+the binding cases is the five block-device methods of the case kernel `Settled` (`open_device`,
+`device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the start commit's `Kernel` does not
+declare, so the start tree compiles `Settled` with the other methods of `Kernel` alone. The second is the case
+`the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig of `hardware_tests/gated/`, a
+module the start tree does not hold. The cases of a nonzero `write_join` are two in `cell/owner_tests.rs` and one
+in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test function whose body stands inside the
+macro, since the start form refuses such a join at the plan; the start form declares each such case with an empty
+body. The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use
+in `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, two in
+`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
 `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
@@ -100,8 +109,17 @@ behind each pick and each accepted submit while it has recorded no loss; at each
 settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
 where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
 has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
-submits, read admissions and settles are among those calls. A run on the head form therefore makes those reads
-of the inner driver, and the table of the start commit makes none of them.
+submits, read admissions and settles are among those calls. The volume also makes that loss query at a
+checkpoint-unit command's success while it has observed no loss, for a loss the driver latched behind the
+table's last record. A run whose success a pick delivers as the inner driver latches its loss ends `Failed`
+through the read behind that pick: the poll records the loss, the volume's tick observes the recorded loss and
+halts its metadata ahead of applying the pick's terminals, and `apply_unit` then reads the volume's own loss
+flag, with no query of the driver, and keeps the run's `Failed`. A clean stop whose run ends `Failed` is cut
+there with `checkpoint-unit` and that result, and publishes no owner file. The cut ends the run's plan at the
+stop: the run makes no restart and no refill, its samples file closes the saturation and holds no restart
+line, so the run gives no stop time, and RECORD's `cut` keeps the stop's cut, with exit 1 and no MEASURE
+line. A run on the head form therefore
+makes those reads of the inner driver, and the table of the start commit makes none of them.
 
 The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
 around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
@@ -138,6 +156,27 @@ span's interval, ahead of the cold open and of the span's first operation, and t
 executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
 inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
 comparison of their rows.
+
+The binding file also holds the functions `joined`, `checkpoint_run`, `stage_run` and `run_written`, which
+`cell/owner.rs` calls for a shape's write join at its plan and for each checkpoint-unit write of a clean stop. In
+`cell/binding.rs` they forward to the volume's write join, its checkpoint run and its run staging, and build the
+run's `Written` result with its count, so a clean stop writes its units in runs of at most the checkpoint run. In
+`cell/binding_start.rs` the plan takes a `write_join` of 0 alone, the run is one unit, a run stages the unit write
+of its one unit, and the result is the start commit's `Written`, so a clean stop writes one unit a command, as the
+start commit's stop does. A shape with no `write_join` member reads 0 in both forms, so a baseline on the start
+form and a run on the head form under such a shape each write one unit a command; under a nonzero join the head
+form writes runs and the start form refuses the shape at its plan. The start form is no base of the
+measure of a clean stop in runs: the start commit predates the merges of `main` that this tree holds, so a run on
+the start form against a run on the head form would measure those merges beside the join. That measure's base
+is the second parent of the head's last merge of `main`, the commit of `main` that the head was last brought up
+to, built from its own tree: `f8d1b6de7a321abc19d72393acca8e8e8f3452cf` at the head that holds this text. The
+command `git merge-base HEAD origin/main` names the same commit ahead of the landing and behind a fetch of
+`origin` that holds that merge: before such a fetch it can name an older commit of `main`, and behind the
+landing it names the head itself. The measure's stop time is the saturation's `end_us` to the restart's
+`begin_us` of the run's samples file, less
+RECORD's `restart_wait_us`, the restart gate's wait on a gated run (null on an ungated run, which makes no
+wait). A tree that holds no `restart_wait_us` member records no such wait, so a base run of the measure runs
+ungated.
 
 The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
 calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach

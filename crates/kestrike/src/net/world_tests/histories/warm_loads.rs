@@ -832,9 +832,11 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             pass.polled = world.owner_polls;
             Advanced::Waiting
         }
-        Some(UnitDone::Written { slot: at, unit: of })
-            if !pass.reading && (at, of) == (slot, unit) =>
-        {
+        Some(UnitDone::Written {
+            slot: at,
+            unit: of,
+            count: 1,
+        }) if !pass.reading && (at, of) == (slot, unit) => {
             (pass.reading, pass.submitted) = (true, false);
             Advanced::Waiting
         }
@@ -842,9 +844,6 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             (pass.reading, pass.submitted) = (false, false);
             pass.unit += 1;
             Advanced::Waiting
-        }
-        Some(UnitDone::Failed { slot: at, unit: of }) if (at, of) == (slot, unit) => {
-            Advanced::Failed
         }
         Some(_) => Advanced::Failed,
     }

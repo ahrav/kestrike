@@ -4158,7 +4158,14 @@
         "storage::checkpoint::tests::a_stage_of_a_cut_the_slot_cannot_hold_or_encode_reserves_nothing",
         "storage::checkpoint::tests::a_publish_retry_keeps_a_later_stages_reservation",
         "storage::checkpoint::tests::publish_and_confirm_refuse_another_tenure_or_checkpoint_before_any_request",
-        "storage::checkpoint::tests::publish_and_confirm_refuse_a_record_outside_the_sets_tenure"
+        "storage::checkpoint::tests::publish_and_confirm_refuse_a_record_outside_the_sets_tenure",
+        "storage::volume::checkpoint_run_tests::a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order",
+        "storage::volume::checkpoint_run_tests::a_run_of_one_at_join_size_zero_is_the_unit_command",
+        "storage::volume::checkpoint_run_tests::a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_failed_run_fails_whole_and_its_retry_rewrites_every_unit",
+        "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
+        "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one"
       ],
       "controls": [
         {
@@ -4171,6 +4178,39 @@
         }
       ],
       "reference": "the store double's Hold and timeout arms, prefix byte images and a serving volume's captured device submissions and media under the simulator's Status and DropCompletion faults, and seeded random schedules; a slot freed at a tenure's start rests on the preservation model's END premise for the fence, so the record credits the in-tenure rules and the free set at the next tenure's start only conditionally; no in-tenure barrier exists, so a tenure of K slots publishes at most K captures; the publication proof keeps the reused unit of a member removed unrecorded out of a Publish, while a recorded removal lets the unit return once its block is durable and the recovery's replay of the suffix from the cut excludes the entry; once a cut is published an eviction of its entries needs the mutation suffix's tombstone, so P4 for entries evicted after publication is not credited here; the RESET witness is at the reader and store level: the warm attach consumes a slot load in production library code that no shipped binary runs, and an attach whose authority carries no warm source RESETs; no device path stages a checkpoint, submits its units or publishes outside tests, and no shipped binary builds a reader; a removal of a snapshot member during a pass makes the pass unpublishable only when the tenure's suffix did not record it (Capture::left); a removal the open suffix recorded lies at or above the pass's cut, so the replay from the cut excludes the member and the pass publishes (suffix-activation-records-before-acknowledgment); a member removed between the proof and the Publish's commit, like one evicted after it, is excluded by that same REMOVE record; a storage holds no tenure, so a proof names the shard and session its caller passes to cut_intact, and the OtherPass check ties a proof to its storage's pass only for a caller that passes the tenure that storage serves; likewise the Replaced check compares the proof's epoch with the one its caller passes, read from the storage that took the proof at the Publish, and a replacement during the Publish's store round trip is outside it; the engine-budget owner that sizes the capture writer reserves the layout's largest stage, since the budget has no refund"
+    },
+    {
+      "id": "checkpoint-runs-stay-inside-the-reserved-slot-and-fail-whole",
+      "property": "checkpoint-unit-runs",
+      "transition": "a checkpoint-unit write of a run of consecutive units of its stage's reserved slot through the metadata owner's journal cell, its Written terminal, a device failure, a submit that unwinds, the close with the run outstanding, a run torn by an unqualified landing beside a named checkpoint under the Atomic and the Sealed verdicts, the attach's write_join check and run bound over three geometries and one recovery I/O share, a run's write or a unit's read-back whose device success lands after a planned withdrawal, a storage withdrawal, a loss latched by the device or a close, a loss the driver latches at the deadline sample behind the table's poll on poll_terminals and on poll_storage, a driver loss query that unwinds at that success, the measurement cell's clean stop in runs with the warm open behind it, that stop cut inside a joined run with the cold open behind it, and that stop's last run whose success the capped driver's pick delivers as the device latches its loss, with the cold open behind it; on the simulated disk with no device, at write_join 0, the value the ebs and nvme kinds hold and the ebs attach shape states, and at a nonzero write_join, the value the hdd kind's record sets",
+      "invariant": "a run carries count consecutive units from its first, 1 <= count <= run, where run is 1 at write_join 0 and otherwise min(write_join, the maintenance buffer's length, the device's largest transfer, the recovery I/O share's bulk room) / 4096 and at least 1; a run lies inside its stage's reserved slot and its stage's units, and a run past the slot, the stage or run, of no unit or past u32::MAX is refused Range with no command staged and no unit recorded written; a staged run is one command over the run's contiguous range that carries the stage's retained bytes in order and records every unit of the run written to; its result names the slot, the first unit and the count, Written only at the run's own terminal while the volume admits checkpoint-unit commands and Failed whole on a device failure, an unwound submit, the close, or a success that lands after the volume closed, was lost, stopped its metadata or withdrew, the loss the driver latched behind the table's poll included, and a success whose driver loss query unwinds ends Failed once, and a retry writes every unit again from the retained bytes; a unit's read-back is one unit, and its result is Read with the unit's bytes only at its own terminal while the volume admits checkpoint-unit commands and Failed over that one unit, with count 1, on a device failure or a success that lands after the volume closed, was lost, stopped its metadata or withdrew; at write_join 0 every run is one unit, the command a unit write stages; a run torn by an unqualified landing leaves the store's record and the named slot as they were, the named slot loads every entry, and a reader of the torn slot fails each unit whose header identity, crc, sector identities or content its decoder refuses and loads the entries with no row on such a unit, and the torn slot stays unnamed; attach refuses a write_join that is no multiple of 4096 or above write_max with WriteJoin; the measurement cell's clean stop issues ceil(U / run) unit writes and the warm open behind it installs the same entries as at a run of one, a clean stop cut inside a joined run publishes no owner file and the next open is cold, and the capped driver the cell attaches through reports the loss its inner driver latched and that driver's loss word, so a clean stop whose last run's success is picked as the device latches its loss ends that run Failed, publishes no owner file and the next open is cold",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::checkpoint_run_tests::a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order",
+        "storage::volume::checkpoint_run_tests::a_run_above_a_nonzero_join_inside_the_stage_and_the_slot_is_refused_and_a_later_run_lands_at_its_units",
+        "storage::volume::checkpoint_run_tests::a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lost_fails_whole",
+        "storage::volume::checkpoint_run_tests::a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its_pickup_fails_whole",
+        "storage::volume::checkpoint_run_tests::a_run_of_one_at_join_size_zero_is_the_unit_command",
+        "storage::volume::checkpoint_run_tests::a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_failed_run_fails_whole_and_its_retry_rewrites_every_unit",
+        "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
+        "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one",
+        "storage::volume::checkpoint_run_tests::attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason",
+        "storage::volume::checkpoint_run_tests::the_checkpoint_run_is_the_least_of_the_join_the_maintenance_buffer_and_the_share_s_bulk_room",
+        "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries",
+        "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold",
+        "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
+        "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
+        "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::checkpoint_run_tests::a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged",
+          "violation": "a staged run's abandon quarantines the slot and a refused run's leaves it free"
+        }
+      ],
+      "reference": "the contracts of Volume::stage_unit_run in crates/kestrike/src/storage/volume/checkpoint.rs, of the checkpoint run in crates/kestrike/src/storage/volume/attach.rs and of the checkpoint-unit terminals of Volume::apply_metadata and Volume::apply_unit in crates/kestrike/src/storage/volume/metadata.rs, and ReservedBeforeWrite and LossIsFaultLocal in crates/kestrike/src/storage/checkpoint.rs"
     },
     {
       "id": "checkpoint-streamed-guard-on-helpers",
@@ -18523,7 +18563,8 @@
         "storage::volume::sealed_probe_states_tests::a_whole_older_root_at_byte_32768_beside_a_whole_slot_a_of_this_version_refuses_foreign_at_slot_b",
         "storage::recovery::sealed_tests::a_candidate_whose_byte_offset_passes_32_bits_reads_no_root_over_a_first_block_that_records_8192_bytes",
         "storage::recovery::sealed_tests::a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offset_alone",
-        "storage::volume::sealed_sim_tests::zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats"
+        "storage::volume::sealed_sim_tests::zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats",
+        "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one"
       ],
       "controls": [
         {
@@ -21211,7 +21252,14 @@
         "storage::recovery::checkpoint_tests::a_one_unit_slot_whose_unit_is_damaged_peaks_within_its_charged_bytes",
         "storage::recovery::checkpoint_tests::a_unit_opening_two_long_entries_beside_an_unread_unit_0_peaks_within_its_charged_bytes",
         "storage::recovery::checkpoint_tests::a_cut_entry_resuming_off_the_row_the_undecoded_units_place_it_loads_cold",
-        "storage::volume::warm::tests::a_live_warm_volume_writes_no_metadata_block"
+        "storage::volume::warm::tests::a_live_warm_volume_writes_no_metadata_block",
+        "storage::volume::checkpoint_run_tests::a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order",
+        "storage::volume::checkpoint_run_tests::a_run_of_one_at_join_size_zero_is_the_unit_command",
+        "storage::volume::checkpoint_run_tests::a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged",
+        "storage::volume::checkpoint_run_tests::a_failed_run_fails_whole_and_its_retry_rewrites_every_unit",
+        "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
+        "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one"
       ],
       "controls": [
         {

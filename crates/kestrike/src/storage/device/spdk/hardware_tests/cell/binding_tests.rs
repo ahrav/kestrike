@@ -402,6 +402,133 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
+/// Direct references to the volume's `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written` in
+/// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
+#[test]
+fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
+    const HEAD_ONLY: [&str; 6] = [
+        ".write_join =",
+        "volume.write_join",
+        "volume().write_join",
+        ".checkpoint_run()",
+        ".stage_unit_run(",
+        "UnitDone::Written {",
+    ];
+    let outside_head_form = |text: &str| {
+        let opening = concat!("head_form", "! {");
+        let mut kept = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(opening) {
+            kept.push_str(&rest[..at]);
+            let body = &rest[at + opening.len() - 1..];
+            let mut depth = 0_i32;
+            let end = body.char_indices().find(|&(_, c)| {
+                depth += i32::from(c == '{') - i32::from(c == '}');
+                c == '}' && depth == 0
+            });
+            let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
+            rest = &body[end..];
+        }
+        kept.push_str(rest);
+        kept
+    };
+    let held = outside_head_form(concat!(
+        "a();\nsuper::binding::head_form",
+        "! { x.checkpoint_run(); { y(); } }\nb();\n"
+    ));
+    assert_eq!(held, "a();\nsuper::binding::\nb();\n");
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    const ENTRIES: usize = 1024;
+    const BYTES: u64 = 4 << 20;
+    let mut files = Vec::new();
+    for directory in ["", "owner_tests", "measure"] {
+        let entries: Vec<_> = (std::fs::read_dir(cell.join(directory)).unwrap())
+            .take(ENTRIES + 1)
+            .collect();
+        assert!(
+            entries.len() <= ENTRIES,
+            "{directory}: above {ENTRIES} entries"
+        );
+        for entry in entries {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let name = path
+                .strip_prefix(&cell)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+            if name.ends_with(".rs") && !own.contains(&name.as_str()) {
+                let regular = entry.file_type().unwrap().is_file();
+                assert!(regular, "{name}: a source that is no regular file");
+                files.push((name, path));
+            }
+        }
+    }
+    assert!(files.len() > 40 && files.len() < ENTRIES, "{}", files.len());
+    let read = |path: &std::path::Path| {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .unwrap();
+        let held = file.metadata().unwrap();
+        assert!(held.is_file() && held.len() <= BYTES, "{}", path.display());
+        let mut text = String::new();
+        file.take(BYTES + 1).read_to_string(&mut text).unwrap();
+        assert!(text.len() as u64 <= BYTES, "{}", path.display());
+        text
+    };
+    let mut named = Vec::new();
+    for (name, path) in files {
+        let text = outside_head_form(&read(&path));
+        let found = HEAD_ONLY.iter().filter(|item| text.contains(*item));
+        named.extend(found.map(|item| format!("{name}: {item}")));
+    }
+    assert_eq!(named, Vec::<String>::new());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let (head, start) = (
+        uncommented(include_str!("binding.rs")),
+        uncommented(include_str!("binding_start.rs")),
+    );
+    let forward = "volume.write_join = join;";
+    let control = uncommented(&format!("// {forward}\n/* {forward}\n/* */ */\nkept();\n"));
+    assert_eq!(control.trim(), "kept();", "a forward in a comment");
+    for item in [
+        forward,
+        "volume.checkpoint_run()",
+        "volume.stage_unit_run(",
+        "UnitDone::Written { slot, unit, count }",
+    ] {
+        assert_eq!(head.contains(item), head_form, "{item}");
+        assert!(!start.contains(item), "{item}");
+    }
+}
+
+/// `uncommented` strips line comments and nested block comments. It recognizes `//` and `/*` as comment openers even inside string literals.
+fn uncommented(source: &str) -> String {
+    let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
+    while let Some(next) = rest.chars().next() {
+        if rest.starts_with("/*") {
+            (depth, rest) = (depth + 1, &rest[2..]);
+        } else if depth > 0 && rest.starts_with("*/") {
+            (depth, rest) = (depth - 1, &rest[2..]);
+        } else if depth == 0 && rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else {
+            if depth == 0 {
+                code.push(next);
+            }
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    code
+}
+
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
@@ -445,7 +572,10 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
+        ("merge_tests.rs".to_owned(), 1),
+        ("owner_tests.rs".to_owned(), 2),
         ("owner_tests/reach.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
     .into();
@@ -771,6 +901,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 
@@ -898,8 +1029,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures.
-const REPLACEMENTS: [(&str, &str, &str); 56] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
+const REPLACEMENTS: [(&str, &str, &str); 61] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1061,6 +1192,45 @@ const REPLACEMENTS: [(&str, &str, &str); 56] = [
         TENURE,
         concat!("    storage.pool().capture_membership", "_guard()\n"),
         concat!("    storage.pool().capture_membership", "_lock()\n"),
+    ),
+    (
+        RUN,
+        concat!("    volume.write_join = join;\n", "    Ok(())\n"),
+        concat!(
+            "    let _ = volume;\n",
+            "    match join {\n",
+            "        0 => Ok(()),\n",
+            "        _ => Err(\"write_join: the start form joins no checkpoint units\".to_owned()),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        concat!("    let _ = join;\n", "    true\n"),
+        "    join == 0\n",
+    ),
+    (
+        RUN,
+        "    volume.checkpoint_run()\n",
+        concat!("    let _ = volume;\n", "    1\n"),
+    ),
+    (
+        RUN,
+        "    volume.stage_unit_run(possible, stage, (unit, count))\n",
+        concat!(
+            "    match count {\n",
+            "        1 => volume.stage_unit_write(possible, stage, unit),\n",
+            "        _ => Err(crate::storage::UnitRefused::Range),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        "    crate::storage::UnitDone::Written { slot, unit, count }\n",
+        concat!(
+            "    let _ = count;\n",
+            "    crate::storage::UnitDone::Written { slot, unit }\n",
+        ),
     ),
     (
         VERDICT,

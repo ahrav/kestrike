@@ -56,6 +56,13 @@ pub(crate) struct Values {
     pub(crate) table_depth: u16,
     /// The plan's metadata commands, and the maintenance pool's count.
     pub(crate) metadata_commands: u32,
+    /// A zero `write_join` preserves the six-member JSON form.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) write_join: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Values {
@@ -67,6 +74,7 @@ impl Values {
             buffer_bytes: BUFFER_BYTES,
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
+            write_join: 0,
         }
     }
 
@@ -138,7 +146,8 @@ where
 }
 
 impl Record {
-    /// `parse` reads one JSON object with exactly the six members, each a digits-only whole number of its type.
+    /// `parse` reads one JSON object with exactly the six members and an optional seventh, `write_join`, each a
+    /// digits-only whole number of its type. An absent `write_join` reads 0.
     ///
     /// # Errors
     ///
@@ -147,21 +156,27 @@ impl Record {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let read = || {
             let root = json::parse(bytes)?;
-            let [
-                read_ops,
-                read_commands,
-                read_ahead,
-                buffer_bytes,
-                table_depth,
-                metadata_commands,
-            ] = Field::root(&root).members([
-                "read_ops",
-                "read_commands",
-                "read_ahead",
-                "buffer_bytes",
-                "table_depth",
-                "metadata_commands",
-            ])?;
+            let (
+                [
+                    read_ops,
+                    read_commands,
+                    read_ahead,
+                    buffer_bytes,
+                    table_depth,
+                    metadata_commands,
+                ],
+                [write_join],
+            ) = Field::root(&root).members_with(
+                [
+                    "read_ops",
+                    "read_commands",
+                    "read_ahead",
+                    "buffer_bytes",
+                    "table_depth",
+                    "metadata_commands",
+                ],
+                ["write_join"],
+            )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
                 read_commands: whole(&read_commands, u32::MAX)?,
@@ -169,6 +184,7 @@ impl Record {
                 buffer_bytes: whole(&buffer_bytes, u32::MAX)?,
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
+                write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;

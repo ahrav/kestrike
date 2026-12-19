@@ -658,6 +658,7 @@ pub(crate) fn initialize<P: Platform>(
         read_commands: config.volume().read_commands,
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
+        write_join: config.volume().write_join,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
         clock: config.volume().clock,
