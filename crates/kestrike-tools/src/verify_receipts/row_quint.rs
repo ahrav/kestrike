@@ -101,6 +101,7 @@ const UNNAMED_TOOLS: &str = "missing-provenance";
 /// A join's receipt binds the record of its shards under this input name.
 const SHARD_RECORD: &str = "quint-shards.json";
 const COMPLETED: &str = "completed";
+const STORED: &str = "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE";
 
 /// `rejection` is the line by which the lane's run rejects the row's mutant: `control <case>:
 /// <declared outcome>`, for the one control of the row's record that is the mutant. A control
@@ -280,6 +281,10 @@ impl Arm for Quint {
         completed && joined && unnamed
     }
 
+    fn unstored(&self) -> Result<(), Fault> {
+        Err(refusal(STORED))
+    }
+
     /// The arm runs no recipe: the Quint lane's run needs the lane's pinned tools, and no row
     /// is judged by a clean-tree run of it.
     ///
@@ -292,8 +297,7 @@ impl Arm for Quint {
         _copy: &Scratch<'_>,
         _evidence: &Path,
     ) -> Result<Option<String>, Fault> {
-        let stored = "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE";
-        Err(refusal(stored))
+        Err(refusal(STORED))
     }
 
     /// Under `mutant` the plan stands where one control of the row's record is the row's

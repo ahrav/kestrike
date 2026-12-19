@@ -190,6 +190,12 @@ pub(super) trait Arm {
         false
     }
 
+    /// Implementations can override `unstored` to reject a row before [`live`] creates the
+    /// scratch copy for [`Arm::recipe`].
+    fn unstored(&self) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
     /// line.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault>;
@@ -535,6 +541,7 @@ fn live(
         arm.bound(evidence)?;
         return judged_from(evidence);
     }
+    arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {

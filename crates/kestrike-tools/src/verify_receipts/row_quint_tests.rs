@@ -392,6 +392,13 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    let ahead = Quint.unstored().expect_err("no recipe");
+    let ahead = ahead.reason().to_string();
+    assert!(
+        ahead.starts_with("the arm of the job quint runs no recipe of its lane")
+            && ahead.ends_with("with EVIDENCE"),
+        "{ahead}"
+    );
     if !shared.is_empty() {
         let refused = Worktree::within(top, &environ, &head, |_| Ok(()));
         let reason = refused.expect_err("no copy").reason().to_string();
