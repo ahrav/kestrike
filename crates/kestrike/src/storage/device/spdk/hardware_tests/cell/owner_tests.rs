@@ -12,7 +12,7 @@ use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
