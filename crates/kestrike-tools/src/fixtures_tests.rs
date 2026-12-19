@@ -417,7 +417,7 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
         };
         let serial = || run(name, &[], &directory, stdout.clone(), limit);
         let pooled =
-            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout.clone(), limit);
+            || crate::fixtures::pooled::started(name, &[], &directory, stdout.clone(), limit);
         type Started<'a> = &'a dyn Fn() -> Result<(), Failure>;
         let starts: [(&str, Started<'_>); 2] = [
             ("the serial start", &serial),
