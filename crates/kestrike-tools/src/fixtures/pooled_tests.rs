@@ -795,8 +795,7 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
     let scratch = Scratch::new("quint-unlimited");
     let exe = scratch.0.join("quint");
     super::super::tests::script(&exe, "#!/bin/sh\nexit 9\n");
-    let result =
-        super::super::quint::run_with_limit(exe.as_os_str(), &[], &scratch.0, Stdio::null, None);
+    let result = super::started(exe.as_os_str(), &[], &scratch.0, Stdio::null, None);
     assert!(
         matches!(result, Err(super::super::quint::Failure::Exit(status)) if status.code() == Some(9))
     );
@@ -936,13 +935,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let (outcome, elapsed, pinned) = thread::scope(|scope| {
         let pin = scope.spawn(|| member(&marker, &token));
         let at = std::time::Instant::now();
-        let outcome = super::super::quint::run_with_limit(
-            quint.as_os_str(),
-            &[],
-            &scratch.0,
-            Stdio::null,
-            Some(limit),
-        );
+        let outcome = super::started(quint.as_os_str(), &[], &scratch.0, Stdio::null, Some(limit));
         let elapsed = at.elapsed();
         (outcome, elapsed, pin.join().expect("the pin's thread ends"))
     });
@@ -1259,11 +1252,7 @@ fn readable(end: &std::os::fd::OwnedFd, wait: Duration) -> bool {
 fn stalled(
     limit: Duration,
     signal: Option<i32>,
-) -> (
-    Result<super::super::quint::Started, super::super::quint::Failure>,
-    Duration,
-    bool,
-) {
+) -> (Result<(), super::super::quint::Failure>, Duration, bool) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
@@ -1307,7 +1296,7 @@ fn stalled(
             }
         });
         let at = std::time::Instant::now();
-        let outcome = super::super::quint::launched(quint.as_os_str(), set, limit, &recorded);
+        let outcome = super::limited(quint.as_os_str(), set, limit, &recorded);
         let elapsed = at.elapsed();
         drop(done);
         (outcome, elapsed)
@@ -1318,14 +1307,10 @@ fn stalled(
 
 /// `cut` holds the outcome of a stalled start to a cut by `cause`: the start's child was reaped
 /// with SIGKILL as its end, inside five seconds and ahead of the case's release of the hook, and
-/// the stand-in stayed unstarted. A start that returned a running job is ended and reaped.
+/// the stand-in stayed unstarted.
 #[cfg(target_os = "linux")]
 fn cut(
-    stalled: (
-        Result<super::super::quint::Started, super::super::quint::Failure>,
-        Duration,
-        bool,
-    ),
+    stalled: (Result<(), super::super::quint::Failure>, Duration, bool),
     cause: super::super::quint::Cause,
 ) {
     use super::super::quint::Failure;
@@ -1333,11 +1318,7 @@ fn cut(
 
     let (outcome, elapsed, ran) = stalled;
     let failure = match outcome {
-        Ok(mut job) => {
-            let _ = job.child.kill();
-            let _ = job.child.wait();
-            panic!("the stalled start returned a job {elapsed:?} in");
-        }
+        Ok(()) => panic!("the stalled start returned a job {elapsed:?} in"),
         Err(failure) => failure,
     };
     let Failure::Group {
@@ -1385,7 +1366,7 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
-    use super::super::quint::{Cause, Failure, launched};
+    use super::super::quint::{Cause, Failure};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
 
@@ -1402,16 +1383,11 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
         settled.store(true, Ordering::SeqCst);
     };
     let at = std::time::Instant::now();
-    let outcome = launched(quint.as_os_str(), set, Duration::from_secs(60), &|| {
+    let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &|| {
         Some(libc::SIGHUP)
     });
     let elapsed = at.elapsed();
     release.send(()).expect("the start's thread waits");
-    if let Ok(mut job) = outcome {
-        let _ = job.child.kill();
-        let _ = job.child.wait();
-        panic!("the start returned a job");
-    }
     let Err(Failure::Group {
         cause,
         end: Err(error),
@@ -1423,8 +1399,7 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
     assert_eq!(
         error.to_string(),
-        "the start stayed out 10 seconds behind its cut; its permit was taken from it, so it \
-         starts no Quint"
+        "the start stayed out behind its cut; its permit is taken, so it starts no Quint"
     );
     assert!(
         elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(20),
@@ -1444,7 +1419,7 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
-    use super::super::quint::{Cause, Failure, launched};
+    use super::super::quint::{Cause, Failure};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::{Mutex, mpsc};
@@ -1508,7 +1483,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
         }
         stands.get().then_some(libc::SIGHUP)
     };
-    let outcome = launched(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
+    let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
     release.send(()).expect("the start's thread waits");
     let resumed = ended.recv_timeout(Duration::from_secs(30));
     let left = ended.recv_timeout(Duration::from_secs(30));
@@ -1520,11 +1495,6 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
     unsafe { libc::write(opened.as_raw_fd(), (&raw const byte).cast(), 1) };
     if let Some(mut child) = standing.join().expect("the second child's thread ends") {
         let _ = child.wait();
-    }
-    if let Ok(mut job) = outcome {
-        let _ = job.child.kill();
-        let _ = job.child.wait();
-        panic!("the start returned a job");
     }
     let Err(Failure::Group {
         cause,
@@ -1650,12 +1620,12 @@ fn a_signal_recorded_between_two_jobs_starts_no_second_job() {
 #[cfg(target_os = "linux")]
 #[test]
 fn pooled_quint_refuses_executable_text_without_a_shebang() {
-    use super::super::quint::{Failure, run_with_limit};
+    use super::super::quint::Failure;
 
     let scratch = Scratch::new("pooled-quint-format");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "printf 'started\\n' > started\nexit 9\n");
-    let result = run_with_limit(
+    let result = super::started(
         quint.as_os_str(),
         &[],
         &scratch.0,
@@ -1687,8 +1657,7 @@ fn pooled_children_close_inheritable_descriptors() {
     let script = format!("#!/bin/sh\n[ ! -e /proc/self/fd/{fd} ]\n");
     super::super::tests::script(&exe, &script);
     assert!(!std::process::Command::new(&exe).status().unwrap().success());
-    super::super::quint::run_with_limit(exe.as_os_str(), &[], &scratch.0, Stdio::null, None)
-        .unwrap();
+    super::started(exe.as_os_str(), &[], &scratch.0, Stdio::null, None).unwrap();
     drop(held);
 }
 
@@ -2089,4 +2058,17 @@ fn the_measure_of_a_value_is_the_length_of_its_compact_text() {
         let one = Text::from_code_points([code]).unwrap();
         measured(&Value::String(one));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_read_takes_a_starts_permit_and_every_other_read_takes_none() {
+    use std::os::fd::AsRawFd;
+
+    let permit = permit().expect("the permit is made");
+    let copy = permit.try_clone().expect("the permit is copied");
+    assert!(took(copy.as_raw_fd()), "the first read takes the permit");
+    assert!(!took(permit.as_raw_fd()), "a second read took the permit");
+    assert!(!took(copy.as_raw_fd()), "a third read took the permit");
+    assert!(!took(-1), "a failed read took a permit");
 }
