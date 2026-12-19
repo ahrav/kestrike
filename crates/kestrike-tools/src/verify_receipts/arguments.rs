@@ -50,7 +50,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     rerun inherit no CARGO_PROFILE_* variable of the caller's: the lane's script exports its\n\
     own values, and the other two hold the lane's three values of the dev profile alone. A\n\
     profile that a Cargo configuration file states, the compiler's flags and a compiler\n\
-    wrapper stay the caller's. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    wrapper stay the caller's. The reading and a rerun run under a home directory of their\n\
+    own beside their scratch copy, which goes with the copy, and read the caller's rustup\n\
+    and Cargo homes: RUSTUP_HOME and CARGO_HOME as the caller names them, and for one that\n\
+    the caller does not name .rustup or .cargo below the caller's HOME. A test that writes\n\
+    below its HOME so leaves the caller's home as it stood; a test's other writes are not\n\
+    bounded. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
     failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
     old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\

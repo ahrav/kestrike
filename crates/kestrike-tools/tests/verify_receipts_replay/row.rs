@@ -14,7 +14,8 @@
 //! text the mutant's target holds in the copy, so a mutant run is a function of the one line
 //! the command changed.
 //!
-//! Every case holds the run to its one write: the checkout's files, its index and the evidence
+//! Every case holds the run to its one write: the checkout's files, its index, the evidence
+//! and the caller's home directory
 //! stand as they stood, the temporary directory holds no scratch copy, the repository lists
 //! its one worktree, and the receipts' directory holds the one receipt or nothing, or, where
 //! the run refuses that directory, the file that stood there. The
@@ -460,7 +461,12 @@ exec "$git" "$@"
 /// scratch copy is one of the two children
 /// that the command starts itself, the reading of the package's targets and the reproducer
 /// with its build, and requires the path of the copy's own lock file under Cargo's name for
-/// it: a file in the receipts' directory says which of the two a call held otherwise. So it does where
+/// it: a file in the receipts' directory says which of the two a call held otherwise. Such a
+/// call also requires, as its home directory, the directory `home` beside its copy's
+/// worktree, open to its owner alone: a file in the receipts' directory names the call that
+/// held another. With `ROW_STANDIN=caller-homes` it looks the caller's installs up as the
+/// toolchain manager and Cargo do, in the home that each is given by its own name and else
+/// below the home directory, and a file names the call that found none. So it does where
 /// `ROW_STANDIN=linked-lock`, under which no Cargo may start. A word that opens with `+`, by
 /// which a caller names a toolchain, is stepped past.
 const CARGO: &str = r#"#!/bin/sh
@@ -484,7 +490,14 @@ case "$PWD" in
           || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
       *)
         [ "${CARGO_RESOLVER_LOCKFILE_PATH-}" = "$PWD/Cargo.lock" ] \
-          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy" ;;
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy"
+        [ "${HOME-}" = "${PWD%/tree}/home" ] && [ "$(stat -c %a "$HOME" 2> /dev/null)" = 700 ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-$1-held-no-home-of-its-copy"
+        if [ "${ROW_STANDIN-}" = caller-homes ]; then
+          [ -d "${RUSTUP_HOME:-${HOME-}/.rustup}/toolchains/${RUSTUP_TOOLCHAIN-}" ] \
+            && [ -d "${CARGO_HOME:-${HOME-}/.cargo}/registry" ] \
+            || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-$1-found-no-install-of-the-caller"
+        fi ;;
     esac
     [ "${ROW_STANDIN-}" != linked-lock ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-ran-over-a-linked-lock-file" ;;
@@ -558,7 +571,9 @@ esac
 /// says so: at 20 the change is a line added to a tracked file other than the target, which
 /// the later test puts back, and at 21 an empty commit, which the later test takes off the
 /// copy's `HEAD` again, both tests passing; at 22 the earlier test adds the line and fails
-/// with the row's text. The
+/// with the row's text. At 23 each test leaves a file below its home directory, as a test
+/// that keeps its state there does, and the first unit's test then fails with the row's
+/// text. The
 /// stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
@@ -627,6 +642,9 @@ case "$step:$id" in
     printf 'a line during the first rerun\n' >> ../../verification/e/statements.md
     failed "the counter moved by 2, the statement has 1" ;;
   22:unit::one) : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started" ;;
+  23:*)
+    mkdir -p "$HOME/.tmp/replay-tests" && : > "$HOME/.tmp/replay-tests/$id" || exit 9
+    [ "$id" != unit::one ] || failed "the counter moved by 2, the statement has 1" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -700,7 +718,9 @@ struct Case {
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
     /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
-    /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
+    /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
+    /// `caller-homes` the caller's home directory holds the caller's installs of the
+    /// toolchain manager and of Cargo. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
     /// The row the command names.
@@ -956,6 +976,14 @@ fn ran(case: &Case) -> Ran {
         git(&other, &["init", "-q", "-b", "main", "--template="]).expect("it is a repository");
         let told = "another repository's commit";
         git(&other, &["commit", "-q", "--allow-empty", "-m", told]).expect("it holds a commit");
+    }
+    // The caller's installs below the caller's home directory, where the toolchain manager
+    // and Cargo look for them under a caller who names no home of theirs: the directory of the
+    // toolchain that the fixture's workflow states, and Cargo's registry.
+    if case.standin == "caller-homes" {
+        for install in [".rustup/toolchains/1.99.0", ".cargo/registry"] {
+            fs::create_dir_all(home.join(install)).expect("the caller's install is made");
+        }
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -1996,6 +2024,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "such a caller with no stored lane run",
         shows: "the lane's own recipe: the lane's steps are handed no variable of a Cargo profile, so the lane builds under the three values that its script exports and under no value of the caller's, and the rerun behind the lane's run builds as the rerun on a stored run does",
         stored: false, standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "tests that keep their state below their home directory",
+        shows: "the receipt is the one write: a file written into the caller's home directory: the reading of the package's targets and each rerun run under a home directory of their copy's own, made beside the copy's worktree for the caller alone, so a selected test that writes below its home writes beside the copy, what it wrote goes with the copy, and the caller's home stands as it stood; the homes of the toolchain manager and of Cargo stay the caller's, below the caller's home directory, where the stand-in Cargo of both children finds the caller's installs",
+        row: UNITS, standin: "caller-homes", mutant: [OLD, "fetch_add(23, Ordering::Relaxed)"],
+        said: REJECTION, ..REJECTED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],

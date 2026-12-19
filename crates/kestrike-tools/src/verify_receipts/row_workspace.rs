@@ -8,7 +8,10 @@
 //! profile. A rerun builds a mutated copy as the lane builds the
 //! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
 //! and the lane's values of the dev profile, the only values of a profile that its
-//! environment holds. A mutant run ends as a mismatch only at a selected test
+//! environment holds. The command's own two children, the reading of a package's targets and
+//! the reproducer, run under a home directory of their copy's own, made beside the copy's
+//! worktree for the caller alone, as the lane's steps do, and read the caller's homes of the
+//! toolchain manager and of Cargo. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
@@ -712,11 +715,23 @@ fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
 /// Cargo on another workspace has that Cargo resolve from the copy's lock file as well, and
 /// fails under `--locked`.
 ///
+/// The two children run under a home directory of their copy's own: `HOME` names the
+/// directory `home` beside the copy's worktree, which [`Scratch::fresh`] makes here for the
+/// caller alone and which goes with the copy. What a child or a selected test writes below
+/// its home directory, a state directory or a cache say, so stands beside the copy and not
+/// in the caller's home. The homes of the toolchain manager and of Cargo stay the caller's,
+/// by [`housed`], so both read the caller's installs. The home is a place for a test that
+/// writes where its `HOME` sends it, and no bound on a test's writes: a test that takes its
+/// home from the user database, that follows another variable of the caller's that names a
+/// place, an XDG base directory say, or that names a path itself writes there.
+///
 /// # Errors
 ///
-/// The refusals of [`inherited`] and of [`built`].
+/// The refusals of [`inherited`] and of [`built`]; and an entry stands at the home's name
+/// beside the worktree, or the directory cannot be made.
 fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Environ, Fault> {
     let mut environ = inherited(caller)?;
+    housed(&mut environ, caller, &copy.fresh("home")?);
     for name in BUILD_DIRECTORIES {
         environ::set(&mut environ, name, copy.beside("target").into());
     }
@@ -997,7 +1012,8 @@ fn step(
 }
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, with a build directory beside the copy's worktree, under the lane's
+/// the reproducer, with a build directory and a home directory beside the copy's worktree,
+/// under the lane's
 /// compiler and profile, and without the caller's
 /// step files, start-up files, lock file's path, profile variables, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
@@ -1150,6 +1166,25 @@ fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
         environ::set(environ, name, value.into());
     }
     Ok(())
+}
+
+/// `housed` gives `environ` the home directory `home` in the place of the caller's, behind
+/// naming the caller's homes of the toolchain manager and of Cargo in it. Each of [`HOMES`]
+/// that `caller` does not name, or names empty, is set to its directory below the caller's
+/// own `HOME`, where the toolchain manager and Cargo look for it under that caller, so a
+/// child under the new home reads the caller's installs. A home that the caller names stays
+/// as `environ` holds it, which is an absolute path behind [`inherited`]. For a caller whose
+/// `HOME` is unset or empty, a home that the caller does not name is the relative path
+/// `.rustup` or `.cargo`, which a child reads inside the scratch copy's worktree, where no
+/// install stands.
+fn housed(environ: &mut Environ, caller: &Environ, home: &Path) {
+    let stood = environ::get(caller, "HOME").cloned().unwrap_or_default();
+    for (name, below) in HOMES {
+        if environ::get(caller, name).is_none_or(|named| named.is_empty()) {
+            environ::set(environ, name, Path::new(&stood).join(below).into());
+        }
+    }
+    environ::set(environ, "HOME", home.into());
 }
 
 impl Arm for Workspace {

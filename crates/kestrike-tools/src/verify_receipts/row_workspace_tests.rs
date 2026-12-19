@@ -5,6 +5,7 @@
 //! count of Cargo's jobs and the workflow's own pins.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::super::admit::WORKFLOW;
@@ -12,8 +13,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne,
-    built, child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS,
+    borne, built, child, children, failed, halt, held, inherited, pinned, settled, stored,
+    unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -391,6 +393,86 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
         let (held, own) = held.expect("the copy is made and closed");
         assert!(own.ends_with("tree/Cargo.lock"), "{own:?}");
         assert_eq!(held, Some(own.into()), "the caller holds {caller:?}");
+    }
+}
+
+/// The command's own two children, the reading of the package's targets and the reproducer,
+/// run under a home directory of their copy's own. What they hold names as `HOME` the
+/// directory `home` beside their copy's worktree, which the command made for the caller
+/// alone, whatever home the caller holds: a test that writes below its home writes beside the
+/// copy, and the directory goes with the copy. The caller's installs of the toolchain manager
+/// and of Cargo stay the ones the children read. A home of either that the caller names stays
+/// as named, a relative one joined behind the caller's directory; one that the caller does
+/// not name, or names empty, is `.rustup` or `.cargo` below the caller's own home, where both
+/// look for it under the caller's `HOME`, and that relative path for a caller with no home.
+/// The path of the copy's lock file stays bound. The caller's home of the case is a path
+/// that names no directory, so no home of a user is read or written.
+#[test]
+fn the_command_s_own_children_hold_a_home_of_their_copy_and_the_caller_s_installs() {
+    let repository = repository("row-home", &[("Cargo.lock", b"version = 4\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-home-tmp-", beside).expect("a directory"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
+    let here = std::env::current_dir().expect("the working directory reads");
+    let caller = "/caller/home";
+    let joined = here.join("toolchains/rustup").into_os_string();
+    for (home, named, read) in [
+        (
+            Some(caller),
+            [None, None],
+            ["/caller/home/.rustup".into(), "/caller/home/.cargo".into()],
+        ),
+        (
+            Some(caller),
+            [Some("/caller/rustup"), Some("")],
+            ["/caller/rustup".into(), "/caller/home/.cargo".into()],
+        ),
+        (
+            Some(caller),
+            [Some("toolchains/rustup"), Some("/caller/cargo")],
+            [joined, "/caller/cargo".into()],
+        ),
+        (None, [None, None], [".rustup".into(), ".cargo".into()]),
+    ] {
+        let mut environ = tracked_tree::environ();
+        environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+        let names = ["HOME"].into_iter().chain(HOMES.map(|(name, _)| name));
+        for (name, value) in names.zip([home].into_iter().chain(named)) {
+            match value {
+                Some(value) => environ::set(&mut environ, name, value.into()),
+                None => environ::remove(&mut environ, name),
+            }
+        }
+        let held = Scratch::within(top, &environ, &head, |copy| {
+            let children = children(&environ, workflow, copy)?;
+            let held = |name: &str| environ::get(&children, name).cloned();
+            let own = copy.beside("home");
+            let made = fs::symlink_metadata(&own).ok();
+            let made = made.map(|made| (made.is_dir(), made.mode() & 0o777));
+            let homes = HOMES.map(|(name, _)| held(name).unwrap_or_default());
+            let lock = (held(LOCKFILE_PATH), copy.tree().join("Cargo.lock"));
+            Ok((held("HOME"), own, made, homes, lock))
+        });
+        let (held, own, made, homes, lock) = held.expect("the copy is made and closed");
+        let caller = (home, named);
+        assert_eq!(
+            held,
+            Some(own.clone().into()),
+            "the caller holds {caller:?}"
+        );
+        assert_eq!(made, Some((true, 0o700)), "the caller holds {caller:?}");
+        assert!(!own.exists(), "the home goes with the copy");
+        assert_eq!(homes, read, "the caller holds {caller:?}");
+        assert_eq!(lock.0, Some(lock.1.into()), "the caller holds {caller:?}");
     }
 }
 
