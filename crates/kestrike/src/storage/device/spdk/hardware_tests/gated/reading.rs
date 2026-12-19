@@ -888,7 +888,7 @@ pub(crate) struct Retained {
     /// the record follows one.
     parked: Option<Parked>,
     /// The place among the writes of the write whose completion that hold withheld, for a landed hold: the
-    /// last write the record states at the hold's range.
+    /// last write the record states that shares a byte with the hold's range, which is of that range.
     landed: Option<usize>,
     /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
     /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
@@ -949,10 +949,14 @@ impl Retained {
     /// second `unheld` line behind it are none of the wrapper's: taken, a hold's line there would have a
     /// trip record of that hold read as the cycle's held unit.
     ///
-    /// A landed hold withheld the completion of a write the wrapper stated and passed on. So the last
-    /// write the record states at a landed hold's range is that write, with no terminal: the wrapper
-    /// states a hold behind no write of the range that completed, failed or was refused, and behind no
-    /// range it stated no write of. The hold keeps that write's place: its digests are what the trip
+    /// A landed hold withheld the completion of a write the wrapper stated and passed on, and while it
+    /// waits for that completion the wrapper passes on no later write over a byte of the range. So the
+    /// last write the record states that shares a byte with a landed hold's range is that write, of
+    /// exactly the hold's range and with no terminal: the wrapper states a hold behind no write over the
+    /// range that completed, failed or was refused, behind no later write that meets the range at
+    /// another start or length, whose bytes the range could hold in the held write's place, and behind
+    /// no range it stated no write over. A write that begins where the range ends, or ends where it
+    /// begins, shares no byte with it. The hold keeps that write's place: its digests are what the trip
     /// record's new image is held to ([`tripped`]), and the writes ahead of it state what its range held
     /// at the hold ([`stood_under`]). A kept write has no line, and a kept hold is bound to none.
     ///
@@ -963,8 +967,8 @@ impl Retained {
     /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line, a hold's line and an
     /// `unheld` line with no attach's line ahead
     /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated,
-    /// [`Untaken::Unpassed`] for a landed hold's line where the last write the record states at its range
-    /// has a terminal or the record states none, and
+    /// [`Untaken::Unpassed`] for a landed hold's line where the last write the record states that shares
+    /// a byte with its range is of another start or length or has a terminal, or the record states none, and
     /// [`Untaken::Formless`] for a line inside the budget that
     /// [`lined`] refuses, for a whole line behind a hold's line, and for a hold's line or an `unheld`
     /// line behind an `unheld` line.
@@ -1009,9 +1013,14 @@ impl Retained {
         self.parked = parked(line);
         if let Some(hold) = self.parked.as_ref().filter(|hold| !hold.kept) {
             let ranged = (hold.start, u64::from(hold.len));
-            let held = |write: &Stated| (write.start, write.len) == ranged;
-            let passed = self.writes.iter().rposition(held);
-            let passed = passed.filter(|at| matches!(self.writes[*at].fate, Fate::Flying));
+            // Each range a line states was admitted as a device range, whose end fits.
+            let end = ranged.0 + ranged.1;
+            let meets = |write: &Stated| write.start < end && ranged.0 < write.start + write.len;
+            let held = |at: &usize| {
+                let write = &self.writes[*at];
+                (write.start, write.len) == ranged && matches!(write.fate, Fate::Flying)
+            };
+            let passed = self.writes.iter().rposition(meets).filter(held);
             self.landed = Some(passed.ok_or(Untaken::Unpassed)?);
         }
         self.ended |= line.get("unheld").is_some();
@@ -1118,7 +1127,7 @@ pub(crate) fn replay_within(
                 let line = at + 2;
                 return Err(format!(
                     "line {line} of {WRITES} states the hold of a landed write, and the last write \
-                     the record states at its range is none with no terminal"
+                     the record states over a byte of its range is none of that range with no terminal"
                 ));
             }
             Err(Untaken::Unevidenced) => {

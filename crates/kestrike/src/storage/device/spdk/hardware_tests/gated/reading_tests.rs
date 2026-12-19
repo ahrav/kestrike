@@ -9485,7 +9485,11 @@ fn a_hold_s_line_beside_no_trip_record_reads_check_reading() {
 /// passes only that record. A record with no write of the range, one whose write of it completed, failed
 /// or was refused, one whose write states other bytes than the trip record, and one that states a later
 /// write of the range each read `check:reading`. So does the first row's record with its hold inside the
-/// root area, at byte 8,192, where no write of a fill's state starts: its trip record is none.
+/// root area, at byte 8,192, where no write of a fill's state starts: its trip record is none. So do a
+/// record with a later, longer write at the held start and one with a later write that starts inside a
+/// held range of three pieces, on a cell that passes but for the hold's line: the last write over a
+/// byte of the range is not the held one. A later write that begins where the range ends or ends where
+/// it begins, and an earlier completed write over the range, leave the hold as it is.
 #[test]
 fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last() {
     let landed = Instant::SegmentLanded;
@@ -9537,36 +9541,108 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
             false,
         ),
     ];
-    for (what, at, behind, passes) in rows {
-        let medium = medium_with(&piece(3), at, &new);
+    // The reading and the check's verdict over a record of `behind` and a landed hold of `lent` at `at`,
+    // with its trip record, where the medium holds `lent` there and `beyond` behind it.
+    let judged = |at: u64, lent: &[u8], behind: &[Value], beyond: &[u8]| {
+        let medium = medium_with(&piece(3), at, &[lent, beyond].concat());
         let scratch = Scratch::new();
         let dir = scratch.path();
         tenured(dir, 1);
         started(dir, 2);
-        let lines = [&[write(0, 0, &piece(3)), completed(0, true)][..], &behind].concat();
+        let lines = [&[write(0, 0, &piece(3)), completed(0, true)][..], behind].concat();
         let text = String::from_utf8(record(&lines)).unwrap();
         std::fs::write(dir.join(WRITES), text.replace(HELD.name(), landed.name())).unwrap();
         let trip = Trip {
-            old: vec![sha256_of(&piece(0xee))],
-            new: vec![sha256_of(&new)],
-            ..held_beside(dir, false, (at, PIECE as u32))
+            old: vec![sha256_of(&piece(0xee)); lent.len().div_ceil(PIECE)],
+            new: lent.chunks(PIECE).map(sha256_of).collect(),
+            ..held_beside(dir, false, (at, lent.len() as u32))
         };
         state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
         let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
         let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
         let (result, _) = checked_at(dir, landed, &passing_cell());
-        let printed = if passes {
-            (true, "Warm")
-        } else {
-            (false, UNREAD)
-        };
+        let (ok, code) = verdict(&result);
+        (report, (ok, code.to_owned()))
+    };
+    let read = |passes: bool| match passes {
+        true => (true, "Warm".to_owned()),
+        false => (false, UNREAD.to_owned()),
+    };
+    for (what, at, behind, passes) in rows {
+        let (report, printed) = judged(at, &new, &behind, &[]);
         let why = &report.observed.unread;
-        assert_eq!(verdict(&result), printed, "{what}: {why:?}");
+        assert_eq!(printed, read(passes), "{what}: {why:?}");
         assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
         // A hold of a fill's state inside the root area has no trip record that a reader takes.
         let none = (why.as_deref()).is_some_and(|why| why.contains("is no record of a hold"));
         assert_eq!(none, at < FILL, "{what}: {why:?}");
     }
+    // The held write is the last the record states over a byte of the hold's range. A later write that
+    // meets the range at another start or length could have left the bytes the held unit reads as: each
+    // row's later write states the held bytes where the two meet, so the cell passes but for the hold's
+    // line. A later write that shares only an end of the range, and an earlier one over it, change
+    // nothing.
+    let (above, three) = (piece(8), pieces_of(0x40, 3));
+    let (longer, filler) = ([&new[..], &above].concat(), vec![0xee; 2 * PIECE]);
+    let wide = write(1, at, &three);
+    assert_eq!(wide["qualified"], json!(false), "premise: {wide}");
+    let done = |line: Value| [line, completed(2, true)];
+    let rows = [
+        (
+            "a longer write at the held start",
+            &new,
+            [&[held(at)][..], &done(write(2, at, &longer))].concat(),
+            &above,
+            false,
+        ),
+        (
+            "a write that starts inside a held range of three pieces",
+            &three,
+            [
+                &[wide][..],
+                &done(write(2, at + UNIT, &three[PIECE..][..PIECE])),
+            ]
+            .concat(),
+            &Vec::new(),
+            false,
+        ),
+        (
+            "a write that begins where the held range ends",
+            &new,
+            [&[held(at)][..], &done(write(2, at + UNIT, &above))].concat(),
+            &above,
+            true,
+        ),
+        (
+            "a write that ends where the held range begins",
+            &new,
+            [&[held(at)][..], &done(write(2, at - UNIT, &piece(0xee)))].concat(),
+            &Vec::new(),
+            true,
+        ),
+        (
+            "an earlier completed write over the held range",
+            &new,
+            vec![
+                write(1, at - UNIT, &filler),
+                completed(1, true),
+                write(2, at, &new),
+            ],
+            &Vec::new(),
+            true,
+        ),
+    ];
+    // What each row reads as: the check's verdict, whether the reading credits a unit, and whether the
+    // replay refused the record at the hold's line.
+    let (mut read_as, mut required) = (Vec::new(), Vec::new());
+    for (what, lent, behind, beyond, passes) in rows {
+        let (report, printed) = judged(at, lent, &behind, beyond);
+        let why = report.observed.unread.clone().unwrap_or_default();
+        let at_the_hold = why.contains("over a byte of its range is none of that range");
+        read_as.push((what, printed, report.held.is_some(), at_the_hold));
+        required.push((what, read(passes), passes, !passes));
+    }
+    assert_eq!(read_as, required);
 }
 
 /// A hold's write is the first its state names, so a record whose own lines state, ahead of the held
