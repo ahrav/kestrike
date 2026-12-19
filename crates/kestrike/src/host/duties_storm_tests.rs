@@ -1,10 +1,23 @@
 use super::*;
 use crate::failover::records::Namespace;
 use crate::storage::store::sim::Arm;
-use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::{Item, Key, Outcome, Refusal, Store, Unavailable, Write};
 use crate::storage::{Decision, FillPublishError, ReceiveError, WritableFill};
 
 const WIDE: u8 = 24;
+
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    keys: u8,
+    fills: u8,
+    spans: bool,
+}
+
+const PLAIN: Shape = Shape {
+    keys: WIDE,
+    fills: WIDE,
+    spans: false,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Rates {
@@ -12,6 +25,7 @@ struct Rates {
     read_lie: u64,
     write_fail: u64,
     store: u64,
+    pages: u64,
 }
 
 const READ_ARMS: [Arm; 2] = [Arm::Unavailable, Arm::Unsent];
@@ -32,6 +46,9 @@ struct Faulty {
     inner: Shared,
     arms: Option<(Choices, u64)>,
     laid: Rc<Cell<u64>>,
+    page_limit: Option<usize>,
+    rejected: Rc<Cell<u64>>,
+    pages: u64,
 }
 
 impl Faulty {
@@ -57,6 +74,22 @@ impl Store for Faulty {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let (Write::Create(value) | Write::Exact { value, .. }) = write;
+        let page = matches!(key, Key::Page(..));
+        if page && self.page_limit.is_some_and(|limit| value.len() > limit) {
+            self.rejected.set(self.rejected.get() + 1);
+            return Outcome::NotCommitted(Refusal::Rejected);
+        }
+        if let Some((choices, _)) = self.arms.as_mut().filter(|_| page && self.pages > 0)
+            && choices.next(10_000) < self.pages
+        {
+            let mut store = self.inner.0.borrow_mut();
+            store.unschedule();
+            store.schedule(Arm::Timeout { commit: true });
+            self.laid.set(self.laid.get() + 1);
+            drop(store);
+            return self.inner.write(key, write);
+        }
         self.arm(&WRITE_ARMS);
         self.inner.write(key, write)
     }
@@ -69,9 +102,28 @@ impl Store for Faulty {
 #[derive(Debug, Clone, Default)]
 struct Book {
     versions: BTreeMap<(u8, Vec<u8>), u64>,
-    covered: BTreeMap<u8, u64>,
+    covered: BTreeMap<u8, Vec<(u64, u64)>>,
     held: BTreeMap<u8, u64>,
     serial: u64,
+    acks: u64,
+    saturated_at: Vec<(u64, usize)>,
+}
+
+fn span(spans: &mut Vec<(u64, u64)>, (low, high): (u64, u64)) {
+    if spans.iter().any(|(l, h)| *l <= low && high <= *h) {
+        return;
+    }
+    spans.retain(|(l, h)| !(low <= *l && *h <= high));
+    spans.push((low, high));
+}
+
+fn within(spans: Option<&Vec<(u64, u64)>>, version: u64) -> Option<(u64, u64)> {
+    let found = (spans?.iter()).find(|(low, high)| (*low..=*high).contains(&version));
+    found.copied()
+}
+
+fn top(spans: Option<&Vec<(u64, u64)>>) -> Option<u64> {
+    spans?.iter().map(|(_, high)| *high).max()
 }
 
 impl Book {
@@ -84,15 +136,21 @@ impl Book {
         book
     }
 
-    fn judge(&self, n: u8, bytes: &[u8], bound: Option<u64>, at: &str) -> Result<u64, String> {
+    fn judge(
+        &self,
+        n: u8,
+        bytes: &[u8],
+        covered: Option<&Vec<(u64, u64)>>,
+        at: &str,
+    ) -> Result<u64, String> {
         let Some(version) = self.versions.get(&(n, bytes.to_vec())).copied() else {
             return Err(format!("BYTES {at}: object {n} served {bytes:?}"));
         };
-        match bound {
-            Some(bound) if version <= bound => Err(format!(
-                "COVERED {at}: object {n} served version {version} under the bound {bound}"
+        match within(covered, version) {
+            Some((low, high)) => Err(format!(
+                "COVERED {at}: object {n} served version {version} inside the acknowledged interval {low} to {high}"
             )),
-            _ => Ok(version),
+            None => Ok(version),
         }
     }
 }
@@ -104,6 +162,7 @@ struct Tenure {
     turns: u64,
     stop_at: Option<u64>,
     cut_at: Option<u64>,
+    shape: Shape,
 }
 
 const READ: Tenure = Tenure {
@@ -112,6 +171,7 @@ const READ: Tenure = Tenure {
     turns: 0,
     stop_at: None,
     cut_at: None,
+    shape: PLAIN,
 };
 
 const WORK: Tenure = Tenure {
@@ -128,6 +188,10 @@ struct Counts {
     acks: u64,
     raced: u64,
     stale: u64,
+    gaps: u64,
+    collateral: [u64; 2],
+    shadowed: u64,
+    saturated: [usize; 2],
     publications: u64,
     refusals: BTreeMap<String, u64>,
     odd: BTreeMap<String, u64>,
@@ -154,6 +218,7 @@ struct Flight<'w> {
     taken: usize,
     turns: u64,
     raced: bool,
+    named: bool,
 }
 
 fn duties_over<'w>(
@@ -218,17 +283,16 @@ fn bump(counts: &mut BTreeMap<String, u64>, label: impl Into<String>) {
 fn ask(
     owner: &mut TestOwner<'_>,
     book: &mut Book,
-    asked: &mut BTreeMap<u8, u64>,
-    n: u8,
+    asked: &mut BTreeMap<u8, Vec<(u64, u64)>>,
+    (n, (low, high)): (u8, (u64, u64)),
     counts: &mut Counts,
 ) {
     let interval =
-        Interval::new(CacheVersion(0), CacheVersion(book.serial)).expect("an ordered interval");
+        Interval::new(CacheVersion(low), CacheVersion(high)).expect("an ordered interval");
     let mut budget = WorkBudget::new(1 << 20);
     match owner.invalidate_interval(&object_key(n), interval, 4, &mut budget) {
         Ok(Some(_)) => {
-            let bound = asked.entry(n).or_insert(0);
-            *bound = (*bound).max(book.serial);
+            span(asked.entry(n).or_default(), (low, high));
             book.held.remove(&n);
             counts.asks += 1;
         }
@@ -237,10 +301,41 @@ fn ask(
     }
 }
 
+fn drawn_span(choices: &mut Choices, serial: u64) -> (u64, u64) {
+    if choices.next(4) == 0 {
+        return (0, serial);
+    }
+    let low = 1 + choices.next(serial + 2);
+    (low, low + [0, 0, 1, 3][choices.next(4) as usize])
+}
+
+fn saturated_for(owner: &mut TestOwner<'_>, n: u8) -> bool {
+    let coverage = owner.coverage_mut().and_then(|fencing| fencing.coverage());
+    coverage.is_some_and(|coverage| coverage.covers(&object_key(n), CacheVersion(u64::MAX)))
+}
+
+fn stored_excludes(store: &Shared, n: u8, version: u64) -> bool {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::page_coverage::{decode_entries, page_of};
+    let record = recorded(store);
+    let key = object_key(n);
+    let at = Key::Page(record.shard, page_of(&key, record.pages));
+    let store = store.0.borrow();
+    let Some(page) = (store.current(&at)).and_then(|item| CoveragePage::decode(&item.value).ok())
+    else {
+        return false;
+    };
+    let named = |entries: Vec<crate::storage::page_coverage::Entry>| {
+        (entries.iter())
+            .any(|(held, interval)| *held == key && interval.contains(CacheVersion(version)))
+    };
+    page.saturated || decode_entries(&page.entries).is_some_and(named)
+}
+
 fn step<'w>(
     owner: &mut TestOwner<'w>,
-    book: &mut Book,
-    asked: &BTreeMap<u8, u64>,
+    (book, store): (&mut Book, &Shared),
+    asked: &BTreeMap<u8, Vec<(u64, u64)>>,
     mut flight: Flight<'w>,
     (counts, marks): (&mut Counts, &mut Vec<String>),
 ) -> Option<Flight<'w>> {
@@ -265,6 +360,9 @@ fn step<'w>(
                 Err(ReceiveError::Revoked) => {
                     flight.fill.abort();
                     bump(&mut counts.refusals, "receive Revoked");
+                    if !flight.named {
+                        counts.collateral[usize::from(saturated_for(owner, flight.n))] += 1;
+                    }
                     return None;
                 }
                 Err(_) => {}
@@ -272,26 +370,44 @@ fn step<'w>(
         }
         return Some(flight);
     }
-    let (n, version) = (flight.n, flight.version);
+    let (n, version, named) = (flight.n, flight.version, flight.named);
     let mut budget = WorkBudget::new(1024);
     match owner.publish_fill(flight.fill, u64::MAX, 2, &mut budget) {
         Ok(_) => {
-            let bound = (asked.get(&n).copied()).max(book.covered.get(&n).copied());
-            if bound.is_some_and(|bound| version <= bound) {
+            let inside = within(asked.get(&n), version).or(within(book.covered.get(&n), version));
+            if let Some((low, high)) = inside {
                 marks.push(format!(
-                    "ADMITTED: the FILL of object {n} at version {version} under the bound {bound:?}"
+                    "ADMITTED: the FILL of object {n} at version {version} inside the interval {low} to {high}"
+                ));
+            }
+            let barred = (owner.coverage_mut())
+                .is_some_and(|fencing| !fencing.admits(&object_key(n), CacheVersion(version)));
+            if barred && inside.is_none() {
+                marks.push(format!(
+                    "ADMITTED: the FILL of object {n} at version {version}, which the tenure's coverage excludes at its acknowledgment"
+                ));
+            }
+            if !barred && inside.is_none() && stored_excludes(store, n, version) {
+                marks.push(format!(
+                    "ADMITTED: the FILL of object {n} at version {version}, which the stored page excludes at its acknowledgment"
                 ));
             }
             book.held.insert(n, version);
             counts.fills += 1;
         }
-        Err(FillPublishError::Superseded) => bump(&mut counts.refusals, "publish Superseded"),
+        Err(FillPublishError::Superseded) => {
+            bump(&mut counts.refusals, "publish Superseded");
+            if !named {
+                counts.collateral[usize::from(saturated_for(owner, n))] += 1;
+                bump(&mut counts.refusals, "publish Superseded, unnamed");
+            }
+        }
         Err(refusal) => bump(&mut counts.refusals, format!("publish {refusal:?}")),
     }
     None
 }
 
-type Asked = Option<(u8, RequestId, Vec<u8>, Option<u64>, usize)>;
+type Asked = Option<(u8, RequestId, Vec<u8>, Option<Vec<(u64, u64)>>, usize)>;
 
 fn serve<'w>(
     mut stage: Stage<'w>,
@@ -304,7 +420,8 @@ fn serve<'w>(
     let mut duties = duties_over(&stage, tenure, identity, link, faulty);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());
-    let keys: Vec<u8> = (1..=WIDE).collect();
+    let shape = tenure.shape;
+    let keys: Vec<u8> = (1..=shape.keys).collect();
     let names: BTreeMap<[u8; 32], u8> = keys.iter().map(|n| (object_key(*n), *n)).collect();
     let (answered, ended, seen) = (Cell::new(0_usize), Cell::new(false), Cell::new(0_u64));
     let mut asking: Asked = None;
@@ -316,8 +433,9 @@ fn serve<'w>(
     let mut failed = Vec::new();
     let (mut warm, mut log) = (None, None);
     let mut flight: Option<Flight<'w>> = None;
-    let mut asked: BTreeMap<u8, u64> = BTreeMap::new();
+    let mut asked: BTreeMap<u8, Vec<(u64, u64)>> = BTreeMap::new();
     let mut turn = 0_u64;
+    let mut fenced = false;
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             seen.set(seen.get() + 1);
@@ -326,7 +444,7 @@ fn serve<'w>(
             {
                 let at = format!("{label}, round {}", seen.get());
                 let version = match got(outcome, bytes) {
-                    Ok(Some(body)) => (book.borrow().judge(*n, &body, *bound, &at))
+                    Ok(Some(body)) => (book.borrow().judge(*n, &body, bound.as_ref(), &at))
                         .map(Some)
                         .map_err(|mark| read_marks.push(mark))
                         .ok(),
@@ -358,7 +476,7 @@ fn serve<'w>(
                 if let Some(n) = n
                     && let Ok(id) = rounds.try_get(n)
                 {
-                    let bound = book.borrow().covered.get(&n).copied();
+                    let bound = book.borrow().covered.get(&n).cloned();
                     asking = Some((n, id, Vec::new(), bound, tap.borrow().reads.len()));
                 }
             }
@@ -381,9 +499,36 @@ fn serve<'w>(
             }
             let mut book = book.borrow_mut();
             for (key, interval) in duties.acknowledged() {
-                let bound = book.covered.entry(names[key]).or_insert(0);
-                *bound = (*bound).max(interval.high().0);
+                let acknowledged = (interval.low().0, interval.high().0);
+                span(book.covered.entry(names[key]).or_default(), acknowledged);
                 counts.acks += 1;
+                book.acks += 1;
+            }
+            if let Some(fencing) = owner.coverage_mut()
+                && fencing.coverage().is_some()
+            {
+                let growth = fencing.growth();
+                let pages = [growth.saturated_pages, growth.held_saturated_pages];
+                counts.saturated = [0, 1].map(|at| counts.saturated[at].max(pages[at]));
+                while book.saturated_at.len() < growth.saturated_pages {
+                    let reached = (book.acks, book.covered.len());
+                    book.saturated_at.push(reached);
+                }
+                let barred: Vec<(u8, u64)> = (book.held.iter())
+                    .filter(|(n, version)| !fencing.admits(&object_key(**n), CacheVersion(**version)))
+                    .map(|(n, version)| (*n, *version))
+                    .collect();
+                for (n, version) in barred {
+                    book.held.remove(&n);
+                    if fenced {
+                        counts.shadowed += 1;
+                    } else {
+                        marks.push(format!(
+                            "LAID {label}: the fenced coverage excludes object {n} at version {version}, which the ledger held at the tenure's opening"
+                        ));
+                    }
+                }
+                fenced = true;
             }
             if !read || ended.get() || exit.is_some() {
                 return exit;
@@ -401,28 +546,61 @@ fn serve<'w>(
             } else if let Some(mut flying) = flight.take() {
                 if !flying.raced && choices.next(8) == 0 {
                     flying.raced = true;
+                    flying.named = true;
                     counts.raced += 1;
-                    ask(owner, &mut book, &mut asked, flying.n, &mut counts);
+                    let span = match shape.spans {
+                        true => (flying.version, flying.version + choices.next(2)),
+                        false => (0, book.serial),
+                    };
+                    ask(owner, &mut book, &mut asked, (flying.n, span), &mut counts);
                     flight = Some(flying);
                 } else {
-                    flight = step(owner, &mut book, &asked, flying, (&mut counts, &mut marks));
+                    let ledger = (&mut *book, &store);
+                    flight = step(owner, ledger, &asked, flying, (&mut counts, &mut marks));
                 }
             } else {
                 let n = keys[choices.next(keys.len() as u64) as usize];
                 if choices.next(4) == 0 {
-                    ask(owner, &mut book, &mut asked, n, &mut counts);
+                    let span = match shape.spans {
+                        true => drawn_span(choices, book.serial),
+                        false => (0, book.serial),
+                    };
+                    ask(owner, &mut book, &mut asked, (n, span), &mut counts);
                 } else {
-                    let bound = (asked.get(&n).copied()).max(book.covered.get(&n).copied());
-                    let version = match bound.filter(|_| choices.next(4) == 0) {
-                        Some(bound) => {
-                            counts.stale += 1;
-                            choices.next(bound + 1)
+                    let n = 1 + (n - 1) % shape.fills;
+                    let named = |version: u64, book: &Book| {
+                        within(asked.get(&n), version).is_some()
+                            || within(book.covered.get(&n), version).is_some()
+                    };
+                    let version = if shape.spans {
+                        match choices.next(4) {
+                            0 => {
+                                let version = 1 + choices.next(book.serial + 2);
+                                match named(version, &book) {
+                                    true => counts.stale += 1,
+                                    false => counts.gaps += 1,
+                                }
+                                version
+                            }
+                            _ => {
+                                book.serial += 1;
+                                book.serial
+                            }
                         }
-                        None => {
-                            book.serial += 1;
-                            book.serial
+                    } else {
+                        let bound = top(asked.get(&n)).max(top(book.covered.get(&n)));
+                        match bound.filter(|_| choices.next(4) == 0) {
+                            Some(bound) => {
+                                counts.stale += 1;
+                                choices.next(bound + 1)
+                            }
+                            None => {
+                                book.serial += 1;
+                                book.serial
+                            }
                         }
                     };
+                    let named = named(version, &book);
                     let body = body(n, version);
                     book.versions.entry((n, body.clone())).or_insert(version);
                     match begin(storage, n, version) {
@@ -435,6 +613,7 @@ fn serve<'w>(
                                 taken: 0,
                                 turns: 0,
                                 raced: false,
+                                named,
                             });
                         }
                         Err(refusal) => bump(&mut counts.refusals, refusal),
@@ -483,6 +662,7 @@ struct Step {
     dropped: bool,
     laid: [u64; 4],
     armed: u64,
+    rejected: u64,
     overflow: bool,
 }
 
@@ -493,6 +673,7 @@ struct Site {
     book: Book,
     choices: Choices,
     fault: Option<ReadFault>,
+    page_limit: Option<usize>,
 }
 
 impl Site {
@@ -504,6 +685,7 @@ impl Site {
             book: Book::warm(),
             choices: Choices::of(seed),
             fault: None,
+            page_limit: None,
         }
     }
 
@@ -529,10 +711,14 @@ impl Site {
             ..Tap::default()
         }));
         let armed = Rc::new(Cell::new(0));
+        let rejected = Rc::new(Cell::new(0));
         let faulty = Faulty {
             inner: self.volume.0.clone(),
             arms: storm.map(|(rates, seed)| (Choices::of(seed ^ 0x5bd1_e995), rates.store)),
             laid: Rc::clone(&armed),
+            page_limit: self.page_limit,
+            rejected: Rc::clone(&rejected),
+            pages: storm.map_or(0, |(rates, _)| rates.pages),
         };
         let before = recorded(&self.volume.0).checkpoint.is_some();
         let link: &'static Link = Box::leak(Box::default());
@@ -564,6 +750,7 @@ impl Site {
             dropped: before && !after,
             laid: tap.storm.as_ref().map_or([0; 4], |storm| storm.laid),
             armed: armed.get(),
+            rejected: rejected.get(),
             overflow: tap.overflow,
         }
     }
@@ -590,6 +777,7 @@ struct Stats {
     unwound: Vec<String>,
     laid: [u64; 4],
     armed: u64,
+    rejected: u64,
     ahead: u64,
     takeovers: u64,
     cuts: u64,
@@ -610,6 +798,7 @@ impl Stats {
         self.incarnations += 1;
         self.drops += u64::from(step.dropped);
         self.armed += step.armed;
+        self.rejected += step.rejected;
         self.overflow += u64::from(step.overflow);
         for (sum, laid) in self.laid.iter_mut().zip(step.laid) {
             *sum += laid;
@@ -625,6 +814,12 @@ impl Stats {
                 sum.acks += counts.acks;
                 sum.raced += counts.raced;
                 sum.stale += counts.stale;
+                sum.gaps += counts.gaps;
+                sum.shadowed += counts.shadowed;
+                for at in [0, 1] {
+                    sum.collateral[at] += counts.collateral[at];
+                    sum.saturated[at] = sum.saturated[at].max(counts.saturated[at]);
+                }
                 sum.publications += counts.publications;
                 for (label, count) in &counts.refusals {
                     *sum.refusals.entry(label.clone()).or_insert(0) += count;
@@ -663,8 +858,8 @@ struct Chain {
     work: [u64; 4],
 }
 
-fn diff(first: &BTreeMap<u8, Option<u64>>, held: &BTreeMap<u8, u64>) -> Vec<String> {
-    (1..=WIDE)
+fn diff(first: &BTreeMap<u8, Option<u64>>, held: &BTreeMap<u8, u64>, keys: u8) -> Vec<String> {
+    (1..=keys)
         .filter_map(|n| {
             let (got, want) = (first.get(&n).copied().flatten(), held.get(&n).copied());
             (got != want).then(|| format!("object {n}: served {got:?}, held {want:?}"))
@@ -672,11 +867,17 @@ fn diff(first: &BTreeMap<u8, Option<u64>>, held: &BTreeMap<u8, u64>) -> Vec<Stri
         .collect()
 }
 
-fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u64, [u64; 4]) {
+fn aftermath(
+    site: &mut Site,
+    shape: Shape,
+    stats: &mut Stats,
+    marks: &mut Vec<String>,
+) -> (u64, [u64; 4]) {
     site.calm();
+    let (read, work) = (Tenure { shape, ..READ }, Tenure { shape, ..WORK });
     let (mut opened, mut last) = (None, String::new());
     for start in 1..=3_u64 {
-        let step = site.incarnate(READ, "the first honest tenure", None);
+        let step = site.incarnate(read, "the first honest tenure", None);
         stats.absorb(&step, marks);
         match step.ended {
             Ended::Live(served) => {
@@ -720,13 +921,14 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
             })
             .collect();
         marks.push(format!(
-            "UNREAD: the first honest tenure answered {answered} of {WIDE} keys: {odd:?} {found:?}"
+            "UNREAD: the first honest tenure answered {answered} of {} keys: {odd:?} {found:?}",
+            shape.keys
         ));
     }
     site.book.held = (served.first.iter())
         .filter_map(|(n, version)| version.map(|version| (*n, version)))
         .collect();
-    let step = site.incarnate(WORK, "the second honest tenure", None);
+    let step = site.incarnate(work, "the second honest tenure", None);
     stats.absorb(&step, marks);
     let work = match &step.ended {
         Ended::Live(served) => {
@@ -734,8 +936,13 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
             let work = [counts.fills, counts.asks, counts.acks, counts.publications];
             if work.contains(&0) || served.exit != Exit::Stopped {
                 let (exit, refusals) = (exit_label(&served.exit), &counts.refusals);
+                let kind = match counts.saturated[0] {
+                    0 => "IDLE",
+                    _ => "SATURATED",
+                };
                 marks.push(format!(
-                    "IDLE: the second honest tenure ended {exit} with FILLs, asked and acknowledged INVALIDATEs and publications {work:?}: {refusals:?}"
+                    "{kind}: the second honest tenure ended {exit} with FILLs, asked and acknowledged INVALIDATEs and publications {work:?}, saturated pages {:?}: {refusals:?}",
+                    counts.saturated
                 ));
             }
             work
@@ -753,11 +960,11 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
             return (starts, [0; 4]);
         }
     };
-    let step = site.incarnate(READ, "the third honest tenure", None);
+    let step = site.incarnate(read, "the third honest tenure", None);
     stats.absorb(&step, marks);
     match &step.ended {
         Ended::Live(served) => {
-            let differs = diff(&served.first, &site.book.held);
+            let differs = diff(&served.first, &site.book.held, shape.keys);
             if !differs.is_empty() || !served.whole {
                 let odd = &served.counts.odd;
                 marks.push(format!(
@@ -780,12 +987,17 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
 }
 
 fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
-    let mut site = Site::seeded(seed);
+    chain_on(Site::seeded(seed), PLAIN, (seed, rates, steps))
+}
+
+fn chain_on(mut site: Site, shape: Shape, (seed, rates, steps): (u64, Rates, u64)) -> Chain {
     let (mut stats, mut marks) = (Stats::default(), Vec::new());
-    let built = site.incarnate(WORK, "the building tenure", None);
+    let building = Tenure { shape, ..WORK };
+    let built = site.incarnate(building, "the building tenure", None);
     stats.absorb(&built, &mut marks);
     let mut draws = Choices::of(seed ^ 0x51ed_270b);
-    let stormy = rates.read_fail + rates.read_lie + rates.write_fail + rates.store > 0;
+    let stormy =
+        rates.read_fail + rates.read_lie + rates.write_fail + rates.store + rates.pages > 0;
     for at in 0..steps {
         site.volume.0.0.borrow_mut().unschedule();
         if draws.next(6) == 0 {
@@ -816,6 +1028,7 @@ fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
             turns: 60,
             stop_at,
             cut_at,
+            shape,
             ..WORK
         };
         let label = format!("seed {seed}, step {at}");
@@ -830,7 +1043,7 @@ fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
             stats.cuts += 1;
         }
     }
-    let (starts, work) = aftermath(&mut site, &mut stats, &mut marks);
+    let (starts, work) = aftermath(&mut site, shape, &mut stats, &mut marks);
     Chain {
         stats,
         marks,
@@ -844,6 +1057,7 @@ const CALM: Rates = Rates {
     read_lie: 0,
     write_fail: 0,
     store: 0,
+    pages: 0,
 };
 
 const HONEST: Rates = Rates {
@@ -858,6 +1072,7 @@ const LYING: Rates = Rates {
     read_lie: 500,
     write_fail: 300,
     store: 1_000,
+    pages: 0,
 };
 
 const STEPS: u64 = 10;
@@ -1051,18 +1266,31 @@ fn the_judge_marks_bytes_no_fill_wrote_and_a_version_at_or_below_an_acknowledged
     let warm = warm_objects();
     let (n, bytes) = warm.iter().next().expect("a warm object");
     assert_eq!(book.judge(*n, bytes, None, "here"), Ok(0));
-    let covered = book.judge(*n, bytes, Some(0), "here").unwrap_err();
+    let covered = book
+        .judge(*n, bytes, Some(&vec![(0, 0)]), "here")
+        .unwrap_err();
     assert!(covered.starts_with("COVERED here"), "{covered}");
     let filled = body(*n, 7);
     let unknown = book.judge(*n, &filled, None, "here").unwrap_err();
     assert!(unknown.starts_with("BYTES here"), "{unknown}");
     book.versions.insert((*n, filled.clone()), 7);
-    assert_eq!(book.judge(*n, &filled, Some(6), "here"), Ok(7));
-    assert!(book.judge(*n, &filled, Some(7), "here").is_err());
+    assert_eq!(book.judge(*n, &filled, Some(&vec![(0, 6)]), "here"), Ok(7));
+    assert!(
+        book.judge(*n, &filled, Some(&vec![(0, 7)]), "here")
+            .is_err()
+    );
+    assert_eq!(
+        book.judge(*n, &filled, Some(&vec![(1, 3), (8, 9)]), "here"),
+        Ok(7)
+    );
+    assert!(
+        book.judge(*n, &filled, Some(&vec![(1, 3), (7, 7)]), "here")
+            .is_err()
+    );
     assert!(book.judge(n + 1, &filled, None, "here").is_err());
     let first = BTreeMap::from([(1, Some(3)), (2, None), (3, Some(4))]);
     let held = BTreeMap::from([(1, 3), (2, 5)]);
-    let differs = diff(&first, &held);
+    let differs = diff(&first, &held, WIDE);
     assert_eq!(differs.len(), 2, "{differs:?}");
     assert!(differs[0].starts_with("object 2:") && differs[1].starts_with("object 3:"));
 }
@@ -1075,6 +1303,7 @@ fn fork(site: &Site) -> Site {
         book: site.book.clone(),
         choices: Choices::of(77),
         fault: None,
+        page_limit: site.page_limit,
     }
 }
 
@@ -1192,3 +1421,6 @@ fn an_invalidate_bars_its_versions_from_its_call_through_page_writes_of_unknown_
         "{armed} {revoked} {stale}"
     );
 }
+
+#[path = "duties_cover_bounds_tests.rs"]
+mod bounds;
