@@ -48,6 +48,12 @@
 //! few for a value with both ranks of the interval, where a rate part at depth `concurrency` does not hold the
 //! bound by record size, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
+//!
+//! The lines are derived from a volume's file of either arm of the raw volume case as from the default run's:
+//! the held reads of a run that held one are no rows and count for no line. The file of a run that wrote
+//! nothing holds no write: `fill-latency-p99` has no counting row of the volume and `fill-throughput` no part,
+//! so neither has a line, each with its note. The record names the arm of the volume's run, and a line carries
+//! no mark of it.
 
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
@@ -357,6 +363,13 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     latency(&[(fill_p99, P99)], true, &every, &fills);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
+        // The volume's file of a run that wrote nothing holds no write part.
+        if above && volume.reads_only() {
+            notes.push(format!(
+                "{name}: no line: the volume's file is of a run that wrote nothing and holds no write part"
+            ));
+            continue;
+        }
         // The bound by record size, of the volume's part and of the wire's: a part that does not hold it gives
         // the row no line, whichever file's rate is the smaller.
         let broken = |raw: &Raw| {

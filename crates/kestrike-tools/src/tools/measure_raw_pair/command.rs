@@ -120,6 +120,16 @@ that fails or is stopped while it settles the name can leave the file at the pat
 files of cases that exited 0, and no other.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
+A volume's file names the arm of its run in its facts, between large_commands and the two digests, and
+lines reads the file by the arm it names. held_read_offset_bytes, the byte at the end of the workload's
+span, is a run of the raw volume case under KESTRIKE_RAW_HELD_READ=1, which held one read of one block
+there in flight through its open part: behind the open part its file holds one line of the held reads by
+outcome, one or more, which are no rows and count for no line. reads_only, as true and behind the held
+read's member where both stand, is a run under KESTRIKE_RAW_READS_ONLY=1, which wrote nothing: its file
+holds the parts open, read-1 and read alone and in its open part the open section's rows of a key of the
+population alone, so fill-latency-p99 and fill-throughput print no line for it. The record names the arm:
+it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
+under held_read. A file that states neither is the default run's.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
