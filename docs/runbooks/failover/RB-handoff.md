@@ -525,6 +525,11 @@
   list's readback reads `TBD - BLOCKS EXECUTION`); and which write committed, or
   "write not attributable" where no evidence of the transfer write's own outcome stands (Expected invariant).
   Beside them, the target's entry and the record.
+  The slot's disposition is taken from the list only where the list is read from a gate that has rebuilt: a
+  gate ahead of its first rebuild lists no action that it has yet to restore, so its list counts as not read. A
+  list that shows neither the action nor its retry names no cause: record the slot as not shown held, and a
+  release or an `Abandon` as the cause only where a read shows it, as the `Accepted` decision of an `Abandon`
+  of this action does; an approval alone shows no decision.
 
 ### Step 5: Drain a host
 

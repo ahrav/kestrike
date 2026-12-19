@@ -407,7 +407,9 @@
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Evidence"}],
    "in": ["four records, kept apart: the current owner and tenure, as the shard record names them; the service on that owner, as this step's Action reads the target's entry; the disposition of the gate's handoff slot, held while the gate's action list shows the action, or its retry under the derived id (step 3), unreleased, and freed by that action's release or by an approved `Abandon`, or that it was not read (the list's readback reads `TBD - BLOCKS EXECUTION`); and which write committed, or \"write not attributable\" where no evidence of the transfer write's own outcome stands (Expected invariant).",
-          "Beside them, the target's entry and the record."]},
+          "Beside them, the target's entry and the record.",
+          "The slot's disposition is taken from the list only where the list is read from a gate that has rebuilt: a gate ahead of its first rebuild lists no action that it has yet to restore, so its list counts as not read.",
+          "A list that shows neither the action nor its retry names no cause: record the slot as not shown held, and a release or an `Abandon` as the cause only where a read shows it, as the `Accepted` decision of an `Abandon` of this action does; an approval alone shows no decision."]},
   {"case": "a_committed_handoff_records_which_write_committed_apart_from_what_its_reads_show",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4"}],
@@ -492,5 +494,9 @@
   {"case": "a_committed_handoff_records_which_write_committed_apart_from_what_its_reads_show",
    "document": "crates/kestrike/src/failover/rollout/grade.rs",
    "region": [{"after": "fn took_over("}, {"before": "\n}\n"}],
-   "count": {"let written = Some(record.attempts) == attempts.checked_add(1);": 1, "entry.recovery.kind == Some(RecoveryKind::Takeover)": 2, "|| (written && entry.serving == Some(Serving::Serving))": 1, "&& at_record(entry, record)": 1}}
+   "count": {"let written = Some(record.attempts) == attempts.checked_add(1);": 1, "entry.recovery.kind == Some(RecoveryKind::Takeover)": 2, "|| (written && entry.serving == Some(Serving::Serving))": 1, "&& at_record(entry, record)": 1}},
+  {"case": "a_committed_handoff_records_which_write_committed_apart_from_what_its_reads_show",
+   "document": "crates/kestrike/src/failover/rollout/gate.rs",
+   "region": [{"after": "fn command("}, {"before": "\n    }\n"}],
+   "count": {"let Some(at) = self.abandon_target(id) else {": 1, "return Decision::Refused(Reason::Unknown);": 1, "admitted.progress = Progress::Abandoned { past: false };": 1}}
 ]}
