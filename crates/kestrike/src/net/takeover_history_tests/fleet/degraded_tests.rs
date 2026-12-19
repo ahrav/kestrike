@@ -1553,6 +1553,126 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     assert_eq!(mutating(&double), (2, 1, ids));
 }
 
+/// `RaceCalls::attachments` reads the double's next listing reply from the acting incarnation's zone snapshot. The
+/// read preserves the event log, the scripted reply queue and the call counts. The snapshot reflects attachments made
+/// through the acting incarnation's effects. A dead racing incarnation reads `Unlisted`, and the race's create,
+/// delivery, attach and detach each panic.
+#[test]
+fn the_race_lists_attachments_from_the_zone_snapshot_and_panics_at_every_other_call() {
+    use super::reconcile::{Effected, Effects, Listings, RaceCalls};
+    use crate::failover::attachments::{ControlPlane, Unlisted};
+    use crate::failover::loss::Provider;
+    use crate::failover::planned::REQUEST_LEN;
+    use crate::failover::reconcile::Detachable;
+    use crate::failover::sim::{host, instance};
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+    use crate::failover::zone_loop::sources::{AttachReply, Attacher, RequestSink, Witness};
+    use crate::failover::zone_loop::tests::world::World;
+    let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
+    let other = crate::failover::records::VolumeId::new("vol-0b2").expect("a volume id");
+    let condition = VolumeCondition {
+        state: ListedVolumeState::InUse,
+        status: VolumeStatus::Ok,
+    };
+    let mut double = World::new(Zone(1));
+    double.volume(volume, condition);
+    double.attach(volume, instance(1));
+    let ids = |of: &[u64]| -> Vec<String> {
+        (of.iter())
+            .map(|n| instance(*n).as_str().to_owned())
+            .collect()
+    };
+    let zone = Rc::new(RefCell::new(Effected {
+        listings: Some(Listings::of(&double)),
+        ..Effected::default()
+    }));
+    let own = Rc::new(RefCell::new(Effected::default()));
+    let mut race = RaceCalls {
+        zone: zone.clone(),
+        own: own.clone(),
+    };
+    let logged = double.events().len();
+    assert_eq!(race.attachments(&volume), Ok(ids(&[1])));
+    assert_eq!(race.attachments(&other), Err(Unlisted));
+    assert_eq!(
+        double.events().len(),
+        logged,
+        "the race's listing logs no event"
+    );
+    let mut calls = Effects {
+        zone: &mut double,
+        effects: zone.clone(),
+        requests: None,
+        down: false,
+        refused: 0,
+        sent: [0; 3],
+    };
+    assert_eq!(calls.attach(volume, instance(2)), AttachReply::Accepted);
+    assert_eq!(race.attachments(&volume), Ok(ids(&[1, 2])));
+    double.faults.listings.insert(volume, [ids(&[3])].into());
+    let mut calls = Effects {
+        zone: &mut double,
+        effects: zone.clone(),
+        requests: None,
+        down: false,
+        refused: 0,
+        sent: [0; 3],
+    };
+    calls.relist();
+    let logged = double.events().len();
+    assert_eq!(race.attachments(&volume), Ok(ids(&[3])));
+    assert_eq!(race.attachments(&volume), Ok(ids(&[3])));
+    assert_eq!(
+        double.events().len(),
+        logged,
+        "the race's listing logs no event"
+    );
+    assert_eq!((zone.borrow().calls, own.borrow().calls), (1, 0));
+    let scripted = ControlPlane::attachments(&mut double, &volume);
+    assert_eq!(scripted, Ok(ids(&[3])), "the scripted reply stays queued");
+    assert_eq!(
+        ControlPlane::attachments(&mut double, &volume),
+        Ok(ids(&[1, 2]))
+    );
+    own.borrow_mut().dead = true;
+    assert_eq!(race.attachments(&volume), Err(Unlisted));
+    let layout = crate::failover::records::Layout {
+        units: 8,
+        slots: 4,
+        slot_units: 2,
+        entries: 4,
+    };
+    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let mut panicked = |call: &mut dyn FnMut(&mut RaceCalls)| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut race)));
+        let payload = caught.expect_err("the race's call panics");
+        payload
+            .downcast_ref::<&str>()
+            .map(|message| message.to_string())
+    };
+    let messages = [
+        panicked(&mut |race| {
+            let _ = race.create("token", layout);
+        }),
+        panicked(&mut |race| {
+            let _ = race.deliver(host(1), &[0; REQUEST_LEN]);
+        }),
+        panicked(&mut |race| {
+            let _ = race.attach(volume, instance(3));
+        }),
+        panicked(&mut |race| {
+            let _ = race.detach(Witness::Ended(&ended));
+        }),
+    ];
+    let expected = [
+        "an unreached provider's create was called",
+        "an unreached request sink's delivery was called",
+        "an unreached attacher's attach was called",
+        "an unreached attacher's detach was called",
+    ];
+    assert_eq!(messages, expected.map(|message| Some(message.to_owned())));
+}
+
 /// An actor's passed count holds the requests its `Faulted` reach handed on, and a wrapper below the reach can
 /// refuse one of them before the shared store: a census read of a dead loop incarnation counts as sent and passed
 /// by the reconciler and reaches neither the tally nor the store.
