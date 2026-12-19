@@ -1506,3 +1506,93 @@ fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
         "the retirement ends the owner's entry"
     );
 }
+
+/// The second loop's detach of the relisted owner and the shard's flip behind it: the tick of the detach, the tick
+/// of the flip, and the second loop's `Replace` verdicts behind its detach. Each tick the second loop surveys and
+/// actuates ahead of `cell`'s loop. Under `ahead`, each tick behind the detach shows the second loop alone that
+/// cause's listing: the displaced volume in use, the spare in `warning`, or a spare whose attachment listing fails.
+/// `cell`'s loop lists the displaced volume in `error` and the spare as it stood.
+fn flip_behind_a_peer_s_detach(ahead: Option<Ahead>) -> (u64, u64, Vec<Verdict>) {
+    use super::super::actuate::{After, Faults, Hook};
+    use super::super::observe::error;
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    let mut relisted = false;
+    let mut detached = None;
+    let mut behind = Vec::new();
+    for _ in 0..FLIP_TICKS {
+        if flipped(&cell, &lost) {
+            break;
+        }
+        if !relisted && cell.zone.fence_kept(shard(1)).is_some() {
+            cell.fixture.world.attach(lost.active, owner);
+            relisted = true;
+        }
+        let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+        let world = &mut cell.fixture.world;
+        let stood = spare.and_then(|spare| {
+            let listed = world.volumes.iter().find(|listed| listed.volume == spare);
+            listed.map(|listed| (spare, listed.condition))
+        });
+        match (ahead.filter(|_| detached.is_some()), stood) {
+            (Some(Ahead::Unconfirmed), _) => world.volume(lost.active, in_use()),
+            (Some(Ahead::Unhealthy), Some((spare, _))) => world.volume(spare, super::warning()),
+            (Some(Ahead::Unlisted), Some((spare, _))) => {
+                world.faults.unlisted.insert(spare);
+            }
+            _ => {}
+        }
+        let from = world.events().len();
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let outcomes = second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        world.volume(lost.active, error());
+        if let Some((spare, condition)) = stood {
+            world.volume(spare, condition);
+            world.faults.unlisted.remove(&spare);
+        }
+        if detached.is_some() {
+            behind.extend(replace_of(&outcomes, 1).map(|step| step.verdict));
+        }
+        let sent = world.events()[from..].contains(&Event::Detach(lost.active, owner));
+        if relisted && sent && detached.is_none() {
+            detached = Some(cell.now_us);
+        }
+        turn(&mut cell);
+    }
+    let detached = detached.expect("the second loop detaches the relisted owner");
+    assert!(flipped(&cell, &lost), "no flip within {FLIP_TICKS} ticks");
+    assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
+    (detached, cell.now_us - TICK_US, behind)
+}
+
+/// A second loop that reads the loss and a healthy spare on each survey writes its barrier at the stamp of its
+/// detach's return, and the flip stands a tick and two settle periods behind that detach. A second loop whose
+/// `Replace` step waits ahead of its fence on each survey behind the detach writes no barrier there: the detached
+/// instance is listed on none of those surveys. The first loop's settle origin then stays its own survey of the
+/// detach's tick, and its flip stands two settle periods behind the detach.
+#[test]
+fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_leaves_the_flip_two_settle_periods_behind_it()
+ {
+    let (detached, flip_at, _) = flip_behind_a_peer_s_detach(None);
+    assert!(
+        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the second loop's detach",
+        flip_at.saturating_sub(detached)
+    );
+    for ahead in [Ahead::Unconfirmed, Ahead::Unhealthy, Ahead::Unlisted] {
+        let (detached, flip_at, behind) = flip_behind_a_peer_s_detach(Some(ahead));
+        let waits = [Verdict::Wait(ahead.reason()), Verdict::Alarm(Reason::Fence)];
+        assert!(behind.contains(&waits[0]), "{ahead:?}: {behind:?}");
+        assert!(
+            behind.iter().all(|verdict| waits.contains(verdict)),
+            "{ahead:?}: {behind:?}"
+        );
+        assert_eq!(flip_at, detached + 2 * SETTLE_US, "{ahead:?}");
+    }
+}
