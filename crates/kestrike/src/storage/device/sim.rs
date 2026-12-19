@@ -2664,6 +2664,11 @@ impl SimControl {
         (core.unwind, core.unwind_skips) = (at, skips);
     }
 
+    pub(crate) fn scripted_unwind(&self) -> (Option<Unwind>, usize) {
+        let core = self.0.borrow();
+        (core.unwind, core.unwind_skips)
+    }
+
     /// Sets the block size the geometry reports, for a table built afterwards.
     ///
     /// # Panics

@@ -421,6 +421,22 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
             "guarded: a function other than `pub(super)`",
         ),
         ("pub(super) fn guarded( {}\n", "the form does not parse"),
+        (
+            "pub(super) fn guarded() -> bool {\n    core::cfg!(test)\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    assert!(matches!(cfg!(test), true));\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "macro_rules! chosen {\n    () => {\n        #[cfg(test)]\n        fn kept() {}\n    };\n}\npub(super) fn guarded() {}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    chosen! { #![cfg_attr(test, allow(unused))] }\n}\n",
+            "the form selects by an attribute `cfg`",
+        ),
     ] {
         let why = form_functions(form).expect_err(form);
         assert!(why.starts_with(refused), "{form}: {why}");
@@ -444,10 +460,40 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
             syn::visit::visit_attribute(self, attribute);
         }
         fn visit_macro(&mut self, called: &'ast syn::Macro) {
-            if called.path.is_ident("cfg") {
+            if called
+                .path
+                .segments
+                .last()
+                .is_some_and(|last| last.ident == "cfg")
+            {
                 self.0.push("a macro `cfg!`");
             }
+            selects_in(called.tokens.clone(), &mut self.0);
             syn::visit::visit_macro(self, called);
+        }
+    }
+    fn selects_in(tokens: proc_macro2::TokenStream, found: &mut Vec<&'static str>) {
+        use proc_macro2::{Delimiter, TokenTree};
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        let punct = |tree: Option<&TokenTree>, mark: char| matches!(tree, Some(TokenTree::Punct(punct)) if punct.as_char() == mark);
+        for (at, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Ident(ident) if ident == "cfg" && punct(trees.get(at + 1), '!') => {
+                    found.push("a macro `cfg!`");
+                }
+                TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                    let inner = usize::from(punct(trees.get(at + 1), '!'));
+                    if let Some(TokenTree::Group(group)) = trees.get(at + 1 + inner)
+                        && group.delimiter() == Delimiter::Bracket
+                        && matches!(group.stream().into_iter().next(),
+                            Some(TokenTree::Ident(name)) if name == "cfg" || name == "cfg_attr")
+                    {
+                        found.push("an attribute `cfg`");
+                    }
+                }
+                TokenTree::Group(group) => selects_in(group.stream(), found),
+                _ => {}
+            }
         }
     }
     let file =

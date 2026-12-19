@@ -1015,6 +1015,47 @@ fn a_sampled_loss_query_unwind_takes_the_next_query_behind_a_left_over_skip_coun
     assert!(arena.release().is_ok());
 }
 
+#[test]
+fn a_latched_loss_reads_its_captured_count_and_reads_none_behind_a_cleared_capture_and_a_rebase() {
+    let arena = arena();
+    for rebased in [false, true] {
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+        control.tick(1);
+        assert_eq!(
+            pick(&mut disk, 2).0.len(),
+            1,
+            "premise: the command completes"
+        );
+        let held = control.capture().events.len();
+        assert!(held > 0, "premise: the capture holds the command's events");
+        assert_eq!(
+            control.lost_at(),
+            None,
+            "rebased {rebased}: no loss latched"
+        );
+        control.set_gone();
+        assert_eq!(
+            control.lost_at(),
+            Some(held),
+            "rebased {rebased}: the latch reads the captured count"
+        );
+        if rebased {
+            control.rebase();
+        } else {
+            control.clear_capture();
+        }
+        assert_eq!(
+            (control.lost_at(), control.gone()),
+            (None, true),
+            "rebased {rebased}: the emptied capture holds no latch, and the device stays gone"
+        );
+        drop(a);
+    }
+    assert!(arena.release().is_ok());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LossEvent {
     Healthy,

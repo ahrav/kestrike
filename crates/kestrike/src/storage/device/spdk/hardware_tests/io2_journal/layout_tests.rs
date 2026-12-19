@@ -218,10 +218,46 @@ fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
         }
         (paths, idents)
     };
-    for form in [compiled, start] {
-        let (paths, _) = named(form, None);
-        let current = paths.iter().find(|path| path.ends_with("CpuSet::current"));
-        assert_eq!(current, None, "a read of the thread's affinity");
+    let departures = |form: &str, start: bool| {
+        let (paths, idents) = named(form, None);
+        let mut found = Vec::new();
+        if paths.iter().any(|path| path.ends_with("CpuSet::current")) {
+            found.push("a read of the thread's affinity");
+        }
+        if start && idents.iter().any(|ident| ident == "write_join") {
+            found.push("a read of the shape's write join");
+        }
+        if start && paths.iter().any(|path| path.contains("test_volume")) {
+            found.push("the storage's test volume");
+        }
+        found
+    };
+    assert_eq!(
+        departures(compiled, false),
+        Vec::<&str>::new(),
+        "the compiled form"
+    );
+    assert_eq!(
+        departures(start, true),
+        Vec::<&str>::new(),
+        "the start form"
+    );
+    for (nested, departure) in [
+        (
+            "assert!(format!(\"{:?}\", CpuSet::current()).is_empty());",
+            "a read of the thread's affinity",
+        ),
+        (
+            "drop(vec![(0, values.write_join)]);",
+            "a read of the shape's write join",
+        ),
+        (
+            "drop(vec![crate::storage::test_volume_with(0, 0, 0)]);",
+            "the storage's test volume",
+        ),
+    ] {
+        let planted = format!("{start}\npub(super) fn nested() {{\n    {nested}\n}}\n");
+        assert_eq!(departures(&planted, true), [departure], "{nested}");
     }
     if compiled != start {
         let (paths, _) = named(compiled, Some("volume_on"));
@@ -236,13 +272,6 @@ fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
         let (paths, _) = named(compiled, Some("joined"));
         assert_eq!(paths[0], "super::super::cell::binding::joined");
     }
-    let (paths, idents) = named(start, None);
-    assert!(
-        !idents.iter().any(|ident| ident == "write_join"),
-        "{idents:?}"
-    );
-    let fixture = paths.iter().find(|path| path.contains("test_volume"));
-    assert_eq!(fixture, None, "the start form's volume is written out");
     let file = syn::parse_file(start).expect("the start form parses");
     let built = (file.items.iter()).find_map(|item| match item {
         syn::Item::Fn(item) if item.sig.ident == "volume_on" => match &item.block.stmts[..] {
@@ -270,6 +299,42 @@ fn names_in(block: &syn::Block) -> (Vec<String>, Vec<String>) {
         }
         fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
             self.1.push(ident.to_string());
+        }
+        fn visit_macro(&mut self, called: &'ast syn::Macro) {
+            syn::visit::visit_macro(self, called);
+            self.read(called.tokens.clone());
+        }
+    }
+    impl Names {
+        fn read(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::{Spacing, TokenTree};
+            let trees: Vec<TokenTree> = tokens.into_iter().collect();
+            let mut path = Vec::new();
+            for (at, tree) in trees.iter().enumerate() {
+                match tree {
+                    TokenTree::Ident(ident) => {
+                        self.1.push(ident.to_string());
+                        path.push(ident.to_string());
+                        let joined = match (trees.get(at + 1), trees.get(at + 2), trees.get(at + 3))
+                        {
+                            (
+                                Some(TokenTree::Punct(first)),
+                                Some(TokenTree::Punct(second)),
+                                Some(TokenTree::Ident(_)),
+                            ) => {
+                                (first.as_char(), first.spacing(), second.as_char())
+                                    == (':', Spacing::Joint, ':')
+                            }
+                            _ => false,
+                        };
+                        if !joined {
+                            self.0.push(std::mem::take(&mut path).join("::"));
+                        }
+                    }
+                    TokenTree::Group(group) => self.read(group.stream()),
+                    TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+                }
+            }
         }
     }
     let mut names = Names::default();

@@ -171,8 +171,12 @@ form and a run on the head form under such a shape each write one unit a command
 form writes runs and the start form refuses the shape at its plan. The start form is no base of the
 measure of a clean stop in runs: the start commit predates the merges of `main` that this tree holds, so a run on
 the start form against a run on the head form would measure those merges beside the join. That measure's base
-is the commit of `main` that `git merge-base HEAD origin/main` names at the head, built from its own tree, and
-its stop time is the saturation's `end_us` to the restart's `begin_us` of the run's samples file, less
+is the second parent of the head's last merge of `main`, the commit of `main` that the head was last brought up
+to, built from its own tree: `f8d1b6de7a321abc19d72393acca8e8e8f3452cf` at the head that holds this text. The
+command `git merge-base HEAD origin/main` names the same commit ahead of the landing and behind a fetch of
+`origin` that holds that merge: before such a fetch it can name an older commit of `main`, and behind the
+landing it names the head itself. The measure's stop time is the saturation's `end_us` to the restart's
+`begin_us` of the run's samples file, less
 RECORD's `restart_wait_us`, the restart gate's wait on a gated run (null on an ungated run, which makes no
 wait). A tree that holds no `restart_wait_us` member records no such wait, so a base run of the measure runs
 ungated.
