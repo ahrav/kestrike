@@ -74,6 +74,10 @@ fn plain_words() -> String {
 /// is UTF-8, and each names a further case to run. [`marked_words`] is the `words` that keeps both
 /// from a role: it refuses a word outside printable ASCII and marks each word. With no `words`, the
 /// stand-in's caller hands over no word outside UTF-8 and none that is the name of a case.
+///
+/// The role runs under one test thread. libtest then waits for the case with no limit and prints
+/// nothing while it runs; with more threads it writes a notice of a case that has run for 60 s to its
+/// standard output, which a role that holds its leg would find on the stream it put back.
 fn role_text(role: &str, variable: &str, starts: &Path, words: &str) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
@@ -167,7 +171,9 @@ fn begun() -> (PathBuf, Vec<String>) {
     (state, words)
 }
 
-/// `say` writes `text` to `stream` whole, with nothing left in a buffer of this process.
+/// `say` writes `text` to `stream` whole, with nothing left in a buffer of this process. A role writes
+/// through the stream itself and never through a print macro: libtest captures what those write in a
+/// case's thread, and a role's exit drops the capture with the process.
 fn say(mut stream: impl Write, text: &str) {
     stream
         .write_all(text.as_bytes())
@@ -182,11 +188,12 @@ fn named(state: &Path, leg: &OsStr, suffix: &str) -> PathBuf {
     state.join(name)
 }
 
-/// `published` writes `text` beside `path` and renames that file to `path`, so a reader finds the
-/// file whole or not at all.
+/// `published` writes `text` to a file beside `path` that is named for this process and renames that
+/// file to `path`, so a reader finds the file whole or not at all, also where two processes publish
+/// the one path at a time.
 fn published(path: &Path, text: &str) {
     let mut new = path.as_os_str().to_os_string();
-    new.push(".new");
+    new.push(format!(".{}.new", std::process::id()));
     write(Path::new(&new), text);
     fs::rename(&new, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
@@ -530,12 +537,13 @@ fn artifact(state: &Path, words: &[String]) -> Value {
 
 /// The `cargo` of a leg, as the runner starts it. `-V` prints a version and `metadata` the packages
 /// `kestrike` and `fixture-pkg` at the tree's manifest, with the plan's `metadata_exit` as its exit
-/// code. Any other words are a build: it adds its [`build`] line to `builds.txt` and prints its
-/// [`artifact`]. The plan can first have it replace the run's temporary directory by a link to
-/// `link_temp`, unlock its standard input and record in `unlocked-held` whether the build lock is
-/// still held (`unlock`), hold the build as [`hung`] does (`build_hang`), or fail with the exit code
-/// `build_exit`. A `link_temp` that holds as [`truthy`] reads it and is no path fails the build ahead
-/// of any move of the temporary directory.
+/// code; neither records a parent. Any other words are a build: it records its parent, adds its
+/// [`build`] line to `builds.txt`, whose `lock_held` is the lock's state at that point, and at its end
+/// prints its [`artifact`]. Between the line and the artifact the plan can have it replace the run's
+/// temporary directory by a link to `link_temp`, unlock its standard input and record in
+/// `unlocked-held` whether the build lock is still held (`unlock`), hold the build as [`hung`] does
+/// (`build_hang`), or fail with the exit code `build_exit` and no artifact. A `link_temp` that holds
+/// as [`truthy`] reads it and is no path fails the build ahead of any move of the temporary directory.
 #[test]
 fn cargo() {
     if started_by_shell(STANDIN_STARTS).is_none() {
@@ -599,9 +607,10 @@ fn the_cargo_acts_only_where_it_claims_its_token() {
     guarded(CARGO_ROLE);
 }
 
-/// The recorder records its parent for the leg its first word names, as each program of a leg does at
-/// its start, and sleeps 600 s. A shell starts it as its child behind a token that holds the shell's
-/// own id, or becomes it behind the token a shell takes for its own id.
+/// The recorder records its parent for the leg its first word names, as the test executable of a leg
+/// does at its start and the `cargo` at the start of a build, and sleeps 600 s. A shell starts it as
+/// its child behind a token that holds the shell's own id, or becomes it behind the token a shell
+/// takes for its own id.
 #[test]
 fn recorder() {
     if started_again(STANDIN_STARTS).is_none() && started_by_shell(STANDIN_STARTS).is_none() {
