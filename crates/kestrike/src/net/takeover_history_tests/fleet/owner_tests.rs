@@ -2,7 +2,8 @@
 //! every rise whose session is active when the pass ends, and a takeover load counts beside a second takeover load
 //! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`). The end
 //! of a bring-up ends the logged incarnation that returned its tenure, and no other of its cell
-//! (`Fleet::restart_risen`).
+//! (`Fleet::restart_risen`). A failed role read is named by the regression its client raised its alarm for
+//! (`owners::unread`).
 
 use super::owners::Then;
 use super::restarting::Ending;
@@ -447,4 +448,63 @@ fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
         Ok(())
     });
     ran.expect("a run inside the limits");
+}
+
+/// `owners::unread` names a failed role read by the regression its client raised the alarm for. A shard record
+/// below the checkpoint the client adopted reads `Regression::Checkpoint` and raises `Alarm::Checkpoint`; a record
+/// the store returns below the client's mark reads `Regression::Value` under the shard's key and raises
+/// `Alarm::Regression`. Each rebuilt error equals the one the read returned.
+#[test]
+fn a_failed_role_read_is_named_by_the_regression_its_alarm_was_raised_for() {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Alarm, Key, Regression, StoreError};
+    use crate::storage::store_tests::{client, seeded, shard};
+    let key = Key::Shard(shard());
+    let store = seeded();
+    let (mut adopter, mut stale) = (client(&store), client(&store));
+    let read = adopter.read::<ShardRecord>(key).unwrap();
+    let held = stale.read::<ShardRecord>(key).unwrap();
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (3 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let adopted = ShardRecord {
+        checkpoint: Some(named),
+        ..*read.value()
+    };
+    adopter.replace(&read, adopted).unwrap();
+    adopter.read::<ShardRecord>(key).unwrap();
+    store.schedule(Arm::DoubleWin);
+    let _ = stale.replace(&held, *held.value());
+    let before = owners::read_state(&adopter);
+    assert_eq!(before, (Alarm::Clear, 0));
+    let checkpoint = Regression::Checkpoint(shard());
+    assert_eq!(
+        adopter.read::<ShardRecord>(key).map(drop),
+        Err(StoreError::Regression(checkpoint))
+    );
+    assert_eq!(adopter.alarm(), Alarm::Checkpoint);
+    assert_eq!(
+        owners::unread(&adopter, before, shard()),
+        StoreError::Regression(checkpoint)
+    );
+    let store = seeded();
+    let mut below = client(&store);
+    let first = below.read::<ShardRecord>(key).unwrap();
+    below.bump(&first).unwrap();
+    let before = owners::read_state(&below);
+    store.schedule(Arm::StaleCurrentRead);
+    let value = Regression::Value(key);
+    assert_eq!(
+        below.read::<ShardRecord>(key).map(drop),
+        Err(StoreError::Regression(value))
+    );
+    assert_eq!(below.alarm(), Alarm::Regression);
+    assert_eq!(
+        owners::unread(&below, before, shard()),
+        StoreError::Regression(value)
+    );
 }
