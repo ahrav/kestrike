@@ -6,6 +6,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
 
+use sha2::{Digest as _, Sha256};
+
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
     number, rows, text, with, workload,
@@ -986,10 +988,11 @@ fn the_hit_gate_s_record_gives_its_start_in_exact_microseconds() {
     assert!(text.contains(zero), "{text}");
 }
 
-/// The SHA-256 of `bytes` as 64 lowercase hexadecimal digits, from the measuring programs' own
+/// The SHA-256 of `bytes` as 64 lowercase hexadecimal digits, from the `sha2` crate: a second
 /// implementation of the digest, which the command does not take its digest from.
 fn sha256(bytes: impl AsRef<[u8]>) -> String {
-    crate::measure::sha256::hex(bytes.as_ref())
+    let digest = Sha256::digest(bytes.as_ref());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The words in which the command refuses, behind its path, a samples file whose bytes have

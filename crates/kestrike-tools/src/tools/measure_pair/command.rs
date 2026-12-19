@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::run::numbered;
-use super::{NAME, digest, driven, gate, record, rows, schedule};
+use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
@@ -278,7 +278,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     // The digest is of the bytes as read, and the comparison stands directly behind the read,
     // ahead of every refusal of their content, so a file that is read and holds other bytes
     // than the run stated is refused whatever it holds.
-    let taken = digest::hex(&bytes);
+    let taken = sha256::hex(&bytes);
     if let Some(stated) = &asked.samples_sha256
         && *stated != taken
     {
