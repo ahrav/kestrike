@@ -502,46 +502,76 @@ fn a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed() {
     assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
 }
 
-/// At a nonzero `write_join`, `write_at` returns the table's refusal for a device-held buffer of another arena or of the `Reservation` kind before the device-hold assertion. A refusal returns the buffer and leaves write progress, slot references, `open_runs`, and `write_held` unchanged.
+/// At `write_join` values `0` and `JOIN`, `write_at` returns the same device-held buffer before the device-hold assertion, with `ForeignArena` for a foreign `ReceiveWrite` buffer and `ReservationBuffer` for a foreign `Reservation` buffer. Both refusals preserve write progress and slot references for both sets, `write_held`, and the sequence of member counts across `open_runs`.
 #[test]
 fn a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_assertion() {
-    let storage = joined_storage(JOIN);
-    let arena = arena_with(4, 8);
-    let other = super::super::volume_fixture::pools_maintained(
-        TestPlatform::heap(4096),
-        (4, super::volume_tests::BUFFER),
-        (8, super::volume_tests::BUFFER),
-        (1, 4096),
-        1,
-    );
-    let (mut volume, _control) = attach(&storage, &arena, TICK);
-    let (reservation, set) = write_set(&storage, &mut volume, 1);
-    for (kind, refusal) in [
-        (PoolKind::ReceiveWrite, Refusal::ForeignArena),
-        (PoolKind::Reservation, Refusal::ReservationBuffer),
-    ] {
-        let buffer = other.acquire(kind).expect("a free buffer");
-        let hold =
-            (buffer.source(0..IO_UNIT).expect("in range").hold()).expect("a device reference");
-        assert!(
-            buffer.device_held(),
-            "premise: the {kind:?} buffer is device-held"
+    for join in [0, JOIN] {
+        let storage = joined_storage(join);
+        let arena = arena_with(4, 8);
+        let other = super::super::volume_fixture::pools_maintained(
+            TestPlatform::heap(4096),
+            (4, super::volume_tests::BUFFER),
+            (8, super::volume_tests::BUFFER),
+            (1, 4096),
+            1,
         );
-        let (back, refused) = volume
-            .write_at(set, buffer, 0)
-            .expect_err("the table's refusal");
-        assert_eq!(refused, refusal, "{kind:?}");
-        assert_eq!(back.kind(), kind, "the buffer comes back");
-        drop(back);
-        drop(hold);
-        let progress = volume.write_progress(set).expect("live");
+        let (mut volume, _control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1]);
+        assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+        let members = |volume: &TestVolume<'_, '_>| {
+            (volume.open_runs.iter())
+                .map(|&index| volume.runs[index as usize].members.len())
+                .collect::<Vec<_>>()
+        };
+        let (held, runs) = (volume.write_held, members(&volume));
+        let first = volume.write_progress(sets[0].1).expect("live");
         assert_eq!(
-            (progress.outstanding_commands, progress.submitted_units),
-            (0, 0),
-            "{kind:?}"
+            held, 1,
+            "premise: join {join}: the first segment holds a write"
         );
-        assert_eq!(slot_refs(&storage, &reservation), 0, "{kind:?}");
-        assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
+        for (kind, refusal) in [
+            (PoolKind::ReceiveWrite, Refusal::ForeignArena),
+            (PoolKind::Reservation, Refusal::ReservationBuffer),
+        ] {
+            let buffer = other.acquire(kind).expect("a free buffer");
+            let identity = buffer.identity();
+            let hold =
+                (buffer.source(0..IO_UNIT).expect("in range").hold()).expect("a device reference");
+            assert!(
+                buffer.device_held(),
+                "premise: the {kind:?} buffer is device-held"
+            );
+            let (back, refused) = volume
+                .write_at(sets[1].1, buffer, 0)
+                .expect_err("the table's refusal");
+            assert_eq!(refused, refusal, "join {join}: {kind:?}");
+            assert_eq!(
+                (back.kind(), back.identity()),
+                (kind, identity),
+                "join {join}: the same buffer comes back"
+            );
+            drop(back);
+            drop(hold);
+            let progress = volume.write_progress(sets[1].1).expect("live");
+            assert_eq!(
+                (progress.outstanding_commands, progress.submitted_units),
+                (0, 0),
+                "join {join}: {kind:?}"
+            );
+            assert_eq!(slot_refs(&storage, &sets[1].0), 0, "join {join}: {kind:?}");
+            assert_eq!(slot_refs(&storage, &sets[0].0), 1, "join {join}: {kind:?}");
+            assert_eq!(
+                volume.write_progress(sets[0].1),
+                Some(first),
+                "join {join}: {kind:?}"
+            );
+            assert_eq!(
+                (volume.write_held, members(&volume)),
+                (held, runs.clone()),
+                "join {join}: {kind:?}"
+            );
+            held_matches_census(&volume, "the refusal");
+        }
     }
 }
 
