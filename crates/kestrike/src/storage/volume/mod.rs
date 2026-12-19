@@ -6,6 +6,7 @@
 //!   The volume is neither `Send` nor `Sync` and keeps its borrows of the storage and the arena to the end of its scope.
 //! - Tick bounds: one [`Volume::poll_storage`] call applies at most `terminal_burst` terminals and only while its output has two spare slots, folds at most `validate_bytes` bytes of arrived reads into their running header and chunk checksums in `serve`, submits at most `submit_burst` commands, never grows its output and allocates nothing outside the warm bootstrap, whose ticks start the attempt's recovery helpers and adopt at most `adopt` helper terminals, whose marks and allocator hold do whole-load work in one tick, whose install ticks take at most the `warm` module's run per lane and whose publication ticks that run per destination, and whose parallel stages start and join at most one scoped worker per lane within the tick; and outside a suffix log's delta stage, for an open log and for a closed one whose sealed blocks still drain, which encodes and checksums one sealed block into the buffer of each write attempt, whose sealed and written blocks grow the log's two block queues and its spare-payload list, each when its occupancy passes the capacity it holds, within the queue bound, and whose persisted write returns the block's payload to the log, where it serves a later block while the log is open.
 //!   Attach allocates and charges every array, the ready set, the token map and the terminal scratch vector; the scratch vector holds `terminal_burst` terminals, which also bounds the terminals one `close` takes.
+//!   A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`.
 //! - Exposure: a read hands off payload bytes only as a [`ValidatedChunk`] covering chunks that verified, after its header verified, with the verified checksum of each window it spans kept in the volume's row for its buffer ([`Volume::chunk_crcs`]) while the chunk lives; header bytes, a buffer with unverified chunks and the buffer of a failed, short or quiesced command are never exposed.
 //!   Each admitted read ends with exactly one `Done` once ticks apply its terminal, reach its deadline or follow a proven stop, and no `Chunk` follows it; releasing the volume drops outcomes no tick delivered.
 //!   Every `Chunk` and the `Done` of a read whose header verified carry its [`VerifiedReadInfo`], so an empty payload's success names its record with no `Chunk`, and a read that failed before its header verified carries none.
@@ -251,6 +252,8 @@ mod write_charge_tests;
 pub(crate) mod write_guard;
 #[cfg(test)]
 mod write_guard_tests;
+#[cfg(test)]
+mod write_join_tests;
 #[cfg(test)]
 mod write_room_metadata_tests;
 #[cfg(test)]

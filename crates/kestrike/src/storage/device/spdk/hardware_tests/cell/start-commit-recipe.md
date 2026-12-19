@@ -67,6 +67,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
 | `stage_run` | the volume's run staging, one checkpoint-unit write over the run's units | the unit write of the run's one unit, and `Range` for a run of another count |
 | `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
+| `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -80,18 +81,20 @@ tree expands to nothing.
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
 (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
 plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), two items of the
-binding cases (`cell/binding_tests.rs`), and the bodies of the cases of a nonzero `write_join`. The first item of
-the binding cases is the five block-device methods of the case kernel `Settled` (`open_device`,
-`device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the start commit's `Kernel` does not
-declare, so the start tree compiles `Settled` with the other methods of `Kernel` alone. The second is the case
-`the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig of `hardware_tests/gated/`, a
-module the start tree does not hold. The cases of a nonzero `write_join` are two in `cell/owner_tests.rs` and one
-in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test function whose body stands inside the
-macro, since the start form refuses such a join at the plan; the start form declares each such case with an empty
-body. The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use
-in `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, two in
-`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
-`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+binding cases (`cell/binding_tests.rs`), the bodies of the cases of a nonzero `write_join`, and the joined part of
+the case in `cell/measure_tests.rs`. The first item of the binding cases is the five block-device methods of the
+case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
+the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
+`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold. The cases of a nonzero `write_join`
+are two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test
+function whose body stands inside the macro, since the start form refuses such a join at the plan; the start form
+declares each such case with an empty body. The start form runs the measure case's load at a `write_join` of 0,
+with its check of one member a command, which stand outside the macro. The case
+`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in `cell/measure_tests.rs`,
+two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any
+other `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
@@ -177,6 +180,11 @@ landing it names the head itself. The measure's stop time is the saturation's `e
 RECORD's `restart_wait_us`, the restart gate's wait on a gated run (null on an ungated run, which makes no
 wait). A tree that holds no `restart_wait_us` member records no such wait, so a base run of the measure runs
 ungated.
+
+The binding file also holds the function `payload_written`, which `cell/ops.rs` calls for the payload write
+commands of a phase and the members they carried: in `cell/binding.rs` it reads the volume report's two counts,
+and in `cell/binding_start.rs` it reads the start commit's count of payload write commands for both, since each of
+that commit's payload commands carries one member.
 
 The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
 calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach

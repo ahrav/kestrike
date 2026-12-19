@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-payload-segments-join-into-runs",
+  "kind": "contract-change",
+  "changed": "Volume::write_at of crates/kestrike/src/storage/volume/write.rs, the item that row Fill of tla/Recovery.tla cites, takes at a nonzero write_join a segment of at most write_join bytes into a run through Volume::join_at, which joins segments at adjacent device ranges under one serving token within write_join bytes and write_join / 4096 members, and Volume::flush_runs submits each run as one command at the start of poll_terminals and of tick after admitting its token again on a fresh serving-clock reading and reading the storage's cutoff and readiness; a longer segment is its own command once the open runs are flushed ahead of it. Volume::apply of crates/kestrike/src/storage/volume/tick.rs, the item that rows DTerminal and Land cite, routes a joined command's terminal to Volume::apply_run, which ends each member on its own set through Volume::end_run and Volume::end_member, the path Volume::apply_write, the item that rows SFail, DTerminal and Land cite, now takes for its one set; a member whose slot holds another generation or incarnation counts stale. Volume::close of crates/kestrike/src/storage/volume/attach.rs, the item that row DStop cites, fails every open run before its quiesce. At write_join 0 every one of these items issues and ends the commands it did before. The new record payload-joins-stay-within-the-join-and-fail-every-member states the rules.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member"
+  }
+}

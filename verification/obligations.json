@@ -7683,7 +7683,10 @@
         "storage::sequence_write_tests::a_volume_without_an_arena_refuses_a_multi_extent_fill",
         "storage::sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary",
         "storage::volume::volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back",
-        "storage::volume::volume_tests::a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal"
+        "storage::volume::volume_tests::a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal",
+        "storage::volume::write_join_tests::adjacent_segments_append_and_prepend_into_one_command_of_at_most_the_join",
+        "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
+        "storage::device::spdk::hardware_tests::cell::measure_tests::a_load_whose_segments_wait_together_records_more_members_than_payload_commands"
       ],
       "controls": [],
       "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count"
@@ -14132,15 +14135,20 @@
     {
       "id": "owner-turns-stay-within-their-allowances",
       "property": "u10-lifecycle-per-turn-allowances-asserted",
-      "transition": "owner turns over a publication burst of eight six-fragment objects, one per slot, uploaded by injected PUT frames and then retired by invalidation, under one write command and two datagrams of copy per turn and maintenance at its minimum, and volume ticks with a whole terminal burst and a kept grant per read",
-      "invariant": "every owner turn submits at most the configured write commands, counted by the PUT report and by the volume's submitted writes, charges at most the configured copy bytes against the per-turn copy budget, by that budget's own count of the payload copies and resend comparisons it funds, spends at most the maintenance allowance, counted by kind, in at most one maintenance call per poll, and verifies at most validate_bytes, slack in this burst, and the turns after the invalidations return every retired unit; the command and copy allowances each bind exactly in some turn, the maintenance allowance stops some call in front of a stage it cannot fund, and a budget below the maintenance minimum runs nothing; a tick applies at most terminal_burst terminals and submits at most submit_burst commands, one tick both applies a whole terminal burst and submits a whole submit burst, and a tick spends its whole byte budget; a tick whose device queue refuses a submit as full attempts no further submit, the full queue reached; the wake and detach pass visits at most its allowance of parked GETs, and two GETs parked behind the burst's first upload make it bind",
+      "transition": "owner turns over a publication burst of eight six-fragment objects, one per slot, uploaded by injected PUT frames and then retired by invalidation, under one write command and two datagrams of copy per turn and maintenance at its minimum, and volume ticks with a whole terminal burst and a kept grant per read, on the simulated disk at write_join 0, the value of the ebs and nvme kinds, and at a nonzero write_join, the value of the hdd kind's record, where a tick flushes the runs open at its start; PutCore::begin_turn starts each turn one command short for each run open at its start, so a nonzero write_join keeps the bound",
+      "invariant": "every owner turn submits at most the configured write commands, counted by the PUT report and by the volume's submitted writes, charges at most the configured copy bytes against the per-turn copy budget, by that budget's own count of the payload copies and resend comparisons it funds, spends at most the maintenance allowance, counted by kind, in at most one maintenance call per poll, and verifies at most validate_bytes, slack in this burst, and the turns after the invalidations return every retired unit; the command and copy allowances each bind exactly in some turn, the maintenance allowance stops some call in front of a stage it cannot fund, and a budget below the maintenance minimum runs nothing; a tick applies at most terminal_burst terminals and submits at most submit_burst commands beside, at a nonzero write_join, one joined command for each run open at its start, and its report's submitted commands count both, one tick both applies a whole terminal burst and submits a whole submit burst, one tick at a nonzero write_join submits a whole submit burst and a joined command for each of its open runs, and a tick spends its whole byte budget; a tick whose device queue refuses a submit as full attempts no further submit, the full queue reached; the wake and detach pass visits at most its allowance of parked GETs, and two GETs parked behind the burst's first upload make it bind",
       "job": "workspace",
       "tests": [
         "net::put_tests::owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances",
+        "net::put_tests::owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run",
         "storage::volume::volume_tests::one_tick_applies_a_whole_terminal_burst_and_submits_a_whole_submit_burst",
         "storage::volume::volume_tests::one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing",
         "storage::volume::volume_tests::a_full_device_queue_ends_the_ticks_submit_attempts",
-        "storage::maintain_tests::the_minimum_runs_one_stage_and_less_runs_none"
+        "storage::maintain_tests::the_minimum_runs_one_stage_and_less_runs_none",
+        "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
+        "storage::volume::write_join_tests::a_run_of_one_member_is_the_command_a_join_size_of_zero_issues",
+        "storage::volume::write_join_tests::a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both",
+        "storage::volume::write_join_tests::a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts"
       ],
       "controls": [
         {
@@ -14368,6 +14376,62 @@
         }
       ],
       "reference": "the simulated disk's accepted-command capture and byte image; bounds from the tests' own constants"
+    },
+    {
+      "id": "payload-joins-stay-within-the-join-and-fail-every-member",
+      "property": "payload-write-joins",
+      "transition": "payload segments of write sets at adjacent device ranges taken by Volume::write_at into runs and submitted by the flush at the start of poll_terminals and of tick: an append, a prepend, a segment past the join's bytes and members, a segment that would carry a run below the join past it in a buffer that holds both, members of several units bound by the join's bytes below its members, a segment longer than the join submitted alone behind the runs already waiting under the fresh reading at write_at, such a segment refused with no submit attempt where its flush of the runs ahead of it reads the serving window's end or ends the waiting run for a storage withdrawal, the close cutoff or a lost submit, or where the flush submits the waiting run and the reading behind it is the window's end, a member appended behind a multi-unit run, a segment in a buffer the table refuses, a device-held buffer of another arena or of the Reservation kind, a buffer too short to keep the joined run at either end, the write-set array's room for every member the run records hold, a join at write_room 0, a segment past a gap, a segment under another serving token, a full device queue and another refusal at the flush, a run a full queue sends back taking no member and written whole at its retry, the runs queued behind a run a full queue refuses sealed as well, a failed terminal, a submit that unwinds with the proven stop behind it, the close and a lost device with runs open, a device-loss refusal at the flush ahead of a second run read by the refused submit alone, a driver loss the receive path reads ahead of the poll, a loss the driver latches in a submit it refuses as full or for its range, a recorded loss behind a taken terminal, a device-held buffer of the volume's own arena, one at write_room 0 for a segment that needs a new run, a header longer than the join behind its refused tail, a tick with reads past its burst, a due Report and a staged unit read on a reserving device, a storage withdrawal or close cutoff before the flush, a member's serving window that ends between its join and the flush, a member's token refused at its run's Written terminal beside a run of another tenure, a run of one member against the command of a join size of 0, a power cut over a joined command, a member whose slot holds another generation or whose recorded allocation incarnation differs at its run's terminal, the PUT turn's per-peer counts over a command that joins two peers' segments, and the measurement cell's load phase in joined commands; on the simulated disk with no device, at write_join 0, the value the ebs and nvme kinds hold, and at a nonzero write_join, the value the hdd kind's record sets",
+      "invariant": "a joined command carries at most write_join bytes and write_join / 4096 members, each member whole units at its own unit offset at a range adjacent to the run's, all under one serving token, and the command holds one write slot from the run's opening to its terminal, a definite refusal or the proven stop, while a join takes none and succeeds at write_room 0; a segment that joins no run at write_room 0 is refused TableFull with no right installed; write_held equals the open runs plus the outstanding payload commands after every call; each member counts one outstanding command of its set and its set's right is installed from a zero count and released at the set's last end; a refused token, a closed or lost volume, metadata no longer open or a refusal other than a full table or device queue ends every member unwritten and fails its set, a full queue on a device the driver reads live keeps the run whole for the next flush, and the flush reads the driver's own loss ahead of each refusal of a run and behind each refused submit, a full one included, and on a lost device ends every member as a device failure, and close and loss fail every open run before the quiesce, a loss the flush reads behind taken terminals included; each flush seals every open run before its first submit, so a run takes members only within the owner pass that opened it, and a storage withdrawal or close cutoff before the flush refuses the run; a segment longer than write_join is its own command, submitted by write_at under its own fresh serving-clock reading once every open run is flushed ahead of it, behind such a flush only while the checks the flush gives a run pass for the segment as well, and refused TableFull while any stays open; a run a flush ends unwritten records its refusal on each member's set, and a later segment of such a set longer than write_join returns that refusal with no command, the runs the flush submitted or ended standing; a joined segment in a buffer of the Reservation kind, of another arena or shorter than its span is refused ReservationBuffer, ForeignArena or SpanTooLong before its set's right is installed, a segment that needs a new run at write_room 0 is refused TableFull ahead of the hold assertion, a device-held buffer included, as write_join 0 refuses it, and a device-held buffer of the volume's own arena meets the hold assertion otherwise, and a segment whose buffer cannot keep the whole run opens a run of its own; a member whose serving window ended before the flush is never written; a run's Written terminal completes each member's units only while that member's set's token admits fills at the owner's latest deadline sample, and a failed, quiesced or unwound command fails every member; write_held falls once a command and write_ends rises once a member; a run of one member issues the command, the bytes and the counts a join size of 0 issues; after a power cut over a joined command each member's record reads its own payload whole or is refused by its header or chunk checks; the cell's record counts the payload commands and the members they carried in each phase",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::write_join_tests::adjacent_segments_append_and_prepend_into_one_command_of_at_most_the_join",
+        "storage::volume::write_join_tests::a_member_past_the_join_s_bytes_and_members_opens_a_second_run",
+        "storage::volume::write_join_tests::a_segment_that_would_carry_a_run_below_the_join_past_it_opens_its_own_run",
+        "storage::volume::write_join_tests::members_of_several_units_join_by_their_bytes_below_the_member_bound",
+        "storage::volume::write_join_tests::a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_submitted_alone_at_once",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_goes_out_behind_the_runs_already_waiting",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_the_window_s_end",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_s_submit",
+        "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_ends_the_waiting_run",
+        "storage::volume::write_join_tests::a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room",
+        "storage::volume::write_join_tests::a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed",
+        "storage::volume::write_join_tests::a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_assertion",
+        "storage::volume::write_join_tests::a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_back_unchanged",
+        "storage::volume::write_join_tests::the_write_set_array_holds_a_set_for_each_member_a_run_record_holds",
+        "storage::volume::write_join_tests::a_segment_under_another_token_opens_its_own_run_and_the_older_run_is_refused_at_the_flush",
+        "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
+        "storage::volume::write_join_tests::a_run_a_full_queue_sends_back_takes_no_member_and_its_retry_writes_it_whole",
+        "storage::volume::write_join_tests::a_full_queue_seals_the_runs_queued_behind_the_refused_one",
+        "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
+        "storage::volume::write_join_tests::an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slot_once",
+        "storage::volume::write_join_tests::close_fails_every_open_run_before_the_quiesce_with_nothing_written",
+        "storage::volume::write_join_tests::a_lost_device_fails_every_open_run_and_refuses_a_later_segment_lost",
+        "storage::volume::write_join_tests::a_lost_submit_at_the_flush_fails_the_runs_behind_it_as_device_failures",
+        "storage::volume::write_join_tests::a_loss_read_by_the_receive_path_before_the_poll_fails_every_member_as_a_device_failure",
+        "storage::volume::write_join_tests::a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_device_failure",
+        "storage::volume::write_join_tests::a_lost_volume_fails_its_open_runs_behind_a_taken_terminal",
+        "storage::volume::write_join_tests::a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them",
+        "storage::volume::write_join_tests::a_device_held_buffer_of_the_volume_s_own_arena_meets_the_hold_assertion",
+        "storage::volume::write_join_tests::a_header_longer_than_the_join_is_refused_behind_its_refused_tail",
+        "storage::volume::write_join_tests::a_device_held_buffer_at_zero_room_is_refused_table_full_ahead_of_the_hold_assertion",
+        "storage::volume::write_join_tests::a_member_whose_window_ends_between_its_join_and_the_flush_is_never_written_and_its_set_fails",
+        "storage::volume::write_join_tests::a_withdrawal_or_the_storage_cutoff_refuses_a_waiting_run_at_the_flush",
+        "storage::volume::write_join_tests::a_member_whose_token_is_refused_at_the_terminal_fails_its_own_set_alone",
+        "storage::volume::write_join_tests::a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set",
+        "storage::volume::write_join_tests::a_run_of_one_member_is_the_command_a_join_size_of_zero_issues",
+        "storage::volume::write_join_tests::a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_or_refused",
+        "storage::device::spdk::hardware_tests::cell::measure_tests::a_load_whose_segments_wait_together_records_more_members_than_payload_commands",
+        "net::put_tests::a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::write_join_tests::negative_control_a_bound_past_the_join_lets_a_third_member_join_and_fails_the_bound_check",
+          "violation": "two members fill the join and the third opens a second run"
+        }
+      ],
+      "reference": "the contracts of Volume::write_at, its join and its flush in crates/kestrike/src/storage/volume/write.rs, the simulated device's accepted write ranges and media bytes, each set's progress and slot word, and the record header and chunk checks of a raw read"
     },
     {
       "id": "payload-token-naming-another-kind-returns-no-reference",
@@ -24825,7 +24889,8 @@
         "storage::volume::write_tests::a_first_submit_on_a_reserved_bit_panics_before_the_driver_call",
         "storage::volume::write_tests::the_first_command_installs_one_right_and_the_next_command_adds_none",
         "storage::volume::write_tests::the_first_command_of_a_second_interval_installs_the_right_again_from_zero",
-        "storage::volume::write_tests::a_first_submit_of_a_second_interval_on_a_nonzero_count_panics_before_the_driver_call"
+        "storage::volume::write_tests::a_first_submit_of_a_second_interval_on_a_nonzero_count_panics_before_the_driver_call",
+        "storage::volume::write_join_tests::a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room"
       ],
       "controls": [
         {

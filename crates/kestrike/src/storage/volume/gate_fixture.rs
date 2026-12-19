@@ -347,7 +347,26 @@ pub(crate) fn attach_reserving<'s, 'a>(
     super::super::device::sim::SimControl,
     Control,
 ) {
-    use super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with};
+    attach_reserving_ticked(
+        storage,
+        arena,
+        authority,
+        super::super::volume_fixture::TICK,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn attach_reserving_ticked<'s, 'a>(
+    storage: &'s super::super::Storage<super::super::test_platform::TestPlatform>,
+    arena: &'a super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
+    authority: super::ServingAuthority,
+    tick: super::TickConfig,
+) -> (
+    super::Volume<'s, 'a, super::super::test_platform::TestPlatform, Reserving>,
+    super::super::device::sim::SimControl,
+    Control,
+) {
+    use super::super::volume_fixture::{BUFFER, DEPTH, device_with};
     let (disk, control) = device_with(7, BUFFER);
     let (disk, registry) = reserving(disk);
     let volume = super::Volume::attach(
@@ -357,7 +376,7 @@ pub(crate) fn attach_reserving<'s, 'a>(
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
         DEPTH,
-        TICK,
+        tick,
         &mut super::super::ledger::EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)

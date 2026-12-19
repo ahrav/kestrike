@@ -48,6 +48,8 @@ const UNIT: u64 = IO_UNIT as u64;
 pub(super) enum Owner {
     Read(u32),
     Write(u32),
+    /// A joined write command: the index of its run record.
+    Run(u32),
     /// The metadata command of a cell, the root cell or the journal cell.
     Metadata(u32),
 }
@@ -134,6 +136,8 @@ pub struct VolumeReport {
     /// Read commands that failed, were quiesced or ended abandoned after a cancel or a deadline.
     pub reads_failed: u64,
     pub writes_submitted: u64,
+    /// `write_members` counts members across submitted payload write commands.
+    pub write_members: u64,
     /// Write commands the table or its driver refused; a refused command never counts as submitted.
     pub writes_refused: u64,
     pub writes_done: u64,
@@ -181,6 +185,7 @@ pub struct VolumeReport {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TickReport {
     /// Commands the tick submitted: those of kept grants spent once their command verified, and retries of grants whose submit found the pool, the table or the device queue full.
+    /// `submitted` includes commands covered by `submit_burst` plus up to one joined command per open run.
     pub submitted: u32,
     pub terminals: u32,
     pub validated_bytes: usize,
@@ -297,6 +302,10 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
     pub(super) window_crcs: Box<[u32]>,
     pub(super) writes: Records<WriteRecord<'s>>,
+    pub(super) write_join: u32,
+    pub(super) runs: Box<[super::write::Run<'a>]>,
+    pub(super) open_runs: std::collections::VecDeque<u32>,
+    pub(super) idle_runs: Vec<u32>,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
     /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
@@ -500,6 +509,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ]
             .into_boxed_slice(),
             writes: Records::new(write_sets),
+            write_join: storage.write_join,
+            runs: (0..run_records(storage.write_join, depth))
+                .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
+                .collect(),
+            open_runs: std::collections::VecDeque::with_capacity(run_records(
+                storage.write_join,
+                depth,
+            )),
+            idle_runs: (0..run_records(storage.write_join, depth) as u32)
+                .rev()
+                .collect(),
             tokens: vec![None; usize::from(depth)].into_boxed_slice(),
             scratch: Vec::with_capacity(tick.terminal_burst as usize),
             report: VolumeReport::default(),
@@ -682,8 +702,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // most the windows those units reach.
         let max_chunks = (u64::from(max_units) * UNIT).div_ceil(u64::from(chunk_len)) as u32;
         // Saturating, so a count past `u32::MAX` meets the envelope check instead of wrapping.
+        let pinned = usize::from(depth).saturating_mul((write_join as usize / IO_UNIT).max(1));
         let write_sets =
-            u32::try_from(storage.fill_records + usize::from(depth)).unwrap_or(u32::MAX);
+            u32::try_from(storage.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pools.pool(PoolKind::ReadResponse).count as usize;
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
@@ -696,6 +717,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .saturating_mul(read.windows() as usize)
                 .saturating_mul(size_of::<u32>()),
             Records::<WriteRecord<'s>>::metadata_bytes(write_sets),
+            run_records(write_join, depth).saturating_mul(
+                size_of::<super::write::Run<'a>>()
+                    + (write_join as usize / IO_UNIT) * size_of::<super::write::Member>()
+                    + 2 * size_of::<u32>(),
+            ),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
             size_of_val(clock),
@@ -1584,6 +1610,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.closed = true;
             self.wake_waiting();
         }
+        self.fail_open_runs();
         self.armed.set(true);
         let progress = self.table.quiesce(&mut self.scratch);
         self.armed.set(false);
@@ -1863,6 +1890,15 @@ pub(super) fn read_end(locator: ExtentLocator, block: u32) -> u64 {
         .record_end()
         .next_multiple_of(u64::from(block))
         .min(units)
+}
+
+/// The volume allocates one run record per table slot when `write_join > 0`.
+fn run_records(write_join: u32, depth: u16) -> usize {
+    if write_join == 0 {
+        0
+    } else {
+        usize::from(depth)
+    }
 }
 
 /// Records `token`'s owner in the map at its table slot.

@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
-use super::ops::Drained;
+use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{PHASES, Ran};
 
@@ -164,6 +164,13 @@ pub(crate) fn ended(
             (phase.to_owned(), counts)
         })
         .collect();
+    let written: serde_json::Map<String, Value> = (PHASES.iter())
+        .map(|&phase| {
+            let counts = ran.map_or(Written::default(), |ran| ran.written_in(phase));
+            let counts = json!({"commands": counts.commands, "members": counts.members});
+            (phase.to_owned(), counts)
+        })
+        .collect();
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -195,6 +202,7 @@ pub(crate) fn ended(
         "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
+        "payload_writes": written,
         "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
