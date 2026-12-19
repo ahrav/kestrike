@@ -538,8 +538,9 @@ pub(crate) struct OpenRecord {
 }
 
 impl OpenRecord {
+    /// When `warm_reads_peak` is `None`, a warm open omits the field; other opens serialize it as `null`.
     pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut record = serde_json::json!({
             "open": self.open.word(),
             "reason_code": self.reason_code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -550,7 +551,14 @@ impl OpenRecord {
             "warm_reads_peak": self.warm_reads_peak,
             "authority": "fixture",
             "coverage": "harness",
-        })
+        });
+        if self.open == Opened::Warm
+            && self.warm_reads_peak.is_none()
+            && let Some(members) = record.as_object_mut()
+        {
+            members.remove("warm_reads_peak");
+        }
+        record
     }
 }
 
@@ -1341,7 +1349,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            record.warm_reads_peak = Some(volume.recovery_report().warm_reads_peak);
+                            record.warm_reads_peak = super::binding::warm_reads_peak(&volume);
                             let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {

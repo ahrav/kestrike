@@ -2563,8 +2563,26 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-/// `checked` reads the thread's affinity mask once and uses that snapshot for planning. Errors from `cpus` or `startable` take precedence over input errors.
+/// The selector must match the run's arena so the hugepage check counts the pages that arena requires.
+type Pools = fn(&Shape) -> Result<crate::storage::ValidatedBufferConfig, String>;
+
+/// `checked` compares the run's hugepage share with the page count for `device::cell_arena`.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    checked_over(var, Shape::cell_pools)
+}
+
+/// `stand_checked` compares the run's hugepage share with the page count for `device::arena`.
+#[cfg(test)]
+pub(crate) fn stand_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
+    checked_over(var, Shape::pools)
+}
+
+fn checked_over(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    pools: Pools,
+) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
@@ -2618,7 +2636,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
+    let hugepages = hugepaged(inputs.hugepages, pools(&plan.shape), free_pages)?;
     Ok(Checked {
         inputs,
         workload,
@@ -2716,15 +2734,13 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    shape: &Shape,
+    pools: Result<crate::storage::ValidatedBufferConfig, String>,
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
         return Ok(None);
     };
-    let pools = shape
-        .cell_pools()
-        .map_err(|why| format!("hugepages: {why}"))?;
+    let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(

@@ -5188,7 +5188,7 @@ fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), &measured, |_| Some(2 * share));
+    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(2 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6527,7 +6527,7 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), &measured, |_| Some(4 * share));
+    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(4 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6556,7 +6556,7 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(64), &measured, |_| Some(128));
+    let pages = hugepaged(Some(64), measured.cell_pools(), |_| Some(128));
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
     assert_eq!(

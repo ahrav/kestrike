@@ -2055,10 +2055,11 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     });
     assert!(!state.exists());
     let source = include_str!("measure.rs");
-    let from = source.find("pub(crate) fn checked(").unwrap();
+    let from = source.find("\nfn checked_over(").unwrap() + 1;
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
-    let head: Vec<&str> = body.lines().skip(1).take(3).collect();
+    let opened = body.find(") -> Result<Checked, String> {\n").unwrap();
+    let head: Vec<&str> = body[opened..].lines().skip(1).take(3).collect();
     let read = [
         "    let cpus = cpus()?;",
         "    startable(&cpus)?;",
@@ -3621,39 +3622,48 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     let arena = shape.cell_pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
     assert!(arena >= 1);
     let unread = |_: &Path| -> Option<u64> { panic!("a free count was read") };
-    assert_eq!(hugepaged(None, &shape, unread), Ok(None));
+    assert_eq!(hugepaged(None, shape.cell_pools(), unread), Ok(None));
     let above = format!(
         "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {}",
         arena - 1
     );
-    assert_eq!(hugepaged(Some(arena - 1), &shape, unread), Err(above));
+    assert_eq!(
+        hugepaged(Some(arena - 1), shape.cell_pools(), unread),
+        Err(above)
+    );
     let read = std::cell::RefCell::new(Vec::new());
     let fewer = format!(
         "hugepages: {} free pages of 2 MiB, fewer than the share of {arena}",
         arena - 1
     );
     let counts = free_pages((Some(arena - 1), Some(arena)), &read);
-    assert_eq!(hugepaged(Some(arena), &shape, counts), Err(fewer));
+    assert_eq!(
+        hugepaged(Some(arena), shape.cell_pools(), counts),
+        Err(fewer)
+    );
     let lost = "hugepages: the count of free pages of 2 MiB is unread".to_owned();
     let counts = free_pages((None, Some(arena)), &read);
-    assert_eq!(hugepaged(Some(arena), &shape, counts), Err(lost));
+    assert_eq!(
+        hugepaged(Some(arena), shape.cell_pools(), counts),
+        Err(lost)
+    );
     assert_eq!(read.take(), [FREE_PAGES, FREE_PAGES]);
     let counts = free_pages((Some(arena + 1), Some(arena)), &read);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 1});
     assert_eq!(
-        hugepaged(Some(arena + 1), &shape, counts),
+        hugepaged(Some(arena + 1), shape.cell_pools(), counts),
         Ok(Some(figures))
     );
     assert_eq!(read.take(), [FREE_PAGES, NODE_PAGES]);
     let counts = free_pages((Some(arena + 3), Some(arena + 3)), &read);
-    let roomy = hugepaged(Some(arena + 1), &shape, counts);
+    let roomy = hugepaged(Some(arena + 1), shape.cell_pools(), counts);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 3});
     assert_eq!(roomy, Ok(Some(figures)));
 
     let source = include_str!("measure.rs");
-    let body = &source[source.find("pub(crate) fn checked(").unwrap()..];
+    let body = &source[source.find("\nfn checked_over(").unwrap()..];
     let shared = body
-        .find("hugepaged(inputs.hugepages, &plan.shape, free_pages)?;")
+        .find("hugepaged(inputs.hugepages, pools(&plan.shape), free_pages)?;")
         .unwrap();
     let read = body.find("let cpus = cpus()?;").unwrap();
     assert!(read < shared && shared < body.find("Ok(Checked {").unwrap());
@@ -3677,17 +3687,59 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
         arena - 1
     );
     let counts = free_pages((Some(host), Some(arena - 1)), &read);
-    assert_eq!(hugepaged(Some(share), &shape, counts), Err(fewer));
+    assert_eq!(
+        hugepaged(Some(share), shape.cell_pools(), counts),
+        Err(fewer)
+    );
     let lost = "hugepages: the count of free pages of 2 MiB on node 0 is unread".to_owned();
     let counts = free_pages((Some(host), None), &read);
-    assert_eq!(hugepaged(Some(share), &shape, counts), Err(lost));
+    assert_eq!(
+        hugepaged(Some(share), shape.cell_pools(), counts),
+        Err(lost)
+    );
     assert_eq!(
         read.take(),
         [FREE_PAGES, NODE_PAGES, FREE_PAGES, NODE_PAGES]
     );
     let counts = free_pages((Some(host), Some(arena)), &read);
     let figures = serde_json::json!({"share": share, "arena": arena, "free": host});
-    assert_eq!(hugepaged(Some(share), &shape, counts), Ok(Some(figures)));
+    assert_eq!(
+        hugepaged(Some(share), shape.cell_pools(), counts),
+        Ok(Some(figures))
+    );
+}
+
+/// Distinct arena sizes and a share below both make the refusal's page count identify the pools each check counted: `stand_checked` counts `Shape::pools` and `checked` counts `Shape::cell_pools`.
+#[test]
+fn each_input_check_holds_the_hugepage_share_to_the_pages_of_its_runner_s_arena() {
+    use super::measure::stand_checked;
+    use super::shape::{Record, arena_pages};
+    let scratch = Scratch::new();
+    let whole = super::inputs_tests::admitted(&scratch);
+    let record = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":262144,"table_depth":8,"metadata_commands":1}"#;
+    let file = scratch.path().join("shape.json");
+    std::fs::write(&file, record).unwrap();
+    let shape = Shape {
+        record: Some(Record::parse(record.as_bytes()).unwrap()),
+        ..plan().shape
+    };
+    let stand = arena_pages(&shape.pools().unwrap());
+    let cell = arena_pages(&shape.cell_pools().unwrap());
+    assert!(1 < stand && stand < cell, "premise: {stand} and {cell}");
+    let share = (stand - 1).to_string();
+    let changes = [
+        ("SHAPE", file.to_str().unwrap()),
+        ("HUGEPAGES", share.as_str()),
+    ];
+    let changed = given(&whole, &changes);
+    let var = |name: &str| changed.get(name).cloned().map(Into::into);
+    let above = |arena: u64| {
+        Some(format!(
+            "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
+        ))
+    };
+    assert_eq!(on_low_cpus(|| stand_checked(&var).err()), above(stand));
+    assert_eq!(on_low_cpus(|| checked(&var).err()), above(cell));
 }
 
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;

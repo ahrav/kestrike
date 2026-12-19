@@ -486,8 +486,8 @@ fn wide_key(n: u16) -> crate::index::Key {
 }
 
 /// `wide_tenure` checkpoints [`WIDE`] objects with [`WIDE_LAYOUT`] and appends [`WIDE_BLOCKS`] suffix blocks. It
-/// returns the surviving entry count as the fourth tuple element.
-fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, usize) {
+/// returns the keys the suffix blocks remove as the fourth tuple element.
+fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
     use super::super::super::recovery::delta::Block;
     let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, session, _) =
@@ -510,7 +510,13 @@ fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, usize) {
         certified: WIDE_BLOCKS,
         end: WIDE_BLOCKS,
     };
-    (store, named, suffix, entries.len() - WIDE_BLOCKS as usize)
+    let removed = entries.iter().take(WIDE_BLOCKS as usize);
+    (
+        store,
+        named,
+        suffix,
+        removed.map(|entry| entry.key).collect(),
+    )
 }
 
 /// When `reserving` is true, the driver reserves the command share from [`limits`](super::super::gate_fixture::limits).
@@ -522,6 +528,7 @@ struct Table {
 }
 
 /// `held` measures peak outstanding reads at the device; `peak` comes from `recovery_report().warm_reads_peak`.
+/// `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds.
 #[derive(Debug, PartialEq, Eq)]
 struct Deep {
     held: usize,
@@ -531,6 +538,7 @@ struct Deep {
     units: (u64, u64),
     reads: Vec<(u64, u32)>,
     writes: usize,
+    served: Vec<u16>,
 }
 
 /// During warm open, the device holds each slot read for two ticks after submission.
@@ -632,14 +640,23 @@ fn held<D: super::super::super::device::Disk>(
     let mut reads = prefix_reads(control);
     reads.sort_unstable();
     let report = volume.recovery_report();
+    let (resident, units, writes) = (resident(storage), units(storage), writes(control));
+    live(storage, &mut volume);
+    let mut reader = storage.register().unwrap();
+    let served = (1..=WIDE as u16).filter(|&n| match lookup(&mut reader, &wide_key(n), 4) {
+        Ok(_) => true,
+        Err(LookupError::Missing) => false,
+        Err(other) => panic!("key {n}: {other:?}"),
+    });
     Deep {
         held,
         peak: report.warm_reads_peak,
         installed: report.warm.installed,
-        resident: resident(storage),
-        units: units(storage),
+        resident,
+        units,
         reads,
-        writes: writes(control),
+        writes,
+        served: served.collect(),
     }
 }
 
@@ -649,13 +666,17 @@ fn held<D: super::super::super::device::Disk>(
 /// each row's jobs limit exceeds both of that row's window counts. The device's peak in-flight read count and the
 /// recovery report's peak both equal that minimum, and the reservation share stays free at every tick. Every tested
 /// open installs the same entries from the same reads as the one-buffer open, even when reads complete out of
-/// submission order. A warm open performs only reads on the device.
+/// submission order: at `Live`, a lookup finds each key the suffix leaves and misses each key a suffix block removes.
+/// A warm open performs only reads on the device.
 #[test]
 fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_what_a_one_buffer_open_does()
  {
     use super::super::super::checkpoint::READ_DEPTH;
     use super::super::helpers::OUTPUT_PER_BYTE;
-    let (store, named, suffix, kept) = wide_tenure();
+    let (store, named, suffix, removed) = wide_tenure();
+    let kept = (1..=WIDE as u16).filter(|&n| !removed.contains(&wide_key(n)));
+    let kept: Vec<u16> = kept.collect();
+    assert_eq!(kept.len(), WIDE - WIDE_BLOCKS as usize, "premise");
     let tenure = (&store, named, suffix);
     let reads = named.units as usize + WIDE_BLOCKS as usize;
     assert!(reads > READ_DEPTH, "{reads} reads");
@@ -670,7 +691,11 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (1, 1),
         "one buffer reads one window at a time"
     );
-    assert_eq!((one.installed, one.resident), (kept as u64, kept));
+    assert_eq!(
+        (one.installed, one.resident),
+        (kept.len() as u64, kept.len())
+    );
+    assert_eq!(one.served, kept, "each key the suffix leaves, and no other");
     assert_eq!((one.reads.len(), one.writes), (reads, 0));
     let deep = Table { depth: 24, ..plain };
     let shared = Table {
@@ -719,6 +744,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             (least, least),
             "{bound} binds at {least}"
         );
+        assert_eq!(deep.served, kept, "{bound}: the keys the suffix leaves");
         assert_eq!(
             Deep {
                 held: one.held,
