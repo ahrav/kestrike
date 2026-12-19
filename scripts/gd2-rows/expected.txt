@@ -1,0 +1,68 @@
+r07 run: exit 1: host-stop-controller: aborted on guardrail (the zone's origin request rate above its baseline past the origin-load budget): the stop request was sent and answered; alarm gd2-guardrail-6 reads ALARM; restoration steps sha256 SHA256 | host-stop-controller: the target reads {'state': 'stopped', 'instance': 'not-applicable', 'system': 'not-applicable'} | GD-2's restoration steps: an operator starts the instance again; it rejoins as a candidate, never as the owner it was. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart.
+r07 marks: abort.json roles.json stop.json stopped.json; target stopped
+r07 run in a new evidence directory: exit 0: host-stop-controller: i-h1 stopped and observed for 2 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+r07 marks: roles.json stop.json stopped.json; target stopped
+r08 restore: exit 0: host-stop-controller: i-h1 runs again with both status checks ok
+r08 run in a new evidence directory: exit 0: host-stop-controller: i-h1 stopped and observed for 1 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+r08 marks: roles.json stop.json stopped.json; target stopped
+r09 run in a new evidence directory: exit 2: host-stop-controller: refused: declared instances ['i-h1'] are not running: a run is left open; nothing written
+r09 marks: ; target stopped
+s03 run: exit 1: host-stop-controller: aborted on guardrail (any replacement receipt written by the reconciler principal): no stop request was sent; alarm gd2-guardrail-3 reads ALARM; restoration steps sha256 SHA256 | GD-2's restoration steps: an operator starts the instance again; it rejoins as a candidate, never as the owner it was. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart.
+s03 marks: abort.json roles.json; target running
+s03 restore: exit 2: host-stop-controller: refused: injection/stop.json cannot be read: No such file or directory; nothing written
+s03 run again: exit 2: host-stop-controller: refused: DAY/evidence/injection exists: a run's marks are written once; nothing written
+r02 run: exit 1: host-stop-controller: aborted on reach: no stop request was sent; standby host h2 of s1 reads running and unhealthy; standby host h2 of s3 reads running and unhealthy; restoration steps sha256 SHA256 | GD-2's restoration steps: an operator starts the instance again; it rejoins as a candidate, never as the owner it was. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart.
+r02 marks: abort.json roles.json; target running
+r02 run again: exit 2: host-stop-controller: refused: DAY/evidence/injection exists: a run's marks are written once; nothing written
+r02 run in a new evidence directory: exit 0: host-stop-controller: i-h1 stopped and observed for 1 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+r02 marks: roles.json stop.json stopped.json; target stopped
+s07 kill: marks at the signal: roles.json
+s07 run: exit 137: 
+s07 marks: roles.json; target running
+s07 restore: exit 2: host-stop-controller: refused: injection/stop.json cannot be read: No such file or directory; nothing written
+s07 run again: exit 2: host-stop-controller: refused: DAY/evidence/injection exists: a run's marks are written once; nothing written
+s08 kill: marks at the signal: roles.json stop.json
+s08 run: exit 137: 
+s08 marks: roles.json stop.json; target running
+s08 restore: exit 2: host-stop-controller: refused: the run ended with neither stopped.json nor abort.json, so its outcome is unknown and restore records nothing; follow GD-2's restoration steps; nothing written
+s09 kill: marks at the signal: roles.json stop.json
+s09 run: exit 137: 
+s09 marks: roles.json stop.json; target stopped
+s09 restore: exit 2: host-stop-controller: refused: the run ended with neither stopped.json nor abort.json, so its outcome is unknown and restore records nothing; follow GD-2's restoration steps; nothing written
+s09 restore behind the start: exit 2: host-stop-controller: refused: the run ended with neither stopped.json nor abort.json, so its outcome is unknown and restore records nothing; follow GD-2's restoration steps; nothing written
+s10 kill: marks at the signal: roles.json stop.json
+s10 run: exit 137: 
+s10 marks: roles.json stop.json; target stopped
+s10 restore: exit 2: host-stop-controller: refused: the run ended with neither stopped.json nor abort.json, so its outcome is unknown and restore records nothing; follow GD-2's restoration steps; nothing written
+d1 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+d1 restore: exit 0: host-stop-controller: i-h1 runs again with both status checks ok
+d1 seal: exit 0: host-stop-controller: sealed 16 files at TIME; injection/collected.json sha256 SHA256
+d1 judge: exit 0: COMPLETED, HELD, held on 11 rules
+d1 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+d2 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+d2 restore: exit 0: host-stop-controller: i-h1 runs again with both status checks ok
+d2 seal: exit 0: host-stop-controller: sealed 16 files at TIME; injection/collected.json sha256 SHA256
+d2 judge: exit 1: COMPLETED, INCONCLUSIVE, held on 0 rules; unobserved: takeover, others-keep-owner, no-volume-created, no-generation-change, one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit, no-replacement-receipt, changes-hands-once
+d2 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+d4 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+d4 seal: exit 0: host-stop-controller: sealed 15 files at TIME; injection/collected.json sha256 SHA256
+d4 judge: exit 0: COMPLETED, HELD, held on 11 rules
+d4 restore behind the seal: exit 1: host-stop-controller: the restoration dates TIME, less than the clock error after the run window's end TIME, and the seal does not name it, so the judge refuses this evidence while the mark stands
+d4 judge behind that restore: exit 2: gameday-judge: injection/restoration.json stands unsealed and dates TIME, less than the clock error after the run window's end TIME, so the seal must name it; no record written
+d4 seal once more: exit 2: host-stop-controller: refused: injection/collected.json exists: the seal is written once; nothing written
+d4 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+e4 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+e4 seal: exit 0: host-stop-controller: sealed 15 files at TIME; injection/collected.json sha256 SHA256
+e4 judge: exit 0: COMPLETED, HELD, held on 11 rules
+e4 restore behind the seal: exit 1: host-stop-controller: the restoration dates TIME, less than the clock error after the run window's end TIME, and the seal does not name it, so the judge refuses this evidence while the mark stands
+e4 judge behind that restore: exit 2: gameday-judge: injection/restoration.json stands unsealed and dates TIME, less than the clock error after the run window's end TIME, so the seal must name it; no record written
+e4 seal once more: exit 2: host-stop-controller: refused: injection/collected.json exists: the seal is written once; nothing written
+e4 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+d7 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+d7 seal: exit 0: host-stop-controller: sealed 15 files at TIME; injection/collected.json sha256 SHA256
+d7 judge: exit 0: COMPLETED, HELD, held on 11 rules
+d7 marks: collected.json roles.json stop.json stopped.json; target stopped
+e7 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+e7 seal: exit 0: host-stop-controller: sealed 15 files at TIME; injection/collected.json sha256 SHA256
+e7 judge: exit 0: COMPLETED, HELD, held on 11 rules
+e7 marks: collected.json roles.json stop.json stopped.json; target stopped

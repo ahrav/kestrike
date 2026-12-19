@@ -1,0 +1,23 @@
+diff --git a/verification/readiness/gamedays.json b/verification/readiness/gamedays.json
+index 173955afdc..f296683286 100644
+--- a/verification/readiness/gamedays.json
++++ b/verification/readiness/gamedays.json
+@@ -83,12 +83,12 @@
+    ],
+    "restoration": {"class": "persistent-manual", "steps": "an operator starts the instance again; it rejoins as a candidate, never as the owner it was. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
+    "prerequisites": [
+-    "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
+-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
+-    "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
+-    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
+-    "the run's evidence is bound to sources its judge can check: the zone's hosts and shards from an inventory outside the filled package, each log's collection marks from the log's producer, and the record's revision and date from the build's own identity: TBD - BLOCKS EXECUTION",
+-    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
++    "a staging environment with its accounts, hosts and principals named in the operator file outside the repository",
++    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred",
++    "a change freeze over the target zone for the run's duration, named in the filled package",
++    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops",
++    "the run's evidence is bound to sources its judge can check: the zone's hosts and shards from an inventory outside the filled package, each log's collection marks from the log's producer, and the record's revision and date from the build's own identity",
++    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates"
+    ],
+    "runbooks": [],
+    "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"],

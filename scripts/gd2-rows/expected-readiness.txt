@@ -1,0 +1,17 @@
+g1 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+g1 restore: exit 0: host-stop-controller: i-h1 runs again with both status checks ok
+g1 seal: exit 0: host-stop-controller: sealed 16 files at TIME; injection/collected.json sha256 SHA256
+g1 judge: exit 0: COMPLETED, HELD, held on 11 rules
+g1 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+g1 readiness judge: exit 1: host-loss-multi-shard-staging VERIFIED (GD-2 reads HELD); host-loss-multi-shard-staging-safety VERIFIED (GD-2 reads HELD); class cell VERIFIED
+g2 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+g2 restore: exit 0: host-stop-controller: i-h1 runs again with both status checks ok
+g2 seal: exit 0: host-stop-controller: sealed 16 files at TIME; injection/collected.json sha256 SHA256
+g2 judge: exit 1: COMPLETED, INCONCLUSIVE, held on 0 rules; unobserved: takeover, others-keep-owner, no-volume-created, no-generation-change, one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit, no-replacement-receipt, changes-hands-once
+g2 marks: collected.json restoration.json roles.json stop.json stopped.json; target running
+g2 readiness judge: exit 1: host-loss-multi-shard-staging UNVERIFIED (GD-2 reads INCONCLUSIVE); host-loss-multi-shard-staging-safety UNVERIFIED (GD-2 reads INCONCLUSIVE); class cell UNVERIFIED
+g4 run: exit 0: host-stop-controller: i-h1 stopped and observed for 5 s; the restoration is pending and the alarms are no longer watched: start the instance, then run restore. A start before TIME may end the judge's observation before the run window's end
+g4 seal: exit 0: host-stop-controller: sealed 15 files at TIME; injection/collected.json sha256 SHA256
+g4 judge: exit 0: COMPLETED, HELD, held on 11 rules
+g4 marks: collected.json roles.json stop.json stopped.json; target running
+g4 readiness judge: exit 1: host-loss-multi-shard-staging VERIFIED (GD-2 reads HELD); host-loss-multi-shard-staging-safety VERIFIED (GD-2 reads HELD); class cell VERIFIED

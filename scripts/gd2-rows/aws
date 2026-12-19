@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# A stand-in for the AWS CLI under the host stop controller's rows. It answers the controller's five calls
+# from the directory `plane` beside its own directory, logs each call to `plane/calls`, and exits 254 on any
+# other call. The reply shapes follow the fields the controller's help lists.
+#
+#   plane/target            the target instance's id
+#   plane/identity          the caller's ARN
+#   plane/stopped           the second of the stop, while the target is stopped
+#   plane/launched          the time of the target's last launch, once a row started it again
+#   plane/alarm             names of alarms that read ALARM, one a line
+#   plane/alarm-at          lines `N NAME`: NAME reads ALARM from the Nth alarm read on
+#   plane/knob-slow         lines `OPERATION N SECONDS`: the Nth call of OPERATION sleeps before it answers
+#   plane/knob-stop-hang    seconds the stop request sleeps after the stop took effect and before its reply
+#   plane/knob-stop-fails   the stop request is refused and the target keeps running
+#   plane/knob-stop-lost    the stop request is answered and the target keeps running
+set -u
+here=${BASH_SOURCE[0]%/*}
+state=$here/../plane
+now=$(date +%s)
+printf '%s\t%s\n' "$now" "$*" >>"$state/calls"
+op="$1 $2"
+count_file=$state/count-$2
+nth=$(($(cat "$count_file" 2>/dev/null || echo 0) + 1))
+echo "$nth" >"$count_file"
+if [ -e "$state/knob-slow" ]; then
+  while read -r word at seconds; do
+    if [ "$word" = "$2" ] && [ "$at" = "$nth" ]; then
+      printf '%s\t%s %s\n' "$now" "$word" "$at" >>"$state/slow"
+      sleep "$seconds"
+    fi
+  done <"$state/knob-slow"
+fi
+target=$(cat "$state/target")
+after() {
+  local opt=$1 on=0 w
+  shift
+  for w in "$@"; do
+    if [ "$on" = 1 ]; then
+      case $w in --*) break ;; *) printf '%s\n' "$w" ;; esac
+    elif [ "$w" = "$opt" ]; then
+      on=1
+    fi
+  done
+}
+refuse() {
+  printf '\nAn error occurred (%s) when calling the %s operation: the stand-in refuses this call\n' "$1" "$2" >&2
+  exit 254
+}
+stopped=false
+[ -e "$state/stopped" ] && stopped=true
+case $op in
+"sts get-caller-identity")
+  jq -n --arg arn "$(cat "$state/identity")" '{Arn: $arn}'
+  ;;
+"ec2 describe-instance-status")
+  after --instance-ids "$@" | jq -R -n --arg target "$target" --argjson stopped "$stopped" '
+    {InstanceStatuses: [inputs | . as $id
+      | (if $id == $target and $stopped then ["stopped", "not-applicable", 80] else ["running", "ok", 16] end) as $s
+      | {InstanceId: $id, InstanceState: {Code: $s[2], Name: $s[0]},
+         InstanceStatus: {Status: $s[1]}, SystemStatus: {Status: $s[1]}}]}'
+  ;;
+"ec2 describe-instances")
+  if [ -e "$state/launched" ]; then
+    jq -n --arg target "$target" --arg at "$(cat "$state/launched")" '
+      {Reservations: [{Instances: [{InstanceId: $target, State: {Code: 16, Name: "running"},
+        StateTransitionReason: "", LaunchTime: $at}]}]}'
+  elif $stopped; then
+    jq -n --arg target "$target" --arg at "$(date -u -d "@$(cat "$state/stopped")" '+%Y-%m-%d %H:%M:%S')" '
+      {Reservations: [{Instances: [{InstanceId: $target, State: {Code: 80, Name: "stopped"},
+        StateReason: {Code: "Client.UserInitiatedShutdown"},
+        StateTransitionReason: ("User initiated (" + $at + " GMT)"), LaunchTime: "2026-11-24T00:00:00+00:00"}]}]}'
+  else
+    jq -n --arg target "$target" '
+      {Reservations: [{Instances: [{InstanceId: $target, State: {Code: 16, Name: "running"},
+        StateTransitionReason: "", LaunchTime: "2026-11-24T00:00:00+00:00"}]}]}'
+  fi
+  ;;
+"ec2 stop-instances")
+  [ -e "$state/knob-stop-fails" ] && refuse UnauthorizedOperation StopInstances
+  [ -e "$state/knob-stop-lost" ] || date +%s >"$state/stopped"
+  [ -e "$state/knob-stop-hang" ] && sleep "$(cat "$state/knob-stop-hang")"
+  jq -n --arg target "$target" '
+    {StoppingInstances: [{InstanceId: $target, CurrentState: {Code: 64, Name: "stopping"},
+      PreviousState: {Code: 16, Name: "running"}}]}'
+  ;;
+"cloudwatch describe-alarms")
+  planted=$(cat "$state/alarm" 2>/dev/null)
+  if [ -e "$state/alarm-at" ]; then
+    while read -r at name; do [ "$nth" -ge "$at" ] && planted=$planted$'\n'$name; done <"$state/alarm-at"
+  fi
+  after --alarm-names "$@" | jq -R -n --arg planted "$planted" '
+    ($planted | split("\n")) as $on
+    | {MetricAlarms: [inputs | . as $name
+        | {AlarmName: $name, StateValue: (if ($on | index($name)) then "ALARM" else "OK" end),
+           TreatMissingData: "missing",
+           StateTransitionedTimestamp: (if ($on | index($name)) then "2026-12-19T00:00:01.000Z" else "2026-11-24T00:00:00.000Z" end)}]}'
+  ;;
+*)
+  printf 'the stand-in has no reply for %s\n' "$*" >&2
+  exit 254
+  ;;
+esac
