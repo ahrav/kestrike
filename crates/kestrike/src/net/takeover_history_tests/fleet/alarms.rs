@@ -363,9 +363,6 @@ const ZONE_LOST: &[&str] = &[
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
-/// In the full-census case the standbys' takeover loads, each of which reads the root pair before its slot, run past
-/// three of their hosts' reports while those reports list no entry for the role (`producer-missing`).
-///
 /// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
@@ -413,9 +410,10 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Impaired => &["hold-device", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
-        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
+        LostAlone => &["hold-device", "owner-attach-ended", "volume-lost"],
         Correlated => &[
             "hold-device",
+            "owner-attach-ended",
             "replacement-held",
             "shard-blocked",
             "shard-silent",
@@ -480,7 +478,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Racing => &["host-silent", "owner-attach-ended", "shard-silent"],
         AttachSurvivor => SILENT,
         DoubleLoss => FRESH,
-        QuorumLoss => &["host-silent", "quorum-unreachable", "shard-silent"],
+        QuorumLoss => &[
+            "host-silent",
+            "owner-attach-ended",
+            "quorum-unreachable",
+            "shard-silent",
+        ],
         UnknownBump => &["unknown-recovery-write"],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
@@ -507,7 +510,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "host-silent",
             "need-fresh",
-            "producer-missing",
+            "owner-attach-ended",
             "shard-silent",
         ],
         AttachClosed => &[
@@ -515,6 +518,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "fresh-held-zone-host",
             "host-silent",
             "need-fresh",
+            "owner-attach-ended",
             "self-suspect-host",
             "self-suspect-zone",
             "shard-silent",
