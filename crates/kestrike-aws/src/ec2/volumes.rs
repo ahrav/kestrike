@@ -8,10 +8,15 @@
 //!   it, and the empty string when the record holds no `instanceId`,
 //!   several, one with child elements, or one leaf `instanceId` beside
 //!   non-whitespace text in the record; `attachments::check` reads the
-//!   empty string as foreign. A call fault, any reply but an HTTP 200 that
-//!   parses as one `DescribeVolumesResponse`, a reply with a continuation
-//!   token, and a `volumeSet` other than exactly the requested volume with
-//!   one `attachmentSet` each give `Unlisted`.
+//!   empty string as foreign. An empty `attachmentSet` lists no record only
+//!   where the volume's `status` reads a documented state other than
+//!   `in-use`: an `in-use` volume holds an attachment, so an empty set beside
+//!   `in-use`, beside an undocumented state or beside no `status` gives
+//!   `Unlisted`, as the zone listing's reader refuses an `in-use` row with no
+//!   attachment (`ListedVolume::attachments_of`). A call fault, any reply but
+//!   an HTTP 200 that parses as one `DescribeVolumesResponse`, a reply with a
+//!   continuation token, and a `volumeSet` other than exactly the requested
+//!   volume with one `attachmentSet` each give `Unlisted`.
 //! - `volumes`, on a `Volumes` built with `for_zone`, lists every volume of the
 //!   zone through `DescribeVolumes`, for each volume's state and attachment
 //!   records, then through `DescribeVolumeStatus`, for its status, both
@@ -139,7 +144,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
 
 impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        one_volume(&mut self.client, volume, attachment_entries)
+        one_volume(&mut self.client, volume, held_entries)
     }
 }
 
@@ -258,6 +263,20 @@ pub(crate) fn one_volume<W: Wire, C: Clock, T>(
         return Err(Unlisted);
     }
     read(listed)
+}
+
+/// The attachment entries of a one-volume listing, which lists an empty
+/// `attachmentSet` only beside a `status` that reads a documented state other
+/// than `in-use`. Any other reply with an empty set is `Unlisted`: its volume
+/// can be `in-use` with an attachment the reply leaves out.
+fn held_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
+    let entries = attachment_entries(volume)?;
+    let state = volume.text_of("status").and_then(volume_state);
+    let idle = state.is_some_and(|state| state != ListedVolumeState::InUse);
+    match entries.is_empty() && !idle {
+        true => Err(Unlisted),
+        false => Ok(entries),
+    }
 }
 
 fn attachment_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {

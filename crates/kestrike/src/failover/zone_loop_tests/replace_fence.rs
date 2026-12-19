@@ -231,6 +231,34 @@ fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_li
     }
 }
 
+/// On the tick that would write the flip, the writing step's own listing of the displaced volume alone reads
+/// `Unlisted`, as the EC2 adapter reads a reply that shows the volume `in-use` with no attachment record, and the
+/// survey's row of that tick reads clean. The step waits `Unlisted`, sends no detach, writes no flip and keeps its
+/// first listing, and the next tick, whose own listing reads clean, flips.
+#[test]
+fn a_listing_the_writing_step_alone_reads_unlisted_writes_no_flip_and_keeps_the_first_listing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let at = kept(&mut cell);
+    while cell.now_us < at + SETTLE_US {
+        let waited = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+    }
+    cell.fixture.world.faults.unlisted.insert(lost.active);
+    let held = turn(&mut cell);
+    assert_eq!(verdict(&held), Some(Verdict::Wait(Reason::Unlisted)));
+    assert!(held.detaches.is_empty(), "{:?}", held.detaches);
+    assert!(!flipped(&cell, &lost));
+    assert!(listed(&cell, lost.active).is_empty());
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+    cell.fixture.world.faults.unlisted.clear();
+    let flip = turn(&mut cell);
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    generation_once(&cell, &lost);
+}
+
 #[test]
 fn an_instance_no_entry_binds_alarms_foreign_with_no_detach_and_no_flip() {
     let Fenced { mut cell, lost, .. } = fenced_zone();

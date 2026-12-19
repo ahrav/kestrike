@@ -109,13 +109,29 @@ fn adjacent_records_of_one_instance_and_a_nested_id_each_list_once() {
     );
 }
 
+/// An empty attachment set lists no record beside each documented state
+/// other than `in-use`. Beside `in-use`, an undocumented state or no state,
+/// the reply can leave out the attachment its volume holds, so it is
+/// unlisted after its one request.
 #[test]
-fn a_volume_with_an_empty_attachment_set_lists_no_record() {
+fn a_volume_with_an_empty_attachment_set_lists_no_record_unless_it_reads_in_use() {
     let reply = fixture("describe-volumes-attachments.xml");
     let start = reply.find("<attachmentSet>").unwrap();
     let end = reply.find("</attachmentSet>").unwrap() + "</attachmentSet>".len();
-    let empty = format!("{}<attachmentSet/>{}", &reply[..start], &reply[end..]);
-    assert_eq!(list(ok(&empty)).0, Ok(Vec::new()));
+    let own = "<status>in-use</status>";
+    for set in ["<attachmentSet/>", "<attachmentSet></attachmentSet>"] {
+        let empty = format!("{}{set}{}", &reply[..start], &reply[end..]);
+        assert_eq!(empty.matches(own).count(), 1);
+        for state in ["creating", "available", "deleting", "deleted", "error"] {
+            let stated = empty.replace(own, &format!("<status>{state}</status>"));
+            assert_eq!(list(ok(&stated)).0, Ok(Vec::new()), "{set} {state}");
+        }
+        for state in [own, "<status>optimizing</status>", "<status/>", ""] {
+            let (listed, replay) = list(ok(&empty.replace(own, state)));
+            assert_eq!(listed, Err(Unlisted), "{set} {state}");
+            assert_eq!(replay.actions(), ["DescribeVolumes"], "{set} {state}");
+        }
+    }
 }
 
 /// An entry is its record's instance ID text byte for byte: an ID padded
