@@ -37,7 +37,13 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   tick after which the store client reads withdrawn ends it with exit 3. A
   directory file that fails a check during a run, or names another zone,
   leaves that tick's shards `Unobserved` and names the failed check on
-  standard error. The loop admits a reread directory when it repeats the
+  standard error. A tick whose store reads failed names on standard error
+  the key of its first failed read, what that read's fault says (the
+  store's error code; a call that may have reached the store and ended at
+  its deadline, in transport or with a reply the client cannot use; or a
+  call that ended before its first request byte, at the credential refresh
+  or at the connect) and the count of the tick's failed reads behind it.
+  The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
   and `host_roles_max`) and the same report and request keys at the same
   `version`, or its successor: a higher `version` that keeps every host it

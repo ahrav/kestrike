@@ -10,18 +10,24 @@
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
 //!
+//! READ-FAULT: a tick whose store reads failed names on standard error the key and the fault of its first failed
+//! read, and the count of the failed reads behind it ([`Noted`]).
+//!
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
 //! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`].
 
+use std::cell::RefCell;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -29,8 +35,8 @@ use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::LISTING_GAP_TICKS;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
-use kestrike::storage::store::dynamo::{Dynamo, Exchange};
-use kestrike::storage::store::{Client, WatermarkLog};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
+use kestrike::storage::store::{self, Client, Item, Version, WatermarkLog};
 
 use crate::config::Service;
 use crate::sources::{NoReports, Sources};
@@ -77,6 +83,58 @@ impl fmt::Display for Exit {
             }
             Self::State(error) => write!(f, "state directory: {error}"),
             Self::Open(error) => f.write_str(error),
+        }
+    }
+}
+
+/// The failed reads of one tick: the key and the fault of the first, and the count of those behind it.
+#[derive(Debug, Default)]
+struct Failed {
+    first: Option<(String, Fault)>,
+    later: usize,
+}
+
+/// `Noted` hands each call to the exchange it holds and records each failed read in `failed`.
+struct Noted<X> {
+    inner: X,
+    failed: Rc<RefCell<Failed>>,
+}
+
+impl<X: Exchange> Exchange for Noted<X> {
+    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let read = self.inner.get(key);
+        if let Err(fault) = &read {
+            let mut failed = self.failed.borrow_mut();
+            if failed.first.is_none() {
+                failed.first = Some((key.to_owned(), fault.clone()));
+            } else {
+                failed.later = failed.later.saturating_add(1);
+            }
+        }
+        read
+    }
+
+    fn write(&mut self, key: &str, write: &store::Write) -> Result<Version, Fault> {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+/// What `fault` says of a read: the store's code for an error reply, and for the two call faults the part of the
+/// call at which it ended.
+fn fault_text(fault: &Fault) -> String {
+    match fault {
+        Fault::Error(code) => format!("the store answered {code:?}"),
+        Fault::Transport => {
+            "the call may have reached the store and ended at its deadline, in transport, or with a 5xx or another reply the client cannot use"
+                .to_owned()
+        }
+        Fault::Unsent => {
+            "the call ended before its first request byte: at the credential refresh or at the connect"
+                .to_owned()
         }
     }
 }
@@ -190,7 +248,12 @@ where
     I: InstanceSource,
     V: VolumeSource,
 {
-    let client = match Client::open(Dynamo(exchange), log) {
+    let failed = Rc::new(RefCell::new(Failed::default()));
+    let noted = Noted {
+        inner: exchange,
+        failed: Rc::clone(&failed),
+    };
+    let client = match Client::open(Dynamo(noted), log) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::Io(error)),
     };
@@ -228,7 +291,16 @@ where
         }
         previous = Some(now_us);
         let wall_us = wall_us();
+        failed.take();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        let Failed { first, later } = failed.take();
+        if let Some((key, fault)) = first {
+            cli::report(format_args!(
+                "tick {}: the store read of {key} failed: {}; failed reads behind it in the tick: {later}",
+                tick.survey.status().tick,
+                fault_text(&fault)
+            ));
+        }
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));

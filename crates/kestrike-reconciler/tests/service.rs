@@ -62,18 +62,25 @@ fn stderr(output: &Output) -> String {
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
 
-/// A store table holding `items`; a key in `once` is read once and then reads absent. A write is logged and
+/// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
+/// with `fault`'s prefix returns its fault. A write is logged and
 /// returns a transport fault.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    fault: Option<(Fault, &'static str)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        if let Some((fault, prefix)) = &self.fault
+            && key.starts_with(prefix)
+        {
+            return Err(fault.clone());
+        }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
         }
@@ -382,6 +389,7 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            fault: None,
         };
         let record = Item {
             version: Version::FIRST,
@@ -431,6 +439,15 @@ mod runs {
                 table.link = Some((state.join("watermark"), scratch.join("second-name")));
                 None
             }
+            "denied" => {
+                let code = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+                table.fault = Some((Fault::Error(code.to_owned()), ""));
+                None
+            }
+            "unsent-shards" => {
+                table.fault = Some((Fault::Unsent, "shard#"));
+                None
+            }
             "unopened" | "stopped" | "relisted" => None,
             other => panic!("unknown scenario {other}"),
         };
@@ -473,6 +490,44 @@ mod runs {
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
+    }
+
+    /// READ-FAULT: under a store that refuses every read with a code, and under one whose shard reads end before
+    /// a request byte, each tick's line on standard error holds the first failed key, what its fault says and
+    /// the count of the tick's failed reads behind it.
+    #[test]
+    fn a_tick_names_its_first_failed_store_read_and_counts_the_rest() {
+        let cases = [
+            (
+                "denied",
+                "the store read of standbys#1 failed: the store answered \
+                 \"com.amazonaws.dynamodb.v20120810#AccessDeniedException\"; failed reads behind it in the \
+                 tick: 0",
+            ),
+            (
+                "unsent-shards",
+                "the store read of shard#1 failed: the call ended before its first request byte: at the \
+                 credential refresh or at the connect; failed reads behind it in the tick: 1",
+            ),
+        ];
+        for (scenario, named) in cases {
+            let scratch = Scratch::new(scenario);
+            let mut child = spawn(&scratch, scenario);
+            await_line(&scratch, 1, |line| line.contains("StoreUnavailable"));
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let ticks = status_lines(&scratch).len();
+            assert!(ticks >= 2, "{scenario}: {ticks} ticks");
+            for tick in 1..=ticks {
+                let line = format!("kestrike-reconciler: tick {tick}: {named}\n");
+                assert!(log.contains(&line), "{scenario}, tick {tick}: {log}");
+            }
+            let named_lines = log
+                .lines()
+                .filter(|line| line.contains(": the store read of "));
+            assert_eq!(named_lines.count(), ticks, "{scenario}: {log}");
+        }
     }
 
     /// SURVEY-WRITES-NOTHING over a fixed run: three ticks over a table holding one shard record read the census
