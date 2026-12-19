@@ -71,7 +71,8 @@
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
 //!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
-//!    [`FIXTURE`], no module and no `include!`, by that name or under one an import gives the macro, one
+//!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
+//!    word `include` inside a macro's input, where a macro can take the name and call it, one
 //!    provider, the lab clock's, and the functions [`PROVIDED`] lists alone, in any order, with `lab_clock`
 //!    its one public item. The clause counts
 //!    spellings there and no construction: the provider's name stands four times, at its declaration, in its
@@ -1617,6 +1618,18 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
     Some(end)
 }
 
+/// Whether `tokens[at]` stands inside a macro's input: inside a group that opens directly behind a `!`. An
+/// identifier there can reach the macro as a name, which the macro can call or declare, and an attribute
+/// there is a token the macro applies or drops. The parenthesis of a negated expression reads the same, so
+/// the reading errs toward a finding.
+fn in_macro(tokens: &[&str], at: usize) -> bool {
+    (1..at).any(|open| {
+        matches!(tokens[open], "(" | "[" | "{")
+            && tokens[open - 1] == "!"
+            && closing(tokens, open) > at
+    })
+}
+
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
 /// build without the lab cfg compiles there; in a file with no such item, a declaration of [`LAB_DECLARED`]
 /// that is absent, that stands under other `cfg` and `cfg_attr` attributes than the lab cfg alone, or, for an
@@ -1629,7 +1642,8 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
 /// under a `cfg` that holds in no build without `test`, as the chaos guard reads one
 /// ([`excludes_non_test`]), `all(test, unix)` among them and `any(test, kestrike_lab)` not; a module there,
 /// or an `include!`, read as the word `include` directly ahead of `!` or of the `as` of an import that gives
-/// the macro another name, whose
+/// the macro another name, or anywhere inside a macro's input ([`in_macro`]), where a macro can take the
+/// name and call it, whose
 /// source the clause would not read; an implementation of the clock trait there, by any path or bound, for
 /// another type than the lab clock's provider; and another set of functions there than [`PROVIDED`] lists, a
 /// second public item, a fifth place that names the provider beside its declaration, its two implementations
@@ -1741,8 +1755,11 @@ fn item_findings(files: &Files) -> Vec<String> {
             "clause 6: {SCRIPTED}: a build without test compiles the fixture's {name}"
         ));
     }
-    let included = |pair: &[&str]| pair[0] == "include" && matches!(pair[1], "!" | "as");
-    if untested.contains(&"mod") || untested.windows(2).any(included) {
+    let included = |at: usize| {
+        untested[at] == "include"
+            && (matches!(untested.get(at + 1), Some(&"!" | &"as")) || in_macro(&untested, at))
+    };
+    if untested.contains(&"mod") || (0..untested.len()).any(included) {
         found.push(format!(
             "clause 6: {SCRIPTED}: a build without test compiles a module or an include of the fixture's file"
         ));
@@ -1960,7 +1977,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 134] = [
+    let plants: [(&str, &str, &str, &str); 137] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2122,6 +2139,24 @@ fn each_planted_opening_fails_its_own_clause() {
             SCRIPTED,
             PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\nuse core::include as second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall!(include, \"second.txt\");\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall![0, include, \"second.txt\"];\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall! {\n    \"second.txt\", include\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             MODULE_FINDING,
         ),
         (
