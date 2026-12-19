@@ -356,12 +356,15 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
     };
     let mut expected = vec![
         "GIT_ATTR_NOSYSTEM=1".to_owned(),
-        "GIT_CONFIG_COUNT=1".to_owned(),
+        "GIT_CONFIG_COUNT=2".to_owned(),
         "GIT_CONFIG_GLOBAL=/dev/null".to_owned(),
         "GIT_CONFIG_KEY_0=core.attributesFile".to_owned(),
+        "GIT_CONFIG_KEY_1=core.hooksPath".to_owned(),
         "GIT_CONFIG_NOSYSTEM=1".to_owned(),
         "GIT_CONFIG_VALUE_0=/dev/null".to_owned(),
+        "GIT_CONFIG_VALUE_1=/dev/null".to_owned(),
         "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
+        "GIT_OPTIONAL_LOCKS=0".to_owned(),
         kept("HOME"),
         "KESTRIKE_MEASURE_INSTALL_RUN=shipped".to_owned(),
         "LANG=C.UTF-8".to_owned(),
@@ -387,12 +390,15 @@ fn a_caller_with_no_scratch_directory_gives_its_children_the_shared_one() {
             scratch,
             "LANG=C.UTF-8",
             "GIT_NO_REPLACE_OBJECTS=1",
+            "GIT_OPTIONAL_LOCKS=0",
             "GIT_CONFIG_NOSYSTEM=1",
             "GIT_CONFIG_GLOBAL=/dev/null",
             "GIT_ATTR_NOSYSTEM=1",
-            "GIT_CONFIG_COUNT=1",
+            "GIT_CONFIG_COUNT=2",
             "GIT_CONFIG_KEY_0=core.attributesFile",
             "GIT_CONFIG_VALUE_0=/dev/null",
+            "GIT_CONFIG_KEY_1=core.hooksPath",
+            "GIT_CONFIG_VALUE_1=/dev/null",
         ]
     };
     assert_eq!(named(&children(&caller)), with("TMPDIR=/tmp"));
@@ -748,8 +754,8 @@ fn an_overlay_the_start_commit_or_the_module_cannot_take_is_refused_behind_the_s
 }
 
 /// The start tree is made with no hook. A `post-checkout` hook of the checkout runs where a worktree
-/// is added by hand, and it could write a file into the new tree that Cargo reads and an exclude
-/// rule hides; at the tool's making of the start tree it does not run.
+/// is added by hand in a caller's environment, and it could write a file into the new tree that
+/// Cargo reads and an exclude rule hides; at the tool's making of the start tree it does not run.
 #[test]
 fn the_start_tree_is_made_with_no_hook_of_the_checkout_run() {
     let fixture = Fixture::new();
@@ -760,7 +766,10 @@ fn the_start_tree_is_made_with_no_hook_of_the_checkout_run() {
     installed(&hooks.join("post-checkout"), &hook);
     let by_hand = fixture.root.join("by-hand");
     let by_hand = by_hand.to_str().expect("the path is UTF-8");
-    fixture.git(&["worktree", "add", "--detach", by_hand, &fixture.start]);
+    converting(
+        &fixture,
+        &["worktree", "add", "--detach", by_hand, &fixture.start],
+    );
     assert!(
         ran.is_file(),
         "the premise: Git runs the hook at a worktree's checkout"
@@ -772,6 +781,73 @@ fn the_start_tree_is_made_with_no_hook_of_the_checkout_run() {
     assert!(
         fs::symlink_metadata(&ran).is_err(),
         "no hook ran at the start tree's making"
+    );
+}
+
+/// `stale` gives the file at `path` a modification time a minute back and leaves its bytes as
+/// they stand, so the index entry of a tracked file no longer matches the file's status while its
+/// content does. The next Git that refreshes that index reads the file again and has an entry to
+/// write, whatever the times of the checkout that made it.
+fn stale(path: &Path) {
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(earlier).unwrap();
+}
+
+/// No hook of the checkout's hooks' directory runs at a read of the tool that finds an index entry
+/// to refresh. Git runs a `post-index-change` hook wherever it writes an index, and a `status` or
+/// a `diff` that refreshed a stale entry writes the index behind the entries it has collected: the
+/// premise shows it by a status read in a caller's environment, over a worktree added by hand
+/// whose one tracked file went stale. The tool's clean check of a checkout that holds such an
+/// entry, its making of the start tree and its four checks over a start tree that holds one then
+/// run no hook: a file that such a hook wrote into the start tree would stand behind every check
+/// and ahead of the build. The clean check also leaves the checkout's index byte for byte as it
+/// stood: each child starts with no optional lock, so its status read writes no index.
+#[test]
+fn no_hook_of_the_checkout_runs_at_a_read_of_the_tool_that_finds_a_stale_index_entry() {
+    let fixture = Fixture::new();
+    let by_hand = fixture.root.join("by-hand");
+    let added = by_hand.to_str().expect("the path is UTF-8");
+    fixture.git(&["worktree", "add", "--detach", added, &fixture.start]);
+    let hooks = fixture.top.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let ran = fixture.root.join("hook-ran");
+    let hook = format!("#!/bin/sh\necho ran > '{}'\n", ran.display());
+    installed(&hooks.join("post-index-change"), &hook);
+    stale(&by_hand.join("src/cell.rs"));
+    converting(&fixture, &["-C", added, "status", "--porcelain"]);
+    assert!(
+        ran.is_file(),
+        "the premise: a status read that refreshes a stale entry writes the index and runs the hook"
+    );
+    fs::remove_file(&ran).unwrap();
+
+    stale(&fixture.top.join("src/cell.rs"));
+    let index = fixture.top.join(".git/index");
+    let before = fs::read(&index).expect("the checkout holds an index");
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        fs::symlink_metadata(&ran).is_err(),
+        "no hook ran at the clean check of a checkout with a stale entry, nor at the start tree's making"
+    );
+    assert!(
+        fs::read(&index).unwrap() == before,
+        "the clean check wrote no index of the checkout"
+    );
+
+    fs::remove_dir_all(fixture.tree.join("target")).unwrap();
+    stale(&fixture.tree.join("src/cell.rs"));
+    let environ = children(&fixture.caller);
+    let kind = fixture.kind();
+    assert_eq!(
+        checked(&kind, &fixture.top, &fixture.head, &fixture.tree, &environ),
+        Ok(()),
+        "a stale entry changes no check"
+    );
+    assert!(
+        fs::symlink_metadata(&ran).is_err(),
+        "no hook ran at the four checks of a start tree with a stale entry"
     );
 }
 

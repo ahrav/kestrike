@@ -141,23 +141,36 @@ in this file or beside it.
   start tree alike, and it names the directory of each read to Git by `-C`. Ahead of its first read of the
   repository the tool refuses each variable that `git rev-parse --local-env-vars` lists and the caller's
   environment holds. Every Git of the tool also starts with `GIT_CONFIG_NOSYSTEM=1`,
-  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1` and one configuration value of the environment,
-  `core.attributesFile=/dev/null`, as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`. So
-  it reads no configuration and no attributes file outside the checkout: an attributes file under the
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1` and two configuration values of the environment,
+  `core.attributesFile=/dev/null` and `core.hooksPath=/dev/null`, as `GIT_CONFIG_COUNT=2` with
+  `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1` and `GIT_CONFIG_VALUE_1`, and with
+  `GIT_OPTIONAL_LOCKS=0`. So
+  it reads no configuration and no attributes file of the system's or under the caller's home: an
+  attributes file under the
   caller's home would otherwise convert tracked files of the start tree at its checkout, and the tool's
   checks would read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from its release
-  2.32 on, and the tool holds its Git to no release. The tool makes the start tree with
-  `-c core.hooksPath=/dev/null`, so no hook runs at its checkout, and it reads the start tree's status with
+  2.32 on and a configuration value of the environment from 2.31 on, and the tool holds its Git to no
+  release. The tool makes the start tree with
+  `-c core.hooksPath=/dev/null` as well, so no hook runs at its checkout, and the second configuration
+  value turns the hooks of a hooks' directory off for every other Git the tool starts: a `diff` or a
+  `status` that refreshes an index entry writes the index, and Git would then run the checkout's
+  `post-index-change` hook in the start tree, behind the entries that read has collected and ahead of
+  the build. With `GIT_OPTIONAL_LOCKS=0` a status read writes no index, in the checkout and in the start
+  tree alike. A command that the checkout's configuration names under another key is no hook of that
+  directory and is the operator's. The tool reads the start tree's status with
   its ignored entries, so a file that an exclude rule covers refuses the tree as an untracked file does.
-  The checkout's own configuration, attributes and exclude rules are read as they stand, and two things
+  The checkout's own configuration, attributes and exclude rules are read as they stand, a file that its
+  configuration includes among them, but for the two keys the environment sets, `core.attributesFile`
+  and `core.hooksPath`, whose values stand above the checkout's own. Two things
   there are the operator's: a checkout filter that they name converts tracked files of the start tree,
   which the checks read through the same filter, and an exclude rule that covers a file of the overlay
   makes the status check refuse.
 - Each child of the tool, Git, Cargo with the compiler it starts, `cp`, `rustc --version` and the staged
   executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them, `TMPDIR`
   as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8`,
-  `GIT_NO_REPLACE_OBJECTS=1` and the six variables of the bullet above that keep a Git from the files
-  outside the checkout. The build's Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
+  `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0` and the eight variables of the bullet above that
+  keep a Git from the files outside the checkout and from the hooks of a hooks' directory. The build's
+  Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
   So no variable of the caller's environment reaches a build but those three, and the command line needs
   no `env -i`: the launcher starts the tool in the caller's environment and sets no variable of its own
   for it, and the environment the tool gives its children is what holds every other variable out. The

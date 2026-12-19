@@ -2,10 +2,11 @@
 //!
 //! A child of the tool, Git, Cargo with the compiler it starts, `cp` and the built executable alike,
 //! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
-//! and `LANG`, `GIT_NO_REPLACE_OBJECTS` and the variables of [`GIT_APART`] as the tool sets them. The
-//! build adds [`TICK`]. So no variable of the caller's reaches a build but those three, whatever
-//! [`refused`] names, and a Git child reads no configuration and no attributes file outside the
-//! checkout it is started on.
+//! and `LANG`, `GIT_NO_REPLACE_OBJECTS`, `GIT_OPTIONAL_LOCKS` and the variables of [`GIT_APART`] as
+//! the tool sets them. The build adds [`TICK`]. So no variable of the caller's reaches a build but
+//! those three, whatever [`refused`] names, a Git child reads no configuration and no attributes
+//! file of the system's or under the caller's home, and a Git child runs no hook of a hooks'
+//! directory and takes no lock for a write that its command does not ask for.
 
 use std::ffi::OsString;
 
@@ -22,15 +23,31 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 /// that names it. Such a file would convert tracked files of the start tree at its checkout, and the
 /// overlay's checks read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from
 /// its release 2.32 on and the three variables of a configuration value from 2.31 on. The
-/// checkout's own configuration, attributes and exclude rules are read as they stand.
-pub(super) const GIT_APART: [(&str, &str); 6] = [
+/// checkout's own configuration, attributes and exclude rules are read as they stand, a file that
+/// its configuration includes among them, but for the two keys the environment sets, whose values
+/// stand above the checkout's own.
+///
+/// A second configuration value of the environment sets the hooks' path of every Git child to
+/// `/dev/null`, over a path the checkout's configuration names: a read of the tool that writes an
+/// index, as a `diff` or a `status` that refreshes one does, would otherwise run the checkout's
+/// `post-index-change` hook in the tree it reads, behind the entries it has collected. It turns off
+/// the hooks of a hooks' directory alone: a command that the checkout's configuration names under
+/// another key, a checkout filter among them, is the operator's.
+pub(super) const GIT_APART: [(&str, &str); 8] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_ATTR_NOSYSTEM", "1"),
-    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_COUNT", "2"),
     ("GIT_CONFIG_KEY_0", "core.attributesFile"),
     ("GIT_CONFIG_VALUE_0", "/dev/null"),
+    ("GIT_CONFIG_KEY_1", "core.hooksPath"),
+    ("GIT_CONFIG_VALUE_1", "/dev/null"),
 ];
+
+/// The variable and the value that keep a Git child from an optional lock: a `status` read then
+/// writes no index, in the checkout and in the start tree alike, where it would otherwise write
+/// the entries it refreshed behind its read.
+pub(super) const UNLOCKED: (&str, &str) = ("GIT_OPTIONAL_LOCKS", "0");
 
 /// The variable and the value that make a test build compile the install tick a shipped build
 /// compiles.
@@ -67,7 +84,7 @@ const BUILD_FAMILIES: [(&str, &str); 4] = [
 
 /// `children` returns the environment each child of the tool starts with: `PATH` and `HOME` where
 /// `caller` holds them, `TMPDIR` as `caller` holds it or `/tmp` where it holds none or an empty one,
-/// `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1` and the variables of [`GIT_APART`].
+/// `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, [`UNLOCKED`] and the variables of [`GIT_APART`].
 pub(super) fn children(caller: &Environ) -> Environ {
     let mut environ: Environ = KEPT
         .iter()
@@ -80,6 +97,7 @@ pub(super) fn children(caller: &Environ) -> Environ {
     ));
     environ.push(("LANG".into(), "C.UTF-8".into()));
     environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
+    environ.push((UNLOCKED.0.into(), UNLOCKED.1.into()));
     environ.extend(GIT_APART.map(|(name, value)| (name.into(), value.into())));
     environ
 }
