@@ -397,7 +397,7 @@ pub(super) fn aliased(
     compared(inputs, fio, |inputs| aliased_input(var, inputs, held))
 }
 
-/// `unlocked` checks the shared inputs first, then `fio`, against the entry at the owner lock's name in `held`, the held form of the run's guarded directory, by device and inode (`measure::locked_input`). The run makes this check under its guard and ahead of its acquisition of the owner lock, which sets the mode of a lock file that stands to 0600: an input or a fio program that is a second name of that file is refused by its variable with its mode as it stood and no lock taken.
+/// `unlocked` checks the shared inputs first, then `fio`, against the entry at the owner lock's name in `held`, the held form of the run's guarded directory, by device and inode (`measure::locked_input`). The run makes this check under its guard and ahead of its acquisition of the owner lock, which in a candidate's executor sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: an input or a fio program that is a second name of that file is refused by its variable with its mode as it stood and no lock taken.
 pub(super) fn unlocked(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
@@ -1354,7 +1354,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell that is given this state directory binds the volume while fio runs on its kernel node. A command given another state directory is not held off by it, which the usage text leaves to the operator.
-    // Under the guard and ahead of the owner lock's acquisition, the inputs and fio's program are compared with the entry at the lock's name: the acquisition sets that entry's mode, so an input that is the entry is refused here.
+    // Under the guard and ahead of the owner lock's acquisition, the inputs and fio's program are compared with the entry at the lock's name: in a candidate's executor the acquisition sets that entry's mode, so an input that is the entry is refused here; the baseline's executor makes the same refusal, though the start form's acquisition sets no mode on a lock file that stands.
     let beside = Path::new(super::super::cell::device::DEVICE_DIR);
     let free = |held: &Path| unlocked(var, &inputs, held, &fio);
     let (guard, lock) = guarded_lock_beside(&inputs.state, 0, beside, free, OwnerLock::acquire)?;
