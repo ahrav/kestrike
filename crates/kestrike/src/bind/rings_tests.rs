@@ -161,7 +161,8 @@ fn a_table_that_lists_only_its_filled_slots_is_read_whole() {
 /// its count alone shows it whole only where the kernel prints the count
 /// under the ring's lock, Linux 6.15 and later. The pass reads the release
 /// from `sys/kernel/osrelease`; an older, unparsable or missing release
-/// leaves such a table short.
+/// leaves such a table short, and so does a release of 6.15 whose patch
+/// level is 0, which a build of a release candidate's sources prints too.
 #[test]
 fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() {
     let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
@@ -177,12 +178,14 @@ fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() 
         hold_ring(&fixture, "4242", 5, &empty);
         fixture.host.registered(|_| true)
     };
-    for whole in ["6.15.0-1-aws\n", "6.16.1\n", "6.18.0-rc2\n", "7.0.0\n"] {
+    for whole in ["6.15.1\n", "6.16.1\n", "6.18.0-rc2\n", "7.0.0\n"] {
         assert_eq!(registered(Some(whole)), Some(Vec::new()), "{whole}");
     }
     let older = format!("{RELEASE}\n");
     for short in [
         Some("6.14.9\n"),
+        Some("6.15.0\n"),
+        Some("6.15.0-1-aws\n"),
         Some(older.as_str()),
         Some("linux\n"),
         None,
@@ -193,13 +196,14 @@ fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() 
 
 /// A release candidate of Linux 6.15 can precede the change that put the
 /// count under the ring's lock, so a count above zero with no slot line
-/// reads there as a table listed short, whatever the candidate's number
-/// and however a distribution spells it: the ring is read again up to its
-/// bound and the reading refuses under the rings' reads label, where
-/// reading the count as a whole, empty table would admit a table the
-/// kernel listed short. The same record is a whole, empty table on 6.15
-/// itself, on a build of it whose local version holds `rc` ahead of no
-/// digit, and on every later release, a candidate among them.
+/// reads there as a table listed short, whatever the candidate's number,
+/// however a distribution spells it and at any patch level: the ring is
+/// read again up to its bound and the reading refuses under the rings'
+/// reads label, where reading the count as a whole, empty table would
+/// admit a table the kernel listed short. The same record is a whole,
+/// empty table on a 6.15 of a patch level above 0 whose local version
+/// holds `rc` ahead of no digit, and on every later release, a candidate
+/// among them.
 #[test]
 fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
     const COUNT_ALONE: &str = "UserFiles:\t1\nUserBufs:\t0\nPollList:\n";
@@ -215,6 +219,7 @@ fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
         "6.15.0-rc7",
         "6.15.0-0.rc6.51.fc43.aarch64",
         "6.15.0-061500rc6-generic",
+        "6.15.3-rc1",
     ] {
         let refused = registered(candidate);
         assert_eq!(refused, Err(Unanswered::Reads), "{candidate}");
@@ -224,13 +229,58 @@ fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
             "{candidate}"
         );
     }
-    for whole in [
+    for whole in ["6.15.2-arch1-1", "6.16.1", "6.18.0-rc2", "7.0.0"] {
+        assert_eq!(registered(whole), Ok(Vec::new()), "{whole}");
+    }
+}
+
+/// A kernel built from the sources of a release candidate of Linux 6.15
+/// can print a release without the letters `rc`, as `6.15.0-1-generic`,
+/// and the release cannot tell such a build from 6.15 itself or from a
+/// distribution's build of it that keeps patch level 0. On every release
+/// of 6.15 whose patch level is 0, and on one with no patch level behind
+/// `6.15.`, a count above zero with no slot line therefore reads as a
+/// table listed short, as a ring busy at each read lists it where the
+/// kernel prints the count outside the ring's lock. The ring is read
+/// again up to its bound and the reading refuses under the rings' reads
+/// label, where a whole, empty table would let the in-use check answer
+/// unused for a table it did not read. The same record is a whole, empty
+/// table on a 6.15 of a patch level above 0 and on a later minor of patch
+/// level 0.
+#[test]
+fn a_count_alone_on_a_6_15_of_patch_level_0_is_a_table_listed_short() {
+    const COUNT_ALONE: &str = "UserFiles:\t1\nUserBufs:\t0\nPollList:\n";
+    let registered = |osrelease: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.file("proc/sys/kernel/osrelease", &format!("{osrelease}\n"));
+        hold_ring(&fixture, "4242", 5, COUNT_ALONE);
+        fixture.host.registered_through(|_| true, false)
+    };
+    for short in [
+        "6.15.0-1-generic",
         "6.15.0",
         "6.15.0-1-aws",
-        "6.15.2-arch1-1",
-        "6.16.1",
-        "6.18.0-rc2",
-        "7.0.0",
+        "6.15.0-061500-generic",
+        "6.15.0+",
+        "6.15",
+        "6.15-1-generic",
+        "6.15.x",
+    ] {
+        let refused = registered(short);
+        assert_eq!(refused, Err(Unanswered::Reads), "{short}");
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned()),
+            "{short}"
+        );
+    }
+    for whole in [
+        "6.15.1",
+        "6.15.3",
+        "6.15.3-1-generic",
+        "6.15.10",
+        "6.16.0",
+        "6.16.0-1-generic",
     ] {
         assert_eq!(registered(whole), Ok(Vec::new()), "{whole}");
     }
@@ -247,7 +297,7 @@ fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
     let checked = |tail: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file("proc/sys/kernel/osrelease", "6.15.0-1-aws\n");
+        fixture.file("proc/sys/kernel/osrelease", "6.16.1\n");
         fixture.mounts(&format!(
             "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
         ));

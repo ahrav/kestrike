@@ -214,9 +214,10 @@ impl Host {
     /// placeholder included where the kernel prints one. The list can hold
     /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`]; an unreadable or unparsable release, and a release
-    /// candidate of Linux 6.15, reads as one that prints the `UserFiles`
-    /// count outside the ring's lock.
+    /// [`Scan`]; an unreadable or unparsable release, and a release of
+    /// Linux 6.15 whose patch level is 0 or that names a release candidate,
+    /// reads as one that prints the `UserFiles` count outside the ring's
+    /// lock, as [`counts_under_lock`] states.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -779,8 +780,8 @@ struct Pass {
 pub(super) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
-    /// Whether the release `sys/kernel/osrelease` names prints a ring's
-    /// `UserFiles` count only under the ring's lock, as
+    /// Whether the release `sys/kernel/osrelease` names reads as one that
+    /// prints a ring's `UserFiles` count only under the ring's lock, as
     /// [`counts_under_lock`] states.
     counts_under_lock: bool,
 }
@@ -1101,22 +1102,38 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
     Files((read.is_continue() && scan.end() == Table::Whole).then_some(files))
 }
 
-/// Whether kernel `release` prints a ring's `UserFiles` count only under
-/// the ring's lock: a release of Linux 6.15 or later that names no release
-/// candidate of 6.15. If either version number is unparseable, an empty
-/// table with a nonzero `UserFiles` count is treated as a short read.
+/// Whether kernel `release` reads as one that prints a ring's `UserFiles`
+/// count only under the ring's lock: a release of Linux 6.16 or later, or
+/// a release of 6.15 whose patch level is above 0 and whose text names no
+/// release candidate. The patch level of a release of 6.15 is the number
+/// directly behind the `6.15.` its text starts with, which the kernel
+/// calls the sublevel. Every other release answers `false`: one before
+/// 6.15, one whose first or second number does not parse, and a release of
+/// 6.15 whose patch level is 0, whose text does not start with `6.15.` and
+/// a number, or that names a release candidate. On `false` a `UserFiles`
+/// count above zero with no slot line behind it reads as a table listed
+/// short.
 ///
 /// A release candidate of a version can precede a change that the version
 /// holds, and the reading holds no list of the candidates of 6.15 that
-/// print the count under the lock. A release of 6.15 that names a release
-/// candidate therefore answers `false`, whatever the candidate's number: a
+/// print the count under the lock. The sources of each candidate of 6.15
+/// state patch level 0, and a build of them prints what its builder sets
+/// behind that number: the candidate's name, as in `6.15.0-rc6` and in a
+/// distribution's `6.15.0-0.rc6`, or a text without it, as in a
+/// distribution's `6.15.0-1-generic`, which a build of 6.15 itself can
+/// print as well. Every release of 6.15 whose patch level is 0 therefore
+/// answers `false`, whatever else its text holds, 6.15 itself and a
+/// distribution's build of it that keeps patch level 0 among them: a
 /// count above zero with no slot line then reads as short, where reading
 /// it as a whole, empty table would pass a table the kernel listed short.
-/// A release names a candidate where `rc` stands directly ahead of a digit
-/// anywhere in its text, as in `6.15.0-rc6` and in a distribution's
-/// `6.15.0-0.rc6`. A local version of 6.15 that holds those letters ahead
-/// of a digit reads as a candidate too: a table of empty slots then
-/// refuses the reading, and the answer admits nothing.
+/// Where such a kernel does print the count under the lock, a table of
+/// empty slots refuses the reading while it stands.
+///
+/// A release of 6.15 of a patch level above 0 answers `false` as well
+/// where its text names a candidate, at the same cost. A release names a
+/// candidate where `rc` stands directly ahead of a digit anywhere in its
+/// text, as in `6.15.3-rc1`, so a local version that holds those letters
+/// ahead of a digit reads as a candidate too.
 fn counts_under_lock(release: &str) -> bool {
     let number = |part: Option<&str>| -> Option<u32> {
         let part = part?;
@@ -1128,7 +1145,10 @@ fn counts_under_lock(release: &str) -> bool {
     let candidate = (release.as_bytes().windows(3))
         .any(|text| text.starts_with(b"rc") && text[2].is_ascii_digit());
     match major.zip(minor) {
-        Some((6, 15)) => !candidate,
+        Some((6, 15)) => {
+            let patch = number(release.strip_prefix("6.15."));
+            !candidate && patch.is_some_and(|patch| patch > 0)
+        }
         Some(version) => version > (6, 15),
         None => false,
     }
