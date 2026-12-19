@@ -83,8 +83,13 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind
 //! its proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind
-//! a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The record's header
-//! states what a run does not show; `session` holds those limits in words.
+//! a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. Whoever starts the case
+//! drains both of its streams to the side's end. The side's thread owns the controller, so a line waits five
+//! seconds at most for descriptor 1 to take it and is then a refusal of the output, and a diagnostic of the
+//! bring-up waits a second for standard error and is then dropped: a reader that keeps a stream's pipe and
+//! stops reading it loses the run's lines, and the side goes on to its stop. The bound is on the wait for the
+//! descriptor and not on the write that follows it, so the side's progress past a line is stated for a write
+//! that returns. The record's header states what a run does not show; `session` holds those limits in words.
 
 mod cases;
 mod pace;

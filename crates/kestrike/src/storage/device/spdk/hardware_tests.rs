@@ -288,12 +288,15 @@ fn attach_as<'a, 'l>(
 }
 
 /// The attach of [`attach_as`] and the steps behind it, over any native: `attach` leases its device from
-/// `registration`, which is unmapped. Each of the two diagnostics is one write that standard error may refuse,
-/// and a refusal is dropped: an unwind there would end the process with the controller attached. The calling
-/// thread blocks the file size signal ahead of each write and keeps it blocked, so a diagnostic past the file
-/// size limit is such a refusal and no signal, whose default action would end the process the same way. A
-/// thread whose mask call fails writes neither diagnostic. The map, the verification and the enabling run
-/// whatever became of a diagnostic.
+/// `registration`, which is unmapped. Each of the two diagnostics goes out through [`diagnosed`], which drops a
+/// diagnostic that standard error refuses or does not take within its bound: an unwind there would end the
+/// process with the controller attached, and a write with no bound would hold this thread, which owns the
+/// controller, for as long as a reader keeps standard error's pipe full. The calling thread blocks the file
+/// size signal ahead of each write and keeps it blocked, so a diagnostic past the file size limit is such a
+/// refusal and no signal, whose default action would end the process the same way. A thread whose mask call
+/// fails writes neither diagnostic. The map, the verification and the enabling follow once each diagnostic's
+/// write has returned or its bound has passed: a caller's collector drains standard error, as it drains the
+/// side's output, or loses the diagnostics.
 ///
 /// # Errors
 ///
@@ -314,7 +317,7 @@ fn readied<'a, 'l, N: Native>(
     if let Some(facts) = disk.attach_facts() {
         let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
         let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
-        crate::soak::complain(format_args!(
+        diagnosed(format_args!(
             "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
         ));
     }
@@ -327,12 +330,35 @@ fn readied<'a, 'l, N: Native>(
         }
     };
     let geometry = disk.geometry();
-    crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
+    diagnosed(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
     if let Err(error) = disk.enable_reservations(&registration) {
         let reason = format!("enable reservations: {error:?}");
         return Err(refused.stopped(reason, (disk, registration)));
     }
     Ok((registration, disk))
+}
+
+/// The seconds a write of a bring-up's diagnostic waits at most for standard error to take it.
+const DIAGNOSED_WITHIN_S: u64 = 1;
+
+/// Writes `line` and a newline to standard error with the file size signal blocked on the calling thread, and
+/// drops what is left of it at the first write that standard error refuses or does not take within
+/// [`DIAGNOSED_WITHIN_S`] seconds, by the cell's `written_within`. A thread whose mask call fails writes
+/// nothing.
+fn diagnosed(line: std::fmt::Arguments<'_>) {
+    if !super::connect::file_size_signal_blocked() {
+        return;
+    }
+    let (line, since) = (format!("{line}\n"), Instant::now());
+    let mut clock = || u64::try_from(since.elapsed().as_micros()).ok();
+    let mut left = line.as_bytes();
+    while !left.is_empty() {
+        let out = libc::STDERR_FILENO;
+        match cell::tools::written_within(out, left, &mut clock, DIAGNOSED_WITHIN_S) {
+            Ok(taken) if taken > 0 => left = &left[taken..],
+            _ => return,
+        }
+    }
 }
 
 fn publish<'s>(

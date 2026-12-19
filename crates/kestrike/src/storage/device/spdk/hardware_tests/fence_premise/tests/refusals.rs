@@ -12,7 +12,7 @@ use super::super::super::cell::tools::hex;
 use super::super::cases::holder;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::record::standard_output;
+use super::super::record::{Output, SAID_WITHIN_S, standard_output};
 use super::super::session::{
     HISTORY_MOST, Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, TRIAL_AS_SLOTS, history, hold,
     holding, pair, settle, take,
@@ -520,6 +520,19 @@ fn at_descriptor_1<R>(target: Option<std::os::fd::BorrowedFd<'_>>, body: impl Fn
     ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// A side of `seed` over `rig` with its lines on `output`, and one trial that reads `counted`: the record's
+/// refusal, whether the side ends at status 0, and the count of lines its file holds.
+fn ended(rig: &Rig, seed: u64, output: Output) -> (Option<String>, bool, usize) {
+    let mut side = rig.side_saying(1, seed, PLAN, Box::new(output));
+    let trial = Trial::new(0, side.inputs.region_of(0));
+    assert_eq!(side.record.trial(&trial), Word::Counted);
+    let clean = side.end();
+    let record = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
+    let written = std::fs::read_to_string(rig.dir.join(record)).unwrap();
+    let refused = side.record.refused().map(str::to_owned);
+    (refused, clean, written.lines().count())
+}
+
 /// An output that takes no line latches its refusal, and the side ends at a status other than 0. Each side's
 /// output is opened as the case on the bound volume opens it, a duplicate of descriptor 1, and the side records
 /// one trial that reads `counted`. Over a file that takes lines, the control, the file holds `TRIAL` and
@@ -536,18 +549,10 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
     crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
         use std::os::fd::AsFd;
         let (rig, _) = Rig::new();
-        // A side of `seed` whose output is opened with descriptor 1 as it stands, and one trial that reads
-        // `counted`: the record's refusal, whether the side ends at status 0, and the lines its file holds.
+        // A side of `seed` whose output is opened with descriptor 1 as it stands.
         let ended = |seed: u64| {
             let output = standard_output().expect("descriptor 1 is duplicated");
-            let mut side = rig.side_saying(1, seed, PLAN, Box::new(output));
-            let trial = Trial::new(0, side.inputs.region_of(0));
-            assert_eq!(side.record.trial(&trial), Word::Counted);
-            let clean = side.end();
-            let record = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
-            let written = std::fs::read_to_string(rig.dir.join(record)).unwrap();
-            let refused = side.record.refused().map(str::to_owned);
-            (refused, clean, written.lines().count())
+            ended(&rig, seed, output)
         };
         let said = rig.dir.join("output");
         let taking = std::fs::File::create(&said).unwrap();
@@ -583,6 +588,75 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         let closed = at_descriptor_1(None, || standard_output().map(drop));
         let closed = closed.expect_err("a closed descriptor 1 has no duplicate");
         assert_eq!(closed.raw_os_error(), Some(libc::EBADF));
+    });
+}
+
+/// A line that descriptor 1 does not take within the output's bound latches the output's refusal, and the side
+/// ends through the stop it has for a refused line. Descriptor 1 is the writing end of a pipe that the case
+/// fills and whose reading end it keeps open and does not read, a reader that lives and does not drain: a write
+/// there would block for as long as that reader does. The output waits on a stepped clock that passes a second
+/// at each reading. The trial's `TRIAL` line is refused as timed out at the reading that stands the bound's
+/// seconds behind the wait's first, and not before; the pipe holds what filled it and no byte of the side, the
+/// record's file holds the trial's line and the end, and the side ends unclean. The control drains the pipe
+/// ahead of the side's first line: the pipe then takes `TRIAL` and `RESULT` with no reading of the clock, and
+/// the side ends at status 0.
+#[test]
+fn a_line_a_full_pipe_does_not_take_within_the_bound_latches_the_outputs_refusal() {
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::refusals";
+    let name = "a_line_a_full_pipe_does_not_take_within_the_bound_latches_the_outputs_refusal";
+    let deadline = std::time::Duration::from_secs(120);
+    crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
+        use std::io::{Read, Write};
+        use std::os::fd::{AsFd, AsRawFd};
+        let (rig, _) = Rig::new();
+        for (seed, drained) in [(1, false), (2, true)] {
+            let (mut reader, mut writer) = std::io::pipe().unwrap();
+            // SAFETY: `writer` is an open pipe, and the call reads its capacity and no memory of this process.
+            let room = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+            let fill = vec![b'.'; usize::try_from(room).expect("the pipe's capacity")];
+            writer.write_all(&fill).unwrap();
+            if drained {
+                reader.read_exact(&mut vec![0; fill.len()]).unwrap();
+            }
+            let readings = Rc::new(std::cell::Cell::new(0_u64));
+            let stepped = Rc::clone(&readings);
+            let clock = move || {
+                stepped.set(stepped.get() + 1);
+                Some(stepped.get() * 1_000_000)
+            };
+            let (refused, clean, written) = at_descriptor_1(Some(writer.as_fd()), || {
+                let mut output = standard_output().expect("descriptor 1 is duplicated");
+                output.clock = Box::new(clock);
+                ended(&rig, seed, output)
+            });
+            drop(writer);
+            let mut held = Vec::new();
+            reader.read_to_end(&mut held).unwrap();
+            if drained {
+                let said = String::from_utf8(held).unwrap();
+                let [trial, result] = said.lines().collect::<Vec<_>>()[..] else {
+                    panic!("a TRIAL and a RESULT: {said}");
+                };
+                assert_eq!(trial, "TRIAL other-keys 0 counted");
+                assert!(
+                    result.starts_with("RESULT other-keys counted=1 "),
+                    "{result}"
+                );
+                assert_eq!(
+                    (refused, clean, written, readings.get()),
+                    (None, true, 3, 0)
+                );
+                continue;
+            }
+            let refused =
+                refused.expect("a full pipe under a reader that does not drain takes no line");
+            let output = refused.starts_with("the side's output refused a line of ");
+            assert!(output && refused.ends_with(": timed out"), "{refused}");
+            // The wait's first reading opens its window, and each later one stands a second further.
+            assert_eq!(readings.get(), SAID_WITHIN_S + 1);
+            assert_eq!((clean, written), (false, 3));
+            assert_eq!(held, fill, "the pipe took no byte of the side");
+        }
     });
 }
 

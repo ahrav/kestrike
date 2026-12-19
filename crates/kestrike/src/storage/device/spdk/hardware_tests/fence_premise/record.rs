@@ -11,21 +11,25 @@
 //! and the other goes on: behind a line the output refused, the file takes the side's lines through the stop
 //! and the end, and behind a line the file refused, the output still says a `LANDING`. Behind either refusal
 //! the side starts no further trial, says no `TRIAL` and no `RESULT`, and ends at a status other than 0; where
-//! both refused, the side names the file's refusal. A hardware case blocks the file size
+//! both refused, the side names the file's refusal. A line that the output on the bound volume does not take
+//! within its bound is such a refusal of the output: the side's thread owns the controller, and a reader that
+//! keeps its pipe and stops draining it would else hold that thread from its deadline, its stop and its park.
+//! A hardware case blocks the file size
 //! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::super::cell::tools::hex;
+use super::super::cell::tools::{hex, written_within};
 use super::reading::{Trial, Word};
 use super::stamp::Form;
 
@@ -80,17 +84,48 @@ struct Ahead<'a> {
     ahead_of_stop: &'a Trial,
 }
 
+/// The seconds a write of a side's line waits at most for descriptor 1 to take it.
+pub(super) const SAID_WITHIN_S: u64 = 5;
+
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
 /// holds and writes a line at a time. A write through the duplicate returns the kernel's error, so a descriptor
 /// that takes no line is a refusal the record latches; standard output's own handle returns success for a
 /// descriptor that is not open for writing, and a line said through it would pass the latch unseen.
 ///
+/// A write waits for the descriptor to take it, as the cell's `written_within` does, and writes once, at most
+/// `PIPE_BUF` bytes, so a side's line, which is shorter, is one write. Where the descriptor stays unwritable for
+/// [`SAID_WITHIN_S`] seconds, as a pipe that is full under a reader that lives and does not drain it, the write
+/// returns `TimedOut` with nothing written, and the record latches it as the output's refusal: the thread that
+/// owns the controller waits on its output for that bound and no longer, and goes on to the stop it has for a
+/// refused line. The bound does not hold where another writer of the same pipe takes its room between the wait
+/// and the write, which then blocks as any write does.
+pub(super) struct Output {
+    duplicate: File,
+    /// The clock the waits read, in microseconds. A case puts a stepped clock in its place.
+    pub(super) clock: Box<dyn FnMut() -> Option<u64>>,
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let out = self.duplicate.as_raw_fd();
+        written_within(out, bytes, &mut *self.clock, SAID_WITHIN_S)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The [`Output`] of this process, with its waits on the time since this call.
+///
 /// # Errors
 ///
 /// The failed duplicate: descriptor 1 is closed, or the process has no descriptor left.
-pub(super) fn standard_output() -> std::io::Result<File> {
-    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
-    Ok(File::from(duplicate))
+pub(super) fn standard_output() -> std::io::Result<Output> {
+    let duplicate = File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+    let since = Instant::now();
+    let clock = Box::new(move || u64::try_from(since.elapsed().as_micros()).ok());
+    Ok(Output { duplicate, clock })
 }
 
 impl Record {

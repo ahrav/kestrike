@@ -270,6 +270,43 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
     );
 }
 
+/// A diagnostic that standard error does not take within its bound is dropped, and the bring-up goes on.
+/// Standard error is the writing end of a pipe that the case fills and whose reading end it keeps open and does
+/// not read, a reader that lives and does not drain: a write there with no bound would hold the bring-up's
+/// thread, which owns the controller, for as long as that reader does. Under the stop policy the bring-up
+/// passes both diagnostics and returns its driver, the driver stops clean, and the pipe holds what filled it
+/// and no byte of a diagnostic.
+#[test]
+fn a_diagnostic_a_full_pipe_does_not_take_within_its_bound_is_dropped() {
+    in_child(
+        "a_diagnostic_a_full_pipe_does_not_take_within_its_bound_is_dropped",
+        || {
+            use std::io::{Read, Write};
+            use std::os::fd::{AsFd, AsRawFd};
+            const BDF: &str = "0000:ab:14.0";
+            let (mut reader, mut writer) = std::io::pipe().unwrap();
+            // SAFETY: `writer` is an open pipe, and the call reads its capacity and no memory of this process.
+            let room = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+            let fill = vec![b'.'; usize::try_from(room).expect("the pipe's capacity")];
+            writer.write_all(&fill).unwrap();
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let registration = registration_tests::registered(&env, &arena);
+            let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
+                readied(scripted(BDF), registration, Refused::Stops(WITHIN))
+            });
+            let Ok(Ok((registration, disk))) = ran else {
+                panic!("the bring-up failed behind a diagnostic a full pipe did not take");
+            };
+            assert!(connect::stop(disk, registration, WITHIN).is_ok());
+            assert!(!attached().contains(BDF));
+            drop(writer);
+            let mut held = Vec::new();
+            reader.read_to_end(&mut held).unwrap();
+            assert_eq!(held, fill, "the pipe took no byte of a diagnostic");
+        },
+    );
+}
+
 /// A stop that failed behind its proven disable is named beside the step that failed, so the bring-up reads as
 /// a failure of both: the table's refusal hands its driver to the stop, whose detach the script refuses.
 #[test]
