@@ -131,7 +131,9 @@ block device.
   validator's where its `intent.ref` does not name the catalog and its `check`
   has no lane's form; one that does either is refused. A verification ledger
   is read with the `project.yaml` beside
-  it, whose `frozen_paths` both of the list's readers must give alike, and
+  it, whose `frozen_paths` both of the list's readers must give alike (a
+  line of the list that holds white space other than a space, and an item
+  that is a dash alone, are among the forms refused), and
   with each project file that a row's judge names with `--project`, whatever
   the row's status: a named file whose list the rule cannot read is refused
   as `ledger-project`, by the file's name. The

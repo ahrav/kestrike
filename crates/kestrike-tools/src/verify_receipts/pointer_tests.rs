@@ -991,6 +991,61 @@ fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
     }
 }
 
+/// A line of the list holds no white space but spaces, and no item is a dash alone. A YAML
+/// reader takes a space alone as indentation and as the blank behind an item's dash, so a
+/// line that opens with a space and a no-break space is a text to it and no item, and an
+/// item that ends in a no-break space names another file than the one the chaos contract's
+/// reader gives, which strips it; a tab is refused with it, ahead of the dash, behind it and
+/// at the line's end, and so is such a character in a comment's line or in a line that reads
+/// blank. An item that is a dash alone is a list inside the list to a YAML reader and the
+/// path `-` to the chaos contract's. Each is refused by the sentence that names the line or
+/// the item. Spaces at a line's end, a blank line of spaces and a path that opens with a dash
+/// stay, and the two project files of the tree read as the lists the chaos contract's reader
+/// gives.
+#[test]
+fn a_frozen_list_s_line_with_white_space_other_than_a_space_and_a_dash_alone_are_refused() {
+    let spaced = [
+        ("frozen_paths:\n \u{a0}- a\n \u{a0}- b\n", " \u{a0}- a"),
+        ("frozen_paths:\n \t- a\n \t- b\n", " \t- a"),
+        ("frozen_paths:\n  - a\n  -\u{a0}b\n", "  -\u{a0}b"),
+        ("frozen_paths:\n  - a\n  -\tb\n", "  -\tb"),
+        ("frozen_paths:\n  - a\u{a0}\n", "  - a\u{a0}"),
+        ("frozen_paths:\n  - a\t\n", "  - a\t"),
+        ("frozen_paths:\n  - a\u{2003}\n", "  - a\u{2003}"),
+        ("frozen_paths:\n \u{a0}# c\n  - a\n", " \u{a0}# c"),
+        ("frozen_paths:\n  - a\n \u{a0}\n  - b\n", " \u{a0}"),
+    ];
+    let dashes = ["frozen_paths:\n  - -\n", "frozen_paths:\n  - a\n  -  -  \n"];
+    let texts = spaced.iter().map(|(text, _)| *text).chain(dashes);
+    let read = |text: &str| Some(format!("{text:?} reads as {:?}", frozen_paths(text).ok()?));
+    let taken: Vec<String> = texts.filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for (text, line) in spaced {
+        let stated = format!(
+            "its list's line {line:?} holds white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    for text in dashes {
+        let stated = "its list holds an item that is a dash alone, which one of the list's two readers reads as a list inside the list";
+        assert_eq!(frozen_paths(text), Err(stated.to_owned()), "{text:?}");
+    }
+    let kept = "frozen_paths:\n  - a  \n    \n  # c\n  - -b\n  - c/\ntools:\n  - t\u{a0}\n";
+    let kept = frozen_paths(kept).expect("spaces alone stand in the list's lines");
+    assert_eq!(kept, ["a", "-b", "c/"]);
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
