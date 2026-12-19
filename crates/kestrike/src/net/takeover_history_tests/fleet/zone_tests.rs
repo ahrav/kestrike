@@ -1310,7 +1310,7 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
 }
 
 /// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name, through the
-/// one refused commit alone.
+/// planted commit.
 #[test]
 #[ignore = "the zone rule's control of a role host's end; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
@@ -1321,11 +1321,20 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let zones = &report.zones;
     assert_eq!(
         (zones.down_writes, zones.down_calls),
-        (1, 0),
+        (2, 0),
         "{}",
         report.summary()
     );
-    assert_eq!(zones.down_requests, [0, 0, 0]);
+    assert_eq!(zones.down_requests, [0, 0, 1]);
+    let mut detached = (report.recon.reclaims.iter())
+        .filter(|&&(_, step, _)| step == super::reconcile::Reclaim::Detach);
+    assert_eq!(
+        detached.next_back(),
+        Some(&(1, super::reconcile::Reclaim::Detach, 1004))
+    );
+    let mut alone = report.clone();
+    (alone.zones.down_writes, alone.zones.down_requests) = (1, [0, 0, 0]);
+    assert_eq!(hosts::expected(&alone).rule(), Some(rule));
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1338,13 +1347,15 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
 /// The zone rule's control: a pair drop in a down zone's volume record fails it by name. The drop has two effects,
 /// and the control names both: the one refused commit, and the detach requests the down zone's loop then sends for
 /// the ended entry the dropped pair no longer pins.
+/// The control runs on [`standby_lost_run`], whose down zone holds H5's leftover live entries, and the plant drops
+/// the pair for entry `(3, H5)`.
 #[test]
 #[ignore = "the zone rule's control of a pair drop; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     let rule = "a zone with every host stopped took a shard-record or receipt commit, a volume-record commit other than one non-role entry's end, or a create, attach or detach request";
-    let report = run(&Config::zone_paused(1).hostile(Plant::DownPairDrop, 0))
-        .expect("a run inside the limits");
+    let report = standby_lost_run(Some(Plant::DownPairDrop));
     assert!(report.planted);
+    assert_eq!(report.zones.leftover, [(3, H5), (5, H5)]);
     assert_eq!(
         (report.zones.down_writes, report.zones.down_calls),
         (1, 0),

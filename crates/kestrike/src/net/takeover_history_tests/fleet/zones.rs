@@ -662,9 +662,10 @@ impl Fleet<'_> {
         Some(witness)
     }
 
-    /// At the outage's opening, [`Plant::RoleEnd`] ends the owner's live entry of the first down cell's volume record,
-    /// [`Plant::DownPairDrop`] drops its first recorded pair, and [`Plant::LeftoverEnd`] ends the first leftover live
-    /// entry of the first down cell that holds one, each one exact-version write of the history the outage judges.
+    /// At the outage's opening, [`Plant::RoleEnd`] ends the owner's live entry of the first down cell's volume record.
+    /// [`Plant::DownPairDrop`] and [`Plant::LeftoverEnd`] take the first down cell with a leftover live entry:
+    /// [`Plant::DownPairDrop`] drops the first pair recorded for that entry's host, and [`Plant::LeftoverEnd`] ends
+    /// the entry.
     pub(super) fn plant_down_volume(&mut self, zone: Zone) {
         let plant = match self.config.profile {
             Profile::Hostile(
@@ -689,7 +690,7 @@ impl Fleet<'_> {
         };
         let cells = self.zone_cells(zone);
         let at = match plant {
-            Plant::LeftoverEnd => cells.iter().copied().find(|&at| {
+            Plant::LeftoverEnd | Plant::DownPairDrop => cells.iter().copied().find(|&at| {
                 let (record, _, _, volume) = read(self, at);
                 leftover(&record, &volume).is_some()
             }),
@@ -713,10 +714,13 @@ impl Fleet<'_> {
                 entry.expect("the host's live entry").kind = EventKind::Ended;
             }
             None => {
-                if volume.pairs.is_empty() {
+                let held = leftover(&record, &volume);
+                let first =
+                    held.and_then(|host| volume.pairs.iter().position(|pair| pair.host == host));
+                let Some(first) = first else {
                     return;
-                }
-                volume.pairs.remove(0);
+                };
+                volume.pairs.remove(first);
             }
         }
         let write = crate::storage::store::Write::Exact {
