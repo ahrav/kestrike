@@ -401,6 +401,17 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
         first < mark && mark < held,
         "the fence's mark of H3 at {mark} stands between H3's hold at {first} and H0's at {held}"
     );
+    let volume = report.shards[FAULTED].placement.volume;
+    let versions = oracles::versions_of(&report.evidence.volume_histories, volume);
+    let (_, last) = versions.last().expect("s3's volume record");
+    let ended = (last.latest_entry(crate::failover::sim::host(H3)))
+        .is_some_and(|(_, event)| event.kind == crate::failover::records::EventKind::Ended);
+    let pinned = (last.ended_pairs()).any(|recorded| recorded.host.get() == H3);
+    assert!(
+        !ended && !pinned,
+        "the run ends once the reclaim of H3's ended entry completed: H0 served after its restart, dropped H3's \
+         pair, and the settle phase waited for that reclaim"
+    );
     let settled = &report.evidence.settled[FAULTED];
     assert!(settled.served && settled.blocker.is_none(), "{settled:?}");
     let last = history(&report, S3).last().unwrap();
