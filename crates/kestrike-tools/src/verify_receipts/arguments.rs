@@ -40,7 +40,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     well, is exit 2. A run of exact tests, stored or live, reads HEAD's targets from Cargo in a\n\
     scratch copy, so it needs a TMPDIR that the caller alone controls and cargo on the search\n\
     path. The mutant run takes a test by its package and target, the library as lib or an\n\
-    integration test of the package, and no other kind of target.\n\
+    integration test of the package, and no other kind of target. It reruns a record's test in\n\
+    the one tested target of its package whose test executable bears the name that\n\
+    scripts/test-inventory.json lists the test under, read from Cargo as well: a name that no\n\
+    tested target of the package bears, or more than one, is exit 2.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\

@@ -384,7 +384,9 @@ esac
 /// The stand-in Git: Git itself, behind a file that it leaves in the receipts' directory where
 /// its environment holds the name of a shell's start-up file, and behind a SIGTERM to the command that starts it where
 /// `ROW_STANDIN=interrupt-copy` and the call adds a worktree, or `ROW_STANDIN=interrupt-removal`
-/// and the call removes one; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
+/// and the call removes one; under `interrupt-second-copy` and `interrupt-second-removal` it
+/// sends the signal at the second such call of a run and not at the first, which leaves a
+/// directory in the temporary directory that the second takes away; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
 /// added, and with `ROW_STANDIN=standing-home` a directory `home` beside it, open to its owner
 /// alone, where the lane's recipe makes its home; with `ROW_STANDIN=interrupt-closing` it
 /// sends the SIGTERM at the second reading of the index's marks, which is the closing
@@ -396,6 +398,8 @@ git=$(PATH=/usr/bin:/bin command -v git)
 case "${ROW_STANDIN-}: $* " in
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
+  interrupt-second-copy:*" worktree add "* | interrupt-second-removal:*" worktree remove "*)
+    mkdir "$TMPDIR/first" 2> /dev/null || { rmdir "$TMPDIR/first"; kill -TERM "$PPID"; } ;;
   spoil-copy:*" worktree add "*)
     "$git" "$@" || exit
     eval "place=\${$(($# - 1))}"
@@ -424,6 +428,11 @@ exec "$git" "$@"
 /// `ROW_STANDIN` give the package other targets: `binary-alone` a binary of the package's name
 /// and no library, `library-renamed` a library of another name beside an integration test of
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
+/// Under `library-renamed` and `dashed-target` a build is of the target its words name, as
+/// Cargo takes them: `--lib` builds the library, under `library-renamed` the library
+/// `replay_core` with a test executable of that name, `--test` with the integration test's
+/// own name builds that test, and `--test` with another name, the underscored name of the
+/// dashed test among them, fails as a target the package lacks.
 /// Under `second-member` the workspace holds a second package, `replay-guest`, whose library
 /// Cargo does not test and whose integration test bears the name of the first package's,
 /// which the first package builds under a feature alone; under `second-member-apart` the
@@ -509,8 +518,18 @@ case "$1" in
       exit 101
     fi
     mkdir -p "$CARGO_TARGET_DIR/debug/deps"
-    cp "${0%/*}/replay-tests" "$CARGO_TARGET_DIR/debug/deps/replay-0a1b2c3d4e5f6a7b"
-    printf '{"reason": "compiler-artifact", "target": {"kind": ["lib"], "name": "replay"}, "profile": {"test": true}, "executable": "%s/debug/deps/replay-0a1b2c3d4e5f6a7b"}\n' "$CARGO_TARGET_DIR" ;;
+    kind=lib built=replay
+    case "${ROW_STANDIN-}: $* " in
+      library-renamed:*" --lib "*) built=replay_core ;;
+      library-renamed:*" --test replay "*) kind=test ;;
+      dashed-target:*" --test replay-it "*) kind=test built=replay-it ;;
+      library-renamed:*" --test "* | dashed-target:*" --test "*)
+        echo 'error: no test target of that name in `replay` package' >&2
+        exit 101 ;;
+    esac
+    executable="$CARGO_TARGET_DIR/debug/deps/$(printf %s "$built" | tr - _)-0a1b2c3d4e5f6a7b"
+    cp "${0%/*}/replay-tests" "$executable"
+    printf '{"reason": "compiler-artifact", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}\n' "$kind" "$built" "$executable" ;;
 esac
 "#;
 
@@ -541,7 +560,9 @@ esac
 /// the later test puts back, and at 21 an empty commit, which the later test takes off the
 /// copy's `HEAD` again, both tests passing; at 22 the earlier test adds the line and fails
 /// with the row's text. The
-/// stand-in Cargo keeps 7.
+/// stand-in Cargo keeps 7. Started as the test executable of the library `replay_core`, it
+/// passes each test at every step: that library's test of an id passes under a mutant that
+/// the integration test of the id rejects.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -567,6 +588,7 @@ harness() {
   exit 101
 }
 step=$(sed -n 's/.*fetch_add(\([0-9]*\), Ordering::Relaxed).*/\1/p' src/lib.rs)
+case "$0" in */replay_core-*) step=1 ;; esac
 case "$step:$id" in
   2:unit::one) failed "the counter moved by 2, the statement has 1" ;;
   3:unit::one) failed "$id saw another step" "the counter moved by 2" ;;
@@ -1430,6 +1452,23 @@ const APART_TARGETS: &[Edit] = &[
         "\"ordinary\": {\n    \"replay-guest\": {\n      \"targets\": [\n        \"guest_it\"\n      ]\n    },\n    \"replay\": {",
     ),
 ];
+/// The inventory with the package's integration test among its targets and with the second
+/// record's test under it, and the catalog with that test, `it::binds`, as the second
+/// record's one test. The inventory names the target by its test executable, `replay_it`,
+/// whatever dash the target's own name holds.
+const IT_RECORD: &[Edit] = &[
+    SECOND_TARGET[0],
+    (
+        "scripts/test-inventory.json",
+        "\"replay_it\"\n      ],\n      \"required\": {",
+        "\"replay_it\"\n      ],\n      \"required\": {\n        \"replay_it\": {\n          \"modules\": [\n            \"it\"\n          ],\n          \"tests\": [\n            \"it::binds\"\n          ]\n        },",
+    ),
+    (
+        "verification/obligations.json",
+        "\"tests\": [\n        \"unit::two\"\n      ],",
+        "\"tests\": [\n        \"it::binds\"\n      ],",
+    ),
+];
 const APART_RAN: &[Edit] = &[
     SECOND_RAN[0],
     SECOND_RAN[1],
@@ -1815,8 +1854,20 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "interrupt-copy", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the lane's run", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant the row's own check rejects, by a record",
-        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; exit 1",
+        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; exit 1",
         said: REJECTION, ..REJECTED },
+    Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
+        shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
+        standin: "library-renamed", said: REJECTION, ..REJECTED },
+    Case { name: "a record's test under an integration test whose name holds a dash",
+        shows: "the mutant: the inventory lists the record's test under the executable replay_it, and the package holds the integration test replay-it, which Cargo takes by that name alone; the rerun names the target as the judged commit's manifest writes it, where the executable's name ends the run at exit 2 behind the live judgment; exit 1",
+        committed: IT_RECORD, evidence: SECOND_RAN, judged: true, row: TWO, standin: "dashed-target",
+        mutant: [OLD, "fetch_add(10, Ordering::Relaxed)"],
+        said: "it::binds FAILED: the counter moved by 2", ..REJECTED },
+    Case { name: "a record's test under a binary's test executable under --mutant, over a cancelled lane run",
+        shows: "the mutant: a record's test whose inventory target is the package's binary is refused by the target's kind ahead of the live judgment, as an exact test of a binary is: exit 2 where the cancelled lane run alone is exit 3, and no receipt",
+        evidence: CANCELLED, standin: "binary-alone",
+        said: "the target replay of the package replay is a bin target", ..UNJUDGED },
     Case { name: "a mutant rejected behind another test's failure, by exact tests",
         shows: "the rejection is the row's own check's: a rejection from another test's failure; the detail names the first failed test whose output holds the text, with that test's own line and no absolute path",
         row: UNITS, mutant: [OLD, "fetch_add(4, Ordering::Relaxed)"],
@@ -1909,13 +1960,17 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant that changes nothing",
         shows: "the rejection is the row's own check's: a mutant receipt from a line that was never applied: the new text is the old",
         mutant: [OLD, OLD], said: "the mutant changes nothing of crates/replay/src/lib.rs", ..UNJUDGED },
-    Case { name: "a signal while the mutant's copy is added",
-        shows: "the receipt is the one write: a mutant run on a stored lane run holds its handlers ahead of its copy; exit 3 behind the copy's removal",
+    Case { name: "a signal while the copy that reads a record's targets under --mutant is added",
+        shows: "the receipt is the one write: a mutant run on a stored lane run holds its handlers ahead of its first copy, in which it reads the targets of a record's tests from Cargo; exit 3 behind the copy's removal, ahead of the live judgment, and no receipt of a mutant that was never applied",
         standin: "interrupt-copy", mutated: true, exit: 3,
-        said: "unit-one: workspace interrupted: the rerun of unit::one stopped: signal 15", leaves: "incomplete", ..GOOD },
+        said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "", ..GOOD },
+    Case { name: "a signal while the mutant's copy is added",
+        shows: "the receipt is the one write: a scratch copy left behind by a signal behind the live judgment: the mutant's copy, the second of a record's mutant run on a stored lane run, reads the record's targets ahead of the mutant's line, and a signal there ends the run as incomplete; exit 3 behind the copy's removal",
+        standin: "interrupt-second-copy", mutated: true, exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "incomplete", ..GOOD },
     Case { name: "a signal while the lane's copy is removed",
-        shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3, and no mutant receipt from a line that was never applied",
-        stored: false, standin: "interrupt-removal", mutated: true, exit: 3,
+        shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3, and no mutant receipt from a line that was never applied; the lane's copy is the second of a record's mutant run from a clean tree, behind the copy that reads the record's targets",
+        stored: false, standin: "interrupt-second-removal", mutated: true, exit: 3,
         said: "unit-one: workspace interrupted: signal 15 ahead of the mutant's run", leaves: "", ..GOOD },
     Case { name: "a project file whose item names a directory of the target's name",
         shows: "the mutant: the target is frozen by the pointer rule's own reading of the list, under which a directory's item freezes no file of its name; exit 2",

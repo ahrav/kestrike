@@ -191,7 +191,12 @@ block device.
   from a clean tree does. The mutant
   run takes a test by its package and target, the library as `lib` or an
   integration test of the package: a target of another kind, a binary's
-  among them, is exit 2 ahead of the lane's judgment. A run removes its
+  among them, is exit 2 ahead of the lane's judgment. A record's test is
+  rerun in the one tested target of its package whose test executable bears
+  the name that the inventory lists the test under, which the mutant run
+  reads from Cargo's metadata as well: a name that no tested target of the
+  package bears, or more than one, is exit 2 ahead of the lane's judgment.
+  A run removes its
   scratch copies; a run the
   system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
   `git worktree remove --force --force <directory>/tree` and the directory's

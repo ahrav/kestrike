@@ -12,8 +12,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne,
-    built, child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, Rerun, STREAM_LIMIT, THREADS,
+    borne, built, child, children, failed, halt, held, inherited, pinned, settled, stored,
+    unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -972,5 +973,119 @@ fn a_judge_s_target_bears_an_executable_s_name_that_no_other_package_of_the_list
             "the lane's run names no one target for the judge's {package} {target}: the packages {package} and {other} each hold a tested target whose executable bears the name {own}, "
         );
         assert!(reason.starts_with(&names), "{reason}");
+    }
+}
+
+/// The inventory lists a record's test under the name of a test executable, which tells no
+/// library from an integration test of that name and holds a `_` for each `-`. The reproducer
+/// takes the test in the one tested target of its package that bears the name, read of the
+/// judged commit: a library as `lib`, whatever its name and its package's, and an integration
+/// test by the name its manifest writes, the dashed one among them; the words stand in the
+/// tests' order. A name that no tested target of the package bears, or that two bear, a
+/// binary, a library of another kind than `lib`, a target named `lib` that is no library and
+/// a package Cargo does not list are refused with the package, the test and the name.
+#[test]
+fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inventory_s_name() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay_core"},
+                {"kind": ["test"], "name": "replay"},
+                {"kind": ["test"], "name": "dash-it"},
+                {"kind": ["bin"], "name": "replay-tool"},
+                {"kind": ["test"], "name": "quiet", "test": false}]},
+            {"name": "plain", "targets": [
+                {"kind": ["lib"], "name": "plain"},
+                {"kind": ["test"], "name": "plain_it"}]},
+            {"name": "twin", "targets": [
+                {"kind": ["lib"], "name": "twin_core"},
+                {"kind": ["test"], "name": "twin-core"}]},
+            {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "odd", "targets": [
+                {"kind": ["lib"], "name": "odd"},
+                {"kind": ["test"], "name": "lib"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    let rerun = |package, target| Rerun {
+        package,
+        target,
+        test: "unit::one",
+    };
+    let taken = [
+        ("replay", "replay_core", "lib"),
+        ("replay", "replay", "replay"),
+        ("replay", "dash_it", "dash-it"),
+        ("plain", "plain", "lib"),
+        ("plain", "plain_it", "plain_it"),
+        ("odd", "odd", "lib"),
+    ];
+    let tests: Vec<_> = taken
+        .iter()
+        .map(|(package, own, _)| rerun(package, own))
+        .collect();
+    let words = worded(&listing, &tests).map_err(|refused| refused.reason().to_string());
+    let expected: Vec<String> = taken.iter().map(|(.., word)| (*word).to_owned()).collect();
+    assert_eq!(words, Ok(expected));
+    let names = |package: &str, own: &str| {
+        format!(
+            "the reproducer takes no one target of {package} for the test unit::one, which scripts/test-inventory.json lists under {own}: "
+        )
+    };
+    let none = "0 tested targets of the package bear that executable's name at the judged commit, not one; it holds replay_core (lib), replay (test), dash-it (test), replay-tool (bin)";
+    for (package, own, why) in [
+        (
+            "replay",
+            "gone",
+            format!("{}{none}", names("replay", "gone")),
+        ),
+        (
+            "replay",
+            "quiet",
+            format!("{}{none}", names("replay", "quiet")),
+        ),
+        (
+            "replay",
+            "dash-it",
+            format!("{}{none}", names("replay", "dash-it")),
+        ),
+        (
+            "twin",
+            "twin_core",
+            format!(
+                "{}2 tested targets of the package bear that executable's name",
+                names("twin", "twin_core")
+            ),
+        ),
+        (
+            "odd",
+            "lib",
+            format!(
+                "{}the target of that name is no library",
+                names("odd", "lib")
+            ),
+        ),
+        (
+            "other",
+            "other",
+            format!(
+                "{}cargo metadata lists no package other of the judged commit",
+                names("other", "other")
+            ),
+        ),
+        (
+            "replay",
+            "replay_tool",
+            "the target replay-tool of the package replay is a bin target: ".to_owned(),
+        ),
+        (
+            "macros",
+            "macros",
+            "the package macros holds no library of the kind lib, ".to_owned(),
+        ),
+    ] {
+        let refused = worded(&listing, &[rerun("plain", "plain"), rerun(package, own)]);
+        let reason = refused.expect_err("no one target the reproducer takes");
+        let reason = reason.reason().to_string();
+        assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
 }

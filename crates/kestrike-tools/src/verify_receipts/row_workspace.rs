@@ -5,7 +5,10 @@
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
 //! and its build directory beside it. A rerun builds a mutated copy as the lane builds the
 //! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
-//! and the lane's values of the dev profile. A mutant run ends as a mismatch only at a selected test
+//! and the lane's values of the dev profile. A rerun takes a test in a target of the judged
+//! commit: the judge's own for exact tests, and for a record's test the one target of its
+//! package that Cargo tests and whose test executable bears the name the declared inventory
+//! lists the test under. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
@@ -251,14 +254,17 @@ fn child(
 #[derive(Clone, Copy)]
 struct Rerun<'a> {
     package: &'a str,
+    /// The word by which the reproducer takes the target; of a record's test ahead of
+    /// [`worded`], the name the declared inventory holds for the target, its test executable's.
     target: &'a str,
     test: &'a str,
 }
 
 /// `tests` is each test of the run's selection with the package and the target the reproducer
 /// takes it by: the judge's own for a selection of exact tests, and for a record each of its
-/// tests under the one required target of the declared test inventory that lists it, the
-/// package's library as `lib`. The declared inventory holds, beside the tests the committed
+/// tests under the one required target of the declared test inventory that lists it, by the
+/// name the inventory holds for that target, its test executable's, which [`worded`] turns
+/// into the reproducer's word. The declared inventory holds, beside the tests the committed
 /// file lists, the ones it derives from the catalog.
 fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let id = match &run.judge.selection {
@@ -309,8 +315,6 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
                 "the target that lists {test} is named in no UTF-8"
             )));
         };
-        let library = target == package.replace('-', "_");
-        let target = if library { "lib" } else { target };
         resolved.push(Rerun {
             package,
             target,
@@ -856,13 +860,19 @@ fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> 
         )));
     }
     found.ok_or_else(|| {
-        let held = targets.iter();
-        let held = held.map(|(name, kinds)| format!("{name} ({})", kinds.join(", ")));
-        let held = held.collect::<Vec<_>>().join(", ");
+        let held = shown(targets);
         unborne(format!(
             "the package holds no such target at the judged commit; it holds {held}"
         ))
     })
+}
+
+/// `shown` is each of `targets`, a package's tested targets, as its name and its kinds, as a
+/// refusal names what the package holds.
+fn shown(targets: &[(String, Vec<String>)]) -> String {
+    let held = targets.iter();
+    let held = held.map(|(name, kinds)| format!("{name} ({})", kinds.join(", ")));
+    held.collect::<Vec<_>>().join(", ")
 }
 
 /// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
@@ -902,6 +912,59 @@ fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> 
         ),
         None => format!("the package {package} holds no integration test {target}: {taken}"),
     })
+}
+
+/// `worded` is the word by which the reproducer takes the target of each of `tests`, the tests
+/// of a record under the names of the test executables that the declared inventory lists
+/// them by: for each, the one target of its package that Cargo tests, by `listing`, Cargo's
+/// metadata of the judged commit's packages, and whose test executable bears that name, as
+/// [`LIBRARY`] for a library and by its own name, as the manifest writes it, for every other
+/// target. The inventory's name tells no library from an integration test of that name and
+/// holds a `_` for each `-` of a target's name, so the word is read of the judged commit.
+///
+/// # Errors
+///
+/// Cargo's metadata lists no such package; no tested target of the package bears the
+/// executable's name, or more than one does; the one that does is no library and is named
+/// [`LIBRARY`], the word by which the reproducer takes a library; or it is one the reproducer
+/// does not rerun, by [`unrerunnable`].
+fn worded(listing: &Value, tests: &[Rerun<'_>]) -> Result<Vec<String>, Fault> {
+    let mut words = Vec::new();
+    for rerun in tests {
+        let (package, own, test) = (rerun.package, rerun.target, rerun.test);
+        let untaken = |why: String| {
+            refusal(format!(
+                "the reproducer takes no one target of {package} for the test {test}, which {INVENTORY} lists under {own}: {why}"
+            ))
+        };
+        let Some(targets) = targets(listing, package) else {
+            let why = format!("cargo metadata lists no package {package} of the judged commit");
+            return Err(untaken(why));
+        };
+        let bears = |(name, _): &&(String, Vec<String>)| name.replace('-', "_") == own;
+        let found: Vec<_> = targets.iter().filter(bears).collect();
+        let [(name, kinds)] = found[..] else {
+            return Err(untaken(format!(
+                "{} tested targets of the package bear that executable's name at the judged commit, not one; it holds {}",
+                found.len(),
+                shown(&targets)
+            )));
+        };
+        let library = kinds.iter().any(|kind| LIBRARIES.contains(&kind.as_str()));
+        let word = match (library, name.as_str()) {
+            (true, _) => LIBRARY,
+            (false, LIBRARY) => {
+                let why = "the target of that name is no library, and the reproducer takes the word lib as the package's library";
+                return Err(untaken(why.to_owned()));
+            }
+            (false, name) => name,
+        };
+        if let Some(reason) = unrerunnable(listing, package, word) {
+            return Err(refusal(reason));
+        }
+        words.push(word.to_owned());
+    }
+    Ok(words)
 }
 
 /// How the rerun of one test ended.
@@ -1275,26 +1338,33 @@ impl Arm for Workspace {
     /// its plan names none. Under `mutant` the plan also refuses what a mutant run cannot rest
     /// on: a record's test that no one required target of the declared inventory lists, since
     /// the reproducer takes a test by its package and target; a selection with
-    /// no test and an expected text that is part of a selected test's id; and, of exact tests,
-    /// a target the reproducer does not take, by [`unrerunnable`].
+    /// no test and an expected text that is part of a selected test's id; of exact tests,
+    /// a target the reproducer does not take, by [`unrerunnable`]; and a record's test whose
+    /// inventory target is no one target of the judged commit that the reproducer takes, by
+    /// [`worded`], for which the arm asks Cargo as for exact tests.
     fn planned(
         &self,
         run: &Run<'_>,
         mutant: bool,
     ) -> Result<Result<Option<String>, String>, Fault> {
-        if mutant {
-            selected(run)?;
-        }
-        let Selection::Exact {
-            package, target, ..
-        } = &run.judge.selection
-        else {
-            return Ok(Ok(None));
+        let tests = match mutant {
+            true => selected(run)?,
+            false => Vec::new(),
+        };
+        let exact = match &run.judge.selection {
+            Selection::Exact {
+                package, target, ..
+            } => Some((package, target)),
+            Selection::Record(_) if mutant => None,
+            Selection::Record(_) => return Ok(Ok(None)),
         };
         let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
         let listing = match listed {
             Ok(listing) => listing,
             Err(interrupted) => return Ok(Err(interrupted)),
+        };
+        let Some((package, target)) = exact else {
+            return worded(&listing, &tests).map(|_| Ok(None));
         };
         let own = borne(&listing, package, target)?;
         match unrerunnable(&listing, package, target).filter(|_| mutant) {
@@ -1303,10 +1373,26 @@ impl Arm for Workspace {
         }
     }
 
+    /// The tests of a record are rerun in the targets that [`worded`] reads of the judged
+    /// commit, from Cargo's metadata in the mutant's own copy, ahead of the mutant's line: the
+    /// arm's plan read the same commit and hands the run its reported name alone. A signal
+    /// during that reading ends the run as incomplete.
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
-            rerun(run, copy, &tests)
+            let Selection::Record(_) = run.judge.selection else {
+                return rerun(run, copy, &tests);
+            };
+            let words = match listing(run, copy)? {
+                Ok(listing) => worded(&listing, &tests)?,
+                Err(interrupted) => {
+                    let (outcome, code) = (Outcome::Incomplete, "interrupted");
+                    return Ok(Verdict::ended(run.judge, outcome, code, &interrupted));
+                }
+            };
+            let tests = tests.iter().zip(&words);
+            let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
+            rerun(run, copy, &tests.collect::<Vec<_>>())
         })
     }
 }
