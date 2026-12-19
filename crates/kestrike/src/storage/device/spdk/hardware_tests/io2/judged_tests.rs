@@ -18,7 +18,7 @@ use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::characterize_tests::Refusing;
-use super::judged::{counting, judged_as, resulted};
+use super::judged::{Counts, counting, judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{
     CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
@@ -3314,12 +3314,12 @@ fn run_of(lines: &[&str]) -> Value {
     published(&inputs, run.ended(&inputs, Ok(&run.none), true))
 }
 
-/// At exit 0 and at exit 1 each row of the kind that an arm states as relayed stands beside exactly one entry of the row's phase that counts a row the judge can have measured: a hit for the hit rows, and for the two fill rows a row that the entry's five other counts leave. The arm "none"'s entries are the record's `spans` and the capture arm's those of `capture.spans`. The passing record is a run's own, whose steady span holds one hit and one acknowledged fill and whose saturation span holds one hit, so each entry counts one row of each measure it carries and no more; the fixture's record passes as well. Refused, each by one change of that record: a steady entry of no hit, a saturation entry of no hit, a steady entry and a load entry whose `completed` equals the five other counts together, no entry of a row's phase and two of them, a count that is not stated or is no unsigned whole number, and for the capture arm a steady and a saturation entry of no hit and, at exit 1, no entry and two. A measure that the table does not name is held to no entry: a record that relays `hit-latency-p90`, none of the rows of `steady` and `load` and no `refill-time`, whose seen refill would ask for the `load` entry, reads its line with those two entries taken out, where the same record with `hit-latency-p50` relayed is refused.
+/// At exit 0 and at exit 1 each row of the kind that an arm states as relayed stands beside exactly one entry of the row's phase that counts a row the judge can have measured: a hit for the hit rows, for `fill-latency-p99` a row of `steady` that the entry's five other counts leave, and for `fill-throughput` a `load` entry of acknowledged fills alone, which a case of its own holds. The arm "none"'s entries are the record's `spans` and the capture arm's those of `capture.spans`. The passing record is a run's own, whose steady span holds one hit and one acknowledged fill and whose saturation span holds one hit, so each entry counts one row of each measure it carries and no more; the fixture's record passes as well. Refused, each by one change of that record: a steady entry of no hit, a saturation entry of no hit, a steady entry and a load entry whose `completed` equals the five other counts together, no entry of a row's phase and two of them, a count that is not stated or is no unsigned whole number, and for the capture arm a steady and a saturation entry of no hit and, at exit 1, no entry and two. A measure that the table does not name is held to no entry: a record that relays `hit-latency-p90`, none of the rows of `steady` and `load` and no `refill-time`, whose seen refill would ask for the `load` entry, reads its line with those two entries taken out, where the same record with `hit-latency-p50` relayed is refused.
 #[test]
 fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_row_of_its_measure()
 {
     let source = include_str!("judged.rs");
-    let usage = "Exit 1 as well, at every exit, for an arm that relays a row of the kind beside no entry of the row's phase,\nbeside two, or beside one that counts no row the judge can have measured. For the arm none the entries are\nthose of the record's spans: hit-latency-p50 and hit-latency-p99 stand beside a steady entry with hits of 1\nor more, hit-throughput beside a saturation entry with hits of 1 or more, fill-latency-p99 beside a steady\nentry and fill-throughput beside a load entry whose completed lies above its hits, refused, failed,\nfills_refused and fills_failed together. For the capture arm the entries are those of capture.spans:\nhit-latency-p50-capture and hit-latency-p99-capture stand beside a steady entry with hits of 1 or more, and\nhit-throughput-capture beside a saturation entry with hits of 1 or more.";
+    let usage = "Exit 1 as well, at every exit, for an arm that relays a row of the kind beside no entry of the row's phase,\nbeside two, or beside one that counts no row the judge can have measured. For the arm none the entries are\nthose of the record's spans: hit-latency-p50 and hit-latency-p99 stand beside a steady entry with hits of 1\nor more, hit-throughput beside a saturation entry with hits of 1 or more, fill-latency-p99 beside a steady\nentry whose completed lies above its hits, refused, failed, fills_refused and fills_failed together, and\nfill-throughput beside a load entry with a completed of 1 or more and a hits, a refused, a failed, a\nfills_refused and a fills_failed of 0. For the capture arm the entries are those of capture.spans:\nhit-latency-p50-capture and hit-latency-p99-capture stand beside a steady entry with hits of 1 or more, and\nhit-throughput-capture beside a saturation entry with hits of 1 or more.";
     assert_eq!(source.matches(usage).count(), 1, "the usage text");
     // The table names each row an arm can owe, and no other line of the judge.
     for measure in relay::NONE.iter().chain(&CAPTURED) {
@@ -3518,4 +3518,72 @@ fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_
         });
         assert_eq!(asked, (1, None), "exit {exit}: hit-latency-p50, no steady");
     }
+}
+
+/// At exit 0 and at exit 1 a relayed `fill-throughput` stands beside a `load` entry of acknowledged fills alone: a `completed` of 1 or more and a `hits`, a `refused`, a `failed`, a `fills_refused` and a `fills_failed` of 0. The tape's load holds fills alone and the timed loop cuts a load at its first fill that is not acknowledged, so a load span that closed counts no other row. The record is a run's own whose judge printed no `refill-time`, so that no seen refill holds its `load` entry as well. It passes as formed, a load of eight acknowledged fills, and with a load of one; the fixture's record passes. Refused, each by one member beside the eight fills: a refused fill, a failed fill, a hit, a refused get and a failed get. A record that relays no `fill-throughput` is asked for none of this: the same run with that line left out reads its line beside a load with a failed fill.
+#[test]
+fn a_relayed_fill_throughput_stands_beside_a_load_entry_of_acknowledged_fills_alone() {
+    let source = include_str!("judged.rs");
+    let usage = "fill-throughput beside a load entry with a completed of 1 or more and a hits, a refused, a failed, a\nfills_refused and a fills_failed of 0.";
+    assert_eq!(
+        counting("fill-throughput"),
+        Some(("load", Counts::LoadFill))
+    );
+    assert_eq!(
+        counting("fill-latency-p99"),
+        Some(("steady", Counts::SteadyFill))
+    );
+    let unseen = run_of(&NONE[..6]);
+    let relayed = unseen["arms"]["none"]["targets"].as_array().unwrap();
+    assert!(relayed.contains(&json!(NONE_IDS[4])), "{unseen}");
+    assert_eq!(unseen["seen"]["refill_time"], false, "{unseen}");
+    let load = &unseen["spans"][0];
+    assert_eq!(
+        (&load["phase"], &load["completed"]),
+        (&json!("load"), &json!(8))
+    );
+    let dir = Dir::new();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let lines = (0, Some((json!(false), json!("judged:lines"))));
+    for (exit, reads) in [(0, &ok), (1, &cut)] {
+        let formed = read_of(state, &unseen, exit, &|_| {});
+        assert_eq!(&formed, reads, "exit {exit}: a load of eight fills");
+        let one = read_of(state, &unseen, exit, &|record| {
+            record["spans"][0]["completed"] = 1.into()
+        });
+        assert_eq!(&one, reads, "exit {exit}: a load of one fill");
+        let fixture = read_of(state, &whole(), exit, &|_| {});
+        assert_eq!(&fixture, reads, "exit {exit}: the fixture's record");
+    }
+    let refused: [(&str, Change); 5] = [
+        ("a load with a refused fill", &|record: &mut Value| {
+            record["spans"][0]["fills_refused"] = 1.into()
+        }),
+        ("a load with a failed fill", &|record: &mut Value| {
+            record["spans"][0]["fills_failed"] = 1.into()
+        }),
+        ("a load with a hit", &|record: &mut Value| {
+            record["spans"][0]["hits"] = 1.into()
+        }),
+        ("a load with a refused get", &|record: &mut Value| {
+            record["spans"][0]["refused"] = 1.into()
+        }),
+        ("a load with a failed get", &|record: &mut Value| {
+            record["spans"][0]["failed"] = 1.into()
+        }),
+    ];
+    let read = unrefused(state, &unseen, &refused);
+    assert!(read.is_empty(), "read and not refused: {read:#?}");
+
+    // A record that relays no `fill-throughput` and states no refill as seen is held to no count of its load.
+    let unfilled = run_of(&[NONE[0], NONE[1], NONE[2], NONE[3], NONE[5]]);
+    for (exit, reads) in [(0, &lines), (1, &cut)] {
+        let unasked = read_of(state, &unfilled, exit, &|record| {
+            record["spans"][0]["fills_failed"] = 1.into()
+        });
+        assert_eq!(&unasked, reads, "exit {exit}: no fill-throughput relayed");
+    }
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
