@@ -31,7 +31,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::python::hexdigest;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{CREDIT, CommandLine};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
@@ -740,7 +740,9 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
 /// that stand-in behind the lane script's declarations. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
-/// holds leads no read and no write of the fixture out of the scratch checkout.
+/// holds leads no read and no write of the fixture out of the scratch checkout. The recorded
+/// checkout's crate gets its manifest ahead of the commit, by which the verifier roots the
+/// library that a record of a lane that runs one crate's library is read from.
 fn built(
     case: &Case,
     top: &Path,
@@ -749,6 +751,7 @@ fn built(
     files: &Object,
 ) -> String {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     let evidence = beneath(top, "fixture", true);
     plant(&evidence, files).expect("the stand-in lane's evidence is written");
     let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));

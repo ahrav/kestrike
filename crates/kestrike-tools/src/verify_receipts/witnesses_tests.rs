@@ -7,12 +7,12 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::lane::Arch;
-use super::witnesses::{compiled_ignores, libtest_root, tree_targets, witness_sources};
+use super::witnesses::{compiled_ignores, libtest_root, witness_sources};
 use crate::paths::tests::Scratch;
 use crate::selector::parse_listing;
 use crate::text::Text;
 
-fn written(top: &Path, files: &[(&str, &[u8])]) {
+pub(super) fn written(top: &Path, files: &[(&str, &[u8])]) {
     for (name, bytes) in files {
         let path = top.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -26,6 +26,7 @@ fn told(fault: &Fault) -> (&str, &str) {
 
 const MANIFEST: &[u8] = b"[package]
 name = \"demo\"
+edition = \"2024\"
 path = \"src/lib.rs\"
 
 [[test]]
@@ -42,39 +43,10 @@ name = \"outside\"
 path = \"tests/outside.rs\"
 
 [[bin]]
-name = \"tool\"\r\npath = \"src/tool.rs\"\r\n";
-
-#[test]
-fn the_tree_targets_are_the_name_and_path_lines_of_any_table() {
-    let scratch = Scratch::new("witness-targets");
-    let top = &scratch.0;
-    written(
-        top,
-        &[
-            ("crates/demo-crate/Cargo.toml", MANIFEST),
-            (
-                "crates/binary/Cargo.toml",
-                b"name = \"x\"\npath = \"src/x.rs\"\n\xff",
-            ),
-        ],
-    );
-    let targets = tree_targets(top, "demo-crate").unwrap();
-    let names: Vec<&str> = targets.iter().map(String::as_str).collect();
-    assert_eq!(names, ["demo", "tool", "unit"]);
-    for name in ["", ".", "..", "../demo-crate", "demo-crate/", "a\0b"] {
-        let fault = tree_targets(top, name).unwrap_err();
-        assert_eq!(fault.class(), "ValueError", "{name:?}");
-        assert!(told(&fault).1.ends_with(" names no entry of its directory"));
-    }
-    assert_eq!(
-        tree_targets(top, "absent").unwrap_err().class(),
-        "FileNotFoundError"
-    );
-    assert_eq!(
-        tree_targets(top, "binary").unwrap_err().class(),
-        "UnicodeDecodeError"
-    );
-}
+name = \"tool\"\r\npath = \"src/tool.rs\"\r\n
+[lib]
+name = \"demo_crate\"
+";
 
 #[test]
 fn a_libtest_target_roots_in_the_library_or_under_tests() {
@@ -84,21 +56,46 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         top,
         &[
             ("crates/demo-crate/Cargo.toml", MANIFEST),
+            (
+                "crates/binary/Cargo.toml",
+                b"name = \"x\"\npath = \"src/x.rs\"\n\xff",
+            ),
             ("crates/demo-crate/src/lib.rs", b"mod a;\r\n"),
+            ("crates/demo-crate/src/unit.rs", b"mod b;\r\n"),
+            ("crates/demo-crate/src/tool.rs", b"mod c;\n"),
             ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
+            ("crates/demo-crate/src/spaced.rs", b"fn main() {}\n"),
+            ("crates/demo-crate/tests/outside.rs", b""),
             (
                 "crates/demo-crate/tests/service.rs",
-                b"mod helper;\r\n#[test]\rfn runs() {}\n",
+                b"mod helper;\r\n#[test]\r\nfn runs() {}\n",
             ),
-            ("crates/rootless/Cargo.toml", b"[package]\n"),
+            (
+                "crates/demo-crate/tests/returned.rs",
+                b"// a\r#[test]\nfn runs() {}\n",
+            ),
+            ("crates/rootless/Cargo.toml", b"[package]\nname = \"rootless\"\n"),
             ("crates/rootless/src/other.rs", b""),
+            (
+                "crates/mainless/Cargo.toml",
+                b"[package]\nname = \"mainless\"\n\n[[test]]\nname = \"x\"\npath = \"src/main.rs\"\n",
+            ),
+            ("crates/mainless/src/other.rs", b""),
+            (
+                "crates/sourceless/Cargo.toml",
+                b"[package]\nname = \"sourceless\"\n\n[[test]]\nname = \"spaced\"\nharness = false\npath = \"src/spaced.rs\"\n",
+            ),
+            ("crates/sourceless/src/other.rs", b""),
+            ("crates/returned/Cargo.toml", b"[package]\nname = \"returned\"\n"),
+            ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
     );
     let package = top.join("crates/demo-crate");
     let header = |root: &str| format!("     Running {root} (target/debug/deps/");
     for (target, text, directory, listed) in [
         ("demo_crate", "mod a;\n", "src", "unittests src/lib.rs"),
-        ("unit", "mod a;\n", "src", "src/unit.rs"),
+        ("unit", "mod b;\n", "src", "src/unit.rs"),
+        ("tool", "mod c;\n", "src", "src/tool.rs"),
         (
             "service",
             "mod helper;\n#[test]\nfn runs() {}\n",
@@ -138,11 +135,204 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("demo-crate", "", "ValueError"),
         ("..", "service", "ValueError"),
         ("demo-crate", "absent", "FileNotFoundError"),
-        ("rootless", "rootless", "IndexError"),
+        ("absent", "service", "FileNotFoundError"),
+        ("binary", "x", "UnicodeDecodeError"),
+        ("rootless", "rootless", "ValueError"),
+        ("mainless", "x", "IndexError"),
+        ("sourceless", "spaced", "IndexError"),
+        ("demo-crate", "returned", "ValueError"),
+        ("returned", "returned", "OSError"),
     ] {
         let fault = libtest_root(top, krate, target).err().unwrap();
         assert_eq!(fault.class(), class, "{krate} {target}: {fault}");
     }
+    for name in ["", ".", "..", "../demo-crate", "demo-crate/", "a\0b"] {
+        let fault = libtest_root(top, name, "service").err().unwrap();
+        assert_eq!(fault.class(), "ValueError", "{name:?}");
+        assert!(told(&fault).1.ends_with(" names no entry of its directory"));
+    }
+    let fault = libtest_root(top, "demo-crate", "returned").err().unwrap();
+    let words = fault.to_string();
+    let tail = "tests/returned.rs: line 1: a carriage return with no line feed behind it";
+    assert!(words.ends_with(tail), "{words}");
+    let fault = libtest_root(top, "returned", "returned").err().unwrap();
+    let words = fault.to_string();
+    assert!(words.contains("line 2: a carriage return"), "{words}");
+    let fault = libtest_root(top, "rootless", "rootless").err().unwrap();
+    let words = "the manifest of rootless leaves rootless to src/lib.rs or src/main.rs, where no \
+                 regular file stands";
+    assert_eq!(told(&fault), ("ValueError", words));
+}
+
+#[test]
+fn a_package_with_main_rs_alone_lists_its_library_s_name_under_that_binary_root() {
+    let scratch = Scratch::new("witness-binary");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/solo-kit/Cargo.toml",
+                b"[package]\nname = \"solo-kit\"\n",
+            ),
+            ("crates/solo-kit/src/main.rs", b"mod a;\nfn main() {}\n"),
+            ("crates/duo/Cargo.toml", b"[package]\nname = \"duo\"\n"),
+            ("crates/duo/src/lib.rs", b"mod b;\n"),
+        ],
+    );
+    let root = libtest_root(top, "solo-kit", "solo_kit").unwrap();
+    assert_eq!(root.text(), "mod a;\nfn main() {}\n");
+    assert_eq!(root.directory(), top.join("crates/solo-kit/src"));
+    let (all, _) = root.listings(&[], &[]);
+    let header = "     Running src/main.rs (target/debug/deps/solo_kit-0123abcd)\n";
+    assert!(all.starts_with(header), "{all}");
+    let root = libtest_root(top, "duo", "duo").unwrap();
+    assert_eq!(root.text(), "mod b;\n");
+    let (all, _) = root.listings(&[], &[]);
+    let header = "     Running unittests src/lib.rs (target/debug/deps/duo-0123abcd)\n";
+    assert!(all.starts_with(header), "{all}");
+}
+
+/// The listing reader takes `tests/<target>.rs` for a target's root only where the crate's
+/// manifest builds the target at that file. A file of the target's name that no `[[test]]`
+/// table names, in a crate with automatic discovery off, and a flat file beside a table that
+/// roots the target at another path are refused with the manifest's words, and the reader
+/// follows no other path. A target the manifest roots at another path is refused with those
+/// words where no flat file stands too. A target that no table names and no file gives keeps
+/// the fault of the file's read.
+#[test]
+fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
+    let scratch = Scratch::new("witness-built");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/kit/Cargo.toml",
+                b"[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\n\n\
+                  [[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n\n\
+                  [[test]]\nname = \"deep\"\npath = \"tests/deep/main.rs\"\n",
+            ),
+            ("crates/kit/tests/cases.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/kit/tests/launcher.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/kit/tests/nested.rs", b"#[test]\nfn decoy() {}\n"),
+            (
+                "crates/kit/tests/nested/main.rs",
+                b"#[test]\nfn runs() {}\n",
+            ),
+            ("crates/kit/tests/deep/main.rs", b"#[test]\nfn runs() {}\n"),
+        ],
+    );
+    let root = libtest_root(top, "kit", "cases").unwrap();
+    assert_eq!(root.text(), "#[test]\nfn runs() {}\n");
+    let fault = libtest_root(top, "kit", "launcher").err().unwrap();
+    let unbuilt = "the manifest of kit builds no test target launcher at tests/launcher.rs";
+    assert_eq!(told(&fault), ("ValueError", unbuilt));
+    let fault = libtest_root(top, "kit", "nested").err().unwrap();
+    let elsewhere = "the manifest of kit roots nested at tests/nested/main.rs, and a target's \
+                     listing is read from tests/nested.rs alone";
+    assert_eq!(told(&fault), ("ValueError", elsewhere));
+    let fault = libtest_root(top, "kit", "deep").err().unwrap();
+    let elsewhere = "the manifest of kit roots deep at tests/deep/main.rs, and a target's \
+                     listing is read from tests/deep.rs alone";
+    assert_eq!(told(&fault), ("ValueError", elsewhere));
+    let fault = libtest_root(top, "kit", "ghost").err().unwrap();
+    assert_eq!(fault.class(), "FileNotFoundError");
+}
+
+/// The listing reader roots a crate's library by the manifest read too. A manifest that roots
+/// the library at another file is refused with the manifest's words ahead of any source read:
+/// the `src/lib.rs` that stands beside it holds a lone carriage return, which a read of it
+/// would refuse with another fault.
+#[test]
+fn a_library_the_manifest_roots_at_another_file_is_refused_ahead_of_any_read() {
+    let scratch = Scratch::new("witness-library");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/far/Cargo.toml",
+                b"[package]\nname = \"far\"\n\n[lib]\npath = \"src/other.rs\"\n",
+            ),
+            ("crates/far/src/lib.rs", b"// stale\r#[test]\nfn old() {}\n"),
+            ("crates/far/src/other.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/bare/src/lib.rs", b"#[test]\nfn runs() {}\n"),
+        ],
+    );
+    let fault = libtest_root(top, "far", "far").err().unwrap();
+    let words = "the manifest of far roots its library at src/other.rs";
+    assert_eq!(told(&fault), ("ValueError", words));
+    let fault = libtest_root(top, "bare", "bare").err().unwrap();
+    assert_eq!(fault.class(), "FileNotFoundError");
+    assert!(told(&fault).1.contains("crates/bare/Cargo.toml"), "{fault}");
+}
+
+/// A target is listed from the one root its manifest declares: a binary's table at
+/// `src/main.rs` reads that root alone, a table at another file directly in `src` reads that
+/// file and not the library beside it, and a table at `src/lib.rs` and the library read the
+/// library's root. The bytes, the module directory and the header are one root's.
+#[test]
+fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
+    let scratch = Scratch::new("witness-binary");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/duo/Cargo.toml",
+                b"[package]\nname = \"duo\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\n\
+                  [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n\n\
+                  [[test]]\nname = \"whole\"\npath = \"src/lib.rs\"\n",
+            ),
+            ("crates/duo/src/lib.rs", b"#[test]\nfn library() {}\n"),
+            (
+                "crates/duo/src/main.rs",
+                b"#[test]\nfn binary() {}\n\nfn main() {}\n",
+            ),
+            ("crates/duo/src/unit.rs", b"#[test]\nfn unit() {}\n"),
+        ],
+    );
+    let library = "#[test]\nfn library() {}\n";
+    let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
+    let unit = "#[test]\nfn unit() {}\n";
+    for (target, text, listed) in [
+        ("tool", binary, "src/main.rs"),
+        ("unit", unit, "src/unit.rs"),
+        ("whole", library, "src/lib.rs"),
+        ("duo", library, "unittests src/lib.rs"),
+    ] {
+        let root = libtest_root(top, "duo", target).unwrap();
+        assert_eq!(root.text(), text, "{target}");
+        assert_eq!(root.directory(), top.join("crates/duo/src"), "{target}");
+        let (all, _) = root.listings(&[], &[]);
+        let header = format!("     Running {listed} (target/debug/deps/{target}-0123abcd)\n");
+        assert!(all.starts_with(&header), "{target}: {all}");
+    }
+}
+
+#[test]
+fn a_libtest_root_reads_without_its_one_leading_byte_order_mark() {
+    let scratch = Scratch::new("witness-mark");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            ("crates/kit/Cargo.toml", b"[package]\nname = \"kit\"\n"),
+            (
+                "crates/kit/tests/marked.rs",
+                "\u{feff}#[test]\nfn runs() {}\n".as_bytes(),
+            ),
+            (
+                "crates/kit/tests/twice.rs",
+                "\u{feff}\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n".as_bytes(),
+            ),
+        ],
+    );
+    let root = libtest_root(top, "kit", "marked").unwrap();
+    assert_eq!(root.text(), "#[test]\nfn runs() {}\n");
+    let root = libtest_root(top, "kit", "twice").unwrap();
+    assert_eq!(root.text(), "\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n");
 }
 
 #[test]
@@ -230,4 +420,82 @@ fn the_compiled_ignores_are_the_declared_ones_in_their_order() {
         compiled_ignores("kestrike", "unit", Arch::X86_64, &[], &["it's"]).unwrap(),
         "kestrike/unit on x86_64: the sources compile the ignores [], and the inventory declares [\"it's\"]"
     );
+}
+
+/// The listing reader walks a root with its sibling's declarations in the place of the
+/// include. A module of the sibling whose gate the lane's tables give no value for is a
+/// fault that opens with the sibling file's path, where the fault held no path at all; a
+/// module of the sibling behind a gate the tables weigh is read and its test is compiled.
+#[test]
+fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() {
+    use super::lane::unweighed;
+
+    let scratch = Scratch::new("witness-sibling-gates");
+    let top = &scratch.0;
+    let wide = "#[cfg(feature = \"wide\")]\n";
+    let tree = format!("{wide}mod gated;\n#[cfg(test)]\nmod known;\n");
+    written(
+        top,
+        &[
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("crates/k/src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("crates/k/src/mod.rs", tree.as_bytes()),
+            ("crates/k/src/known.rs", b"#[test]\nfn t() {}\n"),
+        ],
+    );
+    let root = libtest_root(top, "k", "k").unwrap();
+    let lane = root.lane();
+    let Err(fault) = lane.scope_views(&["gated"], Arch::X86_64) else {
+        panic!("the gate of gated is weighed");
+    };
+    assert!(unweighed(&fault), "{fault}");
+    let place = format!("{}: cfg(feature", top.join("crates/k/src/mod.rs").display());
+    let (_, reason) = told(&fault);
+    assert!(reason.starts_with(&place), "{reason}");
+    assert!(lane.scope_views(&["known"], Arch::X86_64).is_ok());
+    assert_eq!(
+        lane.lane_compiles("known::t", Arch::X86_64, false),
+        Ok(true)
+    );
+}
+
+/// The listing reader opens the sibling of an include inside an inline module for the
+/// architecture whose build compiles the module. A sibling with a carriage return alone,
+/// included by a module of one architecture, is no fault of the root's read and none of the
+/// other architecture's listing; it is that architecture's fault, with the sibling's path. A
+/// sibling of a module both builds compile is spliced and its test is listed.
+#[test]
+fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_the_module() {
+    let scratch = Scratch::new("witness-sibling-selected");
+    let top = &scratch.0;
+    let root = concat!(
+        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    include!(\"returned.rs\");\n}\n",
+        "mod on {\n    include!(\"body.rs\");\n}\n",
+    );
+    written(
+        top,
+        &[
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("crates/k/src/lib.rs", root.as_bytes()),
+            (
+                "crates/k/src/returned.rs",
+                b"// note\r#[test]\nfn hidden() {}\n",
+            ),
+            ("crates/k/src/body.rs", b"#[test]\nfn t() {}\n"),
+        ],
+    );
+    let root = libtest_root(top, "k", "k").unwrap();
+    let lane = root.lane();
+    assert_eq!(lane.lane_compiles("on::t", Arch::X86_64, false), Ok(true));
+    assert_eq!(
+        lane.lane_compiles("arm::hidden", Arch::X86_64, false),
+        Ok(false)
+    );
+    let fault = lane
+        .lane_compiles("arm::hidden", Arch::Aarch64, false)
+        .unwrap_err();
+    let (_, reason) = told(&fault);
+    assert!(reason.contains("returned.rs"), "{reason}");
+    let listed = lane.lane_listing(&["on::t"], &["on"], &[], Arch::X86_64);
+    assert_eq!(listed.unwrap(), ["on::t"]);
 }

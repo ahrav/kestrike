@@ -11,10 +11,66 @@ use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::text::Text;
 
-use super::declarations::{Declaration, Scan, declarations};
-use super::roots::{crate_roots, open_source_with, source_text};
+use super::cfg::word_of;
+use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner};
+#[cfg(doc)]
+use super::generated::spliced;
+use super::roots::{
+    Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
+};
 
-/// The root distinguishes scopes from a package's library and binary even when their text agrees.
+/// Where a lookup starts in the packages it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start<'t> {
+    /// Each root of each package the selector names, `lib.rs` and then `main.rs`.
+    Roots,
+    /// The library root of the one package named, `lib.rs`: the root of its library target and
+    /// of a target whose manifest path is that file. A package with no `lib.rs` gives no scope.
+    Library,
+    /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
+    /// path is that file.
+    Binary,
+    /// The root of the integration target named, `tests/<target>.rs` of the one package named.
+    Target(&'t str),
+    /// The root of a target whose manifest path is the file named, a file directly in `src` of
+    /// the one package named: the target's own root, with its sibling includes, whose modules
+    /// resolve under `src`.
+    Source(&'t str),
+}
+
+/// The declarations a walk follows and the way it reads each file it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Walk {
+    /// A package-root walk follows every declaration of a name. It reads a file leniently: a
+    /// carriage return alone ends a line and a leading U+FEFF stays as text. A sibling file
+    /// that a root includes is spliced without one leading U+FEFF and with a lone carriage
+    /// return as written.
+    /// A module's default file and directory take the id's segment as written, `r#` included.
+    Roots,
+    /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
+    /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
+    /// A strict walk follows the module whose name libtest lists as the id's segment, `probe`
+    /// for `mod r#probe` and `r#type` for `mod r#type`, and names a module's default file and
+    /// directory by the identifier's word without `r#`. It refuses a module declared with no
+    /// path attribute for which both
+    /// `<name>.rs` and `<name>/mod.rs` stand, as Rust does.
+    Listing,
+    /// A placed walk follows a module declared at its scope's outer depth alone and reads a
+    /// file strictly. It reads for one build: its gate weighs the attributes of each module on
+    /// the way and of each scope it reaches, and the walk follows what that build compiles.
+    /// A reader that holds no build weighs `cfg(any())` and `cfg(false)` alone. The walk over a
+    /// package's roots compares a module's name as written.
+    Placed,
+}
+
+impl Walk {
+    pub(super) fn strict(self) -> bool {
+        self != Self::Roots
+    }
+}
+
+/// The root distinguishes scopes from a package's library and binary even when their text agrees;
+/// a scope reached from an integration target's root names `tests`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Scope {
     /// The directory name under `crates`, including its original OS bytes.
@@ -104,10 +160,22 @@ pub(super) fn select_packages(
 
 const DEPTH_LIMIT: usize = 128;
 
+/// The most states one walk enqueues, its start among them: the bound of the listing reader's
+/// search for a module's witness.
+pub(super) const STATE_LIMIT: usize = 1 << 16;
+
 pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
+    /// A root with its sibling includes, the directory its modules resolve under and its
+    /// file: a [`Input::Body`] whose declarations inside a sibling's text stand in that
+    /// sibling's file, and whose inline modules of its own text have their sibling includes
+    /// spliced where the walk selects them.
+    Root(Root, PathBuf, PathBuf),
     Override(PathBuf),
-    Conventional { flat: PathBuf, directory: PathBuf },
+    Conventional {
+        flat: PathBuf,
+        directory: PathBuf,
+    },
     Unknown,
 }
 
@@ -117,6 +185,8 @@ pub(crate) enum Input {
 /// block that never closes. A missing declaration or target, an unclosed module or
 /// `cfg(any())` contributes no scope.
 /// Each scope owns its text; a new lookup reads the tree again.
+/// A file of a tools package that includes a module list of that crate's build script is read
+/// with the list's declarations in the include's place, as [`spliced`] gives them.
 ///
 /// `*` searches all packages in name order; any other selector names one directory literally
 /// under a `crates` directory, and an absent or denied `crates` yields no packages.
@@ -126,13 +196,21 @@ pub(crate) enum Input {
 /// # Errors
 ///
 /// Reaching module depth 128 returns `InvalidData` with the file containing that scope; an
-/// unrecognized path override reached as component 128 contributes its empty text.
+/// unrecognized path override reached as component 128 contributes its empty text. A walk that
+/// enqueues more than 65,536 states, its start among them, returns `InvalidData` with the file
+/// of the scope whose declaration passes the bound; a walk within the bound gives its scopes
+/// in the same order and number as before.
 /// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
 /// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
 /// The lookup treats a name containing a NUL as absent. A missing or non-directory `top`
 /// yields no scopes before selector validation. Discovery faults other than the absences
 /// and denials above, and faults checking or reading a root or module file, report their path.
+/// A lookup that reads such an including file of a tools package returns `InvalidData` with the
+/// path of an entry the build script refuses, and the other errors of [`spliced`].
+/// A root whose include of a readable sibling file carries an outer attribute, outside every
+/// parenthesis and bracket group and every `macro_rules!` definition, returns `InvalidData`
+/// with the root's path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
     scopes_with(top, test, crate_name, &mut Declared::default())
 }
@@ -165,6 +243,127 @@ pub(super) fn scopes_with(
     Ok(scopes)
 }
 
+/// The scopes `test`'s module path reaches from one root of the one package `crate_name`. For
+/// [`Start::Library`] that root is the package's `lib.rs`, and for
+/// [`Start::Binary`] its `main.rs`, with no fallback from one to the other; the root's modules resolve under `src` and its scopes name
+/// that root. For [`Start::Target`] it is the file
+/// `tests/<target>.rs`, whose modules resolve under `tests` and whose scopes name `tests` as their
+/// root; the package needs no `src` entry. For [`Start::Source`] it is the file of that name
+/// directly in `src`, read with its sibling includes as a crate's root is, whose modules
+/// resolve under `src` and whose scopes name `src` as their root. [`Start::Roots`] gives the scopes of [`scopes_with`].
+/// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
+/// a package that is denied, give no scope. A walk from one root follows a module declared at
+/// its scope's outer depth alone, and reads each source as a placed test's. It reads for the
+/// one build `gate` answers for: it follows a declaration, and keeps a scope, whose attributes
+/// that build compiles, each weighed ahead of the read below it, so the scopes it gives are
+/// the ones that one build holds from the root down.
+///
+/// # Errors
+///
+/// `InvalidInput`, ahead of any read, for a start at one root beside a
+/// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
+/// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
+/// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
+/// file that holds a carriage return with no line feed behind it, with the flat file's path
+/// for a module declared with no path attribute whose flat file and `mod.rs` both stand, and
+/// with the file of the scope for a declaration or a scope whose attributes `gate` has no
+/// meaning for: the sibling file for a declaration inside the text of a sibling that the
+/// root includes, and not the root; the
+/// walk over a package's roots takes the flat file there. Otherwise the errors of
+/// [`module_scopes`].
+pub(super) fn scopes_from(
+    top: &Path,
+    test: &str,
+    crate_name: &OsStr,
+    start: Start<'_>,
+    declared: &mut Declared,
+    gate: &mut Gate<'_>,
+) -> Result<Vec<Scope>, PathError> {
+    let target = match start {
+        Start::Roots => return scopes_with(top, test, crate_name, declared),
+        Start::Library | Start::Binary => None,
+        Start::Target(target) | Start::Source(target) => Some(target),
+    };
+    let named = |name: &OsStr| {
+        Path::new(name).file_name().is_some_and(|n| n == name)
+            && !name.as_encoded_bytes().contains(&0)
+    };
+    if crate_name == "*" || !named(crate_name) || !target.is_none_or(|t| named(OsStr::new(t))) {
+        return Err(PathError::new(
+            &top.join("crates"),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one crate directory name and one target name",
+            ),
+        ));
+    }
+    let Some(package) = named_package(top, crate_name)? else {
+        return Ok(Vec::new());
+    };
+    let (root, first) = match (start, target) {
+        (Start::Source(file), _) => {
+            let Some(body) = source_root(&package, file)? else {
+                return Ok(Vec::new());
+            };
+            let source = package.join("src");
+            ("src", Input::Root(body, source.clone(), source.join(file)))
+        }
+        (_, Some(target)) => {
+            let Some((source, body)) = target_root(&package, target)? else {
+                return Ok(Vec::new());
+            };
+            ("tests", Input::Body(body, package.join("tests"), source))
+        }
+        (_, None) => {
+            let Some((root, body)) = placed_root(&package, start == Start::Binary)? else {
+                return Ok(Vec::new());
+            };
+            let source = package.join("src");
+            (root, Input::Root(body, source.clone(), source.join(root)))
+        }
+    };
+    let mut names: Vec<_> = test.split("::").collect();
+    names.pop();
+    let texts = walked(
+        first,
+        &names,
+        declared,
+        Walk::Placed,
+        &mut |_| {},
+        Some(gate),
+    )?;
+    let scope = |text| Scope {
+        crate_name: crate_name.to_owned(),
+        root,
+        text,
+    };
+    Ok(texts.into_iter().map(scope).collect())
+}
+
+/// The directory of the package `crate_name` names under `top/crates`, or `None` where `top`,
+/// `crates` or the package is absent or no directory, or where `crates` or the package is denied.
+/// `named_package` returns `Ok(None)` when the process lacks search permission on the package
+/// directory.
+fn named_package(top: &Path, crate_name: &OsStr) -> Result<Option<PathBuf>, PathError> {
+    let crates = top.join("crates");
+    let package = crates.join(crate_name);
+    let denied = |e: &PathError| e.error().kind() == io::ErrorKind::PermissionDenied;
+    for directory in [top, &crates, &package] {
+        match ownership::is_dir(directory) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(e) if directory != top && denied(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    // The status of `<package>/.` needs search permission on the package.
+    match ownership::status(&package.join(".")) {
+        Err(e) if denied(&e) => Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => Ok(Some(package)),
+    }
+}
+
 fn child_path(base: &Path, child: &str) -> PathBuf {
     let child = pure(child);
     if child == "." {
@@ -181,19 +380,57 @@ enum Child {
     Inline(String, Option<String>),
 }
 
+/// What a walk asks of the build it reads for: whether that build compiles what stands below
+/// the attributes it is handed, the run a declaration's header owns or the inner attributes at
+/// a scope's head, as the source writes them. `None` says that the attributes hold a condition
+/// the caller has no meaning for, which is no answer of `true`.
+pub type Gate<'g> = dyn FnMut(&str) -> Option<bool> + 'g;
+
+/// The gate of a reader that holds no build: `cfg(any())` and `cfg(false)` hold in none, and
+/// every other attribute is read as one some build satisfies. A run that names `cfg` and
+/// holds U+200E or U+200F in its masked code has no answer.
+pub(super) fn constant_gate(attributes: &str) -> Option<bool> {
+    if !attributes.contains("cfg") {
+        return Some(true);
+    }
+    let masked = crate::rust_text::code(attributes);
+    // The lexer reads U+200E and U+200F as white space, and the pattern of a `cfg` does not:
+    // one between the tokens of a `cfg` hides it, so such a run has no answer.
+    if masked.contains(['\u{200e}', '\u{200f}']) {
+        return None;
+    }
+    Some(!disabled(&masked))
+}
+
+/// The refusal of a declaration or a scope in the file at `source` whose `attributes` the
+/// walk's gate has no meaning for.
+fn unweighed(source: &Path, attributes: &str) -> PathError {
+    let shown: Vec<&str> = attributes.split_whitespace().collect();
+    let words = format!(
+        "an attribute on the way to the test holds a condition the reader cannot weigh: {}",
+        shown.join(" ")
+    );
+    PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
+}
+
+/// Each declaration of one name in one scope text as one walk reads it, with the run of
+/// attributes its header owns and the offset its header starts at.
+type Children = Rc<[(String, usize, Child)]>;
+
 struct Scanned {
     scan: Scan,
-    names: HashMap<String, Rc<[Child]>>,
+    names: HashMap<Walk, HashMap<String, Children>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
-/// modules on its first lookup, and a name's declarations in it on that name's first lookup. An
-/// entry depends on the text and the name alone, so one value serves every walk of a caller.
+/// modules on its first lookup, and a name's declarations in it on that name's first lookup by
+/// each [`Walk`]. The text, name, and walk determine the declarations, so callers can reuse one
+/// `Declared` across walks.
 #[derive(Default)]
 pub(crate) struct Declared(HashMap<String, Scanned>);
 
 impl Declared {
-    fn children(&mut self, body: &str, name: &str) -> Rc<[Child]> {
+    fn scanned(&mut self, body: &str) -> &mut Scanned {
         if !self.0.contains_key(body) {
             let scanned = Scanned {
                 scan: Scan::new(body),
@@ -201,31 +438,102 @@ impl Declared {
             };
             self.0.insert(body.to_owned(), scanned);
         }
-        let scanned = self.0.get_mut(body).expect("the text was just inserted");
-        if let Some(children) = scanned.names.get(name) {
+        self.0.get_mut(body).expect("the text was just inserted")
+    }
+
+    /// The inner attributes at the head of the scope text `body`, as the source writes them,
+    /// which a walk's gate weighs for the scope itself: empty for a text that opens with none.
+    /// The head is read on the text's masked code, token by token: blanks and comments may
+    /// stand between `#`, `!` and the bracket, so no search of the text for `#!` stands in
+    /// for it. A text whose first tokens are not `#` and `!` ([`opens_inner`]) holds no inner
+    /// attribute at its head and is not masked for one: the check reads the head's blanks
+    /// and comments alone, where masking reads the whole text.
+    fn inner(&mut self, body: &str) -> String {
+        if !opens_inner(body) {
+            return String::new();
+        }
+        self.scanned(body).scan.inner(body).to_owned()
+    }
+
+    /// Each declaration of `name` in `body` as `walk` reads it, with the run of attributes its
+    /// header owns.
+    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Children {
+        let scanned = self.scanned(body);
+        let known = scanned.names.get(&walk).and_then(|names| names.get(name));
+        if let Some(children) = known {
             return Rc::clone(children);
         }
-        let children: Rc<[Child]> = declarations(body, &scanned.scan, name)
+        let children: Children = declarations(body, &scanned.scan, name, walk)
             .into_iter()
-            .map(|declaration| match declaration {
-                Declaration::Unknown => Child::Unknown,
-                Declaration::File(path) => Child::File(path.map(str::to_owned)),
-                Declaration::Inline(text, path) => {
-                    Child::Inline(text.to_owned(), path.map(str::to_owned))
-                }
+            .map(|(run, at, declaration)| {
+                let child = match declaration {
+                    Declaration::Unknown => Child::Unknown,
+                    Declaration::File(path) => Child::File(path.map(str::to_owned)),
+                    Declaration::Inline(text, path) => {
+                        Child::Inline(text.to_owned(), path.map(str::to_owned))
+                    }
+                };
+                (run.to_owned(), at, child)
             })
             .collect();
-        scanned.names.insert(name.to_owned(), Rc::clone(&children));
+        let names = scanned.names.entry(walk).or_default();
+        names.insert(name.to_owned(), Rc::clone(&children));
         children
     }
 }
 
-pub(crate) fn walk(
+pub(super) fn walk(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
     walk_with(first, names, declared, &mut |_| {})
+}
+
+/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] with
+/// every declaration of a name followed, as a reader that asks for no build reads them: the
+/// walk's own cases.
+///
+/// # Errors
+///
+/// The errors of [`gated_listing_walk`] but the gate's.
+#[cfg(test)]
+pub(super) fn listing_walk(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+) -> Result<Vec<String>, PathError> {
+    walked(first, names, declared, Walk::Listing, &mut |_| {}, None)
+}
+
+/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
+/// build: the walk hands `gate` the run of attributes each
+/// declaration's header owns, ahead of opening the declaration's file, and follows the
+/// declarations that build compiles alone. The scopes it reaches are that build's.
+///
+/// # Errors
+///
+/// `gated_listing_walk` returns `InvalidData` with the module file's path and line for a
+/// carriage return at the end of the file or directly before a byte other than a line feed,
+/// and with the flat file's path for a module declared with no path attribute whose flat file
+/// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
+/// states, it returns `InvalidData` with the scope's file path, and with the file of the
+/// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
+/// checking or reading a module file reports its path.
+pub(crate) fn gated_listing_walk(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    gate: &mut Gate<'_>,
+) -> Result<Vec<String>, PathError> {
+    walked(
+        first,
+        names,
+        declared,
+        Walk::Listing,
+        &mut |_| {},
+        Some(gate),
+    )
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
@@ -235,22 +543,55 @@ pub(super) fn walk_with(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
+    walked(first, names, declared, Walk::Roots, step, None)
+}
+
+/// `walked` follows `names` from `first`. With a `gate`, the walk reads for one build: it hands
+/// the gate the run of attributes each declaration's header owns and follows the declaration
+/// only where the gate answers that the build compiles it, ahead of opening the declaration's
+/// file, so one build selects each edge of the route. A placed walk hands the gate the inner
+/// attributes at each scope's head as well. An answer of `None` refuses the walk. Below a
+/// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
+/// own text once those gates have selected the module, and no sooner: the sibling of a
+/// module the build leaves out, or that the id's way does not enter, is not opened.
+fn walked(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    walk: Walk,
+    step: &mut dyn FnMut(&Path),
+    mut gate: Option<&mut Gate<'_>>,
+) -> Result<Vec<String>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
-    let mut pending = vec![(first, names)];
+    // A state holds whether its text is the root's own: the root, or an inline module of the
+    // root's own text, whose sibling includes the walk splices where it selects the module.
+    let mut pending = vec![(first, names, false)];
+    let mut siblings = None;
+    // Each state is charged where it is enqueued, the start among them, ahead of the copy of an
+    // inline module's text: a parsed text is kept once, and a route to it is read once a state.
+    let mut charged = 1_usize;
     let mut found = Vec::new();
-    while let Some((input, names)) = pending.pop() {
-        let (body, directory, attr_dir, source) = match input {
+    while let Some((input, names, own)) = pending.pop() {
+        let mut inserted = Vec::new();
+        let mut rooted = own;
+        let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
                 found.push(String::new());
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
+            Input::Root(root, dir, source) => {
+                inserted = root.inserted;
+                siblings = root.siblings;
+                rooted = siblings.is_some();
+                (root.text, dir.clone(), dir, source)
+            }
             Input::Override(target) => {
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = source_text(file, &target)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -260,11 +601,21 @@ pub(super) fn walk_with(
                 // A fault on either candidate takes precedence over the flat file's text.
                 let nested_file = opened(&nested)?;
                 let (file, target) = match (flat_file, nested_file) {
+                    // Rust refuses a module that both files stand for, so neither proves a test.
+                    (Some(_), Some(_)) if walk.strict() => {
+                        let words = format!(
+                            "a module with no path attribute has this file and {}, and Rust \
+                             refuses a module that both stand for",
+                            nested.display()
+                        );
+                        let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                        return Err(PathError::new(&flat, error));
+                    }
                     (Some(file), _) => (file, flat),
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = source_text(file, &target)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -278,28 +629,73 @@ pub(super) fn walk_with(
                 ),
             ));
         }
+        if walk == Walk::Placed
+            && let Some(gate) = &mut gate
+        {
+            let inner = declared.inner(&body);
+            match if inner.is_empty() {
+                Some(true)
+            } else {
+                gate(&inner)
+            } {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return Err(unweighed(&source, &inner)),
+            }
+        }
+        // The module is selected: its gates are weighed, so its sibling includes are read.
+        if own
+            && let Some(siblings) = &mut siblings
+            && let Some(spliced) = siblings.module_spliced(&body, &mut |_| {})?
+        {
+            body = spliced;
+        }
         let Some((&name, rest)) = names.split_first() else {
             found.push(body);
             continue;
         };
+        // Rust names a module's default file and directory by its identifier without `r#`.
+        let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for decl in declared.children(&body, name).iter().rev() {
+        for (run, at, decl) in declared.children(&body, name, walk).iter().rev() {
+            // A declaration inside a sibling's text stands in that sibling's file.
+            let sibling = Root::sibling(&inserted, *at);
+            let file = sibling.unwrap_or(&source);
+            if let Some(gate) = &mut gate
+                && !run.is_empty()
+            {
+                match gate(run) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return Err(unweighed(file, run)),
+                }
+            }
+            charged += 1;
+            if charged > STATE_LIMIT {
+                let words = format!("the walk reaches more than {STATE_LIMIT} module scopes");
+                let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                return Err(PathError::new(file, error));
+            }
+            let mut inline = false;
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {
                     let dir = path.as_deref().map_or_else(
-                        || child_path(&directory, name),
+                        || child_path(&directory, place),
                         |p| child_path(&attr_dir, p),
                     );
-                    Input::Body(text.clone(), dir, source.clone())
+                    inline = true;
+                    Input::Body(text.clone(), dir, file.to_owned())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
                 Child::File(None) => Input::Conventional {
-                    flat: child_path(&directory, &format!("{name}.rs")),
-                    directory: child_path(&directory, name),
+                    flat: child_path(&directory, &format!("{place}.rs")),
+                    directory: child_path(&directory, place),
                 },
             };
-            pending.push((child, rest));
+            // An inline module of the root's own text is the root's own text below it; one
+            // inside a sibling's text is the sibling's, and its includes stay as written.
+            pending.push((child, rest, rooted && inline && sibling.is_none()));
         }
     }
     Ok(found)

@@ -397,3 +397,181 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
         ))
     );
 }
+
+/// The architecture of the hosts the workflow runs `job` on, as `jobs` read its runner.
+fn runner_of(
+    jobs: &[(
+        crate::json::Text,
+        crate::verify_receipts::catalog::WorkflowJob,
+    )],
+    job: &str,
+) -> Option<crate::verify_receipts::lane::Arch> {
+    let found = jobs.iter().find(|(name, _)| *name == job);
+    found.and_then(|(_, job)| job.arch)
+}
+
+/// The module that the record of `fields` names, which places a `loom` record's tests.
+fn module_of(fields: &json::Object) -> Option<&json::Text> {
+    match fields.get("module") {
+        Some(Value::String(module)) => Some(module),
+        _ => None,
+    }
+}
+
+/// The checkout's records of the lanes `miri` and `sweep` run the library of the crate that the
+/// inventory's `miri` entry names. Each test they cite is placed in that library, is a test
+/// function in its file under those lanes' build, and has one text there for its controls.
+#[test]
+fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_library() {
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut cited = 0;
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let Some(lane) = job.to_str().filter(|job| ["miri", "sweep"].contains(job)) else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
+            assert!(placed, "{test:?}");
+            let builds = catalog.builds_of(lane, runner(lane));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
+            let text = catalog.resolved_text(
+                &test,
+                lane,
+                required.resolved(&test, job, module_of(fields)),
+                builds,
+            );
+            let text = text.unwrap().expect("the library gives a text");
+            assert!(!text.is_empty(), "{test:?}");
+            cited += 1;
+        }
+    }
+    assert!(cited >= 15, "{cited} citations of the two lanes");
+}
+
+/// The checkout's records cite tests that the committed lists of five targets of the kernel
+/// crate hold, none of them a holder: three unit targets at their own files of `src`, the
+/// integration target `soak_cli` and the worker `sim_worker`, which runs its own harness. Each
+/// citation that a committed list places in a target that is no holder holds there: as a test
+/// function of the target's own source, or for the worker as a case of the table of cases in
+/// its root.
+#[test]
+fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_source() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut cited: BTreeMap<String, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let Resolved::Target(place) = required.resolved(&test, job, module_of(fields)) else {
+                continue;
+            };
+            let target = format!("{:?}/{:?}", place.krate, place.target);
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let word = job.to_str().unwrap();
+            let builds = catalog.builds_of(word, runner(word));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
+            *cited.entry(target).or_default() += 1;
+        }
+    }
+    for target in [
+        "failover_unit",
+        "net_unit",
+        "sim_worker",
+        "soak_cli",
+        "storage_unit",
+    ] {
+        let place = format!("'kestrike'/'{target}'");
+        assert!(cited.contains_key(&place), "{target}: {cited:?}");
+    }
+}
+
+/// No citation of the checkout's catalog is left to a search: each is placed in one target, by
+/// a holder, by a committed list, by the library of the lane that runs one crate's library or
+/// by the entry of its own lane, or it is a case of a checker's declaration. The library
+/// holder's citations are test functions of the library file its crate's manifest selects, and
+/// the citations that the entry of a lane places are held by that entry's target under the
+/// lane's own build: the `loom`, `asan` and `qemu` lanes and each qualified lane that names a
+/// crate and a target.
+#[test]
+fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::checker::Checker;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let word = job.to_str().unwrap();
+        let builds = catalog.builds_of(word, runner(word));
+        for test in cited_tests(record) {
+            let kind = match required.resolved(&test, job, module_of(fields)) {
+                Resolved::Unplaced
+                | Resolved::Shared(..)
+                | Resolved::Foreign(_)
+                | Resolved::NoLibrary(_) => panic!("{word}: {test:?}"),
+                Resolved::Case => {
+                    assert!(Checker::of(word).is_some(), "{word}: {test:?}");
+                    "case"
+                }
+                Resolved::Holder(_) => "holder",
+                Resolved::Library(_) => "library",
+                Resolved::Target(_) => "target",
+                Resolved::Lane(_) => "lane",
+            };
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{word}: {test:?}");
+            *placed.entry(kind).or_default() += 1;
+        }
+    }
+    for kind in ["case", "holder", "library", "target", "lane"] {
+        assert!(placed.contains_key(kind), "{kind}: {placed:?}");
+    }
+}

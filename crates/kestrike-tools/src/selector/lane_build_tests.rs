@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -12,28 +13,38 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::{cfg_formula, cfg_truth, module_scopes};
+use crate::control_text::{cfg_formula, cfg_truth, cfg_weigh, module_scopes, spliced};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::selector::command::load_declared;
-use crate::selector::{custom_harnesses, serve};
+use crate::selector::other_crate_tests::{TOOL_TEST, WORD_CHECK, checkout_with_tools_lists};
+use crate::selector::{
+    custom_harnesses, judge_ordinary, parse_listing, runs_custom_harness, serve,
+};
 use crate::text::Text;
 
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
 /// The cfg options the workspace lane's test build sets or leaves unset on a 64-bit Linux host of either
-/// architecture. The dev profile enables `debug_assertions`; `miri` and `loom` are false.
-const LANE_OPTIONS: [(&str, bool); 4] = [
+/// architecture. The dev profile enables `debug_assertions`; `miri` and `loom` are false; the target is
+/// of the Unix family.
+const LANE_OPTIONS: [(&str, bool); 6] = [
     ("test", true),
     ("debug_assertions", true),
     ("miri", false),
     ("loom", false),
+    ("unix", true),
+    ("windows", false),
 ];
 
-/// Both lane architectures share these key-value `cfg` settings.
-const LANE_VALUES: [(&str, &[&str]); 3] = [
+/// Both lane architectures share these key-value `cfg` settings of the target `<arch>-unknown-linux-gnu`.
+const LANE_VALUES: [(&str, &[&str]); 7] = [
     ("target_os", &["linux"]),
+    ("target_family", &["unix"]),
+    ("target_env", &["gnu"]),
+    ("target_vendor", &["unknown"]),
+    ("target_endian", &["little"]),
     ("target_pointer_width", &["64"]),
     ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
 ];
@@ -63,18 +74,24 @@ fn lane_values(name: &str, arch: &str) -> BTreeSet<&'static str> {
 
 fn cfg_holds(predicate: &str, arch: &str) -> Result<bool, Fault> {
     let formula = cfg_formula(predicate).map_err(|refusal| Fault::Value(refusal.to_string()))?;
-    cfg_truth(&formula, |name, value| match value {
+    let known = |name: &str, value: Option<&str>| match value {
         None => LANE_OPTIONS
             .iter()
             .find(|(held, _)| *held == name)
-            .map(|(_, set)| *set)
-            .ok_or_else(|| Fault::Value(unvalued(predicate, name))),
-        Some(value) if name == "target_arch" => Ok(value == arch),
-        Some("measure") if name == "feature" => Ok(false),
+            .map(|(_, set)| *set),
+        Some(value) if name == "target_arch" => Some(value == arch),
+        Some("measure") if name == "feature" => Some(false),
         Some(value) if LANE_VALUES.iter().any(|(held, _)| *held == name) => {
-            Ok(lane_values(name, arch).contains(value))
+            Some(lane_values(name, arch).contains(value))
         }
-        Some(_) => Err(Fault::Value(unvalued(predicate, name))),
+        Some(_) => None,
+    };
+    // A part that decides the predicate decides it, whatever an option with no value adds.
+    if let Some(held) = cfg_weigh(&formula, known) {
+        return Ok(held);
+    }
+    cfg_truth(&formula, |name, value| {
+        known(name, value).ok_or_else(|| Fault::Value(unvalued(predicate, name)))
     })
 }
 
@@ -83,7 +100,7 @@ fn unvalued(predicate: &str, name: &str) -> String {
 }
 
 static CFG_ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 static CFG_CALL: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?:\A|[^\p{{L}}\p{{N}}_])cfg{SPACE}*\(")));
 
@@ -91,13 +108,33 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `MASKED_PATH` matches a direct `path` attribute in masked code, where its literal is blank.
+static MASKED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
+
 /// `attributes_hold` evaluates each `cfg` attribute of `attributes` on a host of `arch`; another
 /// attribute that names `target_arch` or applies a `cfg`, as a `cfg_attr` can, is a fault, since its
-/// condition falls outside direct `cfg` evaluation.
+/// condition falls outside direct `cfg` evaluation. A `cfg` attribute's opening is found on the
+/// masked code, where each comment and each literal is blank, and its predicate runs to its
+/// closing parenthesis there; the predicate is weighed as written, with each comment blank. The
+/// search for another attribute reads each comment and each
+/// direct `path` attribute, `#[path = "<file>"]`, as blank, since its literal names a file; the
+/// search includes the same text inside another attribute's literal.
 fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
+    // The masked code keeps byte offsets, so a span of `masked` is the same span of `searched`.
+    let masked = crate::rust_text::code(attributes);
+    let (live, _) = views(attributes);
+    let mut searched = live.clone();
+    for found in MASKED_PATH.find_iter(&masked) {
+        let blank = crate::rust_text::blank(found.as_str());
+        searched.replace_range(found.range(), &blank);
+    }
     let (mut held, mut rest, mut at) = (true, String::new(), 0);
-    for opened in CFG_ATTRIBUTE.find_iter(attributes) {
-        let bytes = attributes.as_bytes();
+    for opened in CFG_ATTRIBUTE.find_iter(&masked) {
+        if opened.start() < at {
+            continue;
+        }
+        let bytes = masked.as_bytes();
         let (mut depth, mut end) = (1, opened.end());
         while depth > 0 && end < bytes.len() {
             depth += match bytes[end] {
@@ -107,12 +144,18 @@ fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
             };
             end += 1;
         }
-        let inside = &attributes[opened.end()..end.saturating_sub(1).max(opened.end())];
-        held = cfg_holds(inside, arch)? && held;
-        rest.push_str(&attributes[at..opened.start()]);
+        // The predicate ends ahead of the last byte read: its closing parenthesis, or the
+        // text's last byte where the parenthesis never closes.
+        let close = end.saturating_sub(1).max(opened.end());
+        let close = (opened.end()..=close)
+            .rev()
+            .find(|&at| live.is_char_boundary(at))
+            .unwrap_or(opened.end());
+        held = cfg_holds(&live[opened.end()..close], arch)? && held;
+        rest.push_str(&searched[at..opened.start()]);
         at = end;
     }
-    rest.push_str(&attributes[at.min(attributes.len())..]);
+    rest.push_str(&searched[at.min(searched.len())..]);
     if rest.contains("target_arch") {
         return Err(Fault::Value(format!(
             "an attribute that is no cfg names target_arch: {}",
@@ -150,6 +193,9 @@ fn views(source: &str) -> (String, String) {
     (code, masked)
 }
 
+/// Whether as many `{` as `}` stand ahead of `at` in the masked code. Parentheses and brackets
+/// count toward no depth, so an item inside a macro call's parentheses or brackets is outside
+/// every block.
 fn outside_blocks(masked: &str, at: usize) -> bool {
     masked[..at].matches('{').count() == masked[..at].matches('}').count()
 }
@@ -179,7 +225,7 @@ static MODULE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
 static NEVER_COMPILED: LazyLock<Regex> = LazyLock::new(|| {
@@ -221,6 +267,12 @@ enum Declared {
     File(Option<String>),
 }
 
+/// `declarations` returns each declaration of the module `name` that stands directly in `text`,
+/// outside every inline module, with the file its direct `#[path = "<file>"]` attribute names. It
+/// leaves out a declaration under `#[cfg(any())]`. A declaration is [`Declared::Unreadable`] when
+/// its attributes contain the word `path` and no direct `#[path = "<file>"]` matches, or when the
+/// matched literal is cooked and contains a backslash: escape decoding changes the path text. A
+/// raw literal preserves the path as written.
 fn declarations(text: &str, name: &str) -> Vec<Declared> {
     let code = crate::rust_text::code(text);
     let header = compiled(&format!(
@@ -242,13 +294,14 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
             continue;
         }
         let attributes = &text[span.start()..span.end()];
-        let path = PATH_ATTRIBUTE
-            .captures_iter(attributes)
-            .find(|found| {
-                code.as_bytes()[span.start() + found.get(0).expect("a match").start()] == b'#'
-            })
-            .map(|found| found[1].to_owned());
-        if path.is_none() && PATH_WORD.is_match(span.as_str()) {
+        let direct = PATH_ATTRIBUTE.captures_iter(attributes).find(|found| {
+            code.as_bytes()[span.start() + found.get(0).expect("a match").start()] == b'#'
+        });
+        let escaped = direct
+            .as_ref()
+            .is_some_and(|found| found.get(1).is_none() && found[2].contains('\\'));
+        let path = direct.map(|found| found[2].to_owned());
+        if escaped || path.is_none() && PATH_WORD.is_match(span.as_str()) {
             found.push(Declared::Unreadable);
             continue;
         }
@@ -268,13 +321,47 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
     found
 }
 
+/// The text of the Rust file at `path`, with the declarations of [`spliced`] where the file
+/// includes a module list of the tools crate's build script, or `None` for a path where no file
+/// stands. A file that does not read or decode is no absent candidate: the reader fails with its
+/// path, so a second declaration of the module is never judged as the only one.
+/// `read_rust` panics with `path` and the line number of the first lone `\r`: Rust treats a lone
+/// `\r` inside a line comment as part of the comment. Checking the original text catches the lone
+/// `\r` in `\r\r\n`, which CRLF normalization would turn into `\r\n`.
 fn read_rust(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    Some(
-        text.strip_prefix('\u{feff}')
-            .unwrap_or(&text)
-            .replace("\r\n", "\n"),
-    )
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return None;
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    if let Some(line) = crate::text::lone_return(&text) {
+        let words = crate::text::LONE_RETURN;
+        panic!("{}: line {line}: {words}", path.display());
+    }
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n");
+    Some(spliced(text, path).expect("the build script's rule lists the file's modules"))
+}
+
+/// `is_regular` follows symbolic links.
+///
+/// # Panics
+///
+/// `is_regular` panics with `path` for a failure of the status lookup other than `NotFound` and
+/// `NotADirectory`: the failure stops module resolution before the resolver selects another
+/// declaration.
+fn is_regular(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(status) => status.is_file(),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            false
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
 fn module_texts(
@@ -304,7 +391,7 @@ fn module_texts(
             }
             Declared::File(Some(path)) => {
                 let target = base.join(path);
-                if let Some(source) = target.is_file().then(|| read_rust(&target)).flatten() {
+                if let Some(source) = is_regular(&target).then(|| read_rust(&target)).flatten() {
                     let parent = target.parent().expect("a file has a parent").to_path_buf();
                     found.extend(module_texts(&source, &parent, rest, &parent, false));
                 }
@@ -312,7 +399,7 @@ fn module_texts(
             Declared::File(None) => {
                 let flat = directory.join(format!("{first}.rs"));
                 let nested = directory.join(first).join("mod.rs");
-                let Some(file) = [flat, nested].into_iter().find(|file| file.is_file()) else {
+                let Some(file) = [flat, nested].into_iter().find(|file| is_regular(file)) else {
                     continue;
                 };
                 if let Some(source) = read_rust(&file) {
@@ -591,21 +678,61 @@ fn lane_ignores(
 static INCLUDE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
 
+/// `attributed` returns true when masked code `before` ends in a balanced outer attribute
+/// `#[...]`, allowing line breaks and trailing whitespace. An inner attribute `#![...]` yields
+/// false.
+fn attributed(before: &str) -> bool {
+    let before = before.trim_end();
+    let mut open = 0_usize;
+    for (at, byte) in before.bytes().enumerate().rev() {
+        match byte {
+            b']' => open += 1,
+            _ if open == 0 => return false,
+            b'[' if open == 1 => return before[..at].trim_end().ends_with('#'),
+            b'[' => open -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// `crate_root` returns the text of `src/lib.rs` with each `INCLUDE` match that names a readable sibling
-/// and stands in code spliced to that sibling's text.
+/// and stands in code spliced to that sibling's text, as [`source_root`] reads that file.
 fn crate_root(source: &Path) -> String {
-    let text = read_rust(&source.join("lib.rs")).expect("the library root reads");
+    source_root(source, "lib.rs")
+}
+
+/// `source_root` returns the text of the root `file` of `source`, a crate's `src`, with each
+/// `INCLUDE` match that names a readable sibling
+/// and stands in code spliced to that sibling's text. An include whose literal holds a backslash
+/// stays as written and opens no file: Rust decodes the escape, so the written spelling can name
+/// another file.
+///
+/// # Panics
+///
+/// `source_root` panics with the root's path where an outer attribute stands directly before such
+/// an include: Rust applies the attribute to every item of the sibling, and the spliced text
+/// carries it on the first item alone.
+fn source_root(source: &Path, file: &str) -> String {
+    let root = source.join(file);
+    let text = read_rust(&root).expect("the target's root reads");
     let code = crate::rust_text::code(&text);
     let mut spliced = String::new();
     let mut kept = 0;
     for found in INCLUDE.captures_iter(&text) {
         let whole = found.get(0).expect("a match");
-        if code.as_bytes()[whole.end() - 1] != b';' {
+        if code.as_bytes()[whole.end() - 1] != b';' || found[1].contains('\\') {
             continue;
         }
         let Some(sibling) = read_rust(&source.join(&found[1])) else {
             continue;
         };
+        assert!(
+            !attributed(&code[..whole.start()]),
+            "{}: an outer attribute on the include of a sibling file applies to every item of \
+             the file, which the reader cannot restate",
+            root.display()
+        );
         spliced.push_str(&text[kept..whole.start()]);
         spliced.push_str(&sibling);
         kept = whole.end();
@@ -630,8 +757,14 @@ struct Root {
 }
 
 /// `libtest_roots` returns each ordinary target that requires witnesses and runs libtest: the crate's
-/// library, a `[[test]]` target whose root is a file of the library's sources, both read from the
-/// library's root, or the integration test `tests/<target>.rs`.
+/// library, read from the library's root, a `[[test]]` target whose root is a file of the
+/// library's sources, read from that file, or the integration test `tests/<target>.rs`. It reads the checkout alone and
+/// roots a target by its name and the manifest's `name` and `path` lines, with no read of the
+/// target's own table: a library is `src/lib.rs`, a name beside a path of `src` reads the file
+/// of its own name there, `src/<name>.rs`, and any other name is `tests/<name>.rs`.
+/// [`each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout`] holds each root it
+/// gives, for the checkout's inventory and for that inventory with a required list on each
+/// tools target, to the one the verifier's listing reader takes from the manifest read.
 fn libtest_roots(declared: &Value) -> Vec<Root> {
     let mut roots = Vec::new();
     let Some(Value::Object(crates)) = at(declared, &["ordinary"]) else {
@@ -652,17 +785,17 @@ fn libtest_roots(declared: &Value) -> Vec<Root> {
         };
         for (target, _) in required.iter() {
             let target = target.to_str().expect("UTF-8").to_owned();
-            if custom.contains(&Text::from(target.as_str())) {
+            if runs_custom_harness(&custom, &Text::from(target.as_str())) {
                 continue;
             }
             let root = if target == krate.replace('-', "_") || trees.contains(&target) {
-                let source = if target == krate.replace('-', "_") {
-                    "unittests src/lib.rs".to_owned()
+                let (file, source) = if target == krate.replace('-', "_") {
+                    ("lib.rs".to_owned(), "unittests src/lib.rs".to_owned())
                 } else {
-                    format!("src/{target}.rs")
+                    (format!("{target}.rs"), format!("src/{target}.rs"))
                 };
                 (
-                    crate_root(&package.join("src")),
+                    source_root(&package.join("src"), &file),
                     package.join("src"),
                     source,
                 )
@@ -806,6 +939,472 @@ fn each_lane_architecture_lists_every_required_control() {
                     reason(&report)
                 );
             }
+        }
+    }
+}
+
+/// This file's reader roots a target by its name, and the verifier's listing reader by the
+/// manifest read. For each required libtest target of the checkout, and of the checkout with a
+/// required list on each tools target, the two give the same crate and target in the same
+/// order, the same root text, the same module directory and the same `Running` header, so a
+/// target the two would root apart fails here.
+#[test]
+fn each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout() {
+    let (committed, _) = load_declared(&top()).expect("the checkout's inventory loads");
+    let (listed, _) = checkout_with_tools_lists();
+    for (declared, tools) in [(committed, false), (listed, true)] {
+        let ours = libtest_roots(&declared);
+        let theirs = crate::verify_receipts::libtest_roots(&top(), &declared)
+            .expect("the listing reader roots each target");
+        let named = |roots: &mut dyn Iterator<Item = (&String, &String)>| -> Vec<String> {
+            roots
+                .map(|(krate, target)| format!("{krate}/{target}"))
+                .collect()
+        };
+        let places = named(&mut ours.iter().map(|root| (&root.krate, &root.target)));
+        assert_eq!(
+            places,
+            named(&mut theirs.iter().map(|(krate, target, _)| (krate, target)))
+        );
+        assert!(!places.is_empty());
+        for target in ["kestrike-tools/kestrike_tools", "kestrike-tools/tools"] {
+            assert!(
+                !tools || places.iter().any(|place| place == target),
+                "{target}"
+            );
+        }
+        for (root, (_, _, listed)) in ours.iter().zip(&theirs) {
+            let place = format!("{}/{}", root.krate, root.target);
+            assert_eq!(root.directory, listed.directory(), "{place}");
+            assert_eq!(root.text, listed.text(), "{place}");
+            let (all, _) = listed.listings(&[], &[]);
+            assert_eq!(all.lines().next(), Some(root.header.as_str()), "{place}");
+        }
+    }
+}
+
+/// The build script wrote its two module lists for this build of the package. This file's reader
+/// reads the file that includes each list with a declaration of each of the list's modules in the
+/// include's place, in the list's order: the script names a module's root from the package's place
+/// and the reader names the same file from the including file's directory. So the tool modules and
+/// the cases the reader resolves are the build's own.
+#[test]
+fn the_reader_s_tool_and_case_modules_are_the_build_s_own_lists() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, wrote) in [
+        (
+            "src/tools/mod.rs",
+            include_str!(concat!(env!("OUT_DIR"), "/tools.rs")),
+        ),
+        (
+            "tests/tools.rs",
+            include_str!(concat!(env!("OUT_DIR"), "/cases.rs")),
+        ),
+    ] {
+        // The script's first line asserts the package's place and its last is no declaration.
+        let lines: Vec<&str> = wrote.lines().collect();
+        let declared = &lines[1..lines.len() - 1];
+        assert!(declared.len() >= 4, "{file}");
+        let read = read_rust(&package.join(file)).expect("the including file reads");
+        let directory = Path::new(file).parent().and_then(Path::to_str);
+        let directory = directory.expect("the including file stands in a directory");
+        let mut expected = String::new();
+        for pair in declared.chunks(2) {
+            let [path, module] = pair else {
+                panic!("{file}: a path line stands with a module line");
+            };
+            let name = module.trim_start_matches("pub ").strip_prefix("mod ");
+            let id = name.and_then(|name| name.strip_suffix(';')).expect(file);
+            let roots = [format!("{id}.rs"), format!("{id}/mod.rs")];
+            let script_names = |root: &&String| path.ends_with(&format!("/{directory}/{root}\"]"));
+            let root = roots.iter().find(script_names).expect(path);
+            expected.push_str(&format!("#[path = \"{root}\"]\n{module}\n"));
+        }
+        assert!(read.contains(expected.trim_end()), "{file}");
+        // The read declares the build's modules beside the including file's own and no other.
+        let modules = |text: &str| {
+            let declares = |line: &&str| line.starts_with("mod ") || line.starts_with("pub mod ");
+            text.lines().filter(declares).count()
+        };
+        let own = fs::read_to_string(package.join(file)).expect("the including file");
+        assert_eq!(modules(&read), modules(wrote) + modules(&own), "{file}");
+    }
+}
+
+/// With a required list on the tools crate's library and on its test executable `tools`, this
+/// file's reader resolves each target's modules by the build script's rule and compiles its listing
+/// on both lane architectures: the required tests, a witness of each required module and each test
+/// the registry ignores for the target. The judge credits each listing under the inventory that
+/// requires them, and refuses one that lacks its target's control.
+#[test]
+fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target() {
+    let (declared, _) = checkout_with_tools_lists();
+    let roots: Vec<Root> = libtest_roots(&declared)
+        .into_iter()
+        .filter(|root| root.krate == "kestrike-tools")
+        .collect();
+    let targets: Vec<&str> = roots.iter().map(|root| root.target.as_str()).collect();
+    assert_eq!(targets, ["kestrike_tools", "tools"]);
+    let entry = at(&declared, &["ordinary", "kestrike-tools"]).expect("the crate");
+    for arch in ARCHES {
+        for (root, control) in roots.iter().zip([TOOL_TEST, WORD_CHECK]) {
+            let required = at(entry, &["required", &root.target]).expect("the witnesses");
+            let ignored = listed_names(entry, &["ignored", &root.target]);
+            let names = lane_listing(&root.text, &root.directory, required, arch)
+                .expect("the listing reads");
+            let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
+                .expect("the ignores read");
+            assert!(names.contains(&control.to_owned()), "{names:?}");
+            let judged = |names: &[String]| {
+                let all: Vec<String> = names.iter().chain(&ignores).cloned().collect();
+                let text = |names: &[String]| Text::from(listing(names, &root.header));
+                let list = parse_listing(&text(&all), "--list").expect("the listing parses");
+                let ignored = parse_listing(&text(&ignores), "--ignored").expect("it parses");
+                let (crates, targets) = (
+                    [Text::from(root.krate.as_str())],
+                    [Text::from(root.target.as_str())],
+                );
+                judge_ordinary(
+                    &declared,
+                    &crates,
+                    &targets,
+                    &list,
+                    &ignored,
+                    None,
+                    Some(arch),
+                )
+                .map(|_| ())
+                .map_err(|reported| reported.error.to_string())
+            };
+            assert_eq!(judged(&names), Ok(()), "{} on {arch}", root.target);
+            let renamed: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    if name == control {
+                        format!("{name}_renamed")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
+            let wanted = format!("{} omits required controls ['{control}']", root.target);
+            assert_eq!(judged(&renamed), Err(wanted));
+        }
+    }
+}
+
+/// One judgment over the listings of both tools-crate targets holds each control to its own
+/// target. The listings as this file's reader compiles them are credited. With the control of the
+/// test executable `tools` moved under the library's header, where every other listed test stays,
+/// the judge still reports the control missing for `tools`: a control listed under another target
+/// counts for none.
+#[test]
+fn a_control_listed_under_the_other_tools_target_is_missing_from_its_own() {
+    let (declared, _) = checkout_with_tools_lists();
+    let roots: Vec<Root> = libtest_roots(&declared)
+        .into_iter()
+        .filter(|root| root.krate == "kestrike-tools")
+        .collect();
+    let entry = at(&declared, &["ordinary", "kestrike-tools"]).expect("the crate");
+    let tools = [Text::from("kestrike-tools")];
+    let targets: Vec<Text> = roots
+        .iter()
+        .map(|root| Text::from(root.target.as_str()))
+        .collect();
+    for arch in ARCHES {
+        let mut sections = Vec::new();
+        for root in &roots {
+            let required = at(entry, &["required", &root.target]).expect("the witnesses");
+            let ignored = listed_names(entry, &["ignored", &root.target]);
+            let names = lane_listing(&root.text, &root.directory, required, arch)
+                .expect("the listing reads");
+            let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
+                .expect("the ignores read");
+            sections.push((root, names, ignores));
+        }
+        let judged = |sections: &[(&Root, Vec<String>, Vec<String>)]| {
+            let (mut all, mut ignored) = (String::new(), String::new());
+            for (root, names, ignores) in sections {
+                let listed: Vec<String> = names.iter().chain(ignores).cloned().collect();
+                all.push_str(&listing(&listed, &root.header));
+                ignored.push_str(&listing(ignores, &root.header));
+            }
+            let list = parse_listing(&Text::from(all), "--list").expect("the listing parses");
+            let ignored = parse_listing(&Text::from(ignored), "--ignored").expect("it parses");
+            judge_ordinary(
+                &declared,
+                &tools,
+                &targets,
+                &list,
+                &ignored,
+                None,
+                Some(arch),
+            )
+            .map(|_| ())
+            .map_err(|reported| reported.error.to_string())
+        };
+        assert_eq!(judged(&sections), Ok(()), "{arch}");
+        let [library, cases] = &mut sections[..] else {
+            panic!("the tools crate requires tests of two targets");
+        };
+        assert_eq!(
+            (&*library.0.target, &*cases.0.target),
+            ("kestrike_tools", "tools")
+        );
+        let before = cases.1.len();
+        cases.1.retain(|name| name != WORD_CHECK);
+        assert_eq!(cases.1.len() + 1, before, "{arch}");
+        assert!(
+            cases
+                .1
+                .iter()
+                .any(|name| name.starts_with("readiness_words::"))
+        );
+        library.1.push(WORD_CHECK.to_owned());
+        let wanted = format!("tools omits required controls ['{WORD_CHECK}']");
+        assert_eq!(judged(&sections), Err(wanted), "{arch}");
+    }
+}
+
+/// A module declared twice, by a file that reads and by a file that holds bytes outside UTF-8:
+/// the reader fails with the second file's path and gives no answer from the first alone.
+#[test]
+#[should_panic(expected = "unread.rs")]
+fn a_module_file_that_does_not_decode_fails_the_reader_and_is_no_absent_candidate() {
+    let scratch = Scratch::new("selector-lane-unread");
+    let root = "#[path = \"read.rs\"]\nmod twin;\n#[path = \"unread.rs\"]\nmod twin;\n";
+    write_all(&scratch, &[("read.rs", "#[test]\nfn held() {}\n")]);
+    fs::write(scratch.0.join("unread.rs"), [0xff, 0xfe]).expect("the file is written");
+    let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
+}
+
+/// A status lookup failure on either `twin` declaration aborts lookup of `twin::held`.
+#[test]
+#[should_panic(expected = "looped.rs")]
+fn a_module_file_whose_status_lookup_fails_stops_the_reader_and_is_no_absent_candidate() {
+    let scratch = Scratch::new("selector-lane-looped");
+    let root = "#[path = \"read.rs\"]\nmod twin;\n#[path = \"looped.rs\"]\nmod twin;\n";
+    write_all(&scratch, &[("read.rs", "#[test]\nfn held() {}\n")]);
+    let link = scratch.0.join("looped.rs");
+    std::os::unix::fs::symlink("looped.rs", link).expect("the link is made");
+    let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
+}
+
+/// A status lookup failure on `flat.rs` aborts lookup of `flat::held` before the reader checks
+/// `flat/mod.rs`.
+#[test]
+#[should_panic(expected = "flat.rs")]
+fn a_flat_module_file_whose_status_lookup_fails_stops_the_reader_ahead_of_the_nested_file() {
+    let scratch = Scratch::new("selector-lane-flat");
+    write_all(&scratch, &[("flat/mod.rs", "#[test]\nfn held() {}\n")]);
+    let link = scratch.0.join("flat.rs");
+    std::os::unix::fs::symlink("flat.rs", link).expect("the link is made");
+    let _ = lane_compiles("mod flat;\n", &scratch.0, "flat::held", "x86_64", false);
+}
+
+/// The reader reports `returned.rs: line 2` for the lone `\r` between `// a note` and `#[test]`.
+#[test]
+#[should_panic(expected = "returned.rs: line 2: a carriage return with no line feed behind it")]
+fn a_module_file_with_a_lone_carriage_return_fails_the_reader() {
+    let scratch = Scratch::new("selector-lane-returned");
+    let text = "fn helper() {}\r\n// a note\r#[test]\nfn held() {}\n";
+    write_all(&scratch, &[("returned.rs", text)]);
+    let _ = lane_compiles(
+        "mod returned;\n",
+        &scratch.0,
+        "returned::held",
+        "x86_64",
+        false,
+    );
+}
+
+/// Escape decoding changes the path text of a cooked `path` literal, so the reader gives `cooked`
+/// an empty scope. The raw literal preserves the path as written, and `raw::held` reads.
+#[test]
+fn a_cooked_path_literal_with_a_backslash_is_unreadable_and_a_raw_one_reads_as_written() {
+    let scratch = Scratch::new("selector-lane-escaped");
+    write_all(&scratch, &[("pla\\u{69}n.rs", "#[test]\nfn held() {}\n")]);
+    let root = concat!(
+        "#[path = \"pla\\u{69}n.rs\"]\nmod cooked;\n",
+        "#[path = r\"pla\\u{69}n.rs\"]\nmod raw;\n",
+    );
+    assert_eq!(on_both(root, &scratch.0, "raw::held", false), (true, true));
+    let cooked = lane_compiles(root, &scratch.0, "cooked::held", "x86_64", false);
+    let wanted = "cooked declares no fn held for cooked::held";
+    assert_eq!(cooked, Err(Fault::Lookup(wanted.to_owned())));
+}
+
+/// `#[cfg(any())]` disables the entire `include!` invocation. `crate_root` panics with the root's
+/// path, since the spliced text would leave `second` outside the attribute.
+#[test]
+#[should_panic(expected = "guarded/lib.rs: an outer attribute on the include of a sibling file")]
+fn an_outer_attribute_on_the_include_of_a_readable_sibling_fails_the_reader() {
+    let scratch = Scratch::new("selector-lane-include");
+    let body = "#[test]\nfn first() {}\n#[test]\nfn second() {}\n";
+    let plain = concat!(
+        "#![allow(dead_code)]\n// #[cfg(any())]\ninclude!(\"body.rs\");\n",
+        "#[cfg(any())]\ninclude!(\"absent.rs\");\n",
+    );
+    let guarded = "#[cfg(\n    any()\n)]\n// the tests\ninclude!(\"body.rs\");\n";
+    write_all(
+        &scratch,
+        &[
+            ("plain/lib.rs", plain),
+            ("plain/body.rs", body),
+            ("guarded/lib.rs", guarded),
+            ("guarded/body.rs", body),
+        ],
+    );
+    let source = scratch.0.join("plain");
+    let root = crate_root(&source);
+    assert!(root.ends_with("#[cfg(any())]\ninclude!(\"absent.rs\");\n"));
+    assert_eq!(on_both(&root, &source, "second", false), (true, true));
+    let source = scratch.0.join("guarded");
+    let root = crate_root(&source);
+    assert_eq!(on_both(&root, &source, "second", false), (false, false));
+}
+
+/// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
+/// `a.rs`. `crate_root` opens no file for a literal that holds a backslash: the include stays
+/// as written beside a file whose name is the written spelling, and the plain include is spliced.
+#[test]
+fn an_include_whose_literal_holds_a_backslash_stays_as_written() {
+    let scratch = Scratch::new("selector-lane-include-escaped");
+    write_all(
+        &scratch,
+        &[
+            (
+                "lib.rs",
+                "include!(\"a\\x2ers\");\ninclude!(\"plain.rs\");\n",
+            ),
+            ("a.rs", "#[test]\nfn real() {}\n"),
+            ("a\\x2ers", "#[test]\nfn decoy() {}\n"),
+            ("plain.rs", "#[test]\nfn held() {}\n"),
+        ],
+    );
+    let root = crate_root(&scratch.0);
+    assert_eq!(root, "include!(\"a\\x2ers\");\n#[test]\nfn held() {}\n\n");
+    assert_eq!(on_both(&root, &scratch.0, "held", false), (true, true));
+    let decoy = lane_compiles(&root, &scratch.0, "decoy", "x86_64", false);
+    assert!(matches!(decoy, Err(Fault::Lookup(_))), "{decoy:?}");
+}
+
+/// A tools package below a directory whose name holds a quote, a backslash, a combining mark
+/// and the word `target_arch`: this file's reader resolves a tool's test from the library's root
+/// and a case's test from the root of `tools` on both architectures. The declarations it reads
+/// name each module from the including file's directory, so no part of the checkout's place
+/// reaches a path attribute, where it would need an escape or read as an architecture's cfg.
+/// The reader lists `holds` on both architectures when a tool or case module's `path` literal
+/// contains `target_arch`. In the case module it refuses a `cfg_attr` whose condition tests
+/// `target_arch`.
+#[test]
+fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
+    let scratch = Scratch::new("selector-lane-placed");
+    let top = scratch.0.join("a\"b\\c\u{301} target_arch");
+    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
+    let (tools, cases) = (include("tools.rs"), include("cases.rs"));
+    let package = top.join("crates/kestrike-tools");
+    let named_cases = concat!(
+        "#[test]\nfn holds() {}\n",
+        "#[cfg_attr(target_arch = \"aarch64\", ignore)]\n#[test]\nfn ignored_on_one() {}\n",
+    );
+    for (name, text) in [
+        ("src/lib.rs", "pub mod tools;\n"),
+        ("src/tools/mod.rs", tools.as_str()),
+        ("src/tools/beta/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("src/tools/beta/tests.rs", "#[test]\nfn holds() {}\n"),
+        ("src/tools/target_arch_probe.rs", "#[test]\nfn holds() {}\n"),
+        (
+            "src/tools/target_arch_kit/mod.rs",
+            "#[test]\nfn holds() {}\n",
+        ),
+        ("tests/tools.rs", cases.as_str()),
+        ("tests/grouped/mod.rs", "mod inner;\n"),
+        ("tests/grouped/inner.rs", "#[test]\nfn holds() {}\n"),
+        ("tests/target_arch_cases.rs", named_cases),
+    ] {
+        let path = package.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(path, text).expect("the file is written");
+    }
+    let source = package.join("src");
+    let library = crate_root(&source);
+    let tool = "tools::beta::tests::holds";
+    assert_eq!(on_both(&library, &source, tool, false), (true, true));
+    let directory = package.join("tests");
+    let root = read_rust(&directory.join("tools.rs")).expect("the root reads");
+    let case = "grouped::inner::holds";
+    assert_eq!(on_both(&root, &directory, case, false), (true, true));
+    let listed = |text: &str, directory: &Path, module: &str, arch| {
+        let test = format!("{module}::holds");
+        let declared = required(&[module], &[test.as_str()], &[]);
+        let names = lane_listing(text, directory, &declared, arch);
+        assert_eq!(names, Ok(vec![test]), "{module} on {arch}");
+    };
+    for arch in ARCHES {
+        listed(&library, &source, "tools::target_arch_probe", arch);
+        listed(&library, &source, "tools::target_arch_kit", arch);
+        listed(&root, &directory, "target_arch_cases", arch);
+        let ignored = "target_arch_cases::ignored_on_one";
+        let refused = lane_compiles(&root, &directory, ignored, arch, false);
+        let Err(Fault::Value(words)) = refused else {
+            panic!("{ignored} on {arch}: {refused:?}");
+        };
+        let wanted = "an attribute that is no cfg names target_arch: #[cfg_attr(";
+        assert!(words.starts_with(wanted), "{words}");
+    }
+}
+
+/// `attributes_hold` treats `target_arch` and `cfg(` in a direct `path` literal as filename text
+/// and evaluates an adjacent `cfg`. It refuses the same text inside another attribute's literal,
+/// a `cfg_attr` whose `path` literal holds `target_arch`, and a `cfg_attr` whose condition tests
+/// `target_arch` when a `path` attribute appears beside it.
+#[test]
+fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
+    for (text, expected) in [
+        ("#[path = \"target_arch_cases.rs\"]\n", (true, true)),
+        (
+            "#[cfg(test)]\n#[path = \"target_arch_cases.rs\"]\n",
+            (true, true),
+        ),
+        (
+            "#[path = \"target_arch_cases.rs\"]\n#[cfg(target_arch = \"x86_64\")]\n",
+            (true, false),
+        ),
+        ("#[ path\n = r#\"cfg(any()).rs\"# ]", (true, true)),
+        ("#[path = \"#[cfg(any())].rs\"]\n", (true, true)),
+        (
+            "#[path = \"#[cfg(any())].rs\"]\n#[cfg(target_arch = \"x86_64\")]\n",
+            (true, false),
+        ),
+        (
+            "#[cfg(any(test, target_os = \"#[cfg(test)\"))] precfg()",
+            (true, true),
+        ),
+        ("#[cfg(all(test, /* a note ) */ unix))]\n", (true, true)),
+        ("#[cfg(not(target_os = \")\"))]\n#[test]\n", (true, true)),
+        ("# [ cfg ( not ( test ) ) ]\n#[test]\n", (false, false)),
+    ] {
+        let held = (
+            attributes_hold(text, "x86_64"),
+            attributes_hold(text, "aarch64"),
+        );
+        assert_eq!(held, (Ok(expected.0), Ok(expected.1)), "{text}");
+    }
+    let names = "an attribute that is no cfg names target_arch: ";
+    let applies = "an attribute that is no cfg applies one: ";
+    for (text, reason) in [
+        ("#[doc = \"#[path = \\\"target_arch.rs\\\"]\"]", names),
+        ("#[cfg_attr(test, path = \"target_arch.rs\")]", names),
+        ("#[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]", applies),
+        (
+            "#[path = \"target_arch_cases.rs\"]\n#[cfg_attr(target_arch = \"aarch64\", ignore)]",
+            names,
+        ),
+    ] {
+        for arch in ARCHES {
+            let wanted = Fault::Value(format!("{reason}{}", words(text)));
+            assert_eq!(attributes_hold(text, arch), Err(wanted), "{text}");
         }
     }
 }
@@ -1145,6 +1744,12 @@ fn a_cfg_predicate_is_read_under_the_workspace_lanes_build() {
         ("any()", (false, false)),
         ("all(test, target_arch = \"x86_64\")", (true, false)),
         ("any(miri, target_arch = \"x86_64\")", (true, false)),
+        ("any(test, kani)", (true, true)),
+        ("all(miri, feature = \"wide\")", (false, false)),
+        (
+            "all(target_arch = \"x86_64\", any(test, feature = \"wide\"))",
+            (true, false),
+        ),
         (
             "all(test, any(miri, not(target_arch = \"aarch64\")),)",
             (true, false),
@@ -1158,6 +1763,8 @@ fn a_cfg_predicate_is_read_under_the_workspace_lanes_build() {
     }
     for predicate in [
         "kani",
+        "all(test, kani)",
+        "any(miri, kani)",
         "feature = \"wide\"",
         "all(test",
         "not(test, miri)",

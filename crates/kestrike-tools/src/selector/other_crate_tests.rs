@@ -1,0 +1,783 @@
+//! A test that a required target of another crate lists belongs to that crate's target, for a
+//! record of the `workspace` job. These
+//! cases build an inventory, a registry and a catalog in a scratch directory and read what
+//! [`load_inventory`] declares from them: the test stays out of the list of the target that holds the
+//! `workspace` job, is runnable by its own target's `unbuilt` list, and is refused where a second required
+//! target lists it; a holder of another job keeps such a test. One case holds the checkout's declared lists to the derivation that gives every
+//! cited test to the holder's crate, less the tests it names, a second shows on planted lists that
+//! the same comparison reports each test another crate lists and no other difference, and
+//! [`checkout_with_tools_lists`] builds the inventory of the two lane cases.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::check::{at, entries, names, string};
+use super::{
+    CATALOG, Committed, Error, INVENTORY, INVENTORY_MISMATCH, REGISTRY, Refusal, Registry,
+    TOOL_FAILURE, WORKSPACE, check_inventory, cited_tests, declare, load_inventory, read_committed,
+};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+const BASELINE: &str = "c28658297028573b1523d2a334c548bac6eeade9";
+
+/// An inventory whose crate `kernel` holds the targets `kernel` and `unit`, with the words
+/// `KERNEL`, `UNIT` and `OTHERS` where a case writes those two targets' witnesses and the further
+/// crates.
+const TEMPLATE: &str = r#"{
+  "baseline": "c28658297028573b1523d2a334c548bac6eeade9",
+  "loom": {},
+  "miri": {"crate": "kernel", "target": "kernel", "tests": ["k::one"]},
+  "miri_sweep": {"seeds": 1, "tests": ["k::sweep"]},
+  "ordinary": {
+    "kernel": {"targets": ["kernel", "unit"], "required": {"kernel": KERNEL, "unit": UNIT}},
+    OTHERS
+  },
+  "qemu": {"crate": "kernel", "target": "kernel", "tests": ["g::guest"]},
+  "qualified": {"fuzz": {"tier": "pr", "rows": [
+    {"id": "fuzz-frame", "target": "frame", "seconds": 1, "executions": 1},
+    {"id": "fuzz-campaign", "target": "campaign", "seconds": 1, "executions": 1},
+    {"id": "fuzz-record", "target": "record", "seconds": 1, "executions": 1},
+    {"id": "fuzz-wire", "target": "wire", "seconds": 1, "executions": 1}
+  ]}},
+  "asan": {"targets": ["kernel"], "required": {"kernel": {"modules": ["k"], "tests": ["k::sanitized"]}}}
+}"#;
+
+/// The library of `kernel` holds the `workspace` job.
+pub(crate) const KERNEL: &str =
+    r#"{"modules": ["k"], "tests": ["k::control"], "catalog": "workspace"}"#;
+pub(crate) const UNIT: &str = r#"{"modules": ["u"], "tests": ["u::listed"]}"#;
+
+/// The crate `tools` requires one test of its library and one of its test executable.
+pub(crate) const TOOLS: &str = r#""tools": {"targets": ["tools_lib", "cases"], "required": {
+  "tools_lib": {"modules": ["tools"], "tests": ["tools::alpha::tests::holds"]},
+  "cases": {"modules": ["words"], "tests": ["words::holds"]}}}"#;
+
+/// The crate `tools` with no required list, as the committed inventory holds the tools crate.
+const BARE: &str = r#""tools": {"targets": ["tools_lib", "cases"]}"#;
+
+pub(crate) fn inventory(kernel: &str, unit: &str, others: &str) -> String {
+    TEMPLATE
+        .replace("KERNEL", kernel)
+        .replace("UNIT", unit)
+        .replace("OTHERS", others)
+}
+
+/// [`inventory`] with the target `unit` ahead of the target `kernel` in the crate's required map.
+pub(crate) fn unit_first(kernel: &str, unit: &str, others: &str) -> String {
+    let order = r#""required": {"kernel": KERNEL, "unit": UNIT}"#;
+    let swapped = TEMPLATE.replace(order, r#""required": {"unit": UNIT, "kernel": KERNEL}"#);
+    assert_ne!(swapped, TEMPLATE);
+    swapped
+        .replace("KERNEL", kernel)
+        .replace("UNIT", unit)
+        .replace("OTHERS", others)
+}
+
+/// A record of the `workspace` job that cites `tests` and, through a control each, `controls`.
+pub(crate) fn record(id: &str, tests: &[&str], controls: &[&str]) -> String {
+    let tests: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
+    let controls: Vec<String> = controls
+        .iter()
+        .map(|test| format!(r#"{{"test": "{test}", "violation": "v"}}"#))
+        .collect();
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "workspace",
+            "tests": [{}], "controls": [{}], "reference": "r"}}"#,
+        tests.join(", "),
+        controls.join(", ")
+    )
+}
+
+/// `loaded` is the declaration of `inventory` under a registry that ignores the guest entry's test
+/// and each `(target, id)` of `ignored`, and a catalog of `records`.
+pub(crate) fn loaded(
+    inventory: &str,
+    ignored: &[(&str, &str)],
+    records: &[String],
+) -> Result<Value, Error> {
+    let (_scratch, paths) = written(inventory, ignored, records);
+    load_inventory(&paths[0], &paths[1], &paths[2])
+}
+
+/// The three documents [`loaded`] declares from, written into a scratch directory that lives as
+/// long as the first value: the inventory, the registry and the catalog.
+fn written(
+    inventory: &str,
+    ignored: &[(&str, &str)],
+    records: &[String],
+) -> (Scratch, [PathBuf; 3]) {
+    let scratch = Scratch::new("selector-other-crate");
+    let rows: Vec<String> = [("kernel", "g::guest")]
+        .iter()
+        .chain(ignored)
+        .map(|(target, id)| {
+            format!(
+                r#"{{"cfg": "ordinary", "target": "{target}", "id": "{id}", "class": "brittle-bound", "cause": "x"}}"#
+            )
+        })
+        .collect();
+    let registry = format!(
+        r#"{{"baseline": "{BASELINE}", "rows": [{}]}}"#,
+        rows.join(", ")
+    );
+    let catalog = format!(r#"{{"records": [{}]}}"#, records.join(", "));
+    let paths = ["inventory", "registry", "catalog"].map(|kind| scratch.0.join(kind));
+    for (path, text) in paths.iter().zip([inventory, &registry, &catalog]) {
+        fs::write(path, text).expect("the document is written");
+    }
+    (scratch, paths)
+}
+
+pub(crate) fn tests(declared: &Value, krate: &str, target: &str) -> Vec<String> {
+    names(declared, &["ordinary", krate, "required", target, "tests"])
+}
+
+fn mismatch(reason: &str) -> Error {
+    Error::Refused(Refusal::new(INVENTORY_MISMATCH, Text::from(reason)))
+}
+
+/// The checkout's inventory, registry and catalog, as the selector's loader reads and checks them.
+fn checkout() -> Committed {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let [inventory, registry, catalog]: [PathBuf; 3] =
+        [INVENTORY, REGISTRY, CATALOG].map(|file| top.join(file));
+    read_committed(&inventory, &registry, &catalog).expect("the checkout's documents load")
+}
+
+/// A unit test of a tool, which the tools crate's library builds.
+pub(crate) const TOOL_TEST: &str =
+    "tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves";
+
+/// The word check, a case of the tools crate's test executable `tools`.
+pub(crate) const WORD_CHECK: &str = "readiness_words::walking::every_word_row_of_the_tables_holds";
+
+/// `checkout_with_tools_lists` returns what [`declare`] makes of the checkout's inventory with a
+/// required list on each target of the tools crate, [`TOOL_TEST`] for its library and [`WORD_CHECK`]
+/// for its test executable `tools`, under the checkout's registry, which it also returns, and the
+/// checkout's catalog with one more workspace record that cites the two tests. The two cases of the
+/// lane's readers build their lists here, in the place of any list the entry holds, so they judge
+/// the same two tests whatever the committed inventory requires of the tools crate. Each of the
+/// two targets keeps the `unbuilt` map the committed entry holds for it, so the lane's readers
+/// leave out the same ignores of a module one architecture does not build as the lane does.
+pub(crate) fn checkout_with_tools_lists() -> (Value, Registry) {
+    with_tools_lists(checkout())
+}
+
+/// What [`checkout_with_tools_lists`] makes of the checkout's documents, of `committed`.
+fn with_tools_lists(committed: Committed) -> (Value, Registry) {
+    let Committed {
+        mut inventory,
+        registry,
+        mut catalog,
+    } = committed;
+    let required = format!(
+        r#"{{"kestrike_tools": {{"modules": ["tools::lane_read"], "tests": ["{TOOL_TEST}"]}},
+            "tools": {{"modules": ["readiness_words"], "tests": ["{WORD_CHECK}"]}}}}"#
+    );
+    let mut required = json::parse(&required).expect("JSON");
+    let Some(Value::Object(tools)) = at_mut(&mut inventory, &["ordinary", "kestrike-tools"]) else {
+        panic!("the inventory holds the tools crate's entry");
+    };
+    for target in ["kestrike_tools", "tools"] {
+        let unbuilt = match tools.get("required") {
+            Some(Value::Object(committed)) => match committed.get(target) {
+                Some(Value::Object(witnesses)) => witnesses.get("unbuilt").cloned(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(unbuilt) = unbuilt
+            && let Some(Value::Object(witnesses)) = at_mut(&mut required, &[target])
+        {
+            witnesses.insert("unbuilt", unbuilt);
+        }
+    }
+    tools.insert("required", required);
+    let Some(Value::Array(records)) = at_mut(&mut catalog, &["records"]) else {
+        panic!("the catalog holds its records");
+    };
+    let cited = record("checks-of-the-tools-crate", &[TOOL_TEST, WORD_CHECK], &[]);
+    records.push(json::parse(&cited).expect("JSON"));
+    assert_eq!(check_inventory(&inventory), Ok(None));
+    let declared = declare(&inventory, &registry, &catalog).expect("the inventory declares");
+    (declared, registry)
+}
+
+fn at_mut<'v>(value: &'v mut Value, path: &[&str]) -> Option<&'v mut Value> {
+    path.iter().try_fold(value, |value, name| match value {
+        Value::Object(members) => members.get_mut(name),
+        _ => None,
+    })
+}
+
+/// The lists [`checkout_with_tools_lists`] installs keep the `unbuilt` map that the committed
+/// entry holds for a target, and add none where it holds none: a planted entry of the tools
+/// crate declares a module of its test executable unbuilt for one architecture.
+#[test]
+fn the_installed_tools_lists_keep_each_target_s_unbuilt_modules() {
+    let tools = r#""kestrike-tools": {"targets": ["kestrike_tools", "tools"], "required": {
+      "tools": {"modules": ["gated"], "tests": ["gated::t"], "unbuilt": {"aarch64": ["gated"]}}}}"#;
+    let (_scratch, paths) = written(&inventory(KERNEL, UNIT, tools), &[], &[]);
+    let committed = read_committed(&paths[0], &paths[1], &paths[2]).expect("the documents load");
+    let (declared, _) = with_tools_lists(committed);
+    let required = ["ordinary", "kestrike-tools", "required"];
+    let unbuilt = [required.as_slice(), &["tools", "unbuilt", "aarch64"]].concat();
+    assert_eq!(names(&declared, &unbuilt), ["gated"]);
+    assert_eq!(tests(&declared, "kestrike-tools", "tools"), [WORD_CHECK]);
+    let library = [required.as_slice(), &["kestrike_tools", "unbuilt"]].concat();
+    assert!(at(&declared, &library).is_none());
+    assert_eq!(
+        tests(&declared, "kestrike-tools", "kestrike_tools"),
+        [TOOL_TEST]
+    );
+}
+
+/// Two workspace records: `mixed` cites a test no list holds, a test of the holder's second target
+/// and, through a control, a case of the tools crate; `tool` cites a tool's test and a second test
+/// no list holds.
+fn mixed_and_tool() -> [String; 2] {
+    [
+        record("mixed", &["k::cited", "u::listed"], &["words::holds"]),
+        record("tool", &["tools::alpha::tests::holds", "k::more"], &[]),
+    ]
+}
+
+/// The records cite a test no list holds, a test another target of the holder's crate lists and
+/// two tests the tools crate's targets list, one of them through a control. The holder's list
+/// gains the first alone, and each other test stays in the one list that held it, also where the
+/// target that lists it holds a catalog job of its own. A second target of the holder's crate
+/// that holds another job keeps a cited test the tools crate lists: the rule
+/// serves the `workspace` job alone. Where the tools crate requires nothing,
+/// the same records put both of its tests into the holder's list. The `asan` entry takes no part:
+/// a target of it that holds the job gains each cited test, the tools crate's among them.
+#[test]
+fn a_cited_test_that_another_crate_lists_stays_out_of_the_holder_s_list() {
+    let records = mixed_and_tool();
+    let jobbed = TOOLS.replace(
+        r#""tests": ["words::holds"]"#,
+        r#""tests": ["words::holds"], "catalog": "other""#,
+    );
+    for tools in [TOOLS, &jobbed] {
+        let declared = loaded(&inventory(KERNEL, UNIT, tools), &[], &records).unwrap();
+        assert_eq!(
+            tests(&declared, "kernel", "kernel"),
+            ["k::control", "k::cited", "k::more"]
+        );
+        assert_eq!(tests(&declared, "kernel", "unit"), ["u::listed"]);
+        assert_eq!(tests(&declared, "tools", "cases"), ["words::holds"]);
+        assert_eq!(
+            tests(&declared, "tools", "tools_lib"),
+            ["tools::alpha::tests::holds"]
+        );
+    }
+    let scoped = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "miri""#);
+    let of_miri = record("scoped", &["words::holds", "k::cited"], &[])
+        .replace(r#""job": "workspace""#, r#""job": "miri""#);
+    let both = [records[0].clone(), records[1].clone(), of_miri];
+    let declared = loaded(&inventory(KERNEL, &scoped, TOOLS), &[], &both).unwrap();
+    assert_eq!(
+        tests(&declared, "kernel", "kernel"),
+        ["k::control", "k::cited", "k::more"]
+    );
+    assert_eq!(
+        tests(&declared, "kernel", "unit"),
+        ["u::listed", "words::holds"]
+    );
+    let sanitized = inventory(KERNEL, UNIT, TOOLS).replace(
+        r#""tests": ["k::sanitized"]"#,
+        r#""tests": ["k::sanitized"], "catalog": "workspace""#,
+    );
+    let declared = loaded(&sanitized, &[], &records).unwrap();
+    assert_eq!(
+        names(&declared, &["asan", "required", "kernel", "tests"]),
+        [
+            "k::sanitized",
+            "k::cited",
+            "u::listed",
+            "words::holds",
+            "tools::alpha::tests::holds",
+            "k::more"
+        ]
+    );
+    let declared = loaded(&inventory(KERNEL, UNIT, BARE), &[], &records).unwrap();
+    assert_eq!(
+        tests(&declared, "kernel", "kernel"),
+        [
+            "k::control",
+            "k::cited",
+            "words::holds",
+            "tools::alpha::tests::holds",
+            "k::more"
+        ]
+    );
+}
+
+/// A cited id that a target of another crate lists beside a second required target belongs to no
+/// one target: a target of a third crate, a second target of the same crate and a target of the
+/// holder's own crate each refuse it. With no record citing the id, two targets outside the
+/// holder's crate that both list it are still refused, in words of their own, and a target
+/// outside it beside one of the holder's crate declares.
+#[test]
+fn a_cited_id_that_a_second_required_target_lists_is_refused() {
+    let third = r#""third": {"targets": ["spare"], "required": {"spare": {"modules": ["words"], "tests": ["words::holds"]}}}"#;
+    let both = TOOLS.replace(
+        r#"["tools::alpha::tests::holds"]"#,
+        r#"["tools::alpha::tests::holds", "words::holds"]"#,
+    );
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed", "words::holds"]"#);
+    for (inventory, targets, outside) in [
+        (
+            inventory(KERNEL, UNIT, &format!("{TOOLS}, {third}")),
+            "cases of crate tools and spare of crate third",
+            true,
+        ),
+        (
+            inventory(KERNEL, UNIT, &both),
+            "tools_lib of crate tools and cases of crate tools",
+            true,
+        ),
+        (
+            inventory(KERNEL, &unit, TOOLS),
+            "cases of crate tools and unit of crate kernel",
+            false,
+        ),
+    ] {
+        let cited = [record("word", &["k::cited", "words::holds"], &[])];
+        let both = format!("the required targets {targets} both list words::holds");
+        let reason = format!("{both}, which a catalog workspace record cites");
+        assert_eq!(loaded(&inventory, &[], &cited), Err(mismatch(&reason)));
+        let uncited = [record("other", &["k::cited"], &[])];
+        let declared = loaded(&inventory, &[], &uncited);
+        if outside {
+            assert_eq!(declared, Err(mismatch(&both)));
+        } else {
+            let declared = declared.expect(targets);
+            assert_eq!(
+                tests(&declared, "kernel", "kernel"),
+                ["k::control", "k::cited"]
+            );
+        }
+        // The shape rule refuses a record ahead of the id that record or another cites.
+        let lacking = r#"{"id": "lacking", "job": "workspace", "tests": ["words::holds"]}"#;
+        let records = [cited[0].clone(), lacking.to_owned()];
+        let shape = "malformed catalog record 1 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+        let refused = Error::Refused(Refusal::new(TOOL_FAILURE, Text::from(shape)));
+        assert_eq!(loaded(&inventory, &[], &records), Err(refused));
+    }
+}
+
+/// Several tests that two targets outside the holder's crate both list are refused by the least
+/// of them in the order of their text, with its two targets in the inventory's order, whatever
+/// order the lists are read in.
+#[test]
+fn the_least_of_the_doubly_listed_tests_is_the_one_refused() {
+    let more = r#""words::holds", "e::fifth", "b::second", "d::fourth", "a::first", "c::third"]"#;
+    let both = TOOLS
+        .replace(
+            r#"["tools::alpha::tests::holds"]"#,
+            &format!(r#"["tools::alpha::tests::holds", {more}"#),
+        )
+        .replace(r#"["words::holds"]"#, &format!("[{more}"));
+    let uncited = [record("other", &["k::cited"], &[])];
+    let reason = "the required targets tools_lib of crate tools and cases of crate tools both \
+                  list a::first";
+    let declared = loaded(&inventory(KERNEL, UNIT, &both), &[], &uncited);
+    assert_eq!(declared, Err(mismatch(reason)));
+}
+
+/// A second target of the holder's crate that holds another job gains a cited test the tools
+/// crate lists, since the rule serves the `workspace` job alone. A test such a target gained from
+/// the catalog is no list of the inventory: where that target stands ahead of the `workspace`
+/// holder, the holder still leaves the test to the tools crate's target, and the declaration
+/// holds the same lists in either order of the two targets. Where the second target's committed
+/// list holds the test, the citation is refused in either order.
+#[test]
+fn the_order_of_two_holders_of_one_crate_decides_no_second_listing() {
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "other""#);
+    let of_other = |record: String| record.replace(r#""job": "workspace""#, r#""job": "other""#);
+    let records = [
+        record("first", &["words::holds"], &[]),
+        of_other(record("second", &["words::holds", "k::shared"], &[])),
+    ];
+    let orders = [
+        inventory(KERNEL, &unit, TOOLS),
+        unit_first(KERNEL, &unit, TOOLS),
+    ];
+    for inventory in &orders {
+        let declared = loaded(inventory, &[], &records).unwrap();
+        assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+        assert_eq!(
+            tests(&declared, "kernel", "unit"),
+            ["u::listed", "words::holds", "k::shared"]
+        );
+        assert_eq!(tests(&declared, "tools", "cases"), ["words::holds"]);
+    }
+    let listing = unit.replace(r#"["u::listed"]"#, r#"["u::listed", "words::holds"]"#);
+    let records = [
+        record("first", &["words::holds"], &[]),
+        of_other(record("second", &["k::shared"], &[])),
+    ];
+    let reason = "the required targets cases of crate tools and unit of crate kernel both list \
+                  words::holds, which a catalog workspace record cites";
+    for inventory in [
+        inventory(KERNEL, &listing, TOOLS),
+        unit_first(KERNEL, &listing, TOOLS),
+    ] {
+        assert_eq!(loaded(&inventory, &[], &records), Err(mismatch(reason)));
+    }
+}
+
+/// A test another crate lists runs on an architecture by its own target's `unbuilt` list, and the
+/// holder's list and ignores say nothing of it. A record whose one test its target declares
+/// unbuilt has no runnable test there and is refused in that crate's name, and in both crates'
+/// names where the holder's crate declares modules unbuilt for the architecture too. Where that
+/// target declares another module unbuilt, the same record declares: the rule is of the test's
+/// module and not of the whole target. The holder's
+/// `unbuilt` list and ignore of the same name leave the declaration standing, and each refuses
+/// the record where no other crate lists the test. A target that ignores a test it requires is
+/// refused by its own crate.
+#[test]
+fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
+    let only = [record("only", &["words::holds"], &[])];
+    let bare = |krate: &str| {
+        mismatch(&format!(
+            "crate {krate} declares unbuilt for aarch64 every runnable test of the catalog workspace records ['only'] in kernel"
+        ))
+    };
+    let unbuilt = |modules: &str| format!(r#""unbuilt": {{"aarch64": ["{modules}"]}}, "#);
+    let tools_unbuilt = |modules: &str| {
+        TOOLS.replace(
+            r#""tests": ["words"#,
+            &(unbuilt(modules) + r#""tests": ["words"#),
+        )
+    };
+    let gated = inventory(KERNEL, UNIT, &tools_unbuilt("words"));
+    assert_eq!(loaded(&gated, &[], &only), Err(bare("tools")));
+    let beside = [record("beside", &["words::holds", "k::cited"], &[])];
+    assert!(loaded(&gated, &[], &beside).is_ok());
+    let apart = inventory(KERNEL, UNIT, &tools_unbuilt("simd"));
+    let declared = loaded(&apart, &[], &only).unwrap();
+    assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+    assert_eq!(tests(&declared, "tools", "cases"), ["words::holds"]);
+    let holder =
+        |modules: &str| KERNEL.replace(r#""catalog""#, &(unbuilt(modules) + r#""catalog""#));
+    let ignoring = [("kernel", "words::holds")];
+    let own = inventory(&holder("words"), UNIT, TOOLS);
+    let declared = loaded(&own, &ignoring, &only).unwrap();
+    assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+    let own = inventory(&holder("words"), UNIT, BARE);
+    assert_eq!(loaded(&own, &[], &only), Err(bare("kernel")));
+    let own = inventory(&holder("absent"), UNIT, BARE);
+    assert_eq!(loaded(&own, &ignoring, &only), Err(bare("kernel")));
+    let ignoring = [("cases", "words::holds")];
+    let refused = loaded(&inventory(&holder("absent"), UNIT, TOOLS), &ignoring, &only);
+    let controls = "crate tools requires controls it ignores in cases: ['words::holds']";
+    assert_eq!(refused, Err(mismatch(controls)));
+    // Both crates declare modules unbuilt for the architecture, and the refusal names both.
+    let both = inventory(&holder("absent"), UNIT, &tools_unbuilt("words"));
+    let reason = "crate kernel declares and crate tools declares unbuilt for aarch64 every runnable test of the catalog workspace records ['only'] in kernel";
+    assert_eq!(loaded(&both, &[], &only), Err(mismatch(reason)));
+}
+
+/// The cited tests that a required target of another crate lists in the checkout, which the
+/// declaration keeps out of a holder's list. A change that adds such a citation names its tests
+/// here, once its review has read whether the holder's crate also holds a test function of the
+/// id: the list alone places a cited test, so an id of both crates is the lister's and the
+/// holder's test of that id is required by no list. The checkout case compares the two lists
+/// sorted, so the names stand here in any order, each once.
+const LISTED_BY_ANOTHER_CRATE: [&str; 0] = [];
+
+/// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
+/// holder of the same crate gained in the checkout: the declaration gives such a holder a test
+/// its job cites once the `workspace` holder no longer lists it. A change that names a test
+/// above names it here too where a later holder gains it, once its review has read that the
+/// later holder's target runs the test.
+const GAINED_BY_A_LATER_HOLDER: [&str; 0] = [];
+
+/// `given_to_the_holder` is the list of `target` of `krate` by the derivation that gives each cited
+/// test to the holder's crate: the target's own tests and, for a target that holds a catalog job,
+/// each test that job's records cite, once and in their order, without the tests another required
+/// target of the crate lists and the ones the registry ignores for the target.
+///
+/// For each other target, an `earlier` entry takes precedence over the inventory's `tests` list.
+fn given_to_the_holder(
+    inventory: &Value,
+    ignored: &HashSet<(String, String)>,
+    catalog: &Value,
+    (krate, target): (&str, &str),
+    earlier: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let required = ["ordinary", krate, "required"];
+    let mut tests = names(inventory, &[&required[..], &[target, "tests"]].concat());
+    let Some(job) = at(inventory, &[&required[..], &[target, "catalog"]].concat()) else {
+        return tests;
+    };
+    let mut others: HashSet<String> = HashSet::new();
+    for (other, witnesses) in entries(inventory, &required) {
+        match earlier.get(&other.to_string()) {
+            _ if *other == target => {}
+            Some(given) => others.extend(given.iter().cloned()),
+            None => others.extend(names(witnesses, &["tests"])),
+        }
+    }
+    let Some(Value::Array(records)) = at(catalog, &["records"]) else {
+        panic!("the catalog holds its records");
+    };
+    let mut seen = HashSet::new();
+    let held = records
+        .iter()
+        .filter(|record| at(record, &["job"]) == Some(job));
+    for test in held.flat_map(cited_tests).map(|test| test.to_string()) {
+        let ignores = ignored.contains(&(target.to_owned(), test.clone()));
+        if seen.insert(test.clone()) && !others.contains(&test) && !ignores {
+            tests.push(test);
+        }
+    }
+    tests
+}
+
+/// `taken_from_holders` checks the declared list of each `required` target under the `ordinary`
+/// member of `inventory`. The expected list is the one [`given_to_the_holder`] returns and, for
+/// the target that holds the `workspace` job, that list less each test behind the target's own
+/// that a `required` list of another crate names. A later target of the same crate receives, as
+/// `earlier`, the lists [`given_to_the_holder`] returned for the targets ahead of it, and never
+/// a declared list: the reference carries its own lists forward. A holder of another job behind
+/// the `workspace` holder may hold, beyond its expected list, a test that holder lost, since the
+/// declaration gives it the test once the `workspace` holder no longer lists it.
+/// `taken_from_holders` returns the tests it left out of a `workspace` holder's list, in the
+/// order it met them, then the tests a later holder gained that way, in that order, and the count
+/// of tests `declared` holds behind the targets' own.
+///
+/// # Errors
+///
+/// For the first target whose declared list, less the tests it gained, differs from the expected
+/// one, `taken_from_holders` returns the crate, the target, the first index at which the lists
+/// differ and the test each list holds there (`None` for a list that ends at that index).
+fn taken_from_holders(
+    inventory: &Value,
+    ignored: &HashSet<(String, String)>,
+    catalog: &Value,
+    declared: &Value,
+) -> Result<(Vec<String>, Vec<String>, usize), String> {
+    let (mut taken, mut gained, mut derived) = (Vec::new(), Vec::new(), 0);
+    for (krate, _) in entries(inventory, &["ordinary"]) {
+        let krate = krate.to_string();
+        let elsewhere: HashSet<String> = entries(inventory, &["ordinary"])
+            .into_iter()
+            .filter(|(other, _)| **other != krate.as_str())
+            .flat_map(|(_, entry)| entries(entry, &["required"]))
+            .flat_map(|(_, witnesses)| names(witnesses, &["tests"]))
+            .collect();
+        let mut given_so_far = HashMap::new();
+        let mut lost: HashSet<String> = HashSet::new();
+        for (target, witnesses) in entries(inventory, &["ordinary", &krate, "required"]) {
+            let (target, own) = (target.to_string(), names(witnesses, &["tests"]).len());
+            let place = (krate.as_str(), target.as_str());
+            let given = given_to_the_holder(inventory, ignored, catalog, place, &given_so_far);
+            let job = at(witnesses, &["catalog"]).and_then(string);
+            let ruled = job.as_deref() == Some(WORKSPACE);
+            let (moved, expected): (Vec<_>, Vec<_>) = given
+                .iter()
+                .enumerate()
+                .partition(|(at, test)| ruled && *at >= own && elsewhere.contains(*test));
+            let expected: Vec<&String> = expected.into_iter().map(|(_, test)| test).collect();
+            let listed = tests(declared, &krate, &target);
+            let (more, found): (Vec<_>, Vec<_>) =
+                listed.iter().enumerate().partition(|(at, test)| {
+                    !ruled && *at >= own && lost.contains(*test) && !given.contains(*test)
+                });
+            let found: Vec<&String> = found.into_iter().map(|(_, test)| test).collect();
+            if found != expected {
+                let at = (0..found.len().min(expected.len()))
+                    .find(|&at| found[at] != expected[at])
+                    .unwrap_or(found.len().min(expected.len()));
+                let (found, expected) = (found.get(at), expected.get(at));
+                return Err(format!(
+                    "{krate}/{target} at {at}: declared {found:?}, expected {expected:?}"
+                ));
+            }
+            derived += listed.len() - own;
+            gained.extend(more.into_iter().map(|(_, test)| test.clone()));
+            let moved: Vec<String> = moved.into_iter().map(|(_, test)| test.clone()).collect();
+            lost.extend(moved.iter().cloned());
+            taken.extend(moved);
+            given_so_far.insert(target, given);
+        }
+    }
+    Ok((taken, gained, derived))
+}
+
+/// `sorted` is `tests` in the order of their bytes, with each repeat kept.
+fn sorted<S: AsRef<str>>(tests: &[S]) -> Vec<&str> {
+    let mut tests: Vec<&str> = tests.iter().map(AsRef::as_ref).collect();
+    tests.sort_unstable();
+    tests
+}
+
+/// The checkout's declared lists are those of the derivation that gives each cited test to the
+/// holder's crate, less the tests a required list of another crate names: [`taken_from_holders`]
+/// holds each target's whole list, in order, to that reference. The tests it finds taken are the
+/// ones [`LISTED_BY_ANOTHER_CRATE`] names, and the tests a later holder gained by such a loss the
+/// ones [`GAINED_BY_A_LATER_HOLDER`] names: no list of the committed catalog changes by the rule
+/// until a record cites a test another crate lists, and the first such record fails this case
+/// until its tests are named there.
+#[test]
+fn the_checkout_s_derived_lists_are_the_holder_s_less_the_named_tests_of_other_crates() {
+    let Committed {
+        inventory,
+        registry,
+        catalog,
+    } = checkout();
+    let ignored: HashSet<(String, String)> = registry
+        .rows()
+        .iter()
+        .map(|row| row.key())
+        .filter(|key| key.cfg == "ordinary")
+        .map(|key| (key.target.to_string(), key.id.to_string()))
+        .collect();
+    let declared = declare(&inventory, &registry, &catalog);
+    let declared = declared.expect("the checkout's inventory declares");
+    let (taken, gained, derived) = taken_from_holders(&inventory, &ignored, &catalog, &declared)
+        .unwrap_or_else(|difference| panic!("{difference}"));
+    assert!(
+        derived > 0,
+        "a holder's list gains the tests its job's records cite"
+    );
+    assert_eq!(
+        sorted(&gained),
+        sorted(&GAINED_BY_A_LATER_HOLDER),
+        "a holder of another job behind the workspace holder of its crate gained a test that a \
+         required target of another crate took from the workspace holder. Check that the later \
+         holder's target runs the test, then name it in GAINED_BY_A_LATER_HOLDER"
+    );
+    assert_eq!(
+        sorted(&taken),
+        sorted(&LISTED_BY_ANOTHER_CRATE),
+        "a workspace record cites a test that a required target of another crate lists, so the \
+         test left the holder's list. Check whether the holder's crate also holds a test function \
+         of that id and which of the two the record means: the rule gives the id to the crate \
+         that lists it and reports no second function. Then name the test in \
+         LISTED_BY_ANOTHER_CRATE"
+    );
+}
+
+/// What [`taken_from_holders`] makes of `declared` for the planted `inventory` and a catalog of
+/// `records`, under the one ignore the planted registry of [`loaded`] holds.
+fn planted(
+    inventory: &str,
+    records: &[String],
+    declared: &Value,
+) -> Result<(Vec<String>, Vec<String>, usize), String> {
+    let catalog = format!(r#"{{"records": [{}]}}"#, records.join(", "));
+    let [inventory, catalog] = [inventory, &catalog].map(|text| json::parse(text).expect("JSON"));
+    let ignored = HashSet::from([("kernel".to_owned(), "g::guest".to_owned())]);
+    taken_from_holders(&inventory, &ignored, &catalog, declared)
+}
+
+/// `declared` with the list of `target` of `krate` replaced by `tests`.
+fn relisted(declared: &Value, (krate, target): (&str, &str), tests: &[&str]) -> Value {
+    let mut declared = declared.clone();
+    let path = ["ordinary", krate, "required", target, "tests"];
+    let Some(list) = at_mut(&mut declared, &path) else {
+        panic!("the declaration lists the target's tests");
+    };
+    let tests = tests.iter().map(|test| Value::String(Text::from(*test)));
+    *list = Value::Array(tests.collect());
+    declared
+}
+
+/// The comparison of the checkout case, on planted lists. It reports exactly the two cited tests
+/// the tools crate lists, in the order it meets them, and the sorted comparison takes them in
+/// either order and no fewer and no repeat. It refuses a declaration that differs otherwise: a
+/// cited test of the holder's that is missing, a test another crate lists that stayed in the
+/// holder's list, a list in another order, and a list of the other crate that lost its test.
+/// Where the tools crate requires nothing it reports no test. Two holders of one crate whose
+/// records cite one test agree with the reference, which gives the test to the first of them.
+/// A test of the tools crate that both cite is reported once as taken, for the holder of the
+/// `workspace` job, and once as gained, for the holder of the other job behind it, whose list
+/// the reference holds without it.
+#[test]
+fn the_comparison_reports_the_tests_another_crate_lists_and_refuses_another_difference() {
+    let records = mixed_and_tool();
+    let listed = inventory(KERNEL, UNIT, TOOLS);
+    let declared = loaded(&listed, &[], &records).unwrap();
+    let (taken, gained, derived) = planted(&listed, &records, &declared).unwrap();
+    assert_eq!(taken, ["words::holds", "tools::alpha::tests::holds"]);
+    assert_eq!(gained, Vec::<String>::new());
+    assert_eq!(derived, 2);
+    let named = ["tools::alpha::tests::holds", "words::holds"];
+    assert_eq!(sorted(&taken), sorted(&named));
+    assert_ne!(sorted(&taken), sorted(&named[..1]));
+    assert_ne!(sorted(&[named[0], named[1], named[1]]), sorted(&named));
+    let differs = |place: (&str, &str), tests: &[&str], difference: &str| {
+        let wrong = relisted(&declared, place, tests);
+        let found = planted(&listed, &records, &wrong);
+        assert_eq!(found, Err(difference.to_owned()));
+    };
+    differs(
+        ("kernel", "kernel"),
+        &["k::control", "k::more"],
+        r#"kernel/kernel at 1: declared Some("k::more"), expected Some("k::cited")"#,
+    );
+    differs(
+        ("kernel", "kernel"),
+        &["k::control", "k::cited", "words::holds", "k::more"],
+        r#"kernel/kernel at 2: declared Some("words::holds"), expected Some("k::more")"#,
+    );
+    differs(
+        ("kernel", "kernel"),
+        &["k::control", "k::more", "k::cited"],
+        r#"kernel/kernel at 1: declared Some("k::more"), expected Some("k::cited")"#,
+    );
+    differs(
+        ("tools", "cases"),
+        &[],
+        r#"tools/cases at 0: declared None, expected Some("words::holds")"#,
+    );
+    let bare = inventory(KERNEL, UNIT, BARE);
+    let declared = loaded(&bare, &[], &records).unwrap();
+    let none = Vec::<String>::new;
+    assert_eq!(planted(&bare, &records, &declared), Ok((none(), none(), 4)));
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "other""#);
+    let twice = inventory(KERNEL, &unit, TOOLS);
+    let of_other = |record: String| record.replace(r#""job": "workspace""#, r#""job": "other""#);
+    let records = [
+        record("first", &["k::shared"], &[]),
+        of_other(record("second", &["k::shared"], &[])),
+    ];
+    let declared = loaded(&twice, &[], &records).unwrap();
+    assert_eq!(
+        tests(&declared, "kernel", "kernel"),
+        ["k::control", "k::shared"]
+    );
+    assert_eq!(tests(&declared, "kernel", "unit"), ["u::listed"]);
+    assert_eq!(
+        planted(&twice, &records, &declared),
+        Ok((none(), none(), 1))
+    );
+    let records = [
+        record("first", &["words::holds"], &[]),
+        of_other(record("second", &["words::holds", "k::shared"], &[])),
+    ];
+    let declared = loaded(&twice, &[], &records).unwrap();
+    assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+    assert_eq!(
+        tests(&declared, "kernel", "unit"),
+        ["u::listed", "words::holds", "k::shared"]
+    );
+    let moved = vec!["words::holds".to_owned()];
+    let once = (moved.clone(), moved, 2);
+    assert_eq!(planted(&twice, &records, &declared), Ok(once));
+    // The gain is accepted for the test the workspace holder lost and for no other: a later
+    // holder's list with one more test differs from the reference.
+    let more = ["u::listed", "words::holds", "k::shared", "k::more"];
+    let wrong = relisted(&declared, ("kernel", "unit"), &more);
+    let difference = r#"kernel/unit at 2: declared Some("k::more"), expected None"#;
+    assert_eq!(
+        planted(&twice, &records, &wrong),
+        Err(difference.to_owned())
+    );
+}

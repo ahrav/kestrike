@@ -130,6 +130,8 @@ impl Bench {
             &checkout,
             members(member(&self.recorded, "checkout"), "checkout"),
         );
+        crate::verify_receipts_replay::manifests(&checkout)
+            .expect("the checkout's crate gets its manifest");
         let lane = checkout.join(LANE);
         let script = fs::read_to_string(&lane).expect("the stand-in lane script reads");
         assert_eq!(script.matches(ONE).count(), 1, "{script}");

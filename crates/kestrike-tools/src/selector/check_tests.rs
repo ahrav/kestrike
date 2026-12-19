@@ -4684,6 +4684,39 @@ fn a_record_that_repeats_a_member_is_the_rule_s_fault() {
     }
 }
 
+/// A record of the workspace job cites a test whose name starts with `storage::` and that no list
+/// holds, so the check routes it to `storage_unit` and misses it in that target's entry. Once a
+/// required target of the tools crate lists the id, it is that crate's test: the cited tests the
+/// check routes hold it no longer, and the problem is gone.
+#[test]
+fn a_cited_test_another_crate_lists_is_routed_to_no_target_of_the_kernel_crate() {
+    let scratch = Top::new();
+    let foreign = "storage::a_case_of_the_tools_crate";
+    scratch.edit("verification/obligations.json", |catalog| {
+        let record = records(catalog)
+            .iter_mut()
+            .find(|record| field(record, "job") == "workspace")
+            .expect("a record of the workspace job");
+        push_name(record, &["tests"], foreign);
+    });
+    let missing = format!(
+        "the cited test {foreign} of storage_unit is missing from storage_unit's tests in scripts/test-inventory.json"
+    );
+    assert!(super::cited(&scratch.loaded()).contains(&Text::from(foreign)));
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert!(found.contains(&missing), "{found:?}");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let listed = format!(r#"{{"tools": {{"modules": ["storage"], "tests": ["{foreign}"]}}}}"#);
+        let Value::Object(tools) = at_mut(inventory, &["ordinary", "kestrike-tools"]) else {
+            panic!("the tools crate's entry is an object");
+        };
+        tools.insert("required", json::parse(&listed).expect("JSON"));
+    });
+    assert!(!super::cited(&scratch.loaded()).contains(&Text::from(foreign)));
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert!(!found.contains(&missing), "{found:?}");
+}
+
 fn without_catalog_jobs(value: &mut Value) {
     match value {
         Value::Object(object) => {
