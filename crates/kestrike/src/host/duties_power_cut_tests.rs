@@ -61,7 +61,8 @@ struct Left {
     store: Shared,
     media: Media,
     acked: Vec<Mutation>,
-    pending: Option<(u8, Vec<u8>)>,
+    pending: Vec<(u8, Vec<u8>)>,
+    writes: (u64, u64),
     durable: usize,
     certified: usize,
     waiting: Vec<(u64, u64)>,
@@ -103,7 +104,16 @@ enum Planted {
 
 thread_local! {
     static PLANTED: Cell<Option<Planted>> = const { Cell::new(None) };
+    static FLIGHTS: Cell<usize> = const { Cell::new(1) };
+    static SIBLING_BODY: Cell<usize> = const { Cell::new(0) };
 }
+
+type Sibling<'w> = (
+    u8,
+    Vec<u8>,
+    crate::storage::WritableFill<'w, 'w, TestPlatform>,
+    usize,
+);
 
 fn planted<R>(planted: Planted, body: impl FnOnce() -> R) -> R {
     struct Cleared;
@@ -297,9 +307,10 @@ fn fill_sized<'w>(
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
-    if !owner.fill_progress(fill).is_ready() {
+    let progress = owner.fill_progress(fill);
+    if !progress.is_ready() {
         let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        if *taken < payload.len() {
+        if *taken < payload.len() || progress.submitted_units < progress.len_units {
             match owner.receive_fill(fill, &payload[*taken..], &mut budget) {
                 Ok(more) => *taken += more,
                 Err(crate::storage::ReceiveError::Revoked) => {
@@ -470,10 +481,12 @@ fn tenure(
             let failure = RefCell::new(None::<String>);
             let (mut mutations, mut published_at) = (0, None);
             let mut filling: Filling<'_> = None;
+            let mut siblings: Vec<Sibling<'_>> = Vec::new();
+            let writes = Cell::new((0_u64, 0_u64));
             let mut target = None::<(u8, Vec<u8>, bool)>;
             let (ended, dead) = (Cell::new(false), Cell::new(false));
             let acked = RefCell::new(Vec::<Mutation>::new());
-            let pending = RefCell::new(None::<(u8, Vec<u8>)>);
+            let pending = RefCell::new(Vec::<(u8, Vec<u8>)>::new());
             let floors = Cell::new((0, 0));
             let publications = Cell::new(0);
             let covers = RefCell::new(Vec::<u8>::new());
@@ -526,6 +539,7 @@ fn tenure(
                             image,
                             acked: acked.borrow().clone(),
                             pending: pending.borrow().clone(),
+                            writes: writes.get(),
                             durable,
                             certified,
                             waiting,
@@ -574,6 +588,8 @@ fn tenure(
                         )));
                     }
                     tick_fills(storage, now);
+                    let report = owner.volume_report();
+                    writes.set((report.writes_submitted, report.write_members));
                     publications.set(published(&duties));
                     if owner.held_invalidations() == 0 {
                         covers_acked.set(covers.borrow().len());
@@ -592,6 +608,52 @@ fn tenure(
                     }
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
+                    }
+                    let mut at = 0;
+                    while at < siblings.len() {
+                        let progress = owner.fill_progress(&siblings[at].2);
+                        if !progress.failed && !progress.is_ready() {
+                            let (n, payload, fill, taken) = &mut siblings[at];
+                            let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+                            let rest = &payload[(*taken).min(payload.len())..];
+                            match owner.receive_fill(fill, rest, &mut budget) {
+                                Ok(more) => *taken += more,
+                                Err(crate::storage::ReceiveError::Revoked) => {
+                                    last.replace(format!("sibling fill of {n}: Revoked"));
+                                    siblings.remove(at).2.abort();
+                                    continue;
+                                }
+                                Err(_) => {}
+                            }
+                            at += 1;
+                            continue;
+                        }
+                        let (n, payload, fill, _) = siblings.remove(at);
+                        if progress.failed {
+                            fill.abort();
+                            if shape.faults.is_none() {
+                                failure.replace(Some(format!("object {n}: the sibling FILL's write failed")));
+                            }
+                            continue;
+                        }
+                        let mut budget = WorkBudget::new(1024);
+                        match owner.publish_fill(fill, u64::MAX, 2, &mut budget) {
+                            Ok(_) => {
+                                held.insert(n, payload.clone());
+                                acked.borrow_mut().push(Mutation::Fill(n, payload));
+                                mutations += 1;
+                            }
+                            Err(refusal @ (FillPublishError::History | FillPublishError::Superseded)) => {
+                                last.replace(format!("sibling fill of {n}: {refusal:?}"));
+                                if refusal == FillPublishError::History {
+                                    histories.set(histories.get() + 1);
+                                }
+                            }
+                            Err(FillPublishError::Closed) if shape.faults.is_some() => {}
+                            Err(other) => {
+                                failure.replace(Some(format!("object {n}: the sibling FILL refused {other:?}")));
+                            }
+                        }
                     }
                     if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
                         published_at = Some(mutations);
@@ -652,8 +714,32 @@ fn tenure(
                                 target = None;
                             }
                             true => {
+                                let opening = filling.is_none();
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
-                                pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if opening && filling.is_some() {
+                                    let mut riding: Vec<u8> = siblings.iter().map(|sibling| sibling.0).collect();
+                                    riding.push(n);
+                                    for rank in 1..FLIGHTS.get() {
+                                        let from = choices.next(keys.len() as u64) as usize;
+                                        let free = |key: &u8| !riding.contains(key) && !covers.borrow().contains(key);
+                                        let other = (0..keys.len())
+                                            .map(|step| keys[(from + step) % keys.len()])
+                                            .find(free);
+                                        let Some(other) = other else { break };
+                                        let serial = (1 << 40) | (*fills << 8) | rank as u64;
+                                        let size = match SIBLING_BODY.get() {
+                                            0 => shape.body,
+                                            size => size,
+                                        };
+                                        let body = sized(other, serial, size);
+                                        let reserved = try_reserve_at(storage, &object_key(other), 4, body.len() - 4);
+                                        let Some(mut fill) = reserved else { continue };
+                                        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+                                        let taken = owner.receive_fill(&mut fill, &body, &mut budget).unwrap_or(0);
+                                        riding.push(other);
+                                        siblings.push((other, body, fill, taken));
+                                    }
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -690,7 +776,14 @@ fn tenure(
                         first_ack.set(Some(turns));
                     }
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                    ended.set(!mutating && idle);
+                    let mut flying: Vec<(u8, Vec<u8>)> = (siblings.iter())
+                        .map(|(n, payload, ..)| (*n, payload.clone()))
+                        .collect();
+                    if let (Some((n, payload, true)), true) = (target.as_ref(), filling.is_some()) {
+                        flying.push((*n, payload.clone()));
+                    }
+                    pending.replace(flying);
+                    ended.set(!mutating && idle && siblings.is_empty());
                     exit
                 },
             );
@@ -714,7 +807,8 @@ fn tenure(
                 store: stage.store.clone(),
                 media: stage.media.clone(),
                 acked: acked.take(),
-                pending: None,
+                pending: Vec::new(),
+                writes: writes.get(),
                 durable,
                 certified,
                 waiting: Vec::new(),
@@ -1127,8 +1221,8 @@ fn prefix_and_marks(
             Got::Other(outcome) => marks.push(format!("GET: object {n} ended {outcome}")),
             Got::Bytes(bytes) => {
                 let wrote = |mutation: &Mutation| matches!(mutation, Mutation::Fill(of, payload) if of == n && payload == bytes);
-                let pending = (left.pending.as_ref())
-                    .is_some_and(|(of, payload)| of == n && payload == bytes);
+                let pending =
+                    (left.pending.iter()).any(|(of, payload)| of == n && payload == bytes);
                 if start.get(n) != Some(bytes) && !left.acked.iter().any(wrote) && !pending {
                     marks.push(format!("BYTES: object {n} serves bytes no FILL wrote"));
                 }
@@ -1162,11 +1256,17 @@ fn prefix_and_marks(
         )),
         Some(_) => {}
         None => {
-            let mut whole = state_after(start, &left.acked, left.acked.len());
-            if let Some((n, payload)) = &left.pending {
-                whole.insert(*n, payload.clone());
-            }
-            if whole == shown {
+            let whole = state_after(start, &left.acked, left.acked.len());
+            let awaited = (1_u32..1 << left.pending.len()).any(|mask| {
+                let mut with = whole.clone();
+                for (at, (n, payload)) in left.pending.iter().enumerate() {
+                    if mask >> at & 1 == 1 {
+                        with.insert(*n, payload.clone());
+                    }
+                }
+                with == shown
+            });
+            if awaited {
                 marks.push(
                     "PENDING: the restart serves the FILL that awaited publication".to_owned(),
                 );
@@ -1325,11 +1425,13 @@ fn sweep(
         None,
     )?;
     let mut lines = vec![format!(
-        "sweep seed {seed} prior {prior}: rounds {}..={} ledger {} publications {} start {:?}",
+        "sweep seed {seed} prior {prior}: rounds {}..={} ledger {} publications {} writes {}/{} start {:?}",
         whole.first,
         whole.rounds,
         whole.acked.len(),
         whole.publications,
+        whole.writes.0,
+        whole.writes.1,
         held.keys()
     )];
     let last = match shape.window {
@@ -1388,6 +1490,12 @@ fn sweep(
                 left.covers.len(),
                 left.released,
             );
+            line.push_str(&format!(
+                " writes {}/{} flying {}",
+                left.writes.0,
+                left.writes.1,
+                left.pending.len()
+            ));
             let mut marks = Vec::new();
             let mut served_prefix = None;
             let mut dropped = false;
@@ -2771,4 +2879,124 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         earlier.len(),
         "{earlier:#?}"
     );
+}
+
+/// Runs `body` with `flights` FILLs opened together, siblings of `sibling` body bytes (0 takes the shape's) and
+/// storages built at `write_join`, and restores the thread's three cells behind it.
+fn joining<R>(flights: usize, write_join: u32, sibling: usize, body: impl FnOnce() -> R) -> R {
+    struct Restored;
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            FLIGHTS.set(1);
+            SIBLING_BODY.set(0);
+            crate::storage::warm_sim::WRITE_JOIN.with(|cell| cell.set(0));
+        }
+    }
+    let _restored = Restored;
+    FLIGHTS.set(flights);
+    SIBLING_BODY.set(sibling);
+    crate::storage::warm_sim::WRITE_JOIN.with(|cell| cell.set(write_join));
+    body()
+}
+
+/// The payload write commands and their members that the uncut tenure of `swept` submitted.
+fn payload_writes(swept: &Swept) -> (u64, u64) {
+    let line = &swept.lines[0];
+    let counts = (line.split(" writes ").nth(1))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|counts| counts.split_once('/'))
+        .expect("the sweep's first line holds the tenure's payload writes");
+    let number = |text: &str| text.parse().expect("a count");
+    (number(counts.0), number(counts.1))
+}
+
+/// The rows of `swept` whose cut met a payload command of `units` units waiting at the device, and those among
+/// them in which the cut changed bytes of the command.
+fn joined_waiting(swept: &Swept, units: u64) -> (usize, usize) {
+    let waits = |row: &&Row| {
+        (row.waits.iter())
+            .any(|&(unit, count)| count == units && region_of(unit).starts_with("payload"))
+    };
+    let rows: Vec<&Row> = swept.rows.iter().filter(waits).collect();
+    let landed = rows.iter().filter(|row| row.landed.contains("payload"));
+    (rows.len(), landed.count())
+}
+
+#[test]
+fn a_cut_at_every_round_of_a_tenure_whose_fills_share_a_write_command_restarts_on_a_durable_prefix_of_the_ledger()
+ {
+    for (seed, prior) in [(1, 0), (2, 1)] {
+        let joined = joining(4, 16_384, 0, || swept(seed, prior, 4, PLAIN, Base::Warm));
+        unmarked("joined", &joined);
+        let (commands, members) = payload_writes(&joined);
+        assert!(
+            members >= 2 * commands,
+            "seed {seed}: {members} members in {commands} commands"
+        );
+        let (waited, landed) = joined_waiting(&joined, 4);
+        assert!(waited > 0 && landed > 0, "seed {seed}: {waited} {landed}");
+        let short = |row: &&Row| row.prefix.is_some_and(|prefix| prefix < row.ledger);
+        assert!(joined.rows.iter().any(|row| short(&row)), "seed {seed}");
+        let apart = joining(4, 0, 0, || swept(seed, prior, 4, PLAIN, Base::Warm));
+        unmarked("four fills, one a command", &apart);
+        let (commands, members) = payload_writes(&apart);
+        assert_eq!(commands, members, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_cut_at_every_round_of_a_tenure_whose_fills_share_a_write_command_is_taken_over_on_a_durable_prefix_of_the_ledger()
+ {
+    let shape = Shape {
+        takeover: true,
+        ..PLAIN
+    };
+    for (seed, prior) in [(1, 0), (2, 1)] {
+        let joined = joining(4, 16_384, 0, || swept(seed, prior, 4, shape, Base::Warm));
+        unmarked("joined, taken over", &joined);
+        let (waited, landed) = joined_waiting(&joined, 4);
+        assert!(waited > 0 && landed > 0, "seed {seed}: {waited} {landed}");
+    }
+}
+
+#[test]
+fn a_cut_at_every_round_under_store_faults_of_a_tenure_whose_fills_share_a_write_command_restarts_on_a_durable_prefix_of_the_ledger()
+ {
+    let shape = Shape {
+        faults: Some(7),
+        ..PLAIN
+    };
+    let joined = joining(4, 16_384, 0, || swept(2, 1, 4, shape, Base::Warm));
+    unmarked("joined, store faults", &joined);
+    let (commands, members) = payload_writes(&joined);
+    assert!(
+        members > commands,
+        "{members} members in {commands} commands"
+    );
+}
+
+#[test]
+fn a_cut_at_every_round_of_a_tenure_whose_long_segments_go_out_behind_waiting_runs_restarts_on_a_durable_prefix_of_the_ledger()
+ {
+    let shape = Shape {
+        body: 6000,
+        ..PLAIN
+    };
+    for write_join in [4096, 8192] {
+        let mixed = joining(4, write_join, 40, || swept(1, 1, 8, shape, Base::Warm));
+        unmarked("a long segment among short ones", &mixed);
+        let (waited, landed) = joined_waiting(&mixed, 2);
+        assert!(
+            waited > 0 && landed > 0,
+            "join {write_join}: {waited} {landed}"
+        );
+        let (commands, members) = payload_writes(&mixed);
+        match write_join {
+            4096 => assert_eq!(commands, members, "a join of one unit holds one member"),
+            _ => assert!(
+                members > commands,
+                "{members} members in {commands} commands"
+            ),
+        }
+    }
 }

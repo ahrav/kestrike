@@ -6,6 +6,11 @@ use crate::storage::{Decision, FillPublishError, ReceiveError, WritableFill};
 
 const WIDE: u8 = 24;
 
+thread_local! {
+    static FLIGHTS: Cell<usize> = const { Cell::new(1) };
+    static DEFECT: Cell<Option<Defect>> = const { Cell::new(None) };
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Rates {
     read_fail: u64,
@@ -129,6 +134,8 @@ struct Counts {
     raced: u64,
     stale: u64,
     publications: u64,
+    writes: u64,
+    members: u64,
     refusals: BTreeMap<String, u64>,
     odd: BTreeMap<String, u64>,
 }
@@ -316,6 +323,8 @@ fn serve<'w>(
     let mut failed = Vec::new();
     let (mut warm, mut log) = (None, None);
     let mut flight: Option<Flight<'w>> = None;
+    let mut wings: Vec<Flight<'w>> = Vec::new();
+    let mut written = (0_u64, 0_u64);
     let mut asked: BTreeMap<u8, u64> = BTreeMap::new();
     let mut turn = 0_u64;
     let (ending, _) = stage.serve_until(
@@ -374,6 +383,8 @@ fn serve<'w>(
             }
             let exit = duties.turn(owner, now);
             tick_fills(storage, now);
+            let report = owner.volume_report();
+            written = (report.writes_submitted, report.write_members);
             warm.get_or_insert_with(|| owner.recovery_report());
             log = (storage.with_suffix(|log| (log.head(), log.durable()))).ok();
             if let Some(status) = link.status.take() {
@@ -389,11 +400,15 @@ fn serve<'w>(
                 return exit;
             }
             turn += 1;
+            let mut hatched = false;
             if tenure.stop_at.is_some_and(|at| turn >= at) {
                 ended.set(true);
             } else if turn > tenure.turns {
                 if let Some(flight) = flight.take() {
                     flight.fill.abort();
+                }
+                for wing in wings.drain(..) {
+                    wing.fill.abort();
                 }
                 let idle = storage.with_suffix(|log| log.idle()).unwrap_or(true);
                 let waits = owner.held_invalidations() > 0;
@@ -436,15 +451,55 @@ fn serve<'w>(
                                 turns: 0,
                                 raced: false,
                             });
+                            hatched = true;
+                            for _ in 1..FLIGHTS.get() {
+                                let from = choices.next(keys.len() as u64) as usize;
+                                let other = (0..keys.len())
+                                    .map(|step| keys[(from + step) % keys.len()])
+                                    .find(|key| {
+                                        *key != n && wings.iter().all(|wing| wing.n != *key)
+                                    });
+                                let Some(other) = other else { break };
+                                book.serial += 1;
+                                let version = book.serial;
+                                let body = super::body(other, version);
+                                book.versions
+                                    .entry((other, body.clone()))
+                                    .or_insert(version);
+                                match begin(storage, other, version) {
+                                    Ok(fill) => wings.push(Flight {
+                                        fill,
+                                        n: other,
+                                        version,
+                                        body,
+                                        taken: 0,
+                                        turns: 0,
+                                        raced: false,
+                                    }),
+                                    Err(refusal) => bump(&mut counts.refusals, refusal),
+                                }
+                            }
                         }
                         Err(refusal) => bump(&mut counts.refusals, refusal),
                     }
+                }
+            }
+            if !hatched && !ended.get() && turn <= tenure.turns {
+                for wing in std::mem::take(&mut wings) {
+                    wings.extend(step(
+                        owner,
+                        &mut book,
+                        &asked,
+                        wing,
+                        (&mut counts, &mut marks),
+                    ));
                 }
             }
             exit
         },
     );
     counts.gets = gets;
+    (counts.writes, counts.members) = written;
     counts.odd = odd;
     counts.publications = (duties.capture.as_ref()).map_or(0, |capture| capture.published);
     marks.extend(read_marks);
@@ -493,6 +548,7 @@ struct Site {
     book: Book,
     choices: Choices,
     fault: Option<ReadFault>,
+    defect: Option<Defect>,
 }
 
 impl Site {
@@ -504,6 +560,7 @@ impl Site {
             book: Book::warm(),
             choices: Choices::of(seed),
             fault: None,
+            defect: DEFECT.get(),
         }
     }
 
@@ -526,6 +583,7 @@ impl Site {
                 laid: [0; 4],
             }),
             fault: self.fault.take(),
+            defect: self.defect,
             ..Tap::default()
         }));
         let armed = Rc::new(Cell::new(0));
@@ -562,7 +620,11 @@ impl Site {
         Step {
             ended: ran.unwrap_or_else(Ended::Unwound),
             dropped: before && !after,
-            laid: tap.storm.as_ref().map_or([0; 4], |storm| storm.laid),
+            laid: {
+                let mut laid = tap.storm.as_ref().map_or([0; 4], |storm| storm.laid);
+                laid[3] += tap.failed[1];
+                laid
+            },
             armed: armed.get(),
             overflow: tap.overflow,
         }
@@ -626,6 +688,8 @@ impl Stats {
                 sum.raced += counts.raced;
                 sum.stale += counts.stale;
                 sum.publications += counts.publications;
+                sum.writes += counts.writes;
+                sum.members += counts.members;
                 for (label, count) in &counts.refusals {
                     *sum.refusals.entry(label.clone()).or_insert(0) += count;
                 }
@@ -1075,6 +1139,7 @@ fn fork(site: &Site) -> Site {
         book: site.book.clone(),
         choices: Choices::of(77),
         fault: None,
+        defect: site.defect,
     }
 }
 
@@ -1190,5 +1255,99 @@ fn an_invalidate_bars_its_versions_from_its_call_through_page_writes_of_unknown_
     assert!(
         armed > 100 && revoked > 200 && stale > 200,
         "{armed} {revoked} {stale}"
+    );
+}
+
+/// Restores the thread's FILLs in flight, standing defect, `write_join` and watermarks when dropped.
+struct Staged;
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        FLIGHTS.set(1);
+        DEFECT.set(None);
+        crate::storage::warm_sim::WRITE_JOIN.with(|cell| cell.set(0));
+        crate::storage::warm_sim::MARKS.with(|cell| cell.set(None));
+    }
+}
+
+fn staged(flights: usize, write_join: u32) -> Staged {
+    FLIGHTS.set(flights);
+    crate::storage::warm_sim::WRITE_JOIN.with(|cell| cell.set(write_join));
+    Staged
+}
+
+#[test]
+fn a_storm_over_tenures_whose_fills_share_a_write_command_leaves_a_volume_that_opens_and_serves_its_ledger()
+ {
+    let (mut writes, mut members, mut failed, mut lies) = (0, 0, 0, 0);
+    for rates in [CALM, HONEST, LYING] {
+        for seed in SEEDS {
+            let _staged = staged(4, 16_384);
+            let chain = settled(seed, rates);
+            let (stats, counts) = (&chain.stats, &chain.stats.counts);
+            if rates.read_lie == 0 {
+                assert!(
+                    !counts.odd.contains_key("Failed(IntegrityError)"),
+                    "seed {seed}: {:?}",
+                    counts.odd
+                );
+            }
+            writes += counts.writes;
+            members += counts.members;
+            failed += refused(counts, "fill write failed");
+            lies += stats.laid[1] + stats.laid[2];
+        }
+    }
+    assert!(
+        members >= 2 * writes,
+        "{members} members in {writes} commands"
+    );
+    assert!(
+        failed > 0 && lies > 0,
+        "the storms fail a write and lie: {failed} {lies}"
+    );
+}
+
+#[test]
+fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command() {
+    let unit = crate::storage::warm_sim::PREFIX + 20;
+    let under = |write_join: u32| {
+        let _staged = staged(4, write_join);
+        crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));
+        DEFECT.set(Some(Defect {
+            unit,
+            span: 1,
+            reads: false,
+            writes: true,
+            times: u64::MAX,
+        }));
+        let (mut commands, mut fills, mut incarnations) = (0, 0, 0);
+        for seed in SEEDS {
+            let chain = settled(seed, CALM);
+            let stats = &chain.stats;
+            commands += stats.laid[3];
+            fills += refused(&stats.counts, "fill write failed");
+            incarnations += stats.incarnations;
+            let fired: Vec<&&str> = (stats.rows.keys())
+                .filter(|row| **row != "handoff-due")
+                .collect();
+            assert!(fired.is_empty(), "seed {seed}: {fired:?}");
+        }
+        (commands, fills, incarnations)
+    };
+    let (commands, fills, incarnations) = under(0);
+    assert!(
+        commands > incarnations,
+        "maintenance returns the unit and a later FILL takes it: {commands} {incarnations}"
+    );
+    assert!(
+        fills <= commands,
+        "a command of one member fails one FILL: {fills} {commands}"
+    );
+    let (commands, fills, incarnations) = under(16_384);
+    assert!(commands > incarnations, "{commands} {incarnations}");
+    assert!(
+        2 * fills > 3 * commands,
+        "a failed command of several members fails each of them: {fills} {commands}"
     );
 }
