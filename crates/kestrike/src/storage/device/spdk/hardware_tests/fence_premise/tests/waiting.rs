@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 
+use super::super::issue::{Reports, reports_in};
 use super::super::pace::Pace;
 use super::super::reading::Word;
 use super::super::session::{Inputs, pair};
@@ -188,6 +189,38 @@ fn the_issuers_fence_follows_its_seeded_wait_and_its_register_and_its_medium_the
     );
     // The holder's admission behind its four commands, then the issuer's behind the eighth.
     assert_eq!(issued.admissions, [(4, false), (8, false)]);
+}
+
+/// The count of the issuer's waiting Reports is as wide as its widest wait. Behind its first trial the issuer
+/// waits the window, a minute and the word's margin for the holder's pair to hold, with a Report every 10 ms. At
+/// the widest window and margin the inputs admit, 63 bits of nanoseconds each, that wait fills the side's clock
+/// and takes more Reports than 32 bits count, and the count's type holds their number whole. No loop runs: the
+/// case reads the wait and its Reports as the issuer's step computes them, beside the default plan's.
+#[test]
+fn the_count_of_waiting_reports_holds_the_reports_of_the_widest_wait() {
+    let of = |window: u64, word: u64| Inputs {
+        record: PathBuf::new(),
+        region: u64::from(UNIT),
+        seed: 7,
+        region_bytes: u64::from(UNIT),
+        trials: 2,
+        window,
+        interval: PLAN.1,
+        word,
+    };
+    let default = of(120_000 * MS, 60_000 * MS);
+    let waits = (default.holder_wait(0), default.holder_wait(1));
+    assert_eq!(waits, (180_000 * MS, 240_000 * MS));
+    assert_eq!(reports_in(waits.1), 24_002);
+    let widest = of(u64::MAX / 2, u64::MAX / 2);
+    let wait = widest.holder_wait(1);
+    assert_eq!(wait, u64::MAX, "the widest wait fills the side's clock");
+    let most: Reports = reports_in(wait);
+    assert_eq!(u128::from(most), u128::from(wait) / u128::from(10 * MS) + 2);
+    assert!(
+        u128::from(most) > u128::from(u32::MAX),
+        "{most} Reports fit 32 bits"
+    );
 }
 
 /// The seeded wait lies between 1.0 and 3.0 seconds and is a function of the run's seed and the trial. Over 64

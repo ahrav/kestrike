@@ -17,6 +17,21 @@ use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, Fenced, Rese
 /// The nanoseconds between two Reports of an issuer that waits for the holder's pair to hold.
 const REPORT_GAP: u64 = 10_000_000;
 
+/// The count of an issuer's waiting Reports. A wait takes a Report every [`REPORT_GAP`], and the widest wait
+/// the inputs admit, a window and a word's margin of 63 bits of nanoseconds each, takes more of them than 32
+/// bits count: [`reports_in`] states how many, and this type holds that count whole.
+pub(super) type Reports = u64;
+
+/// The most Reports an issuer's wait of `wait` nanoseconds takes: one at its start, one every [`REPORT_GAP`]
+/// while it lasts, and the one that ends it.
+pub(super) const fn reports_in(wait: u64) -> Reports {
+    wait / REPORT_GAP + 2
+}
+
+/// The count's width as an inequality: the longest wait a clock of 64 bits of nanoseconds holds takes more
+/// Reports than 32 bits count.
+const _: () = assert!(reports_in(u64::MAX) > u32::MAX as Reports);
+
 /// The fence a side sent: the times around the Preempt-and-Abort on the side's clock, how the command ended, and
 /// what the confirming Report showed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +71,14 @@ impl Inputs {
         let mut seeded = crate::storage::seeded::SplitMix64::new(self.seed ^ u64::from(trial));
         1_000_000_000 + seeded.below(2_000_000_001)
     }
+
+    /// The nanoseconds an issuer waits ahead of `trial` for the holder's pair to hold: the window and a minute,
+    /// and behind the first trial the margin of its word longer, since the holder takes the reservation back
+    /// only behind that word and may look for it through that margin.
+    pub(super) fn holder_wait(&self, trial: u32) -> u64 {
+        let margin = if trial > 0 { self.word } else { 0 };
+        self.patience().saturating_add(margin)
+    }
 }
 
 /// What the scans of trial `number`'s region are taken with.
@@ -89,13 +112,9 @@ fn preempt<D: Disk>(
     holder: Pair,
 ) -> Result<Fenced, String> {
     let (own, bounds, pace) = (side.steps.own, side.steps.bounds, side.steps.pace);
-    let margin = if trial.number > 0 {
-        side.inputs.word
-    } else {
-        0
-    };
-    let patience = side.inputs.patience().saturating_add(margin);
-    let (deadline, mut waited) = (pace.now().saturating_add(patience), 0_u32);
+    let patience = side.inputs.holder_wait(trial.number);
+    let deadline = pace.now().saturating_add(patience);
+    let mut waited: Reports = 0;
     let seen = loop {
         let seen = side.steps.report(table)?;
         match seen.holding(&bounds) {
