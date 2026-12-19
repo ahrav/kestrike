@@ -104,6 +104,8 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
     })
 }
 
+pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
+
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
 /// the lane's test build on a host of `arch`.
 ///
@@ -111,7 +113,8 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
 ///
 /// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
-/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`.
+/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`], `target_arch` and
+/// `feature` when its value appears in [`LANE_FEATURES_OFF`].
 pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     let formula = weighed(predicate)?;
     cfg_truth(&formula, |name, value| {
@@ -121,6 +124,7 @@ pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
                 .find(|(option, _)| *option == name)
                 .map(|&(_, held)| held),
             Some(value) if name == "target_arch" => Some(value == arch.name()),
+            Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&value) => Some(false),
             Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
         };
         held.ok_or_else(|| {

@@ -82,6 +82,20 @@ pub(crate) struct Rounds<'w> {
     pub(crate) skip: Cell<u64>,
 }
 
+/// The `u64` argument is the round number.
+pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
+
+thread_local! {
+    pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+}
+
+pub(crate) type RefusedObserver =
+    Box<dyn for<'s, 'a, 'm> FnMut(&mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>)>;
+
+thread_local! {
+    pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
@@ -132,6 +146,11 @@ impl Rounds<'_> {
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
         assert!(turn < 20_000, "the tenure never ended");
+        ROUND_START.with(|observer| {
+            if let Some(observer) = observer.borrow_mut().as_mut() {
+                observer(turn, &self.control);
+            }
+        });
         let now = turn * ROUND_US + self.skip.get();
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
@@ -326,11 +345,21 @@ pub(crate) fn staged_restart_as<R>(
     (volume, registry): ((Shared, Media), Control),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_restart_as_on(identity, (volume, registry), || storage(1), body)
+}
+
+/// [`staged_restart_as`] over the storage `make` builds.
+pub(crate) fn staged_restart_as_on<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
@@ -493,7 +522,12 @@ fn staged_reading_by<R>(
     });
     let owner = match owner {
         Ok(owner) => owner,
-        Err(unbrought) => {
+        Err(mut unbrought) => {
+            REFUSED.with(|observer| {
+                if let Some(observer) = observer.borrow_mut().as_mut() {
+                    observer(&mut unbrought);
+                }
+            });
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
             eprintln!("the bring-up ended {exit:?} with {outcome:?}");
@@ -586,7 +620,7 @@ impl<'w> Stage<'w> {
 
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
-fn take_over(registry: &Control, media: &Media, store: &Shared) {
+pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();

@@ -204,7 +204,7 @@ impl Drop for Reservation<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
     let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
     if latch.load(Ordering::Acquire) {
@@ -328,12 +328,12 @@ unsafe extern "C" {
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+/// In test and measure builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
 fn held_stream() -> *mut sys::FILE {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     // SAFETY: the call reads the shim's own state under the shim's lock.
     return unsafe { sys::spdk_sys_log_stream() };
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "measure")))]
     std::ptr::null_mut()
 }
 
@@ -451,6 +451,7 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
 }
 
 /// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
+/// `echo` drops a write's error: a failed write leaves the echo incomplete, and each caller keeps the captured log and acts on the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
@@ -499,12 +500,12 @@ impl Environment {
         Reservation::take(&INITIALIZED)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
         ahead_of(&INITIALIZED, install)
     }
