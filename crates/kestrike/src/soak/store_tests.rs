@@ -1726,6 +1726,73 @@ fn a_failed_directory_sync_refuses_every_key_whose_create_ended_ahead_of_its_syn
 }
 
 #[test]
+fn a_create_whose_look_at_its_name_and_directory_sync_both_fail_is_refused_as_unsynced() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    use crate::bind::{INTERRUPTED, OPEN_RETRIES};
+
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut seen = Vec::new();
+    for (case, faulted) in [("look and sync", true), ("look", false)] {
+        let state = state(&format!("unlooked-{}", case.replace(' ', "-")));
+        let fault = sync_fault(&state);
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::from_iter(faulted.then_some((RecordStep::DirectorySync, fault))),
+            reached: Vec::new(),
+            observe: Box::new(|step| {
+                if step == RecordStep::Rename {
+                    INTERRUPTED.set(OPEN_RETRIES + 1);
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let created = store.write(&key, &Write::Create(b"one".to_vec()));
+        assert_eq!(
+            INTERRUPTED.replace(0),
+            0,
+            "premise, {case}: the look at the record's name took every interrupted open"
+        );
+        let text = |item: Item| String::from_utf8(item.value).unwrap();
+        let read = store.read(&key).map(|item| item.map(text));
+        let exact = Write::Exact {
+            expect: Version::FIRST,
+            value: b"two".to_vec(),
+        };
+        let written = store.write(&key, &exact);
+        let script = SCRIPT.take().expect("the script this case set");
+        let syncs = |step: &&(RecordStep, _)| step.0 == RecordStep::DirectorySync;
+        let syncs = script.reached.iter().filter(syncs).count();
+        seen.push((case, created, read, written, syncs, script.outcomes.len()));
+        drop(store);
+        remove(&state);
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "look and sync",
+                Outcome::Unknown,
+                Err(Unavailable),
+                Outcome::NotCommitted(Refusal::Unsent),
+                1,
+                0
+            ),
+            (
+                "look",
+                Outcome::Unknown,
+                Ok(Some("one".to_owned())),
+                Outcome::Committed(Version::new(2).unwrap()),
+                2,
+                0
+            ),
+        ],
+        "a create whose look at the record's name behind the rename fails, with the create's directory sync \
+         failed or passed: the create, a read, an exact write, the directory syncs reached and the scripted \
+         outcomes left unreached. Behind the failed sync the key is refused with no further sync; behind the \
+         passing one the read syncs the directory once more and settles the key"
+    );
+}
+
+#[test]
 fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;

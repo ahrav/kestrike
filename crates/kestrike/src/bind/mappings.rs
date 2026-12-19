@@ -640,11 +640,14 @@ impl Mappings {
     /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
     /// read as the link itself, and `synced` the directory sync that followed it. A record's name that links
     /// another file than the one written refuses ahead of the sync's own result.
+    /// When `installed` fails, `confirmed` returns the `synced` error if both failed, or the `installed` error if
+    /// `synced` succeeded.
     fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
-        if !installed? {
-            return Err(Unconfirmed::Installed.error());
+        match installed {
+            Ok(true) => synced,
+            Ok(false) => Err(Unconfirmed::Installed.error()),
+            Err(looked) => synced.and(Err(looked)),
         }
-        synced
     }
 
     /// Removes the file at `path` durably.
