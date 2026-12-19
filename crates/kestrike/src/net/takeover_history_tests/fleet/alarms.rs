@@ -429,7 +429,13 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             &["hold-device", "volume-lost", "volume-unnamed"]
         }
         Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
-        DeposedCandidate => &["attach-closed", "host-silent"],
+        DeposedCandidate => &[
+            "attach-closed",
+            "host-silent",
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+        ],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
