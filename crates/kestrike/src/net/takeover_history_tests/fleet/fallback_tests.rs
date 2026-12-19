@@ -2314,6 +2314,7 @@ fn the_end_faults_name_a_cells_shard_by_its_row_under_reordered_histories() {
     let standing = oracles::EndFaults {
         impaired: BTreeSet::from([BESIDE]),
         held: BTreeSet::new(),
+        plane_down: BTreeSet::new(),
     };
     assert_eq!(report.end_faults(), standing);
     let (beside, lost) = (BESIDE as usize - 1, LOST as usize - 1);

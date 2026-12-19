@@ -3696,6 +3696,84 @@ fn the_drawn_cycles_under_dropped_heals_fail_the_unscripted_rule_at_the_outage_t
     }
 }
 
+#[test]
+fn a_served_shard_s_loss_unconfirmed_passes_f5_only_while_its_zone_s_control_plane_stays_down() {
+    let stale = "a shard that serves with an enrolled standby carries a blocker";
+    assert_eq!(stale, oracles::STALE_BLOCKER);
+    use super::cycles::{FIRST_ROUND, SPAN_ROUNDS};
+    let report = planted(Config::large(6), Plant::Unhealed, 0);
+    let f5 = |report: &Report| {
+        let faults = (&report.volumes, &report.end_faults());
+        oracles::settled(&report.evidence.settled, &report.recon, faults)
+    };
+    let fails = |shard: u32, blocker: Blocker| {
+        let at = format!("shard {shard} {:?}", Some(blocker));
+        Verdict::Fail(oracles::STALE_BLOCKER, at)
+    };
+    let zone_1: BTreeSet<u32> = (1..=8).collect();
+    let [plane] = &report.degraded.planes[..] else {
+        panic!("one outage: {:?}", report.degraded.planes);
+    };
+    assert_eq!(
+        (plane.zone, plane.fired, plane.healed),
+        (1, FIRST_ROUND + 5 * SPAN_ROUNDS, None),
+        "F5 passes a served shard's `LossUnconfirmed` only while both the degraded log and the script leave its \
+         zone's control plane down at the run's end. On the dropped-heals run of root 6 zone 1's plane stays down \
+         from its firing to the end and shards 1 to 8 end served under `LossUnconfirmed`: the run passes F5. A copy \
+         whose degraded log heals the outage, one whose script keeps the outage's heal, one that moves the blocker \
+         to shard 10 of zone 2, and one that gives shard 1 another blocker each fail `STALE_BLOCKER` at that shard"
+    );
+    assert_eq!(
+        report.end_faults().plane_down,
+        zone_1,
+        "`EndFaults::plane_down` holds each shard that the report's shard rows place in a zone whose control plane \
+         is down at the run's end by both records: the degraded log holds the zone's outage with no heal, and the \
+         script's outages of the zone fire at a bound round and keep their heal unless the run plants \
+         `Plant::Unhealed`"
+    );
+    for row in &report.evidence.settled {
+        let shard = row.shard.get();
+        let carried = match zone_1.contains(&shard) {
+            true => Some(Blocker::LossUnconfirmed),
+            false => row.blocker,
+        };
+        assert_eq!((row.served, row.blocker), (true, carried), "shard {shard}");
+        assert!(
+            row.settled(),
+            "the settle phase's reading of one shard: a served shard carries no blocker, `VolumeImpaired` or \
+             `LossUnconfirmed`, and an unserved shard carries a blocker; F5 reads a served shard's \
+             `LossUnconfirmed` at the run's end, where it holds only while `EndFaults::plane_down` names the \
+             shard: {row:?}"
+        );
+    }
+    assert_eq!(f5(&report), Verdict::Pass);
+    let mut healed = report.clone();
+    healed.degraded.planes[0].healed = Some(report.degraded.end);
+    assert_eq!(healed.end_faults().plane_down, BTreeSet::new());
+    assert_eq!(f5(&healed), fails(1, Blocker::LossUnconfirmed));
+    let mut scripted = report.clone();
+    scripted.config.profile = Profile::Legal;
+    let firings_bound =
+        "a copy whose profile keeps the scripted heals keeps the bound firings of its script";
+    assert_eq!(
+        scripted.end_faults().impaired,
+        BTreeSet::from([9]),
+        "{firings_bound}"
+    );
+    assert_eq!(scripted.end_faults().plane_down, BTreeSet::new());
+    assert_eq!(f5(&scripted), fails(1, Blocker::LossUnconfirmed));
+    let mut elsewhere = report.clone();
+    let row = &mut elsewhere.evidence.settled[9];
+    assert_eq!((row.shard.get(), row.blocker), (10, None));
+    row.blocker = Some(Blocker::LossUnconfirmed);
+    assert_eq!(f5(&elsewhere), fails(10, Blocker::LossUnconfirmed));
+    let mut other = report.clone();
+    let row = &mut other.evidence.settled[0];
+    row.blocker = Some(Blocker::CensusFull);
+    assert!(!row.settled(), "{row:?}");
+    assert_eq!(f5(&other), fails(1, Blocker::CensusFull));
+}
+
 /// A dependency-fault window is bound to the firing the driver logged when its episode's trigger held. A
 /// control-plane outage moved one round later with its heal and its zone's ticks, and a store outage moved one round
 /// later with its heal, each still match their scripted episode's zone or reach, action and length, and fail the
