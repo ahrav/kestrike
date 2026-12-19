@@ -6,8 +6,9 @@
 //! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
 //!   the cell's `ok` is true and [`reading::Report::verdict`] passes the reading of the start the cell
-//!   judged: every fact of the reading passes, and the unit the cycle's hold left reads as that hold
-//!   requires. A cycle that held no unit reads `check:held-unit`.
+//!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
+//!   requires, and no completed write under a landed hold stayed unjudged. A cycle that held no unit
+//!   reads `check:held-unit`.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
@@ -307,7 +308,9 @@ impl Read {
 /// `check:completed-write`, and a report that keeps fewer reads than the replay's plan has pieces reads
 /// `check:reading`. A failure of the completed writes reads `check:held-unit` only where it is the held
 /// unit's alone: the unit does not read as its hold requires, and the comparison passes once each piece of
-/// the unit is taken as that hold requires. The record counts as one that does not
+/// the unit is taken as that hold requires. Where those facts pass, a landed hold with a piece over a
+/// completed write of another length than that piece reads `check:completed-length`: the check judges
+/// no such write. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
 /// writer left no start record or no tenure record, or another start record than the one the header states

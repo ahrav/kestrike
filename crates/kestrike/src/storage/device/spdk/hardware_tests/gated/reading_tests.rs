@@ -39,10 +39,10 @@ use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
-    self, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed, Prebind,
-    READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under, Unpublished,
-    Untaken, Wait, alike, compared, compared_with, direct, launched, node, observed, refusal,
-    replay, replay_within, replayed, standing, standing_within, timed,
+    self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
+    Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
+    Unpublished, Untaken, Wait, alike, compared, compared_with, direct, launched, node, observed,
+    refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -9672,6 +9672,109 @@ fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_beh
         });
         assert_eq!(report.observed.failed, failed, "lost: {lost}");
     }
+}
+
+/// The read at a landed hold is held to a completed write under a piece of the unit by two digests: the
+/// record states the write's at the write's own length, and the trip record states the piece's old image
+/// at the held piece's. Under a landed hold of one whole piece over one completed write at the piece's
+/// start, the held write lands, so the unit reads whole as its hold requires and each piece of the plan
+/// as an image the record admits, whatever the piece held at the hold. Where the completed write is of
+/// 512 bytes, the two digests are of two lengths and show nothing of that write's bytes at the hold:
+/// the replay states the piece as one over a completed write of another length, the reading states no
+/// failed piece, and the check reads `check:completed-length`, with the write's bytes intact at the hold
+/// and with them lost ahead of it. Where the completed write is of the piece's own length, the replay
+/// states its piece, and the check passes with its bytes intact and reads `check:completed-write` with
+/// them lost.
+#[test]
+fn a_completed_write_of_another_length_under_a_landed_hold_reads_check_completed_length() {
+    let landed = Instant::SegmentLanded;
+    let (at, new, uncompared) = (FILL, piece(7), "check:completed-length");
+    // The completed write's length, whether its bytes were lost ahead of the hold, and the verdict.
+    let rows = [
+        (512, false, (false, uncompared)),
+        (512, true, (false, uncompared)),
+        (PIECE, false, (true, "Warm")),
+        (PIECE, true, (false, UNSTORED)),
+    ];
+    let mut printed = Vec::with_capacity(rows.len());
+    for (len, lost, _) in rows {
+        let row = format!("a completed write of {len} bytes, lost: {lost}");
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let under = vec![5; len];
+        // What the piece held at the hold: the completed write's bytes at its head, or other bytes where
+        // they were lost, and behind a shorter write the bytes of no write.
+        let mut old = piece(0xee);
+        old[..len].fill(if lost { 6 } else { 5 });
+        let lines = [write(0, at, &under), completed(0, true), write(1, at, &new)];
+        held_under(dir, landed, &lines, (at, &old, &new));
+        let stood = reading::record(dir, &start(2), u64::MAX).unwrap().stood;
+        let whole = (len == PIECE).then(|| Beneath::Image(stated_as(0, at, &under)));
+        assert_eq!(stood, [whole.unwrap_or(Beneath::OtherLength)], "{row}");
+        let medium = medium_with(&[], at, &new);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let unit = report.held.clone().expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("new", false), "{row}");
+        let read = (report.observed.read, report.observed.unread.clone());
+        assert_eq!(read, (report.settled, None), "{row}: each piece read");
+        // The reading states a failed piece only for a lost write of the piece's own length.
+        let failed = (lost && len == PIECE).then_some(Failed {
+            write: 0,
+            start: at,
+            len: PIECE as u32,
+            given: PIECE as u32,
+        });
+        assert_eq!(report.observed.failed, failed, "{row}");
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        let (ok, code) = verdict(&result);
+        assert_eq!(fact_of(dir, &report), (!ok).then_some(code), "{row}");
+        printed.push((ok, code.to_owned()));
+    }
+    let stated = rows.map(|(.., (ok, code))| (ok, code.to_owned()));
+    assert_eq!(printed, stated, "the verdict of each row");
+}
+
+/// The replay states, for each piece of a landed hold's write, what the writes ahead of that write left
+/// there. Under a held write of three pieces these are: the piece of a completed write of the held
+/// piece's length; a completed write of 512 bytes, which is of another length than the held piece; and
+/// fresh space, of which the record states no image. A completed write of 512 bytes under a write with
+/// no recorded terminal is no piece of the second kind: the record states no one image of a piece under
+/// an unresolved write, whatever stands under that.
+#[test]
+fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hold() {
+    let (landed, at, short) = (Instant::SegmentLanded, FILL, [5; 512]);
+    // What the replay states under the landed hold of `len` bytes at `at` that ends the record of `lines`.
+    let stood = |lines: &[Value], len: usize| {
+        let held = json!({ "held": {
+            "instant": landed.name(), "kept": false, "start": at, "len": len,
+            "status": { "kernel": len },
+        } });
+        let text = String::from_utf8(record(&[lines, &[held]].concat())).unwrap();
+        let record = text.replace(HELD.name(), landed.name());
+        replay(record.as_bytes()).unwrap().stood
+    };
+    let three = [
+        write(0, at, &piece(5)),
+        completed(0, true),
+        write(1, at + UNIT, &short),
+        completed(1, true),
+        write(2, at, &pieces_of(7, 3)),
+    ];
+    let whole = Beneath::Image(stated_as(0, at, &piece(5)));
+    assert_eq!(
+        stood(&three, 3 * PIECE),
+        [whole, Beneath::OtherLength, Beneath::Unstated]
+    );
+    let unresolved = [
+        write(0, at, &short),
+        completed(0, true),
+        write(1, at, &piece(9)),
+        write(2, at, &piece(7)),
+    ];
+    assert_eq!(stood(&unresolved, PIECE), [Beneath::Unstated]);
 }
 
 /// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`
