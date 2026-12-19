@@ -5,7 +5,7 @@ use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
-use super::super::device::{BlockWrite, Classification, Operation, QuiesceProgress};
+use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
@@ -878,11 +878,37 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
             );
             dev.control.release(token);
             let mut ended = Vec::new();
-            for _ in 0..16 {
+            let present = !dev.control.gone();
+            dev.control.clear_capture();
+            for turn in 0..16 {
                 step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
                 ended.extend(dev.volume.take_unit());
                 if case == "closed" {
                     let _ = dev.volume.close();
+                }
+                if case == "lost at pick" && turn == 0 {
+                    let len = if read { UNIT_LEN as u32 } else { JOIN };
+                    let delivered = (dev.control.capture().events.iter()).any(|event| {
+                        matches!(event, Captured::Delivered { token: at, status }
+                            if *at == token && status.classify(len) == Classification::Success)
+                    });
+                    let witnessed = (present, delivered, dev.control.gone());
+                    assert_eq!(
+                        witnessed,
+                        (true, true, true),
+                        "{case}, read {read}: the device was present ahead of the turn, and the turn delivered the held command's success and latched the loss"
+                    );
+                    let behind = (
+                        ended.len(),
+                        dev.volume.metadata.commands[JOURNAL].is_none(),
+                        dev.volume.lost,
+                        storage.readiness.state().stops_metadata(),
+                    );
+                    assert_eq!(
+                        behind,
+                        (1, true, true, true),
+                        "{case}, read {read}: the turn that picked the success ended it, emptied the journal cell, latched the loss and withdrew readiness"
+                    );
                 }
             }
             let expected = match (case, read) {
@@ -924,8 +950,15 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
     use std::panic::{AssertUnwindSafe, catch_unwind};
     for read in [false, true] {
         for terminals in [false, true] {
-            for act in [None, Some(AtSample::Gone), Some(AtSample::UnwindLossQuery)] {
-                let case = format!("read {read}, poll_terminals {terminals}, act {act:?}");
+            for (act, status_failed) in [
+                (None, false),
+                (Some(AtSample::Gone), false),
+                (Some(AtSample::UnwindLossQuery), false),
+                (Some(AtSample::UnwindLossQuery), true),
+            ] {
+                let case = format!(
+                    "read {read}, poll_terminals {terminals}, act {act:?}, failed status {status_failed}"
+                );
                 let storage = storage(JOIN);
                 let buffers = arena_maintaining(2, JOIN);
                 let mut dev = Device::laid_out(&storage, &buffers, test_layout());
@@ -955,6 +988,10 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                 let (token, at) = *submitted(&dev.control, operation).last().unwrap();
                 assert_eq!(at, slot_start(slot), "{case}: premise: the held command");
                 dev.control.hold(token);
+                if status_failed {
+                    let status = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+                    dev.control.fault(token, status);
+                }
                 let clock = std::mem::replace(
                     &mut dev.volume.authority.clock,
                     Box::new(super::gate_fixture::ZeroClock),
@@ -988,7 +1025,7 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                 assert_eq!(
                     (unwound, dev.control.gone()),
                     (
-                        act == Some(AtSample::UnwindLossQuery),
+                        act == Some(AtSample::UnwindLossQuery) && !status_failed,
                         act == Some(AtSample::Gone)
                     ),
                     "{case}: premise: the act the sample took"
@@ -1000,19 +1037,34 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                 let len = if read { UNIT_LEN as u32 } else { JOIN };
                 let delivered = (dev.control.capture().events.iter()).any(|event| {
                     matches!(event, Captured::Delivered { token: at, status }
-                        if *at == token && status.classify(len) == Classification::Success)
+                        if *at == token
+                            && (status.classify(len) == Classification::Success) != status_failed)
                 });
                 assert!(
                     delivered,
-                    "{case}: premise: the device delivered the held command's success"
+                    "{case}: premise: the device delivered the held command's status"
                 );
                 assert_eq!(
                     (
                         dev.volume.report.metadata_done - done,
                         dev.volume.report.metadata_failed - failed
                     ),
-                    (1, 0),
-                    "{case}: premise: the poll applied that success alone"
+                    if status_failed { (0, 1) } else { (1, 0) },
+                    "{case}: premise: the poll applied that terminal alone"
+                );
+                if status_failed {
+                    dev.control.unwind_next(None);
+                }
+                let lost = act.is_some() && !status_failed;
+                let behind = (
+                    dev.volume.metadata.commands[JOURNAL].is_none(),
+                    (dev.volume.lost, dev.volume.armed.get()),
+                    storage.readiness.state().stops_metadata(),
+                );
+                assert_eq!(
+                    behind,
+                    (true, (act == Some(AtSample::Gone), unwound), lost),
+                    "{case}: behind the poll, the journal cell, the volume's own loss record and the readiness"
                 );
                 let mut ended: Vec<UnitDone> =
                     dev.volume.take_unit_for(&mut stage).into_iter().collect();
