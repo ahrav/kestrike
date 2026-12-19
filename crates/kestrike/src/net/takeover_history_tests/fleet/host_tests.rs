@@ -1916,7 +1916,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 45] = [
+    let edits: [(&str, Edit); 46] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1930,6 +1930,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         ("unslotted", |log| log.unslotted += 1),
         ("rerun dropped", |log| log.rerun_dropped += 1),
         ("refused reruns", |log| log.refused_reruns += 1),
+        ("rerun shards", |log| log.rerun_shards.push(1)),
         ("gray readings", |log| log.gray_readings += 1),
         ("a gray pair", |log| {
             log.gray.insert((1001, 1002));
