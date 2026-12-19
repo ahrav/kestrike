@@ -4540,12 +4540,18 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let other = fleet.topology.members[fleet.cells[at].placement.owner].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
         assert_eq!(
             attach.kind,
-            EventKind::Detach,
-            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+            EventKind::Ended,
+            "H3's entry, the holding owner's, reads ended at H0's nomination"
+        );
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Detach),
+            "a Detach closes H3 behind its ended entry"
         );
         assert_eq!(
             new.latest(other),
@@ -4569,10 +4575,7 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         commit_shard(fleet, &bumped);
         let on_active = fleet.unwinding();
         commit_volume(fleet, &new);
-        let mut ended = old.clone();
-        let last = ended.events.iter_mut().rfind(|event| event.host == other);
-        last.expect("H3's attach").kind = EventKind::Ended;
-        commit_volume(fleet, &ended);
+        commit_volume(fleet, &old);
         let on_displaced = fleet.unwinding();
         due = Some((before, unbumped, on_active, on_displaced));
         Ok(())
@@ -4606,12 +4609,18 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let other = fleet.topology.members[member].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
         assert_eq!(
             attach.kind,
-            EventKind::Detach,
-            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+            EventKind::Ended,
+            "H3's entry, the holding owner's, reads ended at H0's nomination"
+        );
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Detach),
+            "a Detach closes H3 behind its ended entry"
         );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {

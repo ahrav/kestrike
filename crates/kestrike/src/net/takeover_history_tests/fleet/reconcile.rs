@@ -591,6 +591,8 @@ pub(crate) enum Aim {
     AttachRecord(VolumeId),
     /// A write of the shard's record that names a standby the current record does not name.
     Designation(crate::net::ownership::Shard),
+    /// A write of the shard's record that raises its generation over the current record's.
+    Flip(crate::net::ownership::Shard),
 }
 
 /// The value a write commits.
@@ -621,6 +623,21 @@ fn recorded_attach(before: Option<&Item>, write: &Write, volume: VolumeId) -> Op
     let added =
         (after.events.iter()).find(|event| event.kind == EventKind::Attach && !seen(event.seq))?;
     added.instance
+}
+
+/// Whether `write` raises the generation of `shard`'s record over `before`, the current record, both values decoding
+/// as records of `shard`. A write-back of the record unchanged is no flip.
+fn flips(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
+    let record = |bytes: &[u8]| {
+        ShardRecord::decode(bytes)
+            .ok()
+            .filter(|record| record.shard == shard)
+    };
+    let prior = before.and_then(|item| record(&item.value));
+    let after = record(written(write));
+    prior
+        .zip(after)
+        .is_some_and(|(prior, after)| after.generation > prior.generation)
 }
 
 /// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
@@ -857,6 +874,11 @@ impl Store for Crashing {
                 }
                 Some((Aim::Designation(shard), arm))
                     if *key == Key::Shard(*shard) && designates(before.as_ref(), write, *shard) =>
+                {
+                    Some((None, *arm))
+                }
+                Some((Aim::Flip(shard), arm))
+                    if *key == Key::Shard(*shard) && flips(before.as_ref(), write, *shard) =>
                 {
                     Some((None, *arm))
                 }

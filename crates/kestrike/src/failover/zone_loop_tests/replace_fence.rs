@@ -1,7 +1,7 @@
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{Fence, Flip, ReconcileError, Settle, StandbyGate};
-use crate::failover::records::{EventKind, VolumeId, VolumeState};
+use crate::failover::records::{EventKind, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::replace::Replaced;
@@ -1674,7 +1674,8 @@ fn a_named_spare_closes_the_displaced_volume_to_an_attach_record_inside_the_flip
     assert_eq!(recorded, Ok(()), "a shard record with an empty spare slot");
     let (mut cell, lost) = flip_tick();
     let host = unrecorded_host(&cell, lost.active);
-    let entries = record_of(&cell, lost.active).events.len();
+    let before = record_of(&cell, lost.active);
+    let entries = before.events.len();
     let answer = Rc::new(std::cell::RefCell::new(None));
     let (peer, seen) = (peer_standby(&cell, lost.active, host), answer.clone());
     let record = Box::new(move || *seen.borrow_mut() = Some(peer()));
@@ -1687,7 +1688,25 @@ fn a_named_spare_closes_the_displaced_volume_to_an_attach_record_inside_the_flip
         Some(Replaced::Flipped)
     );
     let now = record_of(&cell, lost.active);
-    assert_eq!(now.events.len(), entries, "{:?}", now.events);
+    let detaches = |held: &VolumeRecord| {
+        let detached = held
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::Detach);
+        detached.count()
+    };
+    let marked = detaches(&now) - detaches(&before);
+    assert_eq!(
+        now.events.len(),
+        entries + marked,
+        "the flip's mark alone: {:?}",
+        now.events
+    );
+    assert!(
+        now.events.iter().all(|event| event.host != host),
+        "{:?}",
+        now.events
+    );
     generation_once(&cell, &lost);
 }
 
@@ -2489,7 +2508,16 @@ fn a_binding_behind_a_retried_flip_s_read_refuses_a_displaced_record_that_alread
     let spare = cell.shard(1).spare.unwrap().0;
     let gained = rebound(cell.store().clone(), lost.active);
     *cell.hook.borrow_mut() = Some((Key::Volume(spare), gained));
-    let refused = turn(&mut cell);
+    // The failed attempt's displaced write carried the flip's mark, so the retried flip's witness reads the marked
+    // entries and its fence lists the volume again before the flip writes the spare's record.
+    let mut refused = turn(&mut cell);
+    for _ in 0..FLIP_TICKS {
+        if cell.hook.borrow().is_none() {
+            break;
+        }
+        assert!(!flipped(&cell, &lost));
+        refused = turn(&mut cell);
+    }
     assert!(cell.hook.borrow().is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert_ne!(
@@ -3040,7 +3068,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         .zone
         .fence(&mut sighted, &witness, &mut cell.fixture.world);
     assert!(
-        matches!(&listed, Read::Listed { due, overdue: false } if due.is_empty()),
+        matches!(&listed, Read::Listed { due, overdue: false, idle: Reason::Settling } if due.is_empty()),
         "{listed:?}"
     );
 }

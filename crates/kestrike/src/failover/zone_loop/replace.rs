@@ -202,8 +202,8 @@ use crate::failover::loss::{
     decide,
 };
 use crate::failover::reconcile::{
-    DisplacedListing, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate, Unflipped,
-    Unwitnessed, unused,
+    DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
+    Unflipped, Unwitnessed, unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -468,7 +468,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
             if !judged.complete || judged.streak < needed {
-                return (self.unconfirmed(tick, shard, records), None);
+                return (self.unconfirmed(gate, tick, (shard, records)), None);
             }
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
@@ -491,10 +491,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 false => Reason::Unconfirmed,
             };
             if refused.is_none() && !admitted {
-                return (self.unconfirmed(tick, shard, records), None);
+                return (self.unconfirmed(gate, tick, (shard, records)), None);
             }
             let verdict = self.idle(refused, reason);
-            return (self.ahead_of_fence(tick, shard, records, verdict), None);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, records), verdict),
+                None,
+            );
         }
         if let Err(verdict) = self.unmoved(shard, &receipt) {
             return (verdict, None);
@@ -511,7 +514,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if listed.is_none() {
             let verdict = Verdict::Wait(Reason::Unhealthy);
-            return (self.ahead_of_fence(tick, shard, records, verdict), None);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, records), verdict),
+                None,
+            );
         }
         let event = (held.events.first()).filter(|event| event.kind == EventKind::Attach);
         if let (Some(refusal), None) = (refused, event) {
@@ -534,11 +540,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Verdict::Wait(reason) => self.idle(refused, reason),
                 alarm => alarm,
             };
-            return (self.ahead_of_fence(tick, shard, records, verdict), None);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, records), verdict),
+                None,
+            );
         }
         let Some(entry) = tick.view.directory.host(attacher) else {
             let verdict = self.idle(refused, Reason::Unreported);
-            return (self.ahead_of_fence(tick, shard, records, verdict), None);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, records), verdict),
+                None,
+            );
         };
         let instance = entry.instance;
         if names_other_spare(&record, volume, attacher) {
@@ -564,7 +576,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         Some(refusal) => self.failed(refusal),
                         None => Verdict::Wait(Reason::Unlisted),
                     };
-                    return (self.ahead_of_fence(tick, shard, records, verdict), None);
+                    return (
+                        self.ahead_of_fence(gate, tick, (shard, records), verdict),
+                        None,
+                    );
                 }
             },
         };
@@ -619,14 +634,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// A wait of the step ahead of its fence, for the spare's own state or its host's: the standing fence past its
     /// bound over a displaced volume that shows an attachment or reads unknown (`ZoneLoop::fence_lingers`) raises
-    /// `Alarm(Fence)` in its place. The alarm sends no detach and writes no flip.
+    /// `Alarm(Fence)` in its place. The alarm sends no detach and writes no flip. The wait writes the barrier first
+    /// where the survey shows an instance the fence's witness binds (`Self::barred`).
     fn ahead_of_fence(
-        &self,
+        &mut self,
+        gate: &StandbyGate,
         tick: &Tick<'_>,
-        shard: Shard,
-        records: &ShardRecords,
+        (shard, records): (Shard, &ShardRecords),
         verdict: Verdict,
     ) -> Verdict {
+        let verdict = self.barred(gate, tick, (shard, records), verdict);
         match verdict {
             Verdict::Wait(_) if self.fence_lingers(tick, shard, records) => {
                 Verdict::Alarm(Reason::Fence)
@@ -636,11 +653,41 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// An overdue shard fence (`ZoneLoop::fence_overdue`) raises `Alarm(Fence)` while loss confirmation is
-    /// pending.
-    fn unconfirmed(&self, tick: &Tick<'_>, shard: Shard, records: &ShardRecords) -> Verdict {
-        match self.fence_overdue(tick, shard, records) {
+    /// pending. The wait writes the barrier first where the survey shows an instance the fence's witness binds
+    /// (`Self::barred`).
+    fn unconfirmed(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (shard, records): (Shard, &ShardRecords),
+    ) -> Verdict {
+        let verdict = match self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),
+        };
+        self.barred(gate, tick, (shard, records), verdict)
+    }
+
+    /// SHARD-BARRIER on a return of the step ahead of its fence: where the tick's survey row or fresh sightings of
+    /// the standing fence's displaced volume show an instance its witness binds (`ZoneLoop::fence_sighted`), the
+    /// step writes the shard record and the receipt back through `Self::bar` before it returns `verdict`, so a flip
+    /// parked over the witness's versions loses its condition. The write-backs spend no unit of the budget, and the
+    /// step sends no detach and writes no flip. A write-back that refuses or reads unknown returns its own verdict,
+    /// `Alarm(Fence)` past the fence's bound.
+    fn barred(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (shard, records): (Shard, &ShardRecords),
+        verdict: Verdict,
+    ) -> Verdict {
+        let Some(witness) = self.fence_sighted(tick, shard, records) else {
+            return verdict;
+        };
+        let overdue = self.fence_past(tick, shard);
+        match self.bar(gate, &witness, overdue) {
+            Ok(_) => verdict,
+            Err(stopped) => stopped,
         }
     }
 
@@ -1027,6 +1074,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The check gates only this loop's shard-record write, using the loop's reading of host moves.
     /// FLIP-FENCE: Each graceful detach requires one call of the budget, and the flip's write follows
     /// `Fenced::Settled` alone, through `Reconciler::flip_to` with both kept listings.
+    /// SHARD-BARRIER: ahead of a listed step's detaches, on a listing that shows a bound instance beside a foreign
+    /// one, and on the first step after a detach's return, the step writes the shard record and the receipt back
+    /// through `Reconciler::bar` and continues with the witness that call returns. Those write-backs spend no unit
+    /// of the write budget, and a step whose write-back fails sends no detach.
     /// The witness's own shard read decides a displacement by another flip: where it holds another tenure and names
     /// another active volume, the step queues the retirement of `displaced` from that read. The step queues the
     /// retirement ahead of the flip's write, and takes it back where `Reconciler::flip_to` refuses ahead of every
@@ -1044,13 +1095,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
-            let held = records(tick.view, shard);
-            let lingers = held.is_some_and(|held| self.fence_lingers(tick, shard, held));
-            let verdict = match lingers {
-                true => Verdict::Alarm(Reason::Fence),
-                false => Verdict::Wait(Reason::Attacher),
+            let Some(held) = records(tick.view, shard) else {
+                return (Verdict::Wait(Reason::Attacher), None);
             };
-            return (verdict, None);
+            let verdict = Verdict::Wait(Reason::Attacher);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, held), verdict),
+                None,
+            );
         }
         let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
             .map(|entry| Peer {
@@ -1058,7 +1110,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
+        let mut witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(Unwitnessed::Stale { active }) => {
@@ -1070,14 +1122,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(Unwitnessed::Refused(error)) => return (self.failed(error), None),
         };
+        if let Some(overdue) = self.fence_bar_due(tick, shard) {
+            witness = match self.bar(gate, &witness, overdue) {
+                Ok(barred) => barred,
+                Err(verdict) => return (verdict, None),
+            };
+        }
         let (first, second, timing) = match self.fence(tick, &witness, effects) {
             Fenced::Stop(verdict) => return (verdict, None),
+            Fenced::Mixed => {
+                // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
+                // must lose its condition. The foreign instance stops every detach of this listing.
+                drop(self.bar(gate, &witness, false));
+                return (Verdict::Alarm(Reason::Foreign), None);
+            }
             Fenced::Settled {
                 first,
                 second,
                 timing,
             } => (first, second, timing),
-            Fenced::Listed { due, overdue } => {
+            Fenced::Listed { due, overdue, idle } => {
+                witness = match self.bar(gate, &witness, overdue) {
+                    Ok(barred) => barred,
+                    Err(verdict) => {
+                        self.fence_waited(tick, shard);
+                        return (verdict, None);
+                    }
+                };
                 let (mut replied, mut spent) = (None, false);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {
@@ -1100,7 +1171,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
                     (_, _, true) => Verdict::Wait(Reason::Budget),
-                    _ => Verdict::Wait(Reason::Settling),
+                    _ => Verdict::Wait(idle),
                 };
                 return (verdict, replied.map(Replaced::Fenced));
             }
@@ -1144,7 +1215,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         self.displaced.remove(&(shard, displaced));
                     }
                 }
-                return (self.failed(error), None);
+                let verdict = self.failed(error);
+                return match self.fence_past(tick, shard) {
+                    true => (Verdict::Alarm(Reason::Fence), None),
+                    false => (verdict, None),
+                };
             }
         }
         match self.reconciler.retire(shard, displaced) {
@@ -1153,6 +1228,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Advance, Some(Replaced::Flipped))
             }
             Err(error) => (self.failed(error), Some(Replaced::Flipped)),
+        }
+    }
+
+    fn bar(
+        &mut self,
+        gate: &StandbyGate,
+        witness: &Displacement,
+        overdue: bool,
+    ) -> Result<Displacement, Verdict> {
+        let stopped = |verdict| match overdue {
+            true => Verdict::Alarm(Reason::Fence),
+            false => verdict,
+        };
+        match self.reconciler.bar(gate, witness) {
+            Ok(barred) => {
+                self.fence_barred(&barred);
+                Ok(barred)
+            }
+            Err(error) => Err(stopped(self.failed(error))),
         }
     }
 

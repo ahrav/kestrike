@@ -146,7 +146,7 @@ impl Kind {
     /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
     /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
     /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
-    /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
+    /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
     /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
     /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
@@ -158,7 +158,7 @@ impl Kind {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
             Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::RecordAttach => [(1, 0), (3, 0), (2, 1), (0, 0), (3, 0)],
+            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
             Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],

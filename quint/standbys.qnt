@@ -110,12 +110,12 @@ module standbys {
   /// active volume's record before its census write; `release` reads the census, the shard record and the volume
   /// record before its census write; `designate` reads the volume record, the shard record and the census before its
   /// shard write; and `record` and `enroll` read the volume record and the shard record, write the volume record and
-  /// read the shard record again.
+  /// write the shard record back at the version they read.
   pure def order(op: str): List[str] =
     if (op == "reserve") ["census", "shard", "volume", "write"]
     else if (op == "release") ["census", "shard", "volume", "write"]
     else if (op == "designate") ["volume", "shard", "census", "write"]
-    else if (op == "record" or op == "enroll") ["volume", "shard", "write", "shard"]
+    else if (op == "record" or op == "enroll") ["volume", "shard", "write", "back"]
     else []
   pure def keyOf(p: Proc): str = if (p.pc < order(p.op).length()) order(p.op)[p.pc] else ""
   /// Whether an attach record of host `h` on shard `shard` is outstanding: a reconciler records it, at whatever
@@ -247,10 +247,11 @@ module standbys {
     if (not(tenured(p))) ended(p, "tenure")
     else if (not(p.live)) ended(p, "unattached")
     else p
-  /// The shard read after an attach record's or an enrollment's write: STANDBY-TENURE refuses as before the write,
-  /// and otherwise the operation returns.
-  pure def confirmed(p: Proc): Proc =
-    if (not(tenured(p))) ended(p, if (p.op == "record") "notServing" else "tenure")
+  /// The shard write-back after an attach record's or an enrollment's write, an exact-version write at the shard
+  /// version the operation read: the operation returns where it commits, and refuses as STANDBY-TENURE does where
+  /// any shard write moved that version first.
+  pure def confirmed(p: Proc, landed: bool): Proc =
+    if (not(landed)) ended(p, if (p.op == "record") "notServing" else "tenure")
     else ended(p, if (p.op == "record") "recorded" else "enrolled")
   /// The process after the read it has just made: `designate` refuses `Stale` at a shard record of another tenure
   /// than its slot's and `Conflict` at a census that lists another entry or none for the shard, `release` ends at an
@@ -260,7 +261,6 @@ module standbys {
     if (q.op == "designate" and k == "shard" and not(sameTarget(q.rec, q.slot))) ended(q, "stale")
     else if (q.op == "designate" and k == "census" and q.had != q.slot) ended(q, "conflict")
     else if (q.op == "release" and k == "census" and q.cver == 0) ended(q, "absent")
-    else if (keyOf(q) == "") confirmed(q)
     else if (keyOf(q) != "write") q
     else if (q.op == "reserve") admit(s, r, q)
     else if (q.op == "release") dropOrKeep(s, r, outstandingRecord(s, ps, q.s, q.had.host), q)
@@ -293,9 +293,12 @@ module standbys {
       host: p.had.host, why: p.why}
     if (p.op == "designate") {...w, key: "shard", expect: p.rec.ver, host: p.slot.host,
       why: if (p.live and p.enrolled) "live" else ""}
+    else if (keyOf(p) == "back") {...w, key: "shard", expect: p.rec.ver, entry: OFF, host: p.h, why: "back"}
     else if (p.op == "record" or p.op == "enroll") {...w, key: "volume", expect: p.vver, host: p.h, why: ""}
     else w
   }
+  /// Whether the process's next request is a write: a census, shard or volume write, or a shard write-back.
+  pure def writing(p: Proc): bool = keyOf(p) == "write" or keyOf(p) == "back"
   /// Whether a census write's grounds name the host of the entry `old` it replaces or drops.
   pure def credited(old: Entry, w: Write): bool = w.why != "" and w.host == old.host
   pure def lands(s: State, w: Write): bool =
@@ -325,6 +328,9 @@ module standbys {
         displaced: s.displaced.set(w.s, away.exclude(Set(w.entry.host))),
         barred: s.barred.filter(b => b.s != w.s or b.host != w.entry.host),
         reserved: s.reserved.union(Set((w.s, w.entry.host)))}
+    } else if (w.key == "shard" and w.why == "back") {
+      val r = s.shards.get(w.s)
+      {...s, shards: s.shards.set(w.s, {...r, ver: r.ver + 1})}
     } else if (w.key == "shard") {
       val r = s.shards.get(w.s)
       val named = {s: w.s, g: r.g, owner: r.owner, e: r.e, host: w.host}
@@ -348,6 +354,7 @@ module standbys {
     val old = s.census.get(w.z).slots.get(w.s)
     if (w.key == "census") {...e, releasedEnded: old.on and not(w.entry.on) and w.why == "unattached"
       and e.ended.contains((w.s, old.host))}
+    else if (w.key == "shard" and w.why == "back") e
     else if (w.key == "shard") {
       val v = s.volumes.get(w.s)
       {...e, raced: e.raced.filter(a => a._1 != w.s).union(
@@ -373,14 +380,16 @@ module standbys {
       else "movedOnSuspicion"
     }
     else if (w.key == "volume") w.op
+    else if (w.why == "back") "back"
     else if (s.shards.get(w.s).standby != 0) "replaced"
     else "named"
-  /// The process after its acknowledged write: a reservation returns the slot it wrote, and an attach record and an
-  /// enrollment go on to their last shard read.
+  /// The process after its acknowledged write: a reservation returns the slot it wrote, an attach record and an
+  /// enrollment go on from their volume write to their shard write-back and return behind it.
   pure def acknowledged(p: Proc): Proc =
     if (p.op == "reserve") {...ended(p, "reserved"), slot: p.put, ss: p.s}
     else if (p.op == "release") ended(p, "released")
     else if (p.op == "designate") ended(p, "designated")
+    else if (keyOf(p) == "back") confirmed(p, true)
     else {...p, pc: p.pc + 1}
   pure def event(act: str, key: str, r: int, p: Proc, res: str, note: str): Event =
     {act: act, key: key, proc: r, op: p.op, s: p.s, h: p.h, res: res, note: note}
@@ -443,9 +452,10 @@ module standbys {
     val k = keyOf(p)
     val w = write(r, p)
     val ok = lands(st, w)
-    val writes = k == "write"
+    val writes = writing(p)
     val commits = writes and ok
-    val after = if (not(writes)) readNext(st, procs, r, p) else if (ok) acknowledged(p) else ended(p, "condition")
+    val after = if (not(writes)) readNext(st, procs, r, p) else if (k == "back" and not(ok)) confirmed(p, false)
+      else if (ok) acknowledged(p) else ended(p, "condition")
     all {count, p.op != "idle",
       st' = if (commits) committed(st, w) else st,
       en' = if (commits) endsAfter(st, en, w) else refusedClosed(en, after), procs' = procs.set(r, settled(after)),
@@ -459,7 +469,7 @@ module standbys {
     val w = write(r, p)
     val ok = fault == "commit" and lands(st, w)
     val stored = if (ok) committed(st, w) else if (fault == "hold") {...st, held: w} else st
-    all {count, FAULTS.contains(fault), p.op != "idle", keyOf(p) == "write", fault == "hold" implies not(st.held.on),
+    all {count, FAULTS.contains(fault), p.op != "idle", writing(p), fault == "hold" implies not(st.held.on),
       st' = stored, en' = if (ok) endsAfter(st, en, w) else en, procs' = procs.set(r, settled(ended(p, "unknown"))),
       ev' = event(fault, w.key, r, p, "unknown", if (ok) note(st, w) else "")
     }

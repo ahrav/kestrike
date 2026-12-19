@@ -23,13 +23,17 @@
 //!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
 //!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   available and proceeds even at zero. The loss fence's barrier (SHARD-BARRIER in `failover::reconcile`) is the
+//!   second: its write-backs of the shard record and the receipt change no field and spend no unit, two on a fence
+//!   step whose listing or survey row shows a bound instance and two more on the first step after a detach's
+//!   return, so at most four on one `Replace` step, also on a tick whose write budget is spent. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
 //!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
 //!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
 //!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
 //!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
 //!   `zone_loop::replace`). A `Replace` step whose shard's fence `ZoneLoop::fence_overdue` reads past its deadline
-//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget.
+//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget, the
+//!   barrier's write-backs excepted.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
 //!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
@@ -275,7 +279,7 @@ pub enum Reason {
     /// record unchanged.
     Store,
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
-    /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
+    /// limit. A `Conflict` from the shard write-back after its write leaves the attach entry recorded.
     OwnerNotReady,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),
@@ -927,9 +931,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
-                    // so it can raise the `Fence` alarm.
-                    let overdue = (records(view, shard))
-                        .is_some_and(|held| self.fence_overdue(&tick, shard, held));
+                    // so it can raise the `Fence` alarm, and so does one whose survey shows an instance its fence's
+                    // witness binds, so it writes the barrier, which spends no unit (SHARD-BARRIER).
+                    let overdue = (records(view, shard)).is_some_and(|held| {
+                        self.fence_overdue(&tick, shard, held)
+                            || self.fence_sighted(&tick, shard, held).is_some()
+                    });
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,
@@ -1000,6 +1007,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // LEFTOVER-DETACH in `zone_loop::reclaim`: behind the steps, the calls they left detach a retired displaced
+        // volume's attachments.
+        self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {
