@@ -1466,7 +1466,7 @@ fn the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state()
     assert_eq!(
         lines.get(behind + 1 + between.len()),
         Some(&IO2.added),
-        "the module's line stands directly behind"
+        "the module's line is the first line behind it that is no attribute line"
     );
     assert_eq!(lines.iter().filter(|line| **line == IO2.added).count(), 1);
     let below = IO2.tests.strip_suffix(".rs").expect("a Rust file");
