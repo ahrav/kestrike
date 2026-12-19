@@ -2545,14 +2545,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    /// The caller reads `tenure` before `spare_pending` reads the replacement receipt. The two reads can observe
-    /// different shard states.
+    /// Whether `tenure` names a spare that the shard's replacement receipt records as created at the generation after
+    /// `tenure`'s, the receipt `displacement` takes as its witness (SPARE-CLOSES-ATTACH). A receipt at any other
+    /// generation names no flip of this tenure. The caller reads `tenure` before `spare_pending` reads the
+    /// replacement receipt. The two reads can observe different shard states.
     pub(crate) fn spare_pending(&mut self, tenure: &ShardRecord) -> Result<bool, ReconcileError> {
         let Some((spare, _)) = tenure.spare else {
             return Ok(false);
         };
         let receipt = self.receipt(tenure.shard)?;
-        Ok(receipt.is_some_and(|held| held.value().phase == Phase::Created(spare)))
+        Ok(receipt.is_some_and(|held| {
+            let held = held.value();
+            held.phase == Phase::Created(spare) && next_generation(tenure, held.request)
+        }))
     }
 
     /// Refuses [`ReconcileError::Held`] while the shard's replacement receipt holds `volume` as the volume its create
@@ -2992,7 +2997,7 @@ fn origin_intact(held: &VolumeRecord) -> bool {
 
 /// Whether `request` names the generation after `record`'s, the one a replacement of its active volume activates at.
 fn next_generation(record: &ShardRecord, request: Request) -> bool {
-    record.generation.get() + 1 == request.generation.get()
+    record.generation.get().checked_add(1) == Some(request.generation.get())
 }
 
 /// The receipt at the attempt after `current`'s, held while `others` other volumes of the AZ are impaired or lost and

@@ -2568,6 +2568,71 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
 /// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
 /// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
 /// carries an activated low word, and admits no standby.
+/// SPARE-CLOSES-ATTACH: a named spare closes the active volume to a standby's attach entry only while the receipt
+/// that records it as created names the generation after the shard record's. A receipt at the shard's own
+/// generation, as an earlier replacement leaves it once another volume's flip took that generation, closes
+/// nothing: `record_standby` writes the standby's entry as with no receipt.
+#[test]
+fn a_named_spare_closes_a_standby_entry_only_under_a_receipt_of_the_next_generation() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let made = vol("vol-0f");
+    for next in [true, false] {
+        let store = activated();
+        bump(&store);
+        name_spare(&store, sid(), made, 13);
+        let tenure = *client(&store)
+            .read::<ShardRecord>(Key::Shard(sid()))
+            .unwrap()
+            .value();
+        let Decision::Provision(request) = decide(&tenure, (active, Health::Lost), 0) else {
+            panic!("the loss of the active volume provisions");
+        };
+        let request = match next {
+            true => request,
+            false => Request {
+                generation: tenure.generation,
+                ..request
+            },
+        };
+        let receipt = Receipt {
+            request,
+            layout: layout(),
+            attempt: 1,
+            phase: Phase::Created(made),
+            held: false,
+            released: true,
+        };
+        let stored = client(&store).create(Key::Replacement(sid()), receipt);
+        assert!(stored.is_ok(), "{next}: {stored:?}");
+        assert_eq!(
+            reconciler(&store).spare_pending(&tenure),
+            Ok(next),
+            "{next}"
+        );
+        let before = commits(&store, Key::Volume(active));
+        let recorded = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(host(SPARE)),
+        );
+        match next {
+            true => assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict)),
+            false => assert!(recorded.is_ok(), "{recorded:?}"),
+        }
+        let written = usize::from(!next);
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            before + written,
+            "{next}"
+        );
+    }
+}
+
 #[test]
 fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     let gate = StandbyGate::qualified();

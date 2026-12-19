@@ -1537,24 +1537,67 @@ fn a_named_spare_closes_the_displaced_volume_to_an_attach_record_inside_the_flip
     generation_once(&cell, &lost);
 }
 
+/// The attach requests the world received from position `from` of its log on, as volume and instance.
+fn attach_requests(cell: &Cell, from: usize) -> Vec<(VolumeId, InstanceId)> {
+    let events = cell.fixture.world.events();
+    let attaches = events[from..].iter().filter_map(|event| match *event {
+        Event::Attach(volume, instance) => Some((volume, instance)),
+        _ => None,
+    });
+    attaches.collect()
+}
+
+/// The host the `Attach` step of shard `number` among `outcomes` attaches.
+fn attach_host(outcomes: &[Outcome], number: u32) -> Option<crate::failover::records::Host> {
+    use crate::failover::zone_loop::plan::Step;
+    outcomes.iter().find_map(|outcome| match outcome.step {
+        Step::Attach {
+            shard: at, host, ..
+        } if at == shard(number) => Some(host),
+        _ => None,
+    })
+}
+
+/// The receipt that stands beside the spare the shard record names in the SPARE-CLOSES-ATTACH case: none, one
+/// that records the spare as created at the generation after the shard record's, or one that records it at the
+/// shard record's own generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    None,
+    Next,
+    Current,
+}
+
+/// SPARE-CLOSES-ATTACH: a spare the shard record names closes the active volume to an attach request only while
+/// the receipt that records it as created names the generation after the shard record's. The world's log counts
+/// the requests each `Attach` step sent, by volume and instance: shard 1's step sends none under such a receipt
+/// and waits `Moved`, and sends its one request with no receipt and under a receipt at the shard's own
+/// generation; shard 2, which names no spare, sends its one request in each arm.
 #[test]
 fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_volume() {
     use super::super::actuate::reconciler_client;
     use super::super::turns::{sent, two_attaches_requesting};
-    use crate::failover::loss::{Decision, Health, Receipt, decide};
+    use crate::failover::loss::{Decision, Health, Receipt, Request, decide};
     use crate::failover::zone_loop::plan::Step;
-    for created in [false, true] {
-        let (mut cell, _, _) = two_attaches_requesting();
+    for pending in [Pending::None, Pending::Next, Pending::Current] {
+        let (mut cell, _, standby) = two_attaches_requesting();
         let survey = cell.survey();
         let spare = super::own_spare_of(&cell);
-        if created {
-            let record = cell.shard(1);
+        let record = cell.shard(1);
+        if pending != Pending::None {
             let Decision::Provision(request) = decide(&record, (record.active, Health::Lost), 0)
             else {
                 panic!("the loss of the shard provisions");
             };
+            let generation = match pending {
+                Pending::Current => record.generation,
+                _ => request.generation,
+            };
             let receipt = Receipt {
-                request,
+                request: Request {
+                    generation,
+                    ..request
+                },
                 layout: cell.bounds.config().replacement,
                 attempt: 1,
                 phase: Phase::Created(spare),
@@ -1563,20 +1606,31 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
             };
             let key = Key::Replacement(shard(1));
             let stored = reconciler_client(cell.store()).create(key, receipt);
-            assert!(stored.is_ok(), "{created}");
+            assert!(stored.is_ok(), "{pending:?}");
         }
+        let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
         let attach = outcomes.iter().find(
             |outcome| matches!(outcome.step, Step::Attach { shard: at, .. } if at == shard(1)),
         );
         let verdict = attach.map(|outcome| outcome.verdict);
-        let (requests, waits) = match created {
-            true => (0, Some(Verdict::Wait(Reason::Moved))),
-            false => (1, Some(Verdict::Advance)),
+        assert_eq!(attach_host(&outcomes, 1), Some(standby), "{pending:?}");
+        let own = (record.active, instance(standby.get()));
+        let other = attach_host(&outcomes, 2).expect("shard 2 attaches");
+        let other = (cell.shard(2).active, instance(other.get()));
+        let (requests, waits) = match pending {
+            Pending::Next => (vec![other], Some(Verdict::Wait(Reason::Moved))),
+            Pending::None | Pending::Current => (vec![own, other], Some(Verdict::Advance)),
         };
-        assert_eq!(sent(&outcomes, 1), requests, "{created}: {outcomes:?}");
-        assert_eq!(verdict, waits, "{created}");
-        assert_eq!(sent(&outcomes, 2), 1, "{created}: shard 2 names no spare");
+        let mut sent_now = attach_requests(&cell, from);
+        sent_now.sort_by_key(|&(volume, instance)| (volume.as_str().to_owned(), instance));
+        let mut requests = requests;
+        requests.sort_by_key(|&(volume, instance)| (volume.as_str().to_owned(), instance));
+        assert_eq!(sent_now, requests, "{pending:?}: {outcomes:?}");
+        assert_eq!(verdict, waits, "{pending:?}");
+        let own_sent = usize::from(pending != Pending::Next);
+        assert_eq!(sent(&outcomes, 1), own_sent, "{pending:?}");
+        assert_eq!(sent(&outcomes, 2), 1, "{pending:?}: shard 2 names no spare");
     }
 }
 
