@@ -263,10 +263,17 @@ fn a_gate_pass_for_the_record_s_pair_leaves_a_pending_driver_s_medium_withheld()
         assert_eq!(disk.gates().0[0], None, "{pair:?}: no data range");
     }
     let buffer = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(buffer.range(4096).unwrap());
+    assert!(
+        disk.gates().0[0].is_some() && disk.medium_withheld(),
+        "premise: with a data range recorded, the withheld medium alone stands ahead of the native layer"
+    );
+    let logged = calls().len();
     assert_eq!(
         read(&mut disk, buffer.range(4096).unwrap()),
         Err(RefusalReason::NotVerified)
     );
+    assert_eq!(calls().len(), logged, "the refusal makes no native call");
     released(Handed::Driver(disk), registration);
 }
 
@@ -383,6 +390,34 @@ fn an_installed_driver_refuses_reads_and_writes_until_a_gate_pass_for_its_own_pa
     let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
     let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    disk.mark_verified(reading);
+    assert!(
+        disk.gates().0[0].is_some() && disk.medium_withheld(),
+        "premise: with a data range recorded, the withheld medium alone stands ahead of the native layer"
+    );
+    let other = [0x5a; 16];
+    assert_ne!(other, own.exhid.bytes(), "premise: another identifier");
+    let commanded_behind_the_install = |disk: &mut SpdkDisk<'_, Scripted>| {
+        let logged = calls().len();
+        let withheld = disk.medium_withheld();
+        let gates = disk.gates();
+        for command in [Some(other), None] {
+            assert_eq!(
+                disk.host_id_command(command, Duration::from_secs(1)),
+                Err(HostIdFailure::Submit(-libc::ENXIO)),
+                "{command:?}: an installed driver refuses every Host Identifier command"
+            );
+        }
+        assert_eq!(calls().len(), logged, "no refusal makes a native call");
+        assert_eq!(
+            SCRIPT.with_borrow(|script| (script.set_host_ids.clone(), script.feature_host_id)),
+            (vec![own.exhid.bytes()], own.exhid.bytes()),
+            "the controller holds the identifier the install set, and no other was sent"
+        );
+        assert_eq!((disk.pair(), disk.authority_pair()), (Some(own), Some(own)));
+        assert_eq!((disk.gates(), disk.medium_withheld()), (gates, withheld));
+    };
+    commanded_behind_the_install(&mut disk);
     let refused = (
         Err(RefusalReason::NotVerified),
         Err(RefusalReason::NotVerified),
@@ -400,6 +435,7 @@ fn an_installed_driver_refuses_reads_and_writes_until_a_gate_pass_for_its_own_pa
     assert!(!calls().contains(&Call::Submit));
     disk.admit_medium(&Fenced::assumed_for(own));
     assert!(!disk.medium_withheld());
+    commanded_behind_the_install(&mut disk);
     assert_eq!(
         (read(&mut disk, reading), write(&mut disk, writing)),
         (Ok(()), Ok(()))
@@ -651,7 +687,9 @@ fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command()
 
 /// A namespace that changes behind the attach refuses the install at its second read: ahead of the identifier where
 /// the change stands before the install, and behind the confirmation where a notice of the confirming polls brings
-/// it, with the authority still withheld.
+/// it, with the authority still withheld. The rows with no notice change the scripted layer's cache itself, a
+/// state SPDK's cache reaches only through an admin poll: they hold each term of the install's compare, and not a
+/// change a device makes with no notice, which a read of the cache does not see.
 #[test]
 fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_own_admin_polls() {
     use super::super::identify_tests::SERIAL;
@@ -718,7 +756,8 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
 /// transfer changes above the driver's largest command, or whose boundary moves within one command's split,
 /// derives the same limits. The install holds the transfer facts the attach kept to the ones it reads: it
 /// refuses a change that stands before the install ahead of the identifier, and one that a notice of its own
-/// admin polls brings at its second read.
+/// admin polls brings at its second read. The rows with no notice change the scripted layer's cache itself, as
+/// in the case above: they hold the compare's two terms.
 #[test]
 fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() {
     use crate::storage::IdentityPart;
@@ -1533,18 +1572,26 @@ fn the_driver_resets_a_controller_at_its_stop_alone() {
 
 /// The hardware case holds its controller attached while it reads what the controller answered: it keeps its
 /// three observations and writes none of them between its attach and its stop, where a failed write would
-/// unwind past the stop and a blocked one would hold the controller attached. The keeper writes them when it
-/// drops, through a write whose failure it drops.
+/// unwind past the stop and a blocked one would hold the controller attached. The keeper is dropped behind the
+/// stop and the teardown and nowhere ahead of them, and its drop writes each line through a write whose failure
+/// it drops.
 #[test]
 fn the_hardware_case_s_observations_cannot_unwind_ahead_of_its_stop() {
     let text = source("hardware_tests.rs");
     let case =
         "fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() {\n";
-    let (ahead, held) = text
+    let stop = "    stop(&mut disk);\n";
+    let (body, behind) = text
         .split_once(case)
-        .and_then(|(_, body)| body.split_once("    stop(&mut disk);\n"))
-        .and_then(|(body, _)| body.split_once("SpdkDisk::<Spdk>::inspect("))
-        .expect("the hardware case, cut at its attach and at its stop");
+        .and_then(|(_, body)| body.split_once(stop))
+        .expect("the hardware case, cut at its stop");
+    let (ahead, held) = body
+        .split_once("SpdkDisk::<Spdk>::inspect(")
+        .expect("the hardware case's attach");
+    assert!(
+        behind.starts_with("    teardown(registration, disk);\n    drop(observed);\n"),
+        "the keeper drops behind the stop and the teardown"
+    );
     assert_eq!(
         ahead
             .matches("let _ = writeln!(std::io::stderr(), \"{line}\");")
@@ -1556,12 +1603,14 @@ fn the_hardware_case_s_observations_cannot_unwind_ahead_of_its_stop() {
     assert_eq!(held.matches("observed.0.push(answer);").count(), 3);
     assert_eq!(held.matches("\"observe: host-id ").count(), 3);
     for writes in [
+        "write!(",
         "writeln!",
         "eprintln!",
         "println!",
         "eprint!",
         "print!(",
         "dbg!",
+        "drop(observed)",
     ] {
         assert!(!held.contains(writes), "{writes}");
     }

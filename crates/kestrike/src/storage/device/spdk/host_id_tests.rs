@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use super::admin::AdminRequest;
-use super::disk::{FREED, HostIdFailure, SpdkDisk, host_id_request};
+use super::disk::{FREED, HostIdFailure, SCRIPTED_CTRLR, SpdkDisk, host_id_request};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
 use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::disk::{CommandToken, DmaRange};
@@ -71,39 +71,56 @@ fn a_set_with_the_qpair_allocated_completes_and_the_next_read_returns_the_identi
     );
 }
 
-/// The identifier a driver's pair names is set once, by the install: a driver that holds a pair refuses a Set
-/// Features ahead of the native layer, so no second set leaves its pair naming an identity the controller no
-/// longer holds, and it still reads the identifier.
+/// The Host Identifier command is a driver's that holds no pair: a driver that holds one refuses the set and the
+/// read alike, ahead of the native layer. A second set would leave its pair naming an identity the controller no
+/// longer holds, and either command's admin polls can serve a namespace notice with no read of the namespace
+/// behind them. The installed driver's case of `withheld_tests` holds the same over a pair an install gave.
 #[test]
-fn a_driver_that_holds_a_pair_refuses_a_set_ahead_of_the_native_layer_and_still_reads() {
+fn a_driver_that_holds_a_pair_refuses_every_host_identifier_command_ahead_of_the_native_layer() {
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:host-id:paired", limits(8));
     assert!(disk.pair().is_some(), "premise: the driver holds a pair");
-    assert_eq!(
-        disk.host_id_command(Some(SET), TIMEOUT),
-        Err(HostIdFailure::Submit(-libc::ENXIO))
-    );
-    assert!(calls().is_empty(), "the refusal makes no native call");
+    for command in [Some(SET), None] {
+        assert_eq!(
+            disk.host_id_command(command, TIMEOUT),
+            Err(HostIdFailure::Submit(-libc::ENXIO)),
+            "{command:?}"
+        );
+    }
+    assert!(calls().is_empty(), "no refusal makes a native call");
     assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
-    assert_eq!(disk.host_id_command(None, TIMEOUT), Ok([0; 16]));
     assert!(!disk.lost());
     detached(disk);
 }
 
 /// A request is submitted once: the wait reads any status as its command's completion, so a request that
 /// already holds one is refused by the helper's own check, in a build with debug assertions, ahead of the
-/// native layer.
+/// native layer: the scripted layer logs no call for it.
 #[test]
 #[cfg(debug_assertions)]
-#[should_panic(expected = "a Host Identifier request is submitted once")]
 fn a_host_identifier_request_that_already_holds_a_status_is_refused_ahead_of_the_native_layer() {
+    SCRIPT.take();
     let mut request = AdminRequest::<16>::new();
     request.status = Some(0);
-    let ctrlr = NonNull::dangling();
-    // SAFETY: the request is live through the call, and the helper's own check panics ahead of every native
-    // call, so the dangling controller is never read.
-    let _ =
-        unsafe { host_id_request::<Scripted>(ctrlr, false, NonNull::from(&mut request), TIMEOUT) };
+    let ctrlr = NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the request is live through the call and no admin command of a driver is outstanding. The
+        // case breaks the contract in one thing, the status the request already holds, which the helper's own
+        // check refuses ahead of every native call.
+        unsafe { host_id_request::<Scripted>(ctrlr, false, NonNull::from(&mut request), TIMEOUT) }
+    }))
+    .expect_err("the helper refuses a request that holds a status");
+    let message = refused
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| refused.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    assert!(
+        message.contains("a Host Identifier request is submitted once"),
+        "{message}"
+    );
+    assert!(calls().is_empty(), "the refusal makes no native call");
+    assert_eq!(request.status, Some(0));
 }
 
 #[test]

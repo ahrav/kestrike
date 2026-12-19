@@ -1220,6 +1220,7 @@ fn a_request_during_an_outstanding_command_gets_the_next_command() {
 #[test]
 fn a_request_from_another_thread_is_served_by_the_owner_thread() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-thread", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     std::thread::scope(|scope| {
@@ -1231,6 +1232,11 @@ fn a_request_from_another_thread_is_served_by_the_owner_thread() {
     });
     let reading = handle.latest().unwrap();
     assert_eq!(reading.sequence, 1);
+    assert!(
+        !disk.lost() && !matches!(reading.outcome, Err(StatisticsFailure::DeviceGone(_))),
+        "the request was served by a running driver, not answered for a lost one: {:?}",
+        reading.outcome
+    );
 }
 
 /// A log-page submit SPDK refuses, and a command that completes with an
@@ -1268,6 +1274,7 @@ fn a_refused_or_failed_log_page_command_publishes_its_failure() {
 #[test]
 fn a_terminal_staged_during_the_statistics_admin_poll_turns_the_driver_gone() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-stray", limits(2));
+    script_accepted();
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     disk.mark_verified(memory);

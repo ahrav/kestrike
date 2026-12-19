@@ -181,7 +181,7 @@ impl std::fmt::Display for SpdkAttachError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostIdFailure {
     /// SPDK refused the submit with this result. A Host Identifier command on a driver that is not running, that
-    /// holds an accepted command or another admin command of its own, or, for a Set Features, that holds a pair
+    /// holds an accepted command or another admin command of its own, or that holds a pair
     /// or an authority, is refused with `-ENXIO` ahead of SPDK, with no command
     /// sent.
     Submit(i32),
@@ -984,7 +984,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// and the limits ([`revalidate`](Self::revalidate)); the Set Features of the pair's extended host identifier
     /// and the Get Features that confirms it; the second [`revalidate`](Self::revalidate), behind the admin polls
     /// of those two commands; and the controller's readiness once more, read from its registers behind those
-    /// commands. Only then the driver takes the authority, its pair
+    /// commands, which a driver that left the running state does not pass ([`ready`](Self::ready) answers for a
+    /// running driver alone). Only then the driver takes the authority, its pair
     /// and the closed medium gate of an attach under an authority. A refusal leaves the driver without authority
     /// and pair, with the medium withheld.
     ///
@@ -2096,9 +2097,11 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// `Submit(-ENXIO)`, with no native call, for a driver that is not running, that holds an accepted command or
     /// an outstanding statistics command, or whose earlier Host Identifier command is still outstanding, and for
-    /// a Set Features on a driver that holds a pair or an authority: the identifier a driver's pair names is set
-    /// once, by the install, and a second set would leave the driver's pair naming an identity the controller no
-    /// longer holds. Then the
+    /// a driver that holds a pair or an authority, whichever command is asked. The identifier a driver's pair names
+    /// is set once, by the install, and a second set would leave the pair naming an identity the controller no
+    /// longer holds; and the command's admin polls can serve a namespace notice, behind which no read of the
+    /// namespace follows here as it follows in the install and behind a statistics poll, so a driver that can
+    /// submit a command of its pair polls its admin queue through the statistics path alone. Then the
     /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
     /// controller detached, and every later Host Identifier command of the driver refuses.
     #[cfg(any(test, kestrike_lab))]
@@ -2112,7 +2115,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             && matches!(self.log_page, LogPage::None)
             && self.staging().accepted() == 0;
         let installed = self.own.is_some() || self.authority.is_some();
-        if !idle || (set.is_some() && installed) {
+        if !idle || installed {
             return Err(HostIdFailure::Submit(-libc::ENXIO));
         }
         let mut request = Box::new(AdminRequest::<16>::new());
@@ -2710,13 +2713,16 @@ const EXTENDED_HOST_ID: u32 = 1;
 ///
 /// # Safety
 ///
-/// `ctrlr` is connected with `disable_read_changed_ns_list_log_page` at 1 and polled only on this thread, and no
-/// other admin command of the driver is outstanding. `request` is live and was never submitted, so its status is
-/// `None`: the wait reads any status as this command's completion. `request` stays allocated until its callback
+/// `ctrlr` is connected and polled only on this thread, and no other admin command of the driver is
+/// outstanding. Where `N`'s admin poll runs SPDK's notice handler, `ctrlr` is connected with
+/// `disable_read_changed_ns_list_log_page` at 1. `request` is live and was never submitted, and its status is
+/// `None`: the wait reads any status as this command's completion. `request` stays allocated at this address until its callback
 /// ran or the controller detached, which behind `Err(Poll(_))` and `Err(Timeout)` is past this call's return: the
-/// caller frees it behind `Ok`, `Err(Submit(_))` and `Err(Status(_))` alone. During these polls SPDK writes `request`, its payload and its status through
-/// `admin_done`, and, where the caller registered the driver's timeout callback, the staging cell; the caller
-/// holds no reference into either across the call. No callback SPDK runs inside these polls fails, resets or
+/// caller frees it behind `Ok`, `Err(Submit(_))` and `Err(Status(_))` alone. From the submit until the callback ran or a
+/// detach succeeded, SPDK writes the request through the pointers of the submit: a Get Features' payload, which
+/// SPDK copies in ahead of the callback, and the status, which `admin_done` records; and, where the caller registered the
+/// driver's timeout callback, the staging cell. The caller holds no reference into either during any native call that
+/// can complete the command, in this call and, behind `Err(Poll(_))` and `Err(Timeout)`, after it. No callback SPDK runs inside these polls fails, resets or
 /// disconnects `ctrlr`.
 pub(super) unsafe fn host_id_request<N: Native>(
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
@@ -2803,8 +2809,10 @@ pub(super) unsafe fn host_id_request<N: Native>(
 /// When `N`'s admin poll runs SPDK's notice handler, the caller must connect `ctrlr` with
 /// `disable_read_changed_ns_list_log_page` set to 1. When SPDK's notice handler processes a Namespace Attribute
 /// Changed notice, SPDK skips the Changed Namespace List read.
-/// `request` points to a live, unsubmitted `AdminRequest<16>` that stays allocated until its callback ran or the
-/// controller detached; the callback runs inside the submit, an admin poll or a detach on this thread.
+/// `request` points to a live, unsubmitted `AdminRequest<16>` whose status is `None` and that stays allocated
+/// until its callback ran or the
+/// controller detached; the callback runs inside the submit, an admin poll or a detach on this thread. These are
+/// the duties [`host_id_request`] states, each of which this contract passes on.
 unsafe fn confirm_host_id<N: Native>(
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     exhid: Exhid,

@@ -41,7 +41,8 @@
 //!   behind which SPDK reads the namespace again in place: the driver reads
 //!   SPDK's cache behind each such poll and turns gone where the namespace
 //!   is no longer the one the attach accepted, since its commands are sized
-//!   from that geometry.
+//!   from that geometry. A driver that holds a pair polls its admin queue
+//!   nowhere else until its stop: the Host Identifier command refuses it.
 //! - Quiesce refuses new work, starts the controller disable, and returns
 //!   `Stopped` only after valid register reads show CC.EN = 0 and
 //!   CSTS.RDY = 0; only then does it free the qpair and discard every staged
