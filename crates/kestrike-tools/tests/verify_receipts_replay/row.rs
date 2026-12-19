@@ -100,6 +100,9 @@ const CALLER: [(&str, &str, &str); 19] = [
 /// may hold.
 const STARTUP: &str =
     ": > '{out}/a-child-ran-the-start-up-file'\nexport GITHUB_STEP_SUMMARY='{work}/summary.md'\n";
+/// A Cargo configuration file whose `env` table holds the path of a lock file under Cargo's
+/// own name for it, as a string.
+const ENV_LOCK: &str = "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"/elsewhere/Cargo.lock\"\n";
 
 /// `row` is one row of the fixture's ledger: its id, the words of its judge behind the ledger's
 /// path, its strength, its assumptions as a JSON array, and its mutant's old and new text.
@@ -298,7 +301,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run, and so it does under `home-lock`, `ancestor-lock` and `unread-config`,
-/// the three under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
+/// and under `home-env-lock`, `ancestor-env-lock`, `committed-env-lock` and `formless-env`,
+/// the seven under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
 /// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
 /// `ROW_STANDIN=move-receipts` it moves the receipts' directory aside and puts in its place a
@@ -310,7 +314,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
-  workspace:home-lock | workspace:ancestor-lock | workspace:unread-config)
+  workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
+    | workspace:home-env-lock | workspace:ancestor-env-lock | workspace:committed-env-lock \
+    | workspace:formless-env)
     : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
   workspace:interrupt)
@@ -427,10 +433,15 @@ exec "$git" "$@"
 /// variables by which a caller points Git at another repository, it leaves a file in the
 /// receipts' directory that says so. Its reading of the configuration in effect, which the
 /// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
-/// prints the table of the files Cargo reads for the working directory: the `resolver`
-/// table with a lock file's path where a `.cargo/config.toml` of that directory or of one
-/// above it, or the `config.toml` of the Cargo home, names one, and a table without it
-/// otherwise; with `ROW_STANDIN=unread-config` it fails. That call requires no path of a
+/// prints the table of the files Cargo reads for the working directory, the
+/// `.cargo/config.toml` of that directory and of each one above it and the `config.toml` of
+/// the Cargo home: the `resolver` table with a lock file's path where one of them names one
+/// there, the `env` table with an entry under Cargo's name for that path where one of them
+/// holds that entry, as the file gives it (a string with a path, an empty string, or a table
+/// with a relative value), the `env` table
+/// with another variable where one of them names that variable, and a table without any of
+/// them otherwise; with `ROW_STANDIN=unread-config` it fails, and with
+/// `ROW_STANDIN=formless-env` it prints an `env` that is a text and no table. That call requires no path of a
 /// lock file in its environment, as the lane's steps hold none. Every other call in a
 /// scratch copy is one of the two children
 /// that the command starts itself, the reading of the package's targets and the reproducer
@@ -462,18 +473,23 @@ case "$1" in
   -Zunstable-options)
     [ "$*" = "-Zunstable-options config get --format json" ] && [ "${RUSTC_BOOTSTRAP-}" = 1 ] || exit 9
     [ "${ROW_STANDIN-}" != unread-config ] || exit 101
-    named=
+    config=$(cat "${CARGO_HOME-}/config.toml" 2> /dev/null)
     directory=$PWD
     while [ -n "$directory" ]; do
-      ! grep -qs '^lockfile-path' "$directory/.cargo/config.toml" || named=1
+      config="$config $(cat "$directory/.cargo/config.toml" 2> /dev/null)"
       directory=${directory%/*}
     done
-    ! grep -qs '^lockfile-path' "${CARGO_HOME-}/config.toml" || named=1
-    if [ -n "$named" ]; then
-      printf '{"resolver": {"lockfile-path": "/elsewhere/Cargo.lock"}}\n'
-    else
-      printf '{"build": {"jobs": 2}}\n'
-    fi ;;
+    case "${ROW_STANDIN-}:$config" in
+      formless-env:*) printf '{"env": "a text and no table"}\n' ;;
+      *'lockfile-path = '*) printf '{"resolver": {"lockfile-path": "/elsewhere/Cargo.lock"}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = ""'*) printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": ""}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = "'*)
+        printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": "/elsewhere/Cargo.lock"}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = {'*)
+        printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": {"relative": true, "value": "Cargo.lock"}}}\n' ;;
+      *'ROW_FIXTURE_LOCK = '*) printf '{"env": {"ROW_FIXTURE_LOCK": "/elsewhere/Cargo.lock"}}\n' ;;
+      *) printf '{"build": {"jobs": 2}}\n' ;;
+    esac ;;
   metadata)
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
@@ -689,7 +705,14 @@ struct Case {
     /// ledger's blob in the statement's place by a
     /// replace ref, and `assume-unchanged` marks the statement file in the index. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
-    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
+    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Four
+    /// write one whose `env` table holds an entry: `home-env-lock` the Cargo home's, with the
+    /// path of a lock file under Cargo's name for it as a string, `ancestor-env-lock` one
+    /// above the temporary directory, with that entry as a table whose value is a relative
+    /// path, `committed-env-lock` one
+    /// that the judged commit holds, with that entry as an empty string, and `home-env-other` the Cargo home's,
+    /// with that path under another variable's name. Under `formless-env` the stand-in Cargo
+    /// gives an `env` that is no table. Three change
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
@@ -800,6 +823,12 @@ fn built(
     );
     for (path, text) in PROJECTS {
         write(path, text);
+    }
+    if case.standin == "committed-env-lock" {
+        write(
+            ".cargo/config.toml",
+            "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"\"\n",
+        );
     }
     if ODD.contains(&case.standin) {
         let odd = beneath(top, ODD_DIRECTORY, true);
@@ -928,14 +957,29 @@ fn ran(case: &Case) -> Ran {
     if case.standin == "move-receipts" {
         fs::create_dir(out.join("scripts")).expect("the receipt's directory is made");
     }
-    // A Cargo configuration file that names a lock file: in the Cargo home that the caller's
-    // home directory holds, or in the scratch directory, which lies above the temporary
-    // directory and so above every scratch copy of the run.
-    for (standin, above) in [("home-lock", &home), ("ancestor-lock", &scratch)] {
+    // A Cargo configuration file that names a lock file, in its `resolver` table or by an
+    // entry of its `env` table, or whose `env` table names another variable: in the Cargo home
+    // that the caller's home directory holds, or in the scratch directory, which lies above
+    // the temporary directory and so above every scratch copy of the run.
+    let resolver = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
+    for (standin, above, named) in [
+        ("home-lock", &home, resolver),
+        ("ancestor-lock", &scratch, resolver),
+        ("home-env-lock", &home, ENV_LOCK),
+        (
+            "ancestor-env-lock",
+            &scratch,
+            "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = { value = \"Cargo.lock\", relative = true }\n",
+        ),
+        (
+            "home-env-other",
+            &home,
+            "[env]\nROW_FIXTURE_LOCK = \"/elsewhere/Cargo.lock\"\n",
+        ),
+    ] {
         if case.standin == standin {
             let directory = above.join(".cargo");
             fs::create_dir(&directory).expect("the configuration's directory is made");
-            let named = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
             fs::write(directory.join("config.toml"), named).expect("the configuration is written");
         }
     }
@@ -1750,6 +1794,21 @@ const SCRATCH: &[Case] = &[
     Case { name: "a configuration file above the scratch copy that names a lock file",
         shows: "one full commit: the same refusal for a configuration file in a directory above the copy, which Cargo reads for a build in the copy as it reads the Cargo home's",
         stored: false, standin: "ancestor-lock", said: "names a lock file", ..REFUSED },
+    Case { name: "a configuration file of the caller's Cargo home whose env table names a lock file",
+        shows: "one full commit: a lane whose Cargo hands the path of a lock file outside the copy to each process it starts: Cargo sets the variables of a configuration's env table for its build scripts and the processes it runs, so an entry there under Cargo's own name for a lock file's path gives a Cargo that such a process starts another lock file than the judged commit's; the configuration holds no resolver entry and the caller's environment no such variable, and the recipe refuses the entry by its presence, as it refuses the resolver's; exit 2 and no receipt, and no lane ran, which would leave its trace",
+        stored: false, standin: "home-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a configuration file above the scratch copy whose env table names a lock file by a table",
+        shows: "one full commit: the same refusal for the entry's other form, a table that holds a value, here a relative one, in a configuration file of a directory above the copy: the entry's presence is the ground, whatever its form",
+        stored: false, standin: "ancestor-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a configuration file of the judged commit whose env table holds the lock file's name with no path",
+        shows: "one full commit: the same refusal for a configuration file that the judged commit itself holds, which Cargo reads in the copy's worktree, with an empty string as the entry's value: the entry's presence is the ground, whatever path or text it holds",
+        stored: false, standin: "committed-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a Cargo configuration whose env is no table",
+        shows: "one full commit: a lane run under an env table that was not read: where Cargo gives an env that is no table, no entry of it is ruled out, and the refusal names that ground and no value of the configuration; exit 2 and no receipt ahead of the lane's first step",
+        stored: false, standin: "formless-env", said: "the env table of the Cargo configuration in effect for the scratch copy reads as no table", ..REFUSED },
+    Case { name: "a configuration file whose env table names another variable",
+        shows: "the lane's own recipe: an env table that holds no entry under Cargo's name for a lock file's path is no ground of a refusal, whatever its values name, and the lane runs",
+        stored: false, standin: "home-env-other", said: CREDITED, ..GOOD },
     Case { name: "a Cargo configuration that cannot be read",
         shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step",
         stored: false, standin: "unread-config", said: "cannot be read", ..REFUSED },

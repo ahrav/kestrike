@@ -707,14 +707,24 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 /// lane's own Cargo: the files of the directories above the worktree and of the Cargo home.
 /// The lane's steps hold no lock file's path in their environment, by [`inherited`], and are
 /// given none: a path set there would reach every Cargo that the steps and their tests
-/// start. So a `resolver.lockfile-path` of a configuration file is the one way left by which
-/// the lane would resolve from another lock file than the judged commit's, and the run ends
-/// ahead of the lane's first step.
+/// start. Two entries of a configuration file are ways left by which the lane would resolve
+/// from another lock file than the judged commit's: a `resolver.lockfile-path`, which the
+/// lane's Cargo reads itself, and an entry of the `env` table under [`LOCKFILE_PATH`],
+/// Cargo's name for that path in the environment, which Cargo sets for its build scripts and
+/// for the processes it runs, so that a Cargo started there resolves from it. The entry of
+/// the `env` table is refused by its presence, as a string or as a table with a value,
+/// whatever path or text it holds. The run ends ahead of the lane's first step.
+///
+/// What still runs: a configuration whose `env` table holds other entries. An entry there
+/// that leads a Cargo which the lane's processes start to another configuration, a Cargo
+/// home say, is not read, and neither is a lock file's path that such a process sets itself.
 ///
 /// # Errors
 ///
-/// Cargo's configuration cannot be read, by a refusal of [`merged`], or its `resolver` table
-/// names a lock file or is no table.
+/// Cargo's configuration cannot be read, by a refusal of [`merged`]; its `resolver` table
+/// names a lock file or is no table; or its `env` table holds an entry under
+/// [`LOCKFILE_PATH`] or is no table. A refusal names its ground and no value of the
+/// configuration.
 fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
     let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
@@ -727,10 +737,19 @@ fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
         Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),
         Some(_) => true,
     };
-    match named {
-        false => Ok(()),
-        true => Err(refusal(
+    if named {
+        return Err(refusal(
             "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as resolver.lockfile-path, and the lane resolves from the judged commit's own; take that entry out of the configuration of the Cargo home or of the directory above the temporary directory that holds it".to_owned(),
+        ));
+    }
+    match config.get("env") {
+        None => Ok(()),
+        Some(Value::Object(env)) if env.get(LOCKFILE_PATH).is_none() => Ok(()),
+        Some(Value::Object(_)) => Err(refusal(format!(
+            "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as env.{LOCKFILE_PATH}, which Cargo sets for each process it starts, and the lane resolves from the judged commit's own; take that entry out of the configuration file that holds it"
+        ))),
+        Some(_) => Err(refusal(
+            "no lane run: the env table of the Cargo configuration in effect for the scratch copy reads as no table, so no entry of it that names a lock file is ruled out".to_owned(),
         )),
     }
 }
