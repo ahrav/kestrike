@@ -474,7 +474,8 @@ fn judged(
         Some(Value::String(base)) => base.to_str(),
         _ => None,
     };
-    let pointed = super::pointer::judgment(top, environ, catalog, &checkout.quint, ledgers, base)?;
+    let (inventory, quint) = (&checkout.inventory, &checkout.quint);
+    let pointed = super::pointer::judgment(top, environ, catalog, inventory, quint, ledgers, base)?;
     for notice in &pointed.notices {
         notices.push_str(notice);
         notices.push('\n');
