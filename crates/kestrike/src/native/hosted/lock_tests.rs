@@ -881,19 +881,16 @@ fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) ->
     (reads, waiters)
 }
 
-/// What the parked waiters read, each within the case's time bound: how many read `Gone`, and the outcomes the others read. A waiter that no call woke fails the case, behind a stop that wakes it so that its thread ends.
-fn woken(lock: &Shared<Signalled>, parked: Parked, woke: &str) -> (usize, Vec<Outcome>) {
+/// What the parked waiters read, each within the case's time bound: how many read `Gone`, and the outcomes the others read. A waiter that no call woke fails the case here, with its thread left parked and not joined, so that a lost wake fails the case and does not hang it.
+fn woken(parked: Parked, woke: &str) -> (usize, Vec<Outcome>) {
     let (reads, waiters) = parked;
     let read: Vec<_> = (0..WAITERS)
         .map_while(|_| reads.recv_timeout(PROMPT).ok())
         .collect();
-    if read.len() < WAITERS {
-        lock.stop();
-    }
+    assert_eq!(read.len(), WAITERS, "{woke}");
     for waiter in waiters {
         waiter.join().unwrap();
     }
-    assert_eq!(read.len(), WAITERS, "{woke}");
     let gone = read.iter().filter(|read| read.is_none()).count();
     (gone, read.into_iter().flatten().collect())
 }
@@ -909,7 +906,7 @@ fn a_take_that_removes_a_terminal_wakes_every_parked_waiter_of_its_ticket() {
         (expired.terminal().outcome, expired.terminal().decided_us),
         (Outcome::Expired, DUE_US)
     );
-    let read = woken(&lock, parked, "the take woke every waiter of its ticket");
+    let read = woken(parked, "the take woke every waiter of its ticket");
     assert_eq!(read, (WAITERS, vec![]), "each waiter reads gone");
     lock.release(expired);
     assert_eq!(lock.counters().entries_in_use, 0);
@@ -924,7 +921,7 @@ fn a_turn_that_expires_a_queued_request_wakes_its_parked_waiters() {
     let mut work = Vec::new();
     assert_eq!(lock.drain(&mut work), (DUE_US, false));
     assert!(work.is_empty(), "the request at its deadline never starts");
-    let read = woken(&lock, parked, "the turn woke the waiters of the expiry");
+    let read = woken(parked, "the turn woke the waiters of the expiry");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Expired]));
     assert_eq!(lock.counters().entries_in_use, 0);
 }
@@ -945,7 +942,7 @@ fn a_published_terminal_wakes_its_request_s_parked_waiters() {
         Report::Retired { started },
     ];
     assert_eq!(lock.publish(&mut reports), 0);
-    let read = woken(&lock, parked, "the publication woke the waiters");
+    let read = woken(parked, "the publication woke the waiters");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Complete]));
     assert_eq!(lock.counters().entries_in_use, 0);
 }
@@ -957,7 +954,7 @@ fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
     let parked = parked_waiters(&lock, &hand, ticket);
     lock.close();
     lock.stop();
-    let read = woken(&lock, parked, "the stop woke the waiters");
+    let read = woken(parked, "the stop woke the waiters");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
 }
 
