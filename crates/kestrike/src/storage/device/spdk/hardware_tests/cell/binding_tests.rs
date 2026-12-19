@@ -14292,7 +14292,8 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         ),
     ]
     .concat();
-    let how = format!("the first block, a file put at the measure staging name ahead of the open");
+    let how =
+        "the first block, a file put at the measure staging name ahead of the open".to_owned();
     rows.push((how, opened, "", vec![], vec![("measure.XXXXXX", other)]));
     let relinking = concat!(
         "mv() {\n  case \"${!#}\" in *.units) return 1 ;; esac\n  command mv \"$@\"\n}\n",
@@ -14311,9 +14312,9 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         renames,
     ]
     .concat();
-    let how = format!(
+    let how = String::from(
         "the first block, another name of the earlier copy linked at its fresh name behind the keep's removal of \
-         that name, and the count file's rename refused"
+         that name, and the count file's rename refused",
     );
     let left = vec![binder, copy, ("measure.XXXXXX", "standing")];
     rows.push((how, released, "", files.to_vec(), left));
