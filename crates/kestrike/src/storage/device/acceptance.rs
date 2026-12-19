@@ -747,7 +747,10 @@ impl fmt::Display for AcceptanceReport<'_> {
         writeln!(
             f,
             "address={} kind={} serial={} nsid={}",
-            identity.address, record.kind, identity.serial, identity.nsid
+            identity.address,
+            record.kind,
+            Word(&identity.serial),
+            identity.nsid
         )?;
         writeln!(
             f,
@@ -805,17 +808,14 @@ pub(crate) struct Named<'r>(&'r NvmeBinding);
 impl<'r> Named<'r> {
     /// # Errors
     ///
-    /// `Named::of` returns `Format("nvme.volume")` unless `volume` starts with `vol-`, satisfies [`is_volume_id`],
-    /// and fits within [`MAX_VOLUME_LEN`] bytes.
     /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
     pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
         let volume = device.volume.as_str();
-        let stated = identity_row(device.kind, device.pci)
-            .is_some_and(|row| row.serial == SerialRule::Stated);
-        let named = if stated {
-            is_volume(volume)
-        } else {
-            volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+        let named = match identity_row(device.kind, device.pci).map(|row| row.serial) {
+            Some(SerialRule::VolumeId) => {
+                volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+            }
+            Some(SerialRule::Stated) | None => is_volume(volume),
         };
         if !named {
             return Err(MappingsError::Format("nvme.volume"));

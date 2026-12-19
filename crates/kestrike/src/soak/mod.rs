@@ -34,6 +34,9 @@ mod acceptance_tests;
 mod bound;
 mod monitor;
 mod open;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod policy;
 
 use monitor::{Publication, Read};
@@ -52,7 +55,9 @@ mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
-pub use acceptance::{Judged, Unjudged, device_acceptance, exit_status, limits_as_errors};
+pub use acceptance::{
+    Judged, Unjudged, device_acceptance, exit_status, limits_as_errors, selected,
+};
 pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
 #[cfg(any(test, feature = "measure"))]
