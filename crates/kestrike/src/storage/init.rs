@@ -806,10 +806,12 @@ mod tests {
             // One position word per slot and their shared words.
             place(8, 8, slots);
             place(size_of::<JournalWords>(), align_of::<JournalWords>(), 1);
-            // Every slot's full key, portable pair, record generation, cache version and insert step.
+            // Every slot's full key, portable pair, record generation, cache version and insert step, with one
+            // deadline bound per zone of 64 slots behind the lifetimes.
             place(32, 1, slots);
             place(8, 8, slots);
             place(4, 4, slots);
+            place(4, 4, slots.div_ceil(64));
             place(8, 8, slots);
             place(8, 8, slots);
             place(8, 8, slots);

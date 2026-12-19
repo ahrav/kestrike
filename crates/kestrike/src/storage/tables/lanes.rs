@@ -5,8 +5,9 @@
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
-//!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
-//!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
+//!   links, level-0 free words and deadline zones are `&mut` slices no other lane holds; each lane also borrows only
+//!   its own range of the records and the atomic per-slot words, and refuses a slot outside its range by panic before
+//!   a write.
 //! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
 //!   lane found them.
@@ -15,7 +16,8 @@
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
 //!   deadline.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
-//!   same bindings one at a time in lane order.
+//!   same bindings one at a time in lane order, but for the expiry sweep's two zone words: the fold ends the sweep's
+//!   tracking of the zone under its cursor, where a bind folds its deadline into the least the sweep keeps for it.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +32,10 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
-use super::Tables;
+use super::{DEADLINE_ZONE, Tables};
+
+// A lane boundary is a multiple of 64 slots, so no deadline zone spans two lanes.
+const _: () = assert!(64 % DEADLINE_ZONE == 0);
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -43,6 +48,8 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
+    /// The least-deadline bounds of the lane's zones.
+    zones: &'t mut [u32],
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
@@ -95,6 +102,7 @@ impl<'t> Tables<'t> {
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
         let mut free = &mut self.free_slots[..leaves];
+        let mut zones = &mut *self.deadline_zones;
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
         reserve.iter().enumerate().map(move |(k, &steps)| {
@@ -114,6 +122,10 @@ impl<'t> Tables<'t> {
                     n / 64
                 }
             };
+            let bounds = match end == slots {
+                true => zones.len(),
+                false => n / DEADLINE_ZONE,
+            };
             let last = step
                 .checked_add(steps)
                 .expect("the caller preflights the insertion clock");
@@ -128,6 +140,7 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
+                zones: cut(&mut zones, bounds),
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
@@ -184,6 +197,10 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        if installed > 0 {
+            // A lane may have installed behind the expiry cursor in the zone the sweep tracks.
+            self.state.zone_resume = usize::MAX;
+        }
         installed > 0 && self.state.note_deadline(earliest)
     }
 }
@@ -286,6 +303,8 @@ impl Lane<'_> {
         self.steps[local].store(self.step.0, Ordering::Relaxed);
         let folded = &mut self.folded;
         folded.earliest = folded.earliest.min(restored.expires_at_s);
+        let zone = &mut self.zones[local / DEADLINE_ZONE];
+        *zone = (*zone).min(restored.expires_at_s);
         if folded.head == POLICY_NONE {
             folded.tail = slot as u32;
         } else {

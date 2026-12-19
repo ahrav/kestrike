@@ -21,16 +21,16 @@ use crate::index::{IndexConfig, Ratio};
 
 /// One second on the engine's nanosecond timeline: the deadlines and samples
 /// here count whole seconds.
-const SECOND: u64 = 1_000_000_000;
+pub(super) const SECOND: u64 = 1_000_000_000;
 
 /// Publishes `n` with a deadline of `deadline` seconds.
-fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
+pub(super) fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
     super::lookup_tests::publish(storage, key(n), deadline * SECOND, &body(n)).slot_index()
 }
 
 /// As `ready`, with the index at a quarter load, so a table full of
 /// residents does not meet `IndexFull` under an unlucky hash key.
-fn roomy(slots: usize) -> Storage<TestPlatform> {
+pub(super) fn roomy(slots: usize) -> Storage<TestPlatform> {
     let slot_count = slots;
     let limits = [slots];
     let fills = [2usize];
@@ -51,11 +51,11 @@ fn roomy(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
-fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
+pub(super) fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
     storage.expire_step(&mut generous()).unwrap()
 }
 
-fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
+pub(super) fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
         _ => None,
@@ -63,7 +63,7 @@ fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
 }
 
 /// Queues `samples`, each in seconds.
-fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
+pub(super) fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     let scaled: Vec<Option<u64>> = samples
         .iter()
         .map(|sample| sample.map(|s| s * SECOND))
@@ -80,7 +80,7 @@ fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
 }
 
 /// The pool's deadline bound.
-fn earliest_deadline(storage: &Storage<TestPlatform>) -> u32 {
+pub(super) fn earliest_deadline(storage: &Storage<TestPlatform>) -> u32 {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let bound = access.tables().state.earliest_deadline;

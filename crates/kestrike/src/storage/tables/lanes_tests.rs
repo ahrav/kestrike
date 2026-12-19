@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -231,6 +231,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .iter()
             .map(|&lifetime| u64::from(lifetime))
             .collect(),
+        tables
+            .deadline_zones
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
@@ -295,8 +300,8 @@ fn rounds(
 /// Over 1, 3, 4 and 16 lanes and seeded binding sets of up to every slot, on 1,024 slots, where 3 lanes of 384 slots
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
-/// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
-/// ledger, both deadline bounds, the insertion clock and the membership count.
+/// every free-set word of every level, tails, keys, portable pairs, every zone's deadline bound, generations, versions,
+/// insertion steps, the slot ledger, both deadline bounds, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     let mut rng = SplitMix64::new(0x1446a);
@@ -310,6 +315,24 @@ fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
             }
         }
     }
+}
+
+/// A fold that installed a resident ends the expiry sweep's tracking of the zone under its cursor: a lane folds its
+/// deadlines into the zones' bounds and not into the least the sweep keeps for the zone it is examining, so the sweep
+/// must not store that least at the zone's last slot. A fold that installed nothing leaves the tracking as it was.
+#[test]
+fn a_fold_that_installs_ends_the_sweep_s_tracking_of_its_zone() {
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    (tables.state.cursor_expiry, tables.state.zone_resume) = (70, 70);
+    parallel(&mut tables, live, &[], 4, Plant::None);
+    assert_eq!(tables.state.zone_resume, 70, "no lane installed");
+    let restored = bindings(&mut SplitMix64::new(11), 8, SLOTS);
+    parallel(&mut tables, live, &restored, 4, Plant::None);
+    assert_eq!(tables.state.zone_resume, usize::MAX);
+    access.release();
 }
 
 /// Controls: a fold that skips the emptied words' summary bits, one that splices only the first lane's policy

@@ -270,7 +270,9 @@
 //!   the least deadline seconds any resident may have as the gate holder
 //!   last published it, samples the monotonic clock once per call, before
 //!   taking the pool gate, and walks slots from a
-//!   persistent cursor when the sample's whole seconds reach the bound; the
+//!   persistent cursor when the sample's whole seconds reach the bound,
+//!   passing for one visit each zone of 64 slots whose own bound, at or
+//!   below its residents' deadlines, the sample has not reached; the
 //!   first resident, unflagged, anchor-only slot whose deadline seconds the
 //!   sample's whole seconds have reached (equality is expired) is removed by
 //!   exact identity after the gate is released, without the replacement
@@ -695,6 +697,8 @@ mod expire_clock_tests;
 mod expire_incumbent_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod expire_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod expire_zone_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
