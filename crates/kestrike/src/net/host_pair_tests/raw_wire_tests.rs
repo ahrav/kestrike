@@ -4446,9 +4446,17 @@ fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow(
     pinger.closed(&[row(0, 0, 0), row(0, 1, 1)], false, 2, 60_000, &clock);
     let allocated = crate::instrument::allocations() - before;
     assert_eq!(allocated, 0, "allocations inside the held part");
-    assert!(
-        probes[1].caps.borrow().is_empty(),
-        "eight batches taken in part"
+    assert!(probes[1].caps.borrow().is_empty(), "eight capped batches");
+    let first = probes[0]
+        .stamps
+        .borrow()
+        .iter()
+        .copied()
+        .find(|sent| sent.0 == RECEIPT);
+    assert_eq!(
+        first,
+        Some((RECEIPT, 0, 3)),
+        "the first window arrived three datagrams at a time"
     );
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
     assert!(took_of(&probes[0], RECEIPT) > 0 && took_of(&probes[0], HIT) == 0);
