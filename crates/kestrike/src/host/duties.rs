@@ -24,15 +24,18 @@
 //! view.
 //! A pass submits its Publish only to an idle lane, so the Publish is the lane's one outstanding job.
 //!
-//! After an unanswered or refused View or write, the tenure retries from the next periodic View using the same
-//! [`PossiblyNamed`]. If the record names a checkpoint and the log stays closed, the
-//! tenure retries Open with the returned read at least `view_us` after submission. A busy capture mutex can keep
+//! After an unanswered or refused View or write, the tenure retries from its next View using the same
+//! [`PossiblyNamed`]. While the open waits in `Viewing` and the tenure holds an early View (EARLY-VIEW), that View
+//! is due on the next turn; every other View is due one view period after the View before it. If the record
+//! names a checkpoint and the log stays closed, the tenure retries Open with the returned read at least `view_us`
+//! after submission. A busy capture mutex can keep
 //! the log closed. [`Open::Stopped`] ends job submission for the open. A completion that shows the lane's client
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
 //!
-//! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
-//! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
+//! The record view runs once per view period, and ahead of its period under EARLY-VIEW: the duties snapshot the last
+//! Report the authority evaluated and the last listing, then submit a [`Job::View`]. Its completion feeds
+//! [`Owner::observe_shard_view`], refreshes the
 //! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
 //! with the standby binding of the last volume record, the peers the instance lookup bound and the instances that
@@ -151,6 +154,13 @@
 //!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
 //!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
+//! - EARLY-VIEW: a tenure sends at most [`EARLY_VIEWS`] Views ahead of their period. A View whose volume or shard
+//!   read failed while the open waits in `Viewing`, and a write of the open whose error returns the open to
+//!   `Viewing`, each spend one and make the next View due on the next turn. Early and periodic Views use the same
+//!   job and the same submit conditions: no View, shard-record job or page job is outstanding, so SERIAL-ISSUE
+//!   holds, and the duties keep their one [`PossiblyNamed`], so an own write of unknown outcome stays possibly named
+//!   until an own success settles it. Each View is due at most one view period after the View before it, so
+//!   POLL-WITHIN-WINDOW holds. With the early Views spent, a store that answers no request takes one View a period.
 //! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
 //!   page write whose acknowledged commit the turn adopted.
 //! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
@@ -247,6 +257,10 @@ enum Judged {
 
 /// The longest view period, half the availability withhold's `W_US`.
 pub const VIEW_US: u64 = W_US / 2;
+
+/// The Views a tenure may send ahead of their period (EARLY-VIEW): one for each job of the open, its View, its
+/// Confirm and its Open.
+pub const EARLY_VIEWS: u8 = 3;
 
 /// The assumed attachment-listing period.
 pub const LISTING_US: u64 = 60_000_000;
@@ -420,6 +434,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     open_at: u64,
     viewing: Option<Snapshot>,
     view_at: u64,
+    /// The early Views the tenure may still send (EARLY-VIEW).
+    early: u8,
     /// The views the duties submitted this tenure; the completed view is number `views`, since one is outstanding at
     /// a time.
     pub(super) views: u64,
@@ -546,6 +562,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             open_at: 0,
             viewing: None,
             view_at: 0,
+            early: EARLY_VIEWS,
             views: 0,
             peers: None,
             listing_at: 0,
@@ -1058,6 +1075,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if relaid {
             self.open = Open::Stopped;
         }
+        if self.open == Open::Viewing && (volume.is_none() || shard.is_none()) {
+            self.early_view(now);
+        }
         match (&volume, shard) {
             (Some(volume), Some(shard)) if self.open == Open::Viewing => {
                 self.begin(owner, (volume.value(), shard));
@@ -1102,6 +1122,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match named == held.value().checkpoint || submitted {
             true => Judged::Base,
             false => Judged::Foreign,
+        }
+    }
+
+    /// EARLY-VIEW: spends one early View, when the tenure holds one, and makes the next View due on the next turn.
+    fn early_view(&mut self, now: u64) {
+        if let Some(left) = self.early.checked_sub(1) {
+            self.early = left;
+            self.view_at = now.saturating_add(1);
         }
     }
 
@@ -1282,7 +1310,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     | StoreError::Withdrawn,
                 ),
             ) => self.open = Open::Stopped,
-            Err(_) => self.reopen(Open::Viewing),
+            Err(_) => {
+                self.reopen(Open::Viewing);
+                if self.open == Open::Viewing {
+                    self.early_view(now);
+                }
+            }
         }
     }
 

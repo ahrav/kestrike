@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Duties, Open, Periods, Records};
+use super::{Duties, EARLY_VIEWS, Open, Periods, Records};
 use crate::failover::attachments::InstanceId;
 use crate::failover::fresh::tests::holder;
 use crate::failover::records::Host;
@@ -483,16 +483,19 @@ fn a_second_shard_record_job_while_open_is_outstanding_fails_the_single_holder_c
     });
 }
 
-#[test]
-fn a_failed_view_retries_one_view_period_after_its_submit() {
+/// The turn time of each View of a tenure whose store takes `arms` for its first requests, up to the turn the open
+/// reaches `Opened`, with that turn's time and the early Views the tenure then holds.
+fn views_until_opened(arms: &[Arm]) -> (Vec<u64>, u64, u8) {
     staged(|mut stage| {
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
-        stage.store.schedule(Arm::Unavailable);
+        for &arm in arms {
+            stage.store.schedule(arm);
+        }
         let mut views = Vec::new();
-        let opened = Cell::new(false);
+        let opened = Cell::new(None);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
-                if opened.get() {
+                if opened.get().is_some() {
                     stop.store(true, Ordering::Release);
                 }
             },
@@ -503,17 +506,125 @@ fn a_failed_view_retries_one_view_period_after_its_submit() {
                 if calls.borrow()[from..].contains(&volume) {
                     views.push(now);
                 }
-                opened.set(duties.open == Open::Opened);
+                if duties.open == Open::Opened && opened.get().is_none() {
+                    opened.set(Some(now));
+                }
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(views.len(), 2, "{views:?}");
+        let opened = opened.get().expect("the open reached `Opened`");
+        (views, opened, duties.early)
+    })
+}
+
+/// EARLY-VIEW: a View of the open whose volume read or shard read returned no value spends one early View, the
+/// next View follows within two turns, and the open reaches `Opened` inside the first view period.
+#[test]
+fn a_failed_view_of_the_open_retries_on_the_next_turn() {
+    for arms in [&[Arm::Unavailable][..], &[Arm::Pass, Arm::Unavailable][..]] {
+        let (views, opened, early) = views_until_opened(arms);
+        assert_eq!(views.len(), 2, "{arms:?}: {views:?}");
+        let gap = views[1] - views[0];
+        assert!(
+            (ROUND_US..=2 * ROUND_US).contains(&gap),
+            "{arms:?}: the retry follows the failed View's completion: {gap}"
+        );
+        assert!(opened - views[0] < VIEW_US, "{arms:?}: opened at {opened}");
+        assert_eq!(early, EARLY_VIEWS - 1, "{arms:?}");
+    }
+}
+
+/// EARLY-VIEW: a Confirm or an Open the store did not take, or whose reply is unknown, returns the open to `Viewing`
+/// and spends one early View, so the open reaches `Opened` inside the first view period.
+#[test]
+fn a_refused_write_of_the_open_is_followed_by_a_view_on_the_next_turn() {
+    let faults = [
+        Arm::Unsent,
+        Arm::Unavailable,
+        Arm::Timeout { commit: true },
+        Arm::Timeout { commit: false },
+    ];
+    for passes in [2, 3] {
+        for fault in faults {
+            let mut arms = vec![Arm::Pass; passes];
+            arms.push(fault);
+            let (views, opened, early) = views_until_opened(&arms);
+            assert_eq!(views.len(), 2, "{arms:?}: {views:?}");
+            assert!(
+                views[1] - views[0] < VIEW_US,
+                "{arms:?}: the View follows the refused write: {views:?}"
+            );
+            assert!(opened - views[0] < VIEW_US, "{arms:?}: opened at {opened}");
+            assert_eq!(early, EARLY_VIEWS - 1, "{arms:?}");
+        }
+    }
+}
+
+/// EARLY-VIEW: a tenure whose Views keep failing sends [`EARLY_VIEWS`] of them early, and the View behind the last
+/// early one waits one view period from that one's submit.
+#[test]
+fn the_early_views_end_at_their_bound_and_the_next_view_waits_one_view_period() {
+    let failed = usize::from(EARLY_VIEWS) + 1;
+    let arms: Vec<Arm> = (0..failed)
+        .flat_map(|_| [Arm::Unavailable, Arm::Pass])
+        .collect();
+    let (views, _, early) = views_until_opened(&arms);
+    assert_eq!(views.len(), failed + 1, "{views:?}");
+    for pair in views[..failed].windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            (ROUND_US..=2 * ROUND_US).contains(&gap),
+            "an early View follows the failed View's completion: {views:?}"
+        );
+    }
+    let gap = views[failed] - views[failed - 1];
+    assert!(
+        (VIEW_US..VIEW_US + ROUND_US).contains(&gap),
+        "the View behind the last early one waits one view period: {gap}"
+    );
+    assert_eq!(early, 0);
+}
+
+/// A tenure whose open reached `Opened` sends no early View: a failed View retries one view period after its
+/// submit, and the tenure keeps its early Views.
+#[test]
+fn a_failed_view_of_an_opened_tenure_retries_one_view_period_after_its_submit() {
+    staged(|mut stage| {
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+        let store = stage.store.clone();
+        let (mut views, mut armed) = (Vec::new(), false);
+        let done = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let from = calls.borrow().len();
+                let exit = duties.turn(owner, now);
+                let issued = calls.borrow()[from..].to_vec();
+                let volume = (false, Key::Volume(volume_id()));
+                if armed && issued.contains(&volume) {
+                    views.push(now);
+                }
+                // With the open at `Opened` and no request on this turn, the store's next request is a View's volume read.
+                if !armed && duties.open == Open::Opened && issued.is_empty() {
+                    store.schedule(Arm::Unavailable);
+                    armed = true;
+                }
+                done.set(views.len() == 2);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
         let gap = views[1] - views[0];
         assert!(
             (VIEW_US..VIEW_US + ROUND_US).contains(&gap),
             "the retry waits one view period: {gap}"
         );
+        assert_eq!(duties.early, EARLY_VIEWS);
     });
 }
 
