@@ -108,6 +108,42 @@ struct Tap {
     writes: Vec<u64>,
     failed: [u64; 2],
     missed: u64,
+    storm: Option<Storm>,
+}
+
+/// `read_fail`, `read_lie` and `write_fail` express per-command probabilities in ten-thousandths. Every call to
+/// `draw` advances `choices`, including calls that return `None`. `laid` counts the faults the device accepted:
+/// read status faults, `CorruptSuccess`, `MisdirectedRead`, and write status faults, in index order.
+struct Storm {
+    choices: Choices,
+    read_fail: u64,
+    read_lie: u64,
+    write_fail: u64,
+    units: u64,
+    laid: [u64; 4],
+}
+
+impl Storm {
+    fn draw(&mut self, write: bool) -> Option<(usize, Fault)> {
+        let failed = Fault::Status(DeviceStatus::Kernel(-5));
+        let drawn = self.choices.next(10_000);
+        if write {
+            return (drawn < self.write_fail).then_some((3, failed));
+        }
+        if drawn < self.read_fail {
+            return Some((0, failed));
+        }
+        if drawn >= self.read_fail + self.read_lie {
+            return None;
+        }
+        Some(match self.choices.next(2) {
+            0 => (1, Fault::CorruptSuccess),
+            _ => {
+                let source = self.choices.next(self.units) * UNIT;
+                (2, Fault::MisdirectedRead { source })
+            }
+        })
+    }
 }
 
 impl Tap {
@@ -127,6 +163,12 @@ impl Tap {
             let unit = device.start() / UNIT;
             let units = (device.end() - device.start()).div_ceil(UNIT);
             let write = operation == Operation::Write;
+            if let Some(storm) = self.storm.as_mut()
+                && let Some((kind, fault)) = storm.draw(write)
+                && control.try_fault(token, fault).is_ok()
+            {
+                storm.laid[kind] += 1;
+            }
             let hit = (self.defect)
                 .filter(|defect| {
                     unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
@@ -1306,3 +1348,6 @@ mod standing_defect;
 
 #[path = "duties_local_loss_tests.rs"]
 mod local_loss;
+
+#[path = "duties_storm_tests.rs"]
+mod storm;
