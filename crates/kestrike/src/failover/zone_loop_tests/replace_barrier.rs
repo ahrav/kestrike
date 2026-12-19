@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::reconcile::{
-    Binding, Fence, Flip, ReconcileError, Reconciler, Settle, StandbyGate,
+    Binding, Fence, Flip, ReconcileError, Reconciler, Settle, StandbyGate, StandbyRefusal,
 };
 use crate::failover::records::{
     EventKind, Host, Namespace, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -13,6 +13,7 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::plan::Step;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome as Written, Refusal, Store, StoreError, Unavailable, Write,
@@ -370,6 +371,114 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
         );
         assert_eq!(commits(&cell), before, "{key:?}: flip_to writes nothing");
     }
+}
+
+/// A store that runs a peer's unchanged write-back of a shard record ahead of each write to that record, so the
+/// record's version moves and its value stands.
+struct MovedShard(Shared);
+
+impl Store for MovedShard {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Written {
+        if matches!(key, Key::Shard(_)) {
+            written_back(self.0.clone(), *key)();
+        }
+        self.0.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.0.namespace()
+    }
+}
+
+#[test]
+fn a_record_step_whose_shard_moved_its_version_alone_behind_the_volume_write_waits_with_its_entry_recorded()
+ {
+    let mut cell = Cell::new(6, 1);
+    let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
+    let survey = cell.planned(recording);
+    let planned = survey.plan().steps.iter().find(|step| recording(step));
+    let Some(&Step::RecordAttach { host: standby, .. }) = planned else {
+        unreachable!()
+    };
+    let (before, commits) = (cell.shard(1), shard_commits(&cell));
+    let calls = cell.attach_calls().len();
+    let bound = [(EventKind::Attach, Some(instance(standby.get())))];
+    let store = cell.store().clone();
+    let moved: Box<dyn FnOnce()> = Box::new(move || {
+        let held: VolumeRecord = stored(&store, Key::Volume(before.active));
+        assert_eq!(
+            own_events(&held, standby),
+            bound,
+            "the volume write precedes the write-back"
+        );
+        written_back(store, Key::Shard(shard(1)))();
+    });
+    *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), moved));
+    let outcomes = cell.actuate(&survey);
+    assert!(cell.hook.borrow().is_none(), "the step's write-back ran");
+    let recorded = outcomes.iter().find(|outcome| recording(&outcome.step));
+    assert_eq!(
+        recorded.map(|outcome| outcome.verdict),
+        Some(Verdict::Wait(Reason::OwnerNotReady)),
+        "a write-back over a moved version returns no witness"
+    );
+    assert_eq!(cell.shard(1), before, "the shard record's value stands");
+    assert_eq!(
+        shard_commits(&cell),
+        commits + 1,
+        "the peer's write-back alone commits"
+    );
+    assert_eq!(
+        own_events(&cell.volume(1), standby),
+        bound,
+        "the refused step keeps its entry"
+    );
+    assert_eq!(
+        cell.attach_calls().len(),
+        calls,
+        "an attach request behind the refused write-back"
+    );
+    cell.after_actuate();
+    cell.run_until(60, Cell::designated);
+    assert_eq!(cell.shard(1).standby, Some(standby));
+    cell.clean();
+}
+
+#[test]
+fn an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write_refuses_tenure() {
+    let mut cell = Cell::new(6, 1);
+    let store = MovedShard(cell.store().clone());
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    let mut enrolled = Vec::new();
+    let (mut before, mut commits) = (cell.shard(1), 0);
+    for _ in 0..60 {
+        let survey = cell.survey();
+        cell.actuate(&survey);
+        (before, commits) = (cell.shard(1), shard_commits(&cell));
+        enrolled = cell.enroll_through(&mut client);
+        if !enrolled.is_empty() {
+            break;
+        }
+        cell.now_us += 10 * S;
+    }
+    assert_eq!(enrolled, [Err(StandbyRefusal::Tenure)]);
+    assert_eq!(cell.shard(1), before, "the shard record's value stands");
+    assert_eq!(
+        shard_commits(&cell),
+        commits + 1,
+        "the peer's write-back alone commits"
+    );
+    let held = cell.volume(1);
+    let standby = held.live_hosts().find(|&live| live != before.owner);
+    let pair = standby.and_then(|standby| held.enrolled(standby));
+    assert!(
+        pair.is_some(),
+        "the enrollment write commits ahead of the refusal"
+    );
 }
 
 fn filled(cell: &Cell, volume: VolumeId, third: &mut u64) {

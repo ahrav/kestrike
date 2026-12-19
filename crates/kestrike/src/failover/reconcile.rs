@@ -763,11 +763,12 @@ impl OperatorRelease {
 /// Why [`enroll_standby`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StandbyRefusal {
-    /// A read failed: the volume record, the shard record or coverage page 0 before the enrollment write, or the
-    /// shard record or page 0 after that write commits.
+    /// A read failed: the volume record, the shard record or coverage page 0 before the enrollment write, or page 0
+    /// after that write commits.
     Records(StoreError),
     /// The shard record does not name the holder's volume active under another owner at `E > 0`, or the volume
-    /// record fails `serving`, before the enrollment write or after it commits.
+    /// record fails `serving`, before the enrollment write or after it commits; or the shard record's version
+    /// moved between the step's read of it and its write-back behind the enrollment write.
     Tenure,
     /// `persist` failed.
     Persist(AdmissionError),
@@ -778,7 +779,8 @@ pub enum StandbyRefusal {
     /// unenrolled host, `Key` also precedes `persist` when [`VolumeRecord::enrollment_key`] returns `None`, and
     /// `Shared` when a recorded pair holds that key.
     Enrollment(Enrollment),
-    /// The enrollment write failed or returned no acknowledgment, after which it may have committed.
+    /// The enrollment write, or the shard write-back behind it, failed or returned no acknowledgment, after which
+    /// it may have committed.
     Write(StoreError),
     /// The shard read before the enrollment write shows `Instance` or `Attached` reach.
     SingleReach,
@@ -791,9 +793,11 @@ pub enum StandbyRefusal {
 /// else the key of that attach ([`VolumeRecord::attach_key`], KEY-PER-ATTACH), so a recorded pair replays under the
 /// key it carries. `persist` makes the standby's local record durable under that key
 /// and keeps its pair across retries of the same attachment. The step then writes the enrollment by an exact-version
-/// replace of the read volume record, which refuses a pair under any other key with no write. A shard record read after that write must still pass STANDBY-TENURE and `serving`, or the step
-/// refuses `Tenure` with the enrollment written. A retry that finds the pair enrolled writes nothing. `bounds`
-/// carries the owner's `N_reg`.
+/// replace of the read volume record, which refuses a pair under any other key with no write. Behind that write
+/// the step writes the shard record back unchanged at the version its read returned. A write-back that loses its
+/// version condition refuses `Tenure` with the enrollment written, and so does a written-back record that fails
+/// STANDBY-TENURE or `serving`. A retry that finds the pair enrolled writes nothing. `bounds` carries the owner's
+/// `N_reg`.
 ///
 /// # Errors
 ///
@@ -801,9 +805,9 @@ pub enum StandbyRefusal {
 /// instance other than the holder's, `Enrollment(Full)`, `Enrollment(Key)` for an unenrolled host whose key lookup
 /// returns `None`, `Enrollment(Shared)` for an unenrolled host whose derived key a recorded pair holds, `Persist`,
 /// `Binding` for a persisted record whose instance or volume differs from the holder's, the other `Enrollment`
-/// refusals of [`VolumeRecord::enroll`], then `Write`. After enrollment, the shard record and page 0 checks can return
-/// `Records` or `Tenure`. A full record returns `Binding` if its live attach entry binds an instance other than the
-/// holder's.
+/// refusals of [`VolumeRecord::enroll`], then `Write`. After enrollment, the shard write-back returns `Tenure` for a
+/// lost version condition and `Write` for any other store error, and the page 0 check can return `Records` or
+/// `Tenure`. A full record returns `Binding` if its live attach entry binds an instance other than the holder's.
 pub fn enroll_standby<S: Store, L: WatermarkLog>(
     _gate: &StandbyGate,
     shard: Shard,
@@ -1222,9 +1226,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// listing holds a row that is no instance ID or shows `binding.instance`; and, at `MAX_EVENTS` entries, when the
     /// listing is absent or leaves no gone entry removable. Each of these refusals precedes the write and writes
     /// nothing. The pre-write checks use only the current call's reads, so an earlier call whose write returned
-    /// [`StoreError::Unknown`] stays unsettled until a later call's read shows its entry. After the write, a shard
-    /// record that fails STANDBY-TENURE or `serving` conflicts, and a failed shard or page 0 read returns its store
-    /// error; in both cases the volume record keeps the entry and the step returns no witness.
+    /// [`StoreError::Unknown`] stays unsettled until a later call's read shows its entry. After the write, the step
+    /// writes the shard record back unchanged at the version its read returned. A write-back that loses its version
+    /// condition conflicts, as does a written-back record that fails STANDBY-TENURE or `serving`, and a write-back
+    /// or page 0 read that fails returns its store error; in each case the volume record keeps the entry and the
+    /// step returns no witness.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
