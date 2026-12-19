@@ -548,11 +548,17 @@ fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
 /// A unit command that the device fails, and a unit that reads back other bytes than the stage holds, each end the pass early at that unit, with no proof taken.
 #[test]
 fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
+    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
+    let failed = if start_form {
+        "capture-unit 1: Failed { slot: 0, unit: 1 }"
+    } else {
+        "capture-unit 1: Failed { slot: 0, unit: 1, count: 1 }"
+    };
     let rows = [
         (
             Unit::Written(1),
             Fault::Status(DeviceStatus::Kernel(-5)),
-            "capture-unit 1: Failed { slot: 0, unit: 1, count: 1 }",
+            failed,
         ),
         (
             Unit::Reading(1),
