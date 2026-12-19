@@ -541,7 +541,11 @@ struct Deep {
     served: Vec<u16>,
 }
 
-/// During warm open, the device holds each slot read for two ticks after submission.
+/// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
+const HELD_TICKS: u32 = 3;
+
+/// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
+/// table's read for up to two ticks more.
 fn held_open(
     storage: Storage<TestPlatform>,
     (store, named, suffix): (&Media, NamedCheckpoint, Suffix),
@@ -630,7 +634,11 @@ fn held<D: super::super::super::device::Disk>(
         let submitted = slot_submitted(control);
         for (index, &(token, _)) in submitted.iter().enumerate().skip(seen) {
             control.hold(token);
-            let lag = if staggered { 2 + index as u32 % 3 } else { 2 };
+            let lag = if staggered {
+                HELD_TICKS + index as u32 % 3
+            } else {
+                HELD_TICKS
+            };
             holds.push((token, at + lag));
         }
         seen = submitted.len();
@@ -664,7 +672,8 @@ fn held<D: super::super::super::device::Disk>(
 /// smallest of five bounds: `READ_DEPTH`, the table's depth less a reserving driver's share, the maintenance buffers,
 /// the windows the output bound holds and the windows the input bound holds. Each row makes one of them the least, and
 /// each row's jobs limit exceeds both of that row's window counts. The device's peak in-flight read count and the
-/// recovery report's peak both equal that minimum, and the reservation share stays free at every tick. Every tested
+/// recovery report's peak both equal that minimum, and the reservation share stays free at every tick. The device
+/// holds each read for [`HELD_TICKS`] ticks, so it can hold more reads than each row's least bound. Every tested
 /// open installs the same entries from the same reads as the one-buffer open, even when reads complete out of
 /// submission order: at `Live`, a lookup finds each key the suffix leaves and misses each key a suffix block removes.
 /// A warm open performs only reads on the device.
@@ -730,6 +739,13 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             "{bound}: one bound is the least: {bounds:?}"
         );
         let least = bounds[0];
+        assert!(
+            TICK.submit_burst as usize * HELD_TICKS as usize > least,
+            "{bound}: the device can hold more than {least} reads"
+        );
+        if bound == "READ_DEPTH" {
+            assert_eq!(least, READ_DEPTH, "{bounds:?}");
+        }
         let storage = wide(|limits| {
             limits.input_bytes = input * IO_UNIT;
             limits.output_bytes = output * IO_UNIT * OUTPUT_PER_BYTE;
