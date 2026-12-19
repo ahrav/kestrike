@@ -237,3 +237,38 @@ fn a_fleet_run_past_the_manifest_s_turn_limit_ends_inconclusive_at_the_limit() {
         whole.work.turns
     );
 }
+
+/// The root a fleet bundle's tape holds is the root its fleet ran under: the draw's eight bytes read
+/// little-endian, and a draw of zero reads root one. A tape with no decision holds no root, and a name outside
+/// the fleet profiles has no report lines.
+#[test]
+fn a_fleet_bundle_s_tape_holds_the_root_its_fleet_ran_under() {
+    for profile in PROFILES.iter().map(|shape| shape.name) {
+        let (_, _, loaded) = ran(&manifest(profile, 2));
+        let drawn = crate::sim::choice::draws(&loaded.tape).expect("a tape of whole draws");
+        let bytes = <[u8; 8]>::try_from(drawn[0].bytes.as_slice()).expect("eight bytes");
+        let root = recorded_root(&loaded.tape).expect("a root");
+        assert_eq!(root, u64::from_le_bytes(bytes).max(1), "{profile}");
+        // The same tape with its drawn bytes zeroed holds a draw of zero, which reads root one, and a tape of
+        // two decisions holds no root.
+        let at = (loaded.tape.windows(8)).position(|window| window == bytes);
+        let at = at.expect("the draw's bytes");
+        let mut zeroed = loaded.tape.clone();
+        zeroed[at..at + 8].fill(0);
+        assert_eq!(recorded_root(&zeroed), Some(1), "{profile}");
+        let twice = [loaded.tape.clone(), loaded.tape.clone()].concat();
+        assert_eq!(recorded_root(&twice), None, "{profile}");
+        let text = format!("{:?}", Config::standby_across_flip(root));
+        let config = (loaded.fields.iter())
+            .find(|(field, _)| *field == crate::sim::trace::Field::Config)
+            .expect("a Config field");
+        assert!(
+            String::from_utf8_lossy(&config.1).contains(&text),
+            "{profile}"
+        );
+    }
+    assert_eq!(configured([0; 8]).root, 1);
+    assert_eq!(configured(7_u64.to_le_bytes()).root, 7);
+    assert_eq!(recorded_root(&[]), None);
+    assert_eq!(report_lines("upload", 1, 20_000), None);
+}

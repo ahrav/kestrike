@@ -883,12 +883,22 @@ follows.
   oracle's eight whose rule the property is a case of.
 - A violation carries the rule text "a standby's attach record returned its
   witness on a volume a flip displaced", which the worker's catalog lists
-  under the scope `fleet`. Triage it as any violation, and rerun the fleet
-  for its report lines: a temporary test that calls `fleet::run` on
-  `Config::standby_across_flip` of the fleet's root prints them. The fleet's
+  under the scope `fleet`. Triage it as any violation, and read the fleet's
+  report lines in the failure view of the finding's bundle, written by the
+  archive the bundle pins:
+  `env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" --narrate BUNDLE --output FILE --failure`.
+  Its header states the fleet's root as `fleet: root=N`, and the view ends
+  with the lines of the fleet's report at that root: the first holds each
+  verdict and, for a failed rule, the place the fleet gives it, and the last
+  the `report` hash. The fleet's
   root is not the suspect's seed: it is the bundle's one recorded decision,
   eight bytes drawn from that seed, and the bundle's Config field holds the
-  fleet configuration's text with it.
+  fleet configuration's text with it. A worker of another build states the
+  root and leaves the report unknown; a temporary test in
+  `crates/kestrike/src/net/world_tests/fleet/tests.rs` that prints
+  `fleet::run(&Config::standby_across_flip(N))`'s `lines()`, run with
+  `cargo test -p kestrike --test net_unit -- --nocapture`, prints the lines
+  on that build.
 - An unsuccessful run names, in at most 41 bytes, the fleet rule that failed
   or the witness the run missed. The profile raises no violation for a fleet
   rule other than its own: the `fleet-scenarios` row judges those. Classify
@@ -899,8 +909,8 @@ follows.
   of two texts. `a fleet wait passed its turn budget` is a stall: a wait of
   the fleet spent its turns with its condition still false, and the run's
   verdicts are undecided. Read it as a liveness result of the fleet on that
-  root and not as a harness refusal. Rerun the fleet at the root as for a
-  violation: `fleet::run` returns `Stopped::Stalled` with the shard, the wait
+  root and not as a harness refusal. Read the fleet's stop in the failure
+  view, as for a violation: its last line holds `Stalled` with the shard, the wait
   and the round, and the stall has no report to classify from, so classify
   it by [the class table](#classify-every-result) from that wait. `the fleet
   stopped before its report` is any other stop, a bound of the fleet's
@@ -909,15 +919,18 @@ follows.
   defect.
 - A run whose fleet rounds pass the manifest's `turns` ends inconclusive at
   that limit, with no credit, as a run of any profile that reaches its turn
-  limit does. The scenario's runs take a few hundred rounds, 347 at root 3,
+  limit does. Its failure view ends with a line that names the run's rounds
+  and the limit. The scenario's runs take a few hundred rounds, 347 at root 3,
   so the default counts leave them whole; a root that ends so under the
   default counts ran far past the scenario's length and is a finding to
-  rerun.
+  read from that view.
 
 The control replaces the step's verdict in the fleet's report with the
 verdict of a witness before the report is judged, so it is caught by the
 profile's rule on each root whose run forms the flip, and ends unsuccessful
-under the no-effect text on any other. The bundle of a fleet run records one
+under the no-effect text on any other. The report lines in a control's
+failure view are the fleet's own, so they read credit `pass` under the
+recorded violation, and the line behind them states the plant. The bundle of a fleet run records one
 choice and no turn: its chooser draws the fleet's root, the fleet draws its
 own decisions from that root and keeps its own tape, and a replay feeds the
 fleet the recorded root. A new fleet profile

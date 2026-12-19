@@ -150,8 +150,7 @@ pub(super) fn run(
     let incarnation = draws.borrow_mut().launch(ROOT.actor);
     let mut drawn = [0; 8];
     let refused = draws.borrow_mut().bytes(ROOT, incarnation, &mut drawn);
-    // A fleet root is at least one, as a manifest's is.
-    let config = Config::standby_across_flip(u64::from_le_bytes(drawn).max(1));
+    let config = configured(drawn);
     let text = format!("{config:?}");
     hook.begin(
         &record(profile, None, text.as_bytes(), limits),
@@ -208,6 +207,47 @@ pub(super) fn run(
         failure: ending(shape.control, planted, report.credit()),
         crossed,
     }
+}
+
+/// Fleet roots start at one, so a zero draw selects root one.
+fn configured(drawn: [u8; 8]) -> Config {
+    Config::standby_across_flip(u64::from_le_bytes(drawn).max(1))
+}
+
+/// The fleet-root tape format consists of a single eight-byte fill decision.
+pub(super) fn recorded_root(tape: &[u8]) -> Option<u64> {
+    let draws = crate::sim::choice::draws(tape)?;
+    let [draw] = draws.as_slice() else {
+        return None;
+    };
+    let drawn = <[u8; 8]>::try_from(draw.bytes.as_slice()).ok()?;
+    draw.fill.then(|| configured(drawn).root)
+}
+
+pub(super) const PLANTED: &str = "fleet: this profile is a control: it judges the report above with the step's \
+    verdict replaced by Advance where the flip applied inside the step, so the credit above is the fleet's own";
+
+/// `report_lines` returns `None` for an unlisted `name`. For a listed `name`, `root` determines the fleet
+/// configuration. A run whose rounds pass `turns`, the manifest's turn limit, ends with the line that names
+/// the limit, as [`run`] ends such a run inconclusive, and any other control's lines end with [`PLANTED`].
+pub(super) fn report_lines(name: &str, root: u64, turns: u64) -> Option<Vec<String>> {
+    let shape = PROFILES.iter().find(|shape| shape.name == name)?;
+    let (mut lines, rounds) = match fleet::run(&configured(root.to_le_bytes())) {
+        Ok(report) => (report.lines(), report.rounds),
+        Err(stop) => {
+            let line = format!("fleet: stopped ahead of its report: {stop:?}");
+            (vec![line], stopped(&stop).1)
+        }
+    };
+    if rounds > turns {
+        lines.push(format!(
+            "fleet: the run's {rounds} rounds pass the manifest's turn limit of {turns}: the bundle's run ended \
+            inconclusive at that limit, and the lines above went unjudged"
+        ));
+    } else if shape.control {
+        lines.push(PLANTED.into());
+    }
+    Some(lines)
 }
 
 /// The failure of a run for which the fleet returned no report, and the fleet rounds the run counts: unsuccessful

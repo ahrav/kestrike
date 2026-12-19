@@ -759,7 +759,10 @@ catalog holds the text the identity hashes, an audit failure's code, or an
 unsuccessful run's recorded or derived cause, each derived value labelled and
 each unrecorded one unknown; it takes no --events, --from or --to. A mixed
 or cluster turn that collected a GET or PUT result names it; a recovery
-turn, and every turn of a build that records no request results, names none. It prints one line naming FILE:
+turn, and every turn of a build that records no request results, names none.
+A fleet profile's header states the fleet's root as `fleet: root=N`, and its
+failure view, written by the executable the bundle pins, ends with the lines
+of the fleet's report at that root. It prints one line naming FILE:
 exit 0 when a complete bundle rendered, a recorded violation or
 unsuccessful run included, 2 for a refused command line, a missing or
 irregular BUNDLE, one past a record bound, that does not load or records

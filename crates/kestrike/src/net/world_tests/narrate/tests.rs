@@ -2706,3 +2706,179 @@ fn a_fleet_bundle_narrates_under_the_fleet_world() {
     assert!(text.contains("the fleet world"), "{text}");
     assert!(!text.contains("a profile outside this catalog"), "{text}");
 }
+
+/// The fleet root a narrative's header states, the value of its `fleet: root=` line.
+fn fleet_root(text: &str) -> u64 {
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("fleet: root="));
+    line.expect("a fleet root line").parse().expect("a root")
+}
+
+/// The header of a fleet bundle's narrative states the fleet's root in every tier: the root the recorded
+/// configuration's text holds, which differs from the manifest's root, and another manifest root draws another
+/// fleet root. The line stands ahead of the window line.
+#[test]
+fn a_fleet_bundle_s_narrative_states_the_fleet_s_root() {
+    let mut roots = Vec::new();
+    for (profile, seed) in [
+        ("fleet-standby-across-flip", 3),
+        ("fleet-standby-across-flip-advanced", 3),
+        ("fleet-standby-across-flip", 4),
+    ] {
+        let bytes = recorded(profile, seed);
+        let loaded = crate::sim::trace::load(&bytes, MAX_RECORDS).unwrap();
+        let config = loaded
+            .fields
+            .iter()
+            .find(|(field, _)| *field == Field::Config);
+        let config = String::from_utf8_lossy(&config.expect("a Config field").1).into_owned();
+        for flags in [&[][..], &["--events"], &["--failure"]] {
+            let narrated = narrate(profile, &bytes, flags, &here());
+            assert_eq!(narrated.code, 0, "{}", narrated.err);
+            let text = narrated.text.unwrap();
+            let root = fleet_root(&text);
+            assert!(
+                config.contains(&format!("Config {{ root: {root}, ")),
+                "{config}"
+            );
+            assert_ne!(root, seed, "{profile}");
+            let lines: Vec<&str> = text.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with("fleet: root="));
+            assert!(lines[at.unwrap() + 1].starts_with("window: "), "{text}");
+            roots.push(root);
+        }
+    }
+    assert_eq!(roots[0], roots[3], "one manifest root draws one fleet root");
+    assert_ne!(roots[0], roots[6], "another manifest root draws another");
+}
+
+/// The failure view of a fleet bundle, rendered by the executable the bundle pins, ends with the lines of the
+/// fleet's report at the bundle's root, the last of them the `report` hash. The healthy profile's lines read
+/// credit pass. The control's are the same fleet run's, so they read credit pass under a recorded violation, and
+/// the plant's line follows them. A decoder of another executable states the root and leaves the report unknown,
+/// and the other tiers hold no report line.
+#[test]
+fn the_failure_view_of_a_fleet_bundle_holds_the_fleet_s_report_lines() {
+    use super::super::super::takeover_history_tests::fleet::{Config, run as fleet_run};
+    let after_terminal = |text: &str| -> Vec<String> {
+        let lines = text
+            .lines()
+            .skip_while(|line| !line.starts_with("terminal: #"));
+        lines.skip(1).map(str::to_owned).collect()
+    };
+    let healthy = "fleet-standby-across-flip";
+    let bytes = recorded(healthy, 3);
+    let text = narrate(healthy, &bytes, &["--failure"], &here())
+        .text
+        .unwrap();
+    let root = fleet_root(&text);
+    let report = fleet_run(&Config::standby_across_flip(root)).expect("a report");
+    assert!(text.contains("\nfailure: pass\n"), "{text}");
+    assert_eq!(after_terminal(&text), report.lines());
+    let lines = report.lines();
+    assert!(lines[0].contains("credit pass; identity "), "{}", lines[0]);
+    let last = lines.last().expect("a report line");
+    assert!(
+        last.starts_with("fleet: ") && last.contains(" report "),
+        "{last}"
+    );
+
+    let control = "fleet-standby-across-flip-advanced";
+    let planted = narrate(control, &recorded(control, 3), &["--failure"], &here());
+    let planted = planted.text.unwrap();
+    assert!(planted.contains("\nfailure: violation\n"), "{planted}");
+    let own = fleet_run(&Config::standby_across_flip(fleet_root(&planted))).expect("a report");
+    let mut expected = own.lines();
+    assert!(
+        expected[0].contains("credit pass; identity "),
+        "{}",
+        expected[0]
+    );
+    expected.push(super::super::fleet::PLANTED.to_owned());
+    assert_eq!(after_terminal(&planted), expected);
+
+    let foreign = (Ok("b".repeat(64)), "x86_64-linux".to_owned());
+    let unpinned = narrate(healthy, &bytes, &["--failure"], &foreign)
+        .text
+        .unwrap();
+    assert_eq!(fleet_root(&unpinned), root);
+    let unknown = "fleet: report unknown: the fleet's report lines come from a run of the executable \
+        the bundle pins";
+    assert_eq!(after_terminal(&unpinned), [unknown]);
+    for flags in [&[][..], &["--events"]] {
+        let text = narrate(healthy, &bytes, flags, &here()).text.unwrap();
+        assert!(!text.contains(" report "), "{text}");
+    }
+}
+
+/// A bundle under a fleet profile whose tape holds no draw states that its root is unknown, and its failure view
+/// holds no report line.
+#[test]
+fn a_fleet_bundle_with_no_draw_states_an_unknown_root() {
+    let manifest = manifest("fleet-standby-across-flip", 3);
+    let mut recorder = Recorder::new(Vec::new(), manifest.capacity());
+    recorder.field(Field::Manifest, manifest.canonical().as_bytes());
+    recorder.diagnostic("cpu fixture");
+    let terminal = Terminal::Complete {
+        outcome: Outcome::Unsuccessful,
+        fired: 0,
+        required: 0,
+    };
+    let bytes = recorder.finish(terminal, Work::default()).sink;
+    let narrated = narrate("fleet-undrawn", &bytes, &["--failure"], &here());
+    assert_eq!(narrated.code, 0, "{}", narrated.err);
+    let text = narrated.text.unwrap();
+    let unknown =
+        "\nfleet: root unknown: the tape holds another form than one draw of eight bytes\n";
+    assert!(text.contains(unknown), "{text}");
+    assert_eq!(text.matches("fleet: ").count(), 1, "{text}");
+}
+
+/// A fleet bundle whose run ended inconclusive at the manifest's turn limit holds, behind the fleet's report
+/// lines, the line that names the run's rounds and the limit. The control's bundle under that limit ends with
+/// the same line in place of the plant's.
+#[test]
+fn a_fleet_bundle_past_its_turn_limit_names_the_rounds_and_the_limit() {
+    use super::super::super::takeover_history_tests::fleet::{Config, run as fleet_run};
+    for profile in [
+        "fleet-standby-across-flip",
+        "fleet-standby-across-flip-advanced",
+    ] {
+        let text = crate::sim::manifest_tests::sample(profile, EXECUTABLE, "x86_64-linux")
+            .replace("turns = 20000", "turns = 100");
+        let short = Manifest::parse(&text).unwrap();
+        let bytes = traced(admit(&short).unwrap(), Vec::new()).sink;
+        let narrated = narrate(profile, &bytes, &["--failure"], &here());
+        assert_eq!(narrated.code, 0, "{}", narrated.err);
+        let text = narrated.text.unwrap();
+        assert!(text.contains("\nfailure: inconclusive\n"), "{text}");
+        let report = fleet_run(&Config::standby_across_flip(fleet_root(&text))).expect("a report");
+        assert!(report.rounds > 100, "{}", report.rounds);
+        let limit = format!(
+            "fleet: the run's {} rounds pass the manifest's turn limit of 100: the bundle's run ended \
+            inconclusive at that limit, and the lines above went unjudged",
+            report.rounds
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[lines.len() - 1], limit, "{profile}");
+        assert_eq!(
+            lines[lines.len() - 2],
+            report.lines().last().unwrap(),
+            "{profile}"
+        );
+        assert!(!text.contains("this profile is a control"), "{text}");
+        // Under a limit equal to the run's rounds the run is judged, and its view names no limit.
+        let text = crate::sim::manifest_tests::sample(profile, EXECUTABLE, "x86_64-linux")
+            .replace("turns = 20000", &format!("turns = {}", report.rounds));
+        let whole = Manifest::parse(&text).unwrap();
+        let bytes = traced(admit(&whole).unwrap(), Vec::new()).sink;
+        let text = narrate(profile, &bytes, &["--failure"], &here())
+            .text
+            .unwrap();
+        assert!(!text.contains("\nfailure: inconclusive\n"), "{text}");
+        assert!(!text.contains("turn limit"), "{text}");
+    }
+}

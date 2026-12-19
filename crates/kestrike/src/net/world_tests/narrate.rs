@@ -53,6 +53,9 @@ pub(crate) const MAX_RECORDS: u64 = 1_000_000;
 const REFUSED: i32 = 2;
 const INCOMPLETE: i32 = 3;
 
+const UNDRAWN: &str = "the tape holds another form than one draw of eight bytes";
+const UNPINNED: &str = "the fleet's report lines come from a run of the executable the bundle pins";
+
 /// The world whose vocabulary names a bundle's workload candidates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum World {
@@ -707,6 +710,9 @@ pub(crate) type Pins = (Result<String, String>, String);
 /// mixed script turn notes its step's name, `unknown` unless the bundle pins
 /// this decoder. Returns the records rendered.
 ///
+/// A fleet bundle's header names the fleet root its tape holds. When `decoder` is the executable the bundle
+/// pins, the failure view ends with the fleet's report lines at that root.
+///
 /// # Errors
 ///
 /// A failed write.
@@ -754,6 +760,11 @@ pub(crate) fn write(
         }
     };
     let tier = format!("{:?}", window.tier).to_lowercase();
+    let fleet = match (world, super::fleet::recorded_root(&loaded.tape)) {
+        (World::Fleet, Some(root)) => format!("fleet: root={root}\n"),
+        (World::Fleet, None) => format!("fleet: root unknown: {UNDRAWN}\n"),
+        _ => String::new(),
+    };
     let (whole, trailing, counts) = (records.len(), tail.len(), counts.join(" "));
     let (from, to, turns) = (window.from, window.to, loaded.turns.len());
     let Manifest {
@@ -775,13 +786,27 @@ pub(crate) fn write(
         pins: executable={executable} platform={pinned} build={build} toolchain={toolchain}\n\
         decoder: executable={decoder} platform={platform}\nnames: {provenance}; {vocabulary}\n\
         profile: {profile} root={root} scenario={scenario}\n\
-        window: turns {from}..{to} of {turns}, tier {tier}",
+        {fleet}window: turns {from}..{to} of {turns}, tier {tier}",
         digest = hex(&loaded.digest),
         terminal = super::branch::terminal_text(loaded.terminal),
     )?;
     let places = places(records);
     if window.tier == Tier::Failure {
-        return failure::write(out, (records, &places, world), loaded, manifest);
+        let rendered = failure::write(out, (records, &places, world), loaded, manifest)?;
+        if world == World::Fleet {
+            let lines = match (super::fleet::recorded_root(&loaded.tape), here) {
+                (Some(root), true) => {
+                    super::fleet::report_lines(&manifest.profile, root, manifest.count("turns"))
+                        .unwrap_or_default()
+                }
+                (Some(_), false) => vec![format!("fleet: report unknown: {UNPINNED}")],
+                (None, _) => Vec::new(),
+            };
+            for line in lines {
+                writeln!(out, "{line}")?;
+            }
+        }
+        return Ok(rendered);
     }
     let script = super::bundle::named(&manifest.profile, manifest.root).filter(|_| here);
     let mut rendered = 0;
