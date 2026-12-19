@@ -454,7 +454,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
             if !judged.complete || judged.streak < needed {
-                return (self.unconfirmed(tick, shard, records), None);
+                return (self.unconfirmed(gate, tick, (shard, target), records), None);
             }
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
@@ -477,7 +477,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 false => Reason::Unconfirmed,
             };
             if refused.is_none() && !admitted {
-                return (self.unconfirmed(tick, shard, records), None);
+                return (self.unconfirmed(gate, tick, (shard, target), records), None);
             }
             return (self.idle(refused, reason), None);
         }
@@ -602,7 +602,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// An overdue shard fence (`ZoneLoop::fence_overdue`) raises `Alarm(Fence)` while loss confirmation is
     /// pending.
-    fn unconfirmed(&self, tick: &Tick<'_>, shard: Shard, records: &ShardRecords) -> Verdict {
+    fn unconfirmed(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (shard, target): (Shard, Target),
+        records: &ShardRecords,
+    ) -> Verdict {
+        self.fence_restaged(gate, tick, (shard, target), records);
         match self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),

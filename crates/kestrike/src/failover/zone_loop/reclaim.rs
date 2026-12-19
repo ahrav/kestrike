@@ -37,7 +37,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
+use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
     Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate,
     bound as bound_instance, end_binds,
@@ -100,6 +101,7 @@ pub(crate) struct Fencing {
     kept: Option<(u64, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
     bar_due: bool,
+    origin: u64,
 }
 
 impl Fencing {
@@ -111,6 +113,7 @@ impl Fencing {
             kept: None,
             sent: BTreeMap::new(),
             bar_due: false,
+            origin: 0,
         }
     }
 
@@ -648,7 +651,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .entry(shard)
             .or_insert_with(|| Fencing::of(witness));
         if !fencing.fences(witness) {
+            let moved = fencing.witness.shard_version() != witness.shard_version();
             *fencing = fencing.renewed(witness);
+            if moved {
+                fencing.origin = fencing.origin.max(at.max(floor));
+            }
         }
         let overdue = fencing.overdue(floor, settle_us, at);
         let reached = at.max(floor);
@@ -717,12 +724,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(requested) = self.fence_requested(witness, floor) else {
             return Fenced::Stop(Verdict::Wait(Reason::Settling));
         };
-        if at < requested.saturating_add(settle_us) {
-            return Fenced::Stop(Verdict::Wait(Reason::Settling));
-        }
         let Some(fencing) = self.fences.get_mut(&shard) else {
             return Fenced::Stop(Verdict::Wait(Reason::Moved));
         };
+        fencing.origin = fencing.origin.max(requested);
+        let requested = fencing.origin;
+        if at < requested.saturating_add(settle_us) {
+            return Fenced::Stop(Verdict::Wait(Reason::Settling));
+        }
         let ids = surveyed.unwrap_or_default().to_vec();
         let Some(first) = fencing.kept.clone() else {
             fencing.kept = Some((at, ids));
@@ -804,6 +813,41 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
         let overdue = fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us);
         (fencing.bar_due && returned).then_some(overdue)
+    }
+
+    pub(super) fn fence_restaged(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (shard, target): (Shard, Target),
+        held: &ShardRecords,
+    ) {
+        if self.fences.contains_key(&shard) {
+            return;
+        }
+        let Some(receipt) = pending(held).filter(|receipt| !receipt.held) else {
+            return;
+        };
+        let spare = held.record.spare;
+        let Some(spare) = spare.filter(|&(volume, _)| receipt.phase == Phase::Created(volume))
+        else {
+            return;
+        };
+        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
+            .map(|entry| Peer {
+                host: entry.host,
+                instance: entry.instance,
+            })
+            .collect();
+        let Ok(witness) = (self.reconciler).displacement(gate, shard, target, spare, &peers) else {
+            return;
+        };
+        let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
+        let fencing = self
+            .fences
+            .entry(shard)
+            .or_insert_with(|| Fencing::of(&witness));
+        fencing.reach(tick.surveyed_us.max(floor));
     }
 
     pub(super) fn fence_barred(&mut self, witness: &Displacement) {

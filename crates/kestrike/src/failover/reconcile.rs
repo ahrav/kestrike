@@ -466,6 +466,10 @@ impl Displacement {
         &self.entries
     }
 
+    pub(crate) fn shard_version(&self) -> Version {
+        self.shard_version
+    }
+
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
     /// `entries` or `looked_up`, and `None` otherwise.
     pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
