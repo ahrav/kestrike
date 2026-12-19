@@ -289,7 +289,11 @@
           "While it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` from its admission the gate halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to `{escalation_owner}` there, and keep reading.",
           "A report shows that id for this action only in the owner's entry for the shard whose `entries.tenure` stands at the action's tenure, `(g, 2E)` for step 2's `(g, E)`: the same id on another shard's entry or at another tenure is no receipt of it.",
           "`Admitted` alone does not show that this decision admitted the action: a `Handoff` under an id the gate holds for the same shard and `(g, E)` reads `Admitted` with the action that id's first submission admitted, a released or an abandoned one included, and admits nothing new (`Decision` in `failover/rollout/gate.rs`).",
-          "So where step 2's Evidence holds an earlier submission under the id that read `Admitted`, or one whose decision was not read, this step's record reads no new admission: record the decision as the gate's receipt of that submission, or as one that can be, and count the bound below from the earlier submission."],
+          "So where step 2's Evidence holds an earlier submission under the id that read `Admitted`, or one whose decision was not read, this step's record reads no new admission: record the decision as the gate's receipt of that submission, or as one that can be, and count the bound below from the earlier submission.",
+          "It ends too where the owner's entry for the shard names, in place of the action's id, the id of the action's retry: the gate admits one retry by itself behind a resume it read, under the id it derives from step 2's (`Gate::retry` and `retry_identity` in `failover/rollout/gate.rs`; the readback of that id reads `TBD - BLOCKS EXECUTION`), and the paragraph above on the retry then applies.",
+          "An entry under an id that no read shows to be the retry's is another request's (Action).",
+          "A later tenure shows no receipt and no release.",
+          "Record that read: where the record names the target and step 4's Precondition holds, go on at step 4; otherwise record the owner and the tenure it names, send nothing further and escalate to `{escalation_owner}`, and the action keeps its handoff slot until its release or an approved `Abandon` ([RB-wave](RB-wave.md) step 7)."],
    "order": ["Where the record stands as admitted and both reads hold: the action stays unreleased",
              "this step's record reads \"new admission, no matching owner receipt observed\""]},
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
@@ -467,5 +471,10 @@
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/zone_loop/deploy.rs",
    "region": [{"after": "fn resend("}, {"before": "\n    }\n"}],
-   "count": {"entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)": 1}}
+   "count": {"entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)": 1}},
+  {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
+   "document": "crates/kestrike/src/failover/rollout/gate.rs",
+   "region": [{"after": "fn delivers("}, {"before": "\n    }\n"}],
+   "count": {"&& record.attempts == attempts": 1, "return Err(Reason::Moved);": 1},
+   "out": ["Progress::"]}
 ]}

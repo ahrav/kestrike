@@ -369,8 +369,17 @@
   one the owner did not take. So the request counts as sent and in transit: send no second `Handoff` for the
   shard (step 2's Retry or reconcile), send an `Abandon` only under [RB-wave](RB-wave.md) step 7's proofs, and
   read the shard record before any other act. The state ends when a report of the owner names the action's id,
-  which this step then watches, or when a shard-record read names a tenure later than step 2's `(g, E)`. While
-  it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` from its admission the gate
+  which this step then watches, or when a shard-record read names a tenure later than step 2's `(g, E)`.
+  It ends too where the owner's entry for the shard names, in place of the action's id, the id of the action's
+  retry: the gate admits one retry by itself behind a resume it read, under the id it derives from step 2's
+  (`Gate::retry` and `retry_identity` in `failover/rollout/gate.rs`; the readback of that id reads
+  `TBD - BLOCKS EXECUTION`), and the paragraph above on the retry then applies. An entry under an id that no
+  read shows to be the retry's is another request's (Action). A later tenure shows no receipt and no release.
+  Record that read: where the record names the target and step 4's Precondition holds, go on at step 4;
+  otherwise record the owner and the tenure it names, send nothing further and escalate to
+  `{escalation_owner}`, and the action keeps its handoff slot until its release or an approved `Abandon`
+  ([RB-wave](RB-wave.md) step 7).
+  While it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` from its admission the gate
   halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to
   `{escalation_owner}` there, and keep reading.
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
