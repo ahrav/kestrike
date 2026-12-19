@@ -1150,6 +1150,20 @@ unsafe impl Disk for Preparing<'_> {
     }
 }
 
+#[test]
+fn the_preparing_double_forwards_its_simulated_device_s_loss_and_word() {
+    use crate::storage::device::loss_pairing::{Subject, reports};
+    let (rig, _) = Rig::new();
+    let due = Cell::new(0);
+    reports::<Preparing<'_>>(|| {
+        let config = crate::storage::volume_fixture::config_for(7);
+        let (disk, control) = crate::storage::volume_fixture::attached(config);
+        let disk = crate::storage::gate_fixture::reserving(disk).0;
+        let (clock, due) = (&rig.pace, &due);
+        Subject::simulated(Preparing { disk, clock, due }, control)
+    });
+}
+
 /// The waits behind a fence that a case names, each by its ordinal and its nanoseconds.
 type Waits<'w> = &'w [(u32, u64)];
 
