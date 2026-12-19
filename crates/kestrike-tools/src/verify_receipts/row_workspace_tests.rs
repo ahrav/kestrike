@@ -12,8 +12,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne,
-    built, child, children, failed, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, Rerun, STREAM_LIMIT, THREADS,
+    borne, built, child, children, failed, halt, held, inherited, pinned, settled, stored,
+    unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -134,9 +135,10 @@ fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
 /// The lane's pins that are values are the judged commit's: the recipe sets each of them to
 /// what the workflow states, over a caller's value of the name, and leaves the caller's places
 /// as they stand. The checkout's own workflow states each pin in a form the reader takes, with
-/// the two versions quoted and the two commits bare. A workflow that lacks a pin, states it
-/// empty, states it behind its jobs or with an unmatched quote is refused by the pin's name,
-/// so no lane runs under a caller's value in its place.
+/// the two versions quoted and the two commits bare. A workflow that lacks a pin or states it
+/// empty is refused by the pin's name; one that states it with an unmatched quote or as two
+/// words is refused by the pin's name and the line, and one that states it behind its jobs
+/// by the name and that line, so no lane runs under a caller's value in its place.
 #[test]
 fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -187,21 +189,38 @@ fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s
     );
     let without = |line: &str, put: &str| whole.replacen(line, put, 1);
     let version = "  SPDK_VERSION: '25.5.1'\n";
-    for (text, name) in [
-        (without("  DPDK_COMMIT: cf36 # bare\n", ""), "DPDK_COMMIT"),
-        (without("\"1.99.0\"", "\"\""), "STABLE"),
-        (without("nightly-2026", "'nightly-2026"), "NIGHTLY"),
-        (without(version, "") + version, "SPDK_VERSION"),
-        (without("44b2", "44b2 of a fork"), "SPDK_COMMIT"),
+    let unstated = |name: &str| format!("states no {name}, bare or in matched quotes, ");
+    let shown = |name: &str, line: &str| {
+        format!("states no {name} in a form the reader takes: its line {line:?} is neither ")
+    };
+    for (text, name, said) in [
+        (
+            without("  DPDK_COMMIT: cf36 # bare\n", ""),
+            "DPDK_COMMIT",
+            unstated("DPDK_COMMIT"),
+        ),
+        (without("\"1.99.0\"", "\"\""), "STABLE", unstated("STABLE")),
+        (
+            without("nightly-2026", "'nightly-2026"),
+            "NIGHTLY",
+            shown("NIGHTLY", "  NIGHTLY: 'nightly-2026-07-27"),
+        ),
+        (
+            without(version, "") + version,
+            "SPDK_VERSION",
+            "is overridden behind jobs: by the line \"  SPDK_VERSION: '25.5.1'\", which names SPDK_VERSION: ".to_owned(),
+        ),
+        (
+            without("44b2", "44b2 of a fork"),
+            "SPDK_COMMIT",
+            shown("SPDK_COMMIT", "  SPDK_COMMIT: 44b2 of a fork"),
+        ),
     ] {
         assert_ne!(text, whole, "{name}");
         let mut environ = vec![(name.into(), "a caller's value".into())];
         let refused = pinned(&mut environ, &text).expect_err("a pin with no value");
         let reason = refused.reason().to_string();
-        assert!(
-            reason.contains(&format!("states no {name}, ")),
-            "{text:?}: {reason}"
-        );
+        assert!(reason.contains(&said), "{text:?}: {reason}");
     }
 }
 
@@ -270,6 +289,49 @@ fn a_pin_stated_bare_as_a_number_is_refused_by_name_and_the_same_value_in_quotes
     pinned(&mut environ, &workflow("\"25.10\"")).expect("a quoted value is a text");
     let version = environ::get(&environ, "SPDK_VERSION");
     assert_eq!(version, Some(&"25.10".into()));
+}
+
+/// A workflow whose `env` mapping holds a line that is no entry is refused ahead of any child,
+/// by the line: the mapping here is indented by one space and its block-valued `NOTE` holds a
+/// `STABLE` at two spaces, which is the pin to a reader of lines and a part of the note to
+/// the hosted workflow, whose `STABLE` is the quoted one. Neither the environment of the
+/// lane's recipe nor that of the two children the command starts itself is built from such
+/// a workflow, so no lane and no rerun runs under the planted toolchain: both refusals are of
+/// the class of the refusal of a bare number, by which the command ends at exit 2, and no
+/// name is set. So is a workflow whose job states a pin of the lane again behind `jobs:`,
+/// each pin by its name.
+#[test]
+fn a_workflow_whose_env_mapping_holds_a_line_that_is_no_entry_is_refused_ahead_of_any_child() {
+    let planted = "env:\n NOTE: |\n  STABLE: 1.80.0\n  NIGHTLY: nightly-1\n  SPDK_VERSION: a\n  DPDK_VERSION: b\n  SPDK_COMMIT: c\n  DPDK_COMMIT: d\n STABLE: \"1.90.0\"\n\njobs:\n  workspace:\n";
+    let typed = "env:\n  STABLE: 1.90\n\njobs:\n";
+    let class = built(&mut Vec::new(), typed).expect_err("a bare number");
+    let class = class.class();
+    let mut environ = environ::Environ::new();
+    let taken = [
+        pinned(&mut environ, planted).map(|()| "the recipe's pins"),
+        built(&mut environ, planted).map(|()| "the children's toolchain"),
+    ];
+    let set: Vec<_> = environ.iter().map(|(name, value)| (name, value)).collect();
+    assert!(taken.iter().all(Result::is_err), "{taken:?} with {set:?}");
+    for refused in taken {
+        let refused = refused.expect_err("a line that is no entry");
+        let named = format!(
+            "the env block of {WORKFLOW} at the judged commit holds the line \" NOTE: |\", which is neither blank, a comment nor"
+        );
+        let reason = refused.reason().to_string();
+        assert!(reason.starts_with(&named), "{reason}");
+        assert_eq!(refused.class(), class);
+    }
+    assert!(environ.is_empty(), "{environ:?}");
+    for name in PINS {
+        let again = format!(
+            "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n    env:\n      {name}: other\n"
+        );
+        let refused = built(&mut environ, &again).expect_err(name);
+        let reason = refused.reason().to_string();
+        let named = format!(", which names {name}: ");
+        assert!(reason.contains(&named), "{name}: {reason}");
+    }
 }
 
 /// No child of the arm inherits the name of a file that a step of the caller's workflow writes
@@ -405,8 +467,8 @@ fn harness(passed: &str, failed: &str, message: &str) -> String {
 /// report that test, and no other, as failed. The reproducer's exit states a failed attempt by
 /// the failed count of the one summary line. A harness of the target's own that ran the
 /// selected test, which passed, beside another that failed with the row's text leaves that
-/// text in the attempt's output, where the search for a rejection's line finds it; the attempt
-/// is refused ahead of that search, with the selected test and what the output reports. So are
+/// text in the attempt's output, under the other test's header; the attempt
+/// is refused ahead of the search for a rejection's line, with the selected test and what the output reports, and the search alone refuses that line as one outside the selected test's block. So are
 /// an attempt in which the selected test failed beside another, one whose output reports no
 /// test as failed, one that reports the selected test as passed and as failed, one of more
 /// lines than the arm reads as outcomes, and one that holds the mark of a killed run. An
@@ -435,11 +497,11 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
         refused,
         "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed: the selected test is not the one test that failed, so the failure is not shown to be its own"
     );
-    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
-    assert_eq!(
-        found.as_deref(),
-        Some(line),
-        "the search alone takes the other test's line for a rejection"
+    let alone = searched(&artifacts, &tree, test, expect).expect_err("no block of the test");
+    let alone = alone.reason().to_string();
+    assert!(
+        alone.contains("outside that test's own block"),
+        "the search alone finds the other test's line outside the selected test's block: {alone}"
     );
     let both = failure(test, line) + &failure(other, line);
     let unshown = "the selected test is not the one test that failed";
@@ -514,6 +576,283 @@ fn a_failed_attempt_is_judged_and_searched_on_one_read_of_its_output() {
     let refused = failed(&again, test).expect_err("another test failed in the planted output");
     let reason = refused.reason().to_string();
     assert!(reason.contains("reports unit::other as failed"), "{reason}");
+}
+
+/// The rejection is the row's own check's: the search for the row's text reads the lines of
+/// the parser of test outcomes, by which the attempt's one failure was judged, and knows
+/// another test's lines by that parser's rules. A line that the harness prints around a
+/// failure, behind each line break of the parser's that is no line feed, is a line of its own
+/// and no part of the test's line ahead of it. In an attempt that reports a second test, the
+/// line by which the output reports that test as passed holds no rejection in any form the
+/// parser takes: behind such a line break, behind white space, with a note of a documentation
+/// test ahead of its verdict, and as the line that starts the test with its verdict on the
+/// next line. The standard error is held to the bound of lines by the same line breaks.
+#[test]
+fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_attempt() {
+    let scratch = Directory::new("row-parting");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, other) = ("unit::one", "unit::other");
+    let judged = |output: &str, expect: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let breaks = [
+        "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    for parted in breaks {
+        let note = format!("another step{parted}note: run with the counter moved by 2");
+        assert_eq!(
+            judged(&failure(test, &note), "moved by 2"),
+            Ok(None),
+            "the harness's line behind {parted:?}"
+        );
+        let own = format!("the counter moved by 2{parted}note: run with another setting");
+        assert_eq!(
+            judged(&failure(test, &own), "moved by 2")
+                .as_ref()
+                .map(Option::as_deref),
+            Ok(Some("the counter moved by 2")),
+            "the test's own line ahead of {parted:?}"
+        );
+    }
+    let reported = [
+        "test unit::other ... ok".to_owned(),
+        " test unit::other ... ok".to_owned(),
+        "\u{a0}test unit::other ... ok\t".to_owned(),
+        "test unit::other ...\nok".to_owned(),
+        "test unit::other ... \n  ok  ".to_owned(),
+        "test unit::other - should panic ... ok".to_owned(),
+        "test unit::other - compile fail ... ok".to_owned(),
+        "test unit::other - compile ... ok".to_owned(),
+        "test unit::other ... ignored, a reason".to_owned(),
+    ];
+    let behind = breaks.iter().skip(2);
+    let behind = behind.map(|parted| format!("running 2 tests{parted}test unit::other ... ok"));
+    for lines in reported.into_iter().chain(behind) {
+        // The summary counts the second test as the harness reports it, passed or ignored: a
+        // count beside no name is a refusal of its own.
+        let (passed, ignored) = match lines.contains("... ignored") {
+            true => (0, 1),
+            false => (1, 0),
+        };
+        let output = format!(
+            "\nrunning 2 tests\n{lines}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; {ignored} ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+        );
+        let refused = judged(&output, other).expect_err("the text stands in another test's line");
+        assert!(
+            refused.contains("outside that test's own block"),
+            "{lines:?}: {refused}"
+        );
+    }
+    let most = LINE_BOUNDS.0;
+    fs::write(&stderr, "\u{b}".repeat(most + 1)).expect("the standard error is written");
+    let refused = judged(&failure(test, "another text"), "moved by 2");
+    let refused = refused.expect_err("a standard error of more lines than the arm reads");
+    assert!(
+        refused.ends_with(&format!("it holds more than {most} lines")),
+        "{refused}"
+    );
+}
+
+/// The rejection is the row's own check's: where a failed attempt reports a second test, the
+/// row's text counts only inside the one block that the header of the selected test's
+/// captured output opens, up to the header of another reported test. A line under no such
+/// header is one that either test can have printed: on the standard output of a harness that
+/// captures nothing, where the test that passed printed it, and on the standard error. A
+/// stream that holds that header twice shows no one block, as where the test that passed
+/// printed the header's own words ahead of the row's text, and a line behind the header of
+/// the other test's captured output is that test's. Each ends the search as a refusal that
+/// names the selected test and says that the text stands outside its block. The same lines
+/// in an attempt that reports the selected test alone are its own, under no header as well.
+#[test]
+fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_second_test() {
+    let scratch = Directory::new("row-block");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, other, expect) = ("unit::one", "unit::other", "moved by 2");
+    let line = "the counter moved by 2";
+    let judged = |output: &str, errors: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        fs::write(&stderr, errors).expect("the standard error is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let outcomes = |ran: &str, before: &str| {
+        let passed = if ran.is_empty() { 0 } else { 1 };
+        format!(
+            "\nrunning {} tests\n{before}{ran}test {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+            passed + 1
+        )
+    };
+    let second = format!("test {other} ... ok\n");
+    let printed = format!("{line}\n");
+    let outside = |stream: &str| {
+        format!(
+            "the row's expected text stands in the {stream} of the rerun of unit::one outside that test's own block, the lines behind the one header of its captured output, in an attempt that reports unit::other beside it: it is not shown to be the selected test's own"
+        )
+    };
+    assert_eq!(
+        judged(&outcomes(&second, &printed), "another text\n"),
+        Err(outside("stdout")),
+        "a line of the standard output under no header, beside a second test"
+    );
+    assert_eq!(
+        judged(&outcomes(&second, ""), &printed),
+        Err(outside("stderr")),
+        "a line of the standard error, beside a second test"
+    );
+    for (errors, stream) in [
+        ("", "standard output"),
+        (printed.as_str(), "standard error"),
+    ] {
+        let before = if errors.is_empty() {
+            printed.as_str()
+        } else {
+            ""
+        };
+        assert_eq!(
+            judged(&outcomes("", before), errors),
+            Ok(Some(line.to_owned())),
+            "a line of the {stream} under no header, of the selected test alone"
+        );
+    }
+    let captured = harness(other, test, "the counter stood still");
+    let shown = format!("successes:\n\n---- {other} stdout ----\n{line}\n\n");
+    let forged =
+        format!("successes:\n\n---- {other} stdout ----\n---- {test} stdout ----\n{line}\n\n");
+    for (ahead, what) in [
+        (
+            &shown,
+            "a line behind the header of the other test's captured output",
+        ),
+        (
+            &forged,
+            "a line behind a second header of the selected test's captured output",
+        ),
+    ] {
+        let output = captured.replacen("\nfailures:\n", &format!("\n{ahead}failures:\n"), 1);
+        assert_eq!(judged(&output, ""), Err(outside("stdout")), "{what}");
+    }
+    let own = harness(other, test, line);
+    assert_eq!(
+        judged(&own, ""),
+        Ok(Some(line.to_owned())),
+        "a line inside the one block of the selected test"
+    );
+}
+
+/// The one block of the selected test is its own from its header to the run's summary, and a
+/// second test is known by the summary's counts as by a line that names it. A test that the
+/// output starts on one line and ends on the next, behind the selected test's outcome,
+/// stays the parser's started test up to the next outcome; the header of the selected
+/// test's captured output ends its lines, so the block behind that header is searched and a
+/// rejection stands. The summary line ends the block: a line that the run prints behind it
+/// is none of the selected test's, and the row's text there is refused as outside the block.
+/// A summary that counts a passed test which no line names leaves a test whose lines are not
+/// told from the selected one's, so the attempt is refused ahead of the search, by the
+/// counts and the names that do not agree.
+#[test]
+fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused() {
+    let scratch = Directory::new("row-block-ends");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, other, expect) = ("unit::one", "unit::other", "moved by 2");
+    let line = "the counter moved by 2";
+    let read = |output: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        fs::write(&stderr, "").expect("the standard error is written");
+        Attempt::read(&artifacts).expect("the attempt reads")
+    };
+    let judged = |output: &str| {
+        let read = read(output);
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let summary = |passed: u8| {
+        format!(
+            "test result: FAILED. {passed} passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n"
+        )
+    };
+    let block = |text: &str| format!("\nfailures:\n\n---- {test} stdout ----\n{text}\n\n");
+    let pending = format!(
+        "\nrunning 2 tests\ntest {test} ... FAILED\ntest {other} ...\nok\n{}failures:\n    {test}\n\n{}",
+        block(line),
+        summary(1)
+    );
+    assert_eq!(
+        judged(&pending),
+        Ok(Some(line.to_owned())),
+        "a line of the block behind a test that started ahead of the block's header"
+    );
+    let behind = harness(other, test, "the counter stood still") + line + "\n";
+    let refused = judged(&behind).expect_err("a line behind the run's summary");
+    assert!(
+        refused.contains(" outside that test's own block, "),
+        "{refused}"
+    );
+    let unnamed = format!(
+        "\nrunning 2 tests\n{line}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\n{}",
+        summary(1)
+    );
+    let refused = failed(&read(&unnamed), test).expect_err("a passed test that no line names");
+    let refused = refused.reason().to_string();
+    assert!(
+        refused.contains("counts 1 passed and 0 ignored tests beside the 0 and 0 that it names"),
+        "{refused}"
+    );
+}
+
+/// The harness's own outcome line holds no rejection. The parser of test outcomes reads a
+/// line less the white space at its ends, so a line that reports the selected test as
+/// failed behind a blank, or ahead of one, is the line by which the attempt's one failure was
+/// judged and none that the test printed: a row's text that stands in that line alone, as
+/// the verdict's own word does, is found in no line of the test's. The same line at a line's
+/// first byte holds none either.
+#[test]
+fn an_outcome_line_behind_white_space_holds_no_rejection() {
+    let scratch = Directory::new("row-outcome-line");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let test = "unit::one";
+    let judged = |output: &str, expect: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let own = failure(test, "the counter stood still");
+    let reported = format!("\ntest {test} ... FAILED\n");
+    assert!(own.contains(&reported), "the fixture's outcome line");
+    for spaced in [
+        format!("\ntest {test} ... FAILED\n"),
+        format!("\n  test {test} ... FAILED\n"),
+        format!("\n\u{a0}test {test} ... FAILED\t\n"),
+        format!("\ntest {test} ... FAILED  \n"),
+    ] {
+        let output = own.replacen(&reported, &spaced, 1);
+        for expect in ["FAILED", "... FAILED"] {
+            assert_eq!(judged(&output, expect), Ok(None), "{spaced:?}: {expect}");
+        }
+    }
 }
 
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names
@@ -916,5 +1255,175 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
             reason.starts_with(&names) && reason.contains(&why),
             "{reason}"
         );
+    }
+}
+
+/// A row's exact test is credited only by a run of its own package's target, and a run
+/// names an executable with no package. So a judge's target is refused where a tested
+/// target of another package of the listing bears its executable's name, with both packages
+/// and the name: an integration test of the name, the judge's own built under a feature
+/// alone or under none; a binary whose name holds a `_` for the judge's `-`; and a library
+/// beside an integration test, from either side. A target of the name that the other
+/// package states as not tested runs no executable and refuses nothing, and neither do
+/// targets of other names.
+#[test]
+fn a_judge_s_target_bears_an_executable_s_name_that_no_other_package_of_the_listing_bears() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay"},
+                {"kind": ["test"], "name": "smoke", "required-features": ["slow"]},
+                {"kind": ["test"], "name": "dashed-it"},
+                {"kind": ["test"], "name": "quiet_it"},
+                {"kind": ["test"], "name": "guest_core"},
+                {"kind": ["test"], "name": "replay_it"}]},
+            {"name": "guest", "targets": [
+                {"kind": ["lib"], "name": "guest_core"},
+                {"kind": ["test"], "name": "smoke"},
+                {"kind": ["bin"], "name": "dashed_it"},
+                {"kind": ["test"], "name": "quiet_it", "test": false},
+                {"kind": ["test"], "name": "guest_it"}]},
+            {"name": "third", "targets": [{"kind": ["test"], "name": "smoke"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    for (package, target, own) in [
+        ("replay", "lib", "replay"),
+        ("replay", "quiet_it", "quiet_it"),
+        ("replay", "replay_it", "replay_it"),
+        ("guest", "guest_it", "guest_it"),
+    ] {
+        let named = borne(&listing, package, target);
+        let named = named.map_err(|refused| refused.reason().to_string());
+        assert_eq!(named.as_deref(), Ok(own), "{package} {target}");
+    }
+    for (package, target, other, own) in [
+        ("replay", "smoke", "guest", "smoke"),
+        ("guest", "smoke", "replay", "smoke"),
+        ("third", "smoke", "replay", "smoke"),
+        ("replay", "dashed-it", "guest", "dashed_it"),
+        ("guest", "dashed_it", "replay", "dashed_it"),
+        ("replay", "guest_core", "guest", "guest_core"),
+        ("guest", "lib", "replay", "guest_core"),
+    ] {
+        let refused = borne(&listing, package, target).expect_err("a name of two packages");
+        let reason = refused.reason().to_string();
+        let names = format!(
+            "the lane's run names no one target for the judge's {package} {target}: the packages {package} and {other} each hold a tested target whose executable bears the name {own}, "
+        );
+        assert!(reason.starts_with(&names), "{reason}");
+    }
+}
+
+/// The inventory lists a record's test under the name of a test executable, which tells no
+/// library from an integration test of that name and holds a `_` for each `-`. The reproducer
+/// takes the test in the one tested target of its package that bears the name, read of the
+/// judged commit: a library as `lib`, whatever its name and its package's, and an integration
+/// test by the name its manifest writes, the dashed one among them; the words stand in the
+/// tests' order. A name that no tested target of the package bears, or that two bear, a
+/// binary, a library of another kind than `lib`, a target named `lib` that is no library and
+/// a package Cargo does not list are refused with the package, the test and the name.
+#[test]
+fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inventory_s_name() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay_core"},
+                {"kind": ["test"], "name": "replay"},
+                {"kind": ["test"], "name": "dash-it"},
+                {"kind": ["bin"], "name": "replay-tool"},
+                {"kind": ["test"], "name": "quiet", "test": false}]},
+            {"name": "plain", "targets": [
+                {"kind": ["lib"], "name": "plain"},
+                {"kind": ["test"], "name": "plain_it"}]},
+            {"name": "twin", "targets": [
+                {"kind": ["lib"], "name": "twin_core"},
+                {"kind": ["test"], "name": "twin-core"}]},
+            {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "odd", "targets": [
+                {"kind": ["lib"], "name": "odd"},
+                {"kind": ["test"], "name": "lib"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    let rerun = |package, target| Rerun {
+        package,
+        target,
+        test: "unit::one",
+    };
+    let taken = [
+        ("replay", "replay_core", "lib"),
+        ("replay", "replay", "replay"),
+        ("replay", "dash_it", "dash-it"),
+        ("plain", "plain", "lib"),
+        ("plain", "plain_it", "plain_it"),
+        ("odd", "odd", "lib"),
+    ];
+    let tests: Vec<_> = taken
+        .iter()
+        .map(|(package, own, _)| rerun(package, own))
+        .collect();
+    let words = worded(&listing, &tests).map_err(|refused| refused.reason().to_string());
+    let expected: Vec<String> = taken.iter().map(|(.., word)| (*word).to_owned()).collect();
+    assert_eq!(words, Ok(expected));
+    let names = |package: &str, own: &str| {
+        format!(
+            "the reproducer takes no one target of {package} for the test unit::one, which scripts/test-inventory.json lists under {own}: "
+        )
+    };
+    let none = "0 tested targets of the package bear that executable's name at the judged commit, not one; it holds replay_core (lib), replay (test), dash-it (test), replay-tool (bin)";
+    for (package, own, why) in [
+        (
+            "replay",
+            "gone",
+            format!("{}{none}", names("replay", "gone")),
+        ),
+        (
+            "replay",
+            "quiet",
+            format!("{}{none}", names("replay", "quiet")),
+        ),
+        (
+            "replay",
+            "dash-it",
+            format!("{}{none}", names("replay", "dash-it")),
+        ),
+        (
+            "twin",
+            "twin_core",
+            format!(
+                "{}2 tested targets of the package bear that executable's name",
+                names("twin", "twin_core")
+            ),
+        ),
+        (
+            "odd",
+            "lib",
+            format!(
+                "{}the target of that name is no library",
+                names("odd", "lib")
+            ),
+        ),
+        (
+            "other",
+            "other",
+            format!(
+                "{}cargo metadata lists no package other of the judged commit",
+                names("other", "other")
+            ),
+        ),
+        (
+            "replay",
+            "replay_tool",
+            "the target replay-tool of the package replay is a bin target: ".to_owned(),
+        ),
+        (
+            "macros",
+            "macros",
+            "the package macros holds no library of the kind lib, ".to_owned(),
+        ),
+    ] {
+        let refused = worded(&listing, &[rerun("plain", "plain"), rerun(package, own)]);
+        let reason = refused.expect_err("no one target the reproducer takes");
+        let reason = reason.reason().to_string();
+        assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
 }
