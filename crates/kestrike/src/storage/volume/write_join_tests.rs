@@ -2157,3 +2157,95 @@ fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_
         "no seed tore the joined command between its members"
     );
 }
+
+/// The driver's loss query unwinds behind a submit the device queue refused as full, in a tick's flush and in the flush ahead of a segment longer than `write_join`.
+/// The run stands first in `open_runs` through the query, so the unwind leaves it charged and sealed there, close ends both members, and the proven stop finds no set outstanding.
+#[test]
+fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to_end() {
+    for direct in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 3]);
+        for (index, (_, set)) in sets.iter().enumerate().take(2) {
+            assert_eq!(segment(&mut volume, &arena, *set, index, 1), Ok(()));
+        }
+        assert_eq!(
+            volume.open_runs.len(),
+            1,
+            "premise: the two members join, direct {direct}"
+        );
+        control.clear_capture();
+        let queries = control.loss_queries();
+        control.refuse_next(super::volume_tests::queue_full());
+        control.unwind_next(Some(Unwind::LossQuery));
+        let mut out = Vec::with_capacity(8);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            if direct {
+                let _ = segment(&mut volume, &arena, sets[2].1, 2, 3);
+            } else {
+                volume.poll_storage(0, &mut out);
+            }
+        }));
+        assert!(
+            unwound.is_err() && control.scripted_unwind().0.is_none(),
+            "premise: the loss query unwinds, direct {direct}"
+        );
+        assert_eq!(
+            (
+                volume.report().writes_refused,
+                control.loss_queries() - queries
+            ),
+            (1, 1),
+            "premise: the query that unwound is the one behind the refused submit, direct {direct}"
+        );
+        assert!(
+            volume.armed.get() && volume.is_lost(),
+            "the unwound query leaves the volume armed, which reads as lost, direct {direct}"
+        );
+        assert_eq!(
+            (
+                volume.open_runs.len(),
+                volume.write_held,
+                volume.unwound_writes
+            ),
+            (1, 1, 0),
+            "the run waits first in line with its slot, direct {direct}"
+        );
+        held_matches_census(&volume, "the unwound query");
+        for (index, (reservation, set)) in sets.iter().enumerate().take(2) {
+            assert_eq!(
+                volume.write_outstanding(*set),
+                Some(1),
+                "set {index} stays counted, direct {direct}"
+            );
+            assert_eq!(
+                slot_refs(&storage, reservation),
+                1,
+                "set {index} keeps its right, direct {direct}"
+            );
+        }
+        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+        let mut progress = volume.close();
+        every_member_failed(&storage, &volume, &sets[..2], "the close");
+        for (_, set) in &sets[..2] {
+            assert_eq!(volume.write_terminal_failed(*set), Some(true));
+        }
+        for _ in 0..4 {
+            poll(&mut volume, &mut out);
+            held_matches_census(&volume, "a poll behind the close");
+            progress = volume.close();
+        }
+        assert!(
+            matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+            "direct {direct}: {progress:?}"
+        );
+        poll(&mut volume, &mut out);
+        every_member_failed(&storage, &volume, &sets[..2], "the proven stop");
+        assert_eq!(accepted_writes(&control), [], "direct {direct}");
+        assert!(
+            volume.release_driver().is_ok(),
+            "release finds no write set outstanding, direct {direct}"
+        );
+    }
+}

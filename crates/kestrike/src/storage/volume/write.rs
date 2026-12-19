@@ -623,15 +623,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 Err(Rejected { buffer, refusal }) => {
                     self.report.writes_refused += 1;
+                    // The run stands first in `open_runs` again, sealed and with its bytes, before the loss query: a query that unwinds leaves it there for the next flush or `close` to end.
+                    let run = &mut self.runs[index as usize];
+                    run.state = RunState::Sealed;
+                    run.buffer = Some(buffer);
+                    self.open_runs.push_front(index);
                     let lost = self.flush_reads_loss();
                     if super::tick::busy(refusal) && !lost {
-                        let run = &mut self.runs[index as usize];
-                        run.state = RunState::Sealed;
-                        run.buffer = Some(buffer);
-                        self.open_runs.push_front(index);
                         return (submitted, true);
                     }
-                    drop(buffer);
+                    self.open_runs.pop_front();
                     self.refuse_members(index, refusal);
                     self.end_run(index, Ending::Failed);
                 }
@@ -650,6 +651,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.
+    /// A query that unwinds leaves `self.armed` set and readiness withdrawn, so `is_lost`, the next tick and `close` read the volume as lost.
     fn flush_reads_loss(&mut self) -> bool {
         let armed = self.armed.replace(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
