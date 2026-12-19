@@ -2443,7 +2443,9 @@ const INSTALLED: [&str; 2] = [
 const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
 const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const REFUSE: &str = r#"test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#;
-const CLEARED_LATER: &str = "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed";
+const RENAMED: &str = r#"renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?"#;
+const CLEARED_LATER: &str =
+    "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed placed renamed left";
 const CLEANED: &str = "cargo clean --locked --release -p kestrike";
 const MEASURED_LATER: [&str; 2] = [
     "measured=\"$({ cargo build -v --locked --release -p kestrike --features measure --bin kestrike-measure \\",
@@ -2457,7 +2459,7 @@ const CHECKED: [&str; 3] = [
 const STAGED_NAMES: &str =
     "staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=";
 const STAGED_LATER: &str =
-    "staged= paired= summed= counted= vetted= made= mated= filed= tallied= sealed=";
+    "staged= paired= summed= counted= vetted= made= mated= filed= tallied= sealed= placed=";
 const SYMBOLS: &str = concat!(
     "cmp -s -- /dev/fd/4 - <<<\"${counts%% *}  passed\" \\",
     "\n",
@@ -2490,6 +2492,14 @@ const SEEDING: &str = r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scrip
 const LAUNCHER: &str = concat!(
     "#!/bin/bash\n",
     "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
+    "if test \"$1\" = rename-noreplace; then\n",
+    "  if test -e \"$0.arrives\"; then cat -- \"$0.arrives\" > \"$3\"; fi\n",
+    "  if test -e \"$0.linked\"; then ln -- \"$2\" \"$3\"; fi\n",
+    "  if test -e \"$0.unsupported\"; then echo \"rename-noreplace: $2 to $3: Invalid argument\" >&2; exit 2; fi\n",
+    "  if test -e \"$3\" || test -L \"$3\"; then echo \"rename-noreplace: an entry stands at $3\" >&2; exit 1; fi\n",
+    "  mv -T -- \"$2\" \"$3\" || exit 2\n",
+    "  if test -e \"$0.replaces\"; then cat -- \"$0.replaces\" > \"$2\"; fi\n",
+    "  exit 0\nfi\n",
     "if test -e \"$0.refuses\" && test \"$(cat \"$0.refuses\")\" = \"$2\"; then\n",
     "  echo \"kind-receipt: the row's refusal\" >&2\n  exit 1\nfi\n",
     "case \"$2\" in lock) cat -- \"$3/start-form.lock\" ;; listing) cat -- \"$3/closure.txt\" ;; esac\n",
@@ -2500,7 +2510,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 13] = [
+const PLACED: [&str; 14] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen, and its measured executable is a release test build. The head form ",
@@ -2568,6 +2578,11 @@ const PLACED: [&str; 13] = [
         "A link planted at a staging name therefore takes no byte and no mode change at its target: the open ends ",
         "the block at a link to a regular file, to a directory or to no entry, and opens the target of a link to a ",
         "FIFO or a device for writing, which `fresh` then refuses ahead of every write.",
+    ),
+    concat!(
+        "The trap reads a name and then removes it by name, two steps; a writer outside the kind's lock that ",
+        "replaces the name between them loses its entry, and recorded exclusive administration of the kind's ",
+        "directory and its parents covers such a writer for a credited run, as for the reader of \"Reading a pair\".",
     ),
 ];
 
@@ -3039,9 +3054,15 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "exec 4< /dev/fd/4",
             IGNORED,
             REFUSE,
-            r#"mv -n -T -- "$staged" "$copy" || test -e "$copy" || test -L "$copy""#,
+            RENAMED,
+            r#"left=0; owned "$staged" "$made" || left=$?"#,
+            r#"if test "$renamed" != 0 && test "$left" != 1; then"#,
+            r#"  if test -e "$copy" || test -L "$copy"; then printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2"#,
+            r#"  else printf '%s was not renamed to %s\n' "$staged" "$copy" >&2; fi"#,
+            "  false",
+            "fi",
+            "placed=1 staged=",
             r#"owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#,
-            "staged=",
             r#"mv -f -T "$paired" "$kept"; paired="#,
             r#"mv -f -T "$counted" "$copy.units"; counted="#,
             r#"mv -f -T "$vetted" "$copy.symbols"; vetted="#,
@@ -3180,7 +3201,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let end_of_read = lines.iter().position(summed);
     let behind = |(at, line): (usize, &&str)| {
         let final_check = [HELD_COPY, LOCKSUM, LISTSUM].contains(line) && Some(at) < end_of_read;
-        cargo(line) && Some(at) > second && !final_check
+        cargo(line) && Some(at) > second && !final_check && *line != RENAMED
     };
     if lines.iter().enumerate().any(behind) {
         return Err("a Cargo command stands behind the second read".to_owned());
@@ -3739,15 +3760,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (CHECKED[2], "test -n \"$symbols\"", key),
         (REFUSE, ":", key),
         (
-            "mv -n -T -- \"$staged\" \"$copy\" || test -e \"$copy\" || test -L \"$copy\"\n",
-            "mv -f -T -- \"$staged\" \"$copy\"\n",
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
+            "renamed=0; mv -n -T -- \"$staged\" \"$copy\" || renamed=$?\n",
             key,
         ),
         (
-            "mv -n -T -- \"$staged\" \"$copy\" || test -e \"$copy\" || test -L \"$copy\"\n",
-            "mv -n -T -- \"$staged\" \"$copy\" || :\n",
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || :\n",
             key,
         ),
+        ("placed=1 staged=\n", "staged=\n", key),
         ("mv -f -T \"$vetted\" \"$copy.symbols\"; vetted=\n", "", key),
         (SYMBOLS, ":", key),
         (INSTALLED_LATER, ":", key),
@@ -16918,12 +16940,19 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
     let copy = held.iter().find(|(name, _)| *name == measure);
     assert_eq!(copy.map(|(_, text)| text.as_str()), Some("no regular file"));
     let raced = concat!(
+        "echo arrived > \"$root/scripts/tool.sh.arrives\"\n",
         "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; fi; ",
         "command mv \"$@\"; }"
     );
     let skipped = concat!(
+        "echo arrived > \"$root/scripts/tool.sh.arrives\"\n",
         "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; ",
         "echo \"mv: not replacing '$copy'\" >&2; return 1; fi; command mv \"$@\"; }"
+    );
+    let fallen = concat!(
+        "echo arrived > \"$root/scripts/tool.sh.arrives\"; : > \"$root/scripts/tool.sh.unsupported\"\n",
+        "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; ",
+        "command mv -f -T -- \"${@: -2:1}\" \"$copy\"; return; fi; command mv \"$@\"; }"
     );
     for (build, setup, row) in [
         (
@@ -16963,8 +16992,66 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
         );
     }
 
+    let linked = concat!(
+        ": > \"$root/scripts/tool.sh.linked\"\n",
+        "mv() { if test \"${!#}\" = \"$copy\"; then ln -- \"${@: -2:1}\" \"$copy\"; fi; ",
+        "command mv \"$@\"; }"
+    );
+    let mut missed = Vec::new();
+    for (build, setup, row) in [
+        (
+            "fallen",
+            fallen,
+            "a copy that arrives behind the check where the file system refuses the no-replace rename",
+        ),
+        (
+            "linked",
+            linked,
+            "a second name of the staged file that arrives behind the check",
+        ),
+        (
+            "planted",
+            "ln -- \"$staged\" \"$copy\"",
+            "a second name of the staged file at the copy's name ahead of the check",
+        ),
+    ] {
+        fresh();
+        let (code, output) = published(build, setup);
+        let held = held_by(&kind);
+        let copy = (held.iter())
+            .find(|(name, _)| *name == measure)
+            .map(|(_, text)| text.clone());
+        let left: Vec<&str> = (held.iter())
+            .filter(|(name, _)| name.contains('.') && !name.contains('-'))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let standing = match build {
+            "fallen" => "arrived".to_owned(),
+            _ => format!("{build}-measure"),
+        };
+        let refused = code == Some(1) && output.contains(&refusal);
+        let unpublished = !output.contains("  codegen-units=1\n");
+        if !(refused
+            && unpublished
+            && copy.as_deref() == Some(standing.as_str())
+            && left == [".publish.lock", "closure.txt"])
+        {
+            let tail = &output[output.len().saturating_sub(400)..];
+            missed.push(format!(
+                "{row}: exit {code:?}, copy {copy:?}, staged {left:?}: {tail}"
+            ));
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "the entry at the copy's name stands, the block prints no receipt and no staged file stays: {missed:#?}"
+    );
+
     fresh();
-    let unmoved = "mv() { if test \"${!#}\" = \"$copy\"; then return 1; fi; command mv \"$@\"; }";
+    let unmoved = concat!(
+        ": > \"$root/scripts/tool.sh.unsupported\"\n",
+        "mv() { if test \"${!#}\" = \"$copy\"; then return 1; fi; command mv \"$@\"; }"
+    );
     let (code, output) = published("unmoved", unmoved);
     let row = "a copy's rename that fails with no entry at the copy's name";
     assert!(
@@ -16980,6 +17067,7 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
 
     fresh();
     let replaced = concat!(
+        "echo other > \"$root/scripts/tool.sh.replaces\"\n",
         "mv() { command mv \"$@\" || return; ",
         "if test \"${!#}\" = \"$copy\"; then echo other > \"$staged\"; fi; }"
     );

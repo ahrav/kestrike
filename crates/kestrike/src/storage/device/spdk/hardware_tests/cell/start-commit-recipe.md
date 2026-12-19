@@ -849,7 +849,7 @@ shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
   digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
-  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed
+  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed placed renamed left
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
 unset -v "$@"
@@ -1015,7 +1015,7 @@ undo() {
   owned "$counted" "$tallied" || counted=
   owned "$vetted" "$sealed" || vetted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${summed:+"$summed"} ${counted:+"$counted"} ${vetted:+"$vetted"}
-  if owned "$copy" "$made"; then rm -f -- "$copy" || :; fi
+  if test -n "$placed" && owned "$copy" "$made"; then rm -f -- "$copy" || :; fi
   if owned "$kept" "$mated"; then rm -f -- "$kept" || :; fi
   if owned "$copy.units" "$tallied"; then rm -f -- "$copy.units" || :; fi
   if owned "$copy.symbols" "$sealed"; then rm -f -- "$copy.symbols" || :; fi
@@ -1107,7 +1107,7 @@ compiler
 measured="$({ cargo build -v --locked --release -p kestrike --features measure --bin kestrike-measure \
   --message-format=json-render-diagnostics 2>&1 1>&3 | units >&2; } 3>&1 | emitted)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
-staged= paired= summed= counted= vetted= made= mated= filed= tallied= sealed=
+staged= paired= summed= counted= vetted= made= mated= filed= tallied= sealed= placed=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
@@ -1167,9 +1167,15 @@ chmod 0644 /dev/fd/4
 exec 4< /dev/fd/4
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
-mv -n -T -- "$staged" "$copy" || test -e "$copy" || test -L "$copy"
+renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?
+left=0; owned "$staged" "$made" || left=$?
+if test "$renamed" != 0 && test "$left" != 1; then
+  if test -e "$copy" || test -L "$copy"; then printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2
+  else printf '%s was not renamed to %s\n' "$staged" "$copy" >&2; fi
+  false
+fi
+placed=1 staged=
 owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
-staged=
 mv -f -T "$paired" "$kept"; paired=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$vetted" "$copy.symbols"; vetted=
@@ -1622,7 +1628,8 @@ as no pair.
   builds the tools under that checkout's `target/tools`.
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so none of the block's own Cargo commands stands
-  behind the second read. Each start of `kind-receipt` through the launcher behind that read runs
+  behind the second read. Each start of `kind-receipt` through the launcher behind that read, and a later
+  build's start of `rename-noreplace` for its copy, runs
   `cargo build --locked` for the tools in the checkout whose recipe runs, with its output under that
   checkout's `target/tools`; the two reads say nothing of that build.
   A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
@@ -2000,7 +2007,10 @@ as no pair.
   copy's fresh name, holds another entry than the file whose device and inode the block recorded for it,
   holds no entry or cannot be read, so the trap removes no
   entry that another party puts at a name the block has vacated, by a rename that took effect and then
-  reported a failure included, or at a name whose exclusive create was refused. Behind both renames the block
+  reported a failure included, or at a name whose exclusive create was refused. The trap reads a name and then
+  removes it by name, two steps; a writer outside the kind's lock that replaces the name between them loses its
+  entry, and recorded exclusive administration of the kind's directory and its parents covers such a writer for a
+  credited run, as for the reader of "Reading a pair". Behind both renames the block
   renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
   `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
   `sha256sum` with the two final names relative to `$kind`. Where either of those two renames returns a
@@ -2017,20 +2027,24 @@ as no pair.
 - A later build publishes its measure copy only where no entry stands at the copy's final name. Behind the staging
   of its count and symbols files and the line that ignores the twelve signals, and ahead of any rename, it ends,
   with a line that names the final name, where an entry stands there, a link included: it keeps no earlier copy
-  aside and puts none back. It then renames the staging name to the final name with `mv -n -T`, which GNU
-  coreutils 8.32 makes one `renameat2` call with `RENAME_NOREPLACE`: the rename replaces no entry that has come to
-  stand at the final name behind the check, and it leaves no staging name to remove behind a publish. An `mv`
-  that skips the rename for an entry at the final name exits 0 in coreutils 8.32 and again in 9.5, and gives a
-  failing status in the releases 9.2 to 9.4, as the NEWS file of coreutils states. The block goes on behind a
-  failed `mv` only where an entry stands at the final name, and ends at every other failed `mv`. It ends
-  the block, with the same line, where the final name then holds another entry than the file it staged, by the
-  device and inode it recorded, or where that read fails; the trap then removes the staging name where it still
-  holds that file. Behind the rename it clears the staging name's variable, so the trap removes no entry that
-  another party puts at that name. The rename replaces nothing on a file system whose rename takes that flag, as
-  Linux's ext4 and XFS do.
+  aside and puts none back. It then renames the staging name to the final name with the tool `rename-noreplace`
+  of `crates/kestrike-tools`, run as `bash scripts/tool.sh rename-noreplace` behind the removal of
+  `CARGO_RESOLVER_LOCKFILE_PATH` from its environment, whose one `renameat2` call with `RENAME_NOREPLACE` is its
+  only call that changes a directory: the rename replaces no entry that has come to stand at the final name behind
+  the check, on any file system, and it leaves no staging name to remove behind a publish. The tool exits 0 where
+  that call renamed, 1 where an entry stands at the final name, and 2 at every other failure, a kernel or file
+  system that refuses the flag included. Where the tool exits other than 0 while the staging name still holds the
+  file the block staged, by the device and inode it recorded, or while that read fails, the block ends: with the
+  same line where an entry stands at the final name, a second name of the staged file included, and with a line
+  that names both names where none stands there; the trap then removes the staging name where it still holds that
+  file and leaves the final name. Where the tool exits 0, or exits otherwise behind a rename that took effect, as a
+  staging name that no longer holds that file shows, the block records that its rename placed the copy and clears
+  the staging name's variable, so the trap removes no entry that another party puts at that name. It then ends the
+  block, with the same line, where the final name holds another entry than the file it staged, by the device and
+  inode it recorded, or where that read fails.
   Where the block ends ahead of the trap's disarm, which follows the receipt's last line, the `EXIT` trap removes
   each of the five final names that holds the file the block staged for it, by the device and inode it
-  recorded, the copy first. A rename of the binder, the count file, the symbols file or the pair file that
+  recorded, the copy first and only where the block recorded that its rename placed it. A rename of the binder, the count file, the symbols file or the pair file that
   fails, one that took effect and then reported a failure included, a final read or compare that fails, and a
   receipt the block fails to write therefore leave no copy of this run under its final name, and a second run
   of the block for that commit publishes its pair. Behind the pair file's rename the block restores the twelve
