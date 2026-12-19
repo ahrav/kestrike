@@ -3969,8 +3969,9 @@ fn ringed(net: &RefCell<Net<'static>>, places: usize) -> usize {
 }
 
 /// The hold, with no device: the pinger's end is a receiving end whose ring holds 16 datagrams and drops each
-/// one that arrives past them, and the responder takes four turns or more for each receive of the pinger, so
-/// it offers 32 datagrams or more where the pinger takes eight. Over that end the exchange that nothing
+/// one that arrives past them, and the responder takes two turns at each clock read, each of up to a batch,
+/// so it can offer more between two receives of the pinger than the batch a receive takes; the figures the
+/// case prints say what each arm offered. Over that end the exchange that nothing
 /// holds, two hits of the open part of the 30-datagram object sent together, has datagrams dropped and loses
 /// a row. A rate part of hits at depth 2, two of that object for each one-datagram one, has none dropped
 /// and loses no row. The ring's count is the bound's: with the pinger taking no turn, two held hits of that
