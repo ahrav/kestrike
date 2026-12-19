@@ -123,20 +123,26 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     assert_eq!(second.part.rows[0].standby, Standby::Named);
 }
 
-/// Three hosts and two shards, warmed: shard 1 holds a replacement of its lost active volume and reads `Cold`, and
-/// shard 2, with no owner entry, reads `Silent`.
-fn cold_and_silent() -> Fixture {
-    let mut fixture = Fixture::new(3, 2);
-    let lost = (volume(1), Health::Lost);
+/// Issues, through a reconciler of the fixture's store, a replacement of `shard`'s active volume as lost: the shard
+/// then holds a replacement and reads `Cold`.
+fn replace_lost(fixture: &Fixture, shard: u32) {
+    let lost = (volume(shard), Health::Lost);
     reconciler(&fixture.store)
         .replacement(
             &StandbyGate::qualified(),
-            Shard::new(1).unwrap(),
+            Shard::new(shard).unwrap(),
             lost,
             1,
             layout(),
         )
         .unwrap();
+}
+
+/// Three hosts and two shards, warmed: shard 1 holds a replacement of its lost active volume and reads `Cold`, and
+/// shard 2, with no owner entry, reads `Silent`.
+fn cold_and_silent() -> Fixture {
+    let mut fixture = Fixture::new(3, 2);
+    replace_lost(&fixture, 1);
     warm(&mut fixture, 12);
     fixture
 }
@@ -153,16 +159,7 @@ fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
     warm(&mut fixture, 12);
     let before = tick(&mut fixture, START + 200 * S);
     assert_eq!(before.classes, [Class::Silent, Class::Silent]);
-    let lost = (volume(1), Health::Lost);
-    reconciler(&fixture.store)
-        .replacement(
-            &StandbyGate::qualified(),
-            Shard::new(1).unwrap(),
-            lost,
-            1,
-            layout(),
-        )
-        .unwrap();
+    replace_lost(&fixture, 1);
     let tick = tick(&mut fixture, START + 210 * S);
     let rows = &tick.survey.status().shards;
     let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
@@ -214,16 +211,7 @@ fn a_tick_keeps_a_class_for_a_shard_whose_exception_row_the_part_leaves_out() {
     let shards = MAX_ROWS + 2;
     let last = shards as u32;
     let mut fixture = Fixture::new(3, last);
-    let lost = (volume(last), Health::Lost);
-    reconciler(&fixture.store)
-        .replacement(
-            &StandbyGate::qualified(),
-            Shard::new(last).unwrap(),
-            lost,
-            1,
-            layout(),
-        )
-        .unwrap();
+    replace_lost(&fixture, last);
     warm(&mut fixture, 12);
     let tick = tick(&mut fixture, START + 200 * S);
     assert_eq!(tick.survey.status().shards.len(), shards);

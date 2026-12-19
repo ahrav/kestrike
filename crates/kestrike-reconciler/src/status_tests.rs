@@ -45,6 +45,17 @@ static ROWS: [Class; 6] = [
     Class::Silent,
 ];
 
+/// The name the writer prints for each class, in the order of `CLASSES`.
+const NAMES: [&str; 7] = [
+    "Served",
+    "Recovering",
+    "Withdrawn",
+    "Blocked",
+    "Silent",
+    "Cold",
+    "Fresh",
+];
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
@@ -197,18 +208,7 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
     let printed: Vec<&str> = (rendered["shards"].as_array().unwrap().iter())
         .map(|shard| shard["class"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        printed,
-        [
-            "Served",
-            "Recovering",
-            "Withdrawn",
-            "Blocked",
-            "Silent",
-            "Cold",
-            "Fresh"
-        ]
-    );
+    assert_eq!(printed, NAMES);
 }
 
 /// A row prints the class its context holds at the row's place, whatever state and blocker the row holds and
@@ -252,15 +252,6 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
     ];
     let mut status = status();
     let numbered = |place: usize| (place + 1) % states.len() + 1;
-    let names = [
-        "Served",
-        "Recovering",
-        "Withdrawn",
-        "Blocked",
-        "Silent",
-        "Cold",
-        "Fresh",
-    ];
     let blockers: Vec<Option<Blocker>> = (std::iter::once(None))
         .chain(Blocker::ALL.map(Some))
         .collect();
@@ -289,7 +280,7 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
                 assert_eq!(row["blocker"], json!(printed), "{state:?}");
                 assert_eq!(
                     row["class"],
-                    json!(names[held(place)]),
+                    json!(NAMES[held(place)]),
                     "a {state:?} row with {blocker:?} under {class:?}"
                 );
             }
