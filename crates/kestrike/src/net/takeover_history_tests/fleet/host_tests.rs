@@ -1916,7 +1916,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 45] = [
+    let edits: [(&str, Edit); 46] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1930,6 +1930,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         ("unslotted", |log| log.unslotted += 1),
         ("rerun dropped", |log| log.rerun_dropped += 1),
         ("refused reruns", |log| log.refused_reruns += 1),
+        ("rerun shards", |log| log.rerun_shards.push(1)),
         ("gray readings", |log| log.gray_readings += 1),
         ("a gray pair", |log| {
             log.gray.insert((1001, 1002));
@@ -5640,15 +5641,19 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
+    const H2: u64 = 1003;
+    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H0, 2, None)
+        (H2, 2, None),
+        "{retry}"
     );
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -6109,8 +6114,10 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    const H2: u64 = 1003;
+    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H2, 2), "{retry}");
     assert_eq!(
         last.checkpoint
             .map(|named| (tenure_of(named.session), named.capture)),
@@ -6119,7 +6126,8 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     assert_eq!(restored, last.checkpoint, "the takeover's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     for (name, verdict) in report.verdicts.named() {
@@ -6179,9 +6187,16 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
     let (report, _) = scripted_restoring(&config, script, hosts::FAULTED);
     assert!(report.planted, "the plant's write committed");
-    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    assert_eq!(
+        reclaims_of_h0(&report),
+        [3, 3, 3],
+        "the fence's End, Detach and mark of H0's attaches on its three owned shards; H0 holds no attach on s3's replacement"
+    );
     let (settled, ended) = settled_and_first_end_of_h0(&report);
-    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert!(
+        ended < settled,
+        "the fence's End of H0's attaches at its standbys' nominations, ahead of the takeovers that wait for the mark: settled at {settled}, ended at {ended}"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6194,7 +6209,7 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
 /// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
 /// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
 /// at a horizon of the round it stands in.
-fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>, lost: u64) -> Report {
     use crate::failover::zone_loop::evidence::InstanceState;
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -6203,12 +6218,12 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
-        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == lost);
         let h0 = h0.expect("H0's member");
         let moved = |fleet: &Fleet<'_>| {
             (0..fleet.cells.len()).all(|at| {
                 let record = fleet.record_now(at);
-                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+                record.owner.get() != lost && record.standby.is_some_and(|host| host.get() != lost)
             })
         };
         let horizon = fleet.horizon;
@@ -6236,10 +6251,14 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
 fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
-    let report = played_with_h0_listed_running(&config, script);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let report = played_with_h0_listed_running(&config, script, H5);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6254,10 +6273,14 @@ fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_
 fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
-    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script, H5);
     assert!(!report.planted);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }

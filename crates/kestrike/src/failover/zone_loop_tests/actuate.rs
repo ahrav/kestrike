@@ -8,7 +8,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
+use crate::failover::reconcile::{
+    ReconcileError, Reconciler, StandbyGate, StandbyRefusal, enroll_standby,
+};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
     CoveragePage, EventKind, Host, Layout, Namespace, Record, RecordedPair, ShardRecord, VolumeId,
@@ -547,13 +549,23 @@ impl Cell {
     }
 
     pub(super) fn enroll_listed(&mut self) {
-        let gate = StandbyGate::qualified();
-        let bounds: Bounds = *self.bounds.bounds();
         let store = HostStore {
             store: self.store().clone(),
             faults: self.faults.clone(),
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
+        drop(self.enroll_through(&mut client));
+    }
+
+    /// Runs `enroll_standby` through `client` for each listed live attach that holds no pair, and returns each
+    /// call's result in call order.
+    pub(super) fn enroll_through<T: Store>(
+        &mut self,
+        client: &mut Client<T, MemLog>,
+    ) -> Vec<Result<Pair, StandbyRefusal>> {
+        let gate = StandbyGate::qualified();
+        let bounds: Bounds = *self.bounds.bounds();
+        let mut enrolled = Vec::new();
         for number in 1..=self.fixture.shards {
             let active = self.shard(number).active;
             let held: VolumeRecord = stored(self.store(), Key::Volume(active));
@@ -579,11 +591,11 @@ impl Cell {
                     let tag = standby.get() as u8;
                     Ok(LocalRecord::fresh(binding, key, || Some([tag; 16])).unwrap())
                 };
-                let held =
-                    enroll_standby(&gate, shard(number), &holder, &bounds, &mut client, persist);
-                drop(held);
+                let held = enroll_standby(&gate, shard(number), &holder, &bounds, client, persist);
+                enrolled.push(held);
             }
         }
+        enrolled
     }
 
     pub(super) fn drop_ended_pairs(&mut self) {
@@ -2062,8 +2074,7 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
-    let shard = crate::storage::store_tests::shard();
-    let nomination = super::takeover_fence::nominating(shard, volume_id(), Some(S));
+    let nomination = super::takeover_fence::nominating(&designated, Some(S));
     for _ in 0..80 {
         let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
         if held.deposed(a).is_some() {

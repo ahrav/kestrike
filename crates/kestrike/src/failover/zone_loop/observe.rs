@@ -129,8 +129,8 @@ pub struct ShardRecords {
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
     pub replacement: Option<VolumeRecord>,
-    /// The entries for this shard of the reports held for the zone's hosts, each at the tenure `(g, 2E)` of the shard
-    /// record read in the same tick and naming its active volume, a held restart's diagnostic entry excepted.
+    /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
+    /// the tenure `(g, 2E)` of the shard record read in the same tick.
     pub entries: Vec<(Host, VolumeEntry)>,
     /// HELD-RESTART-MATCH: whether the record owner's report holds the diagnostic entry
     /// ([`VolumeEntry::held_restart`]) of a restart held after a bump whose reply is unknown, when that host reads
@@ -693,6 +693,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
             .filter(|(_, entry)| entry.volume == record.active)
             .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
+            .filter(|(_, entry)| !entry.waiting_takeover())
             .map(|&(host, entry)| (host, *entry))
             .collect();
         let held = held_restart(&record, held, live);

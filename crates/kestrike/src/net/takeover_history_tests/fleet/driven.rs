@@ -721,6 +721,81 @@ fn a_swept_tenure_whose_account_holds_fewer_objects_than_its_sweep_fails_the_his
     assert_eq!(report.verdicts.retained, short);
 }
 
+/// `ACCOUNT` rejects `Some((1, 1))` for a multi-object sweep even though the recorded counts match.
+#[test]
+fn a_sweep_the_fence_cut_fails_the_account_with_its_partial_count_and_passes_with_none() {
+    let (passed, partial, none) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let passed = fleet.fleet.cells[0].judged();
+            let cell = &mut fleet.fleet.cells[0];
+            let recovered = cell.recoveries.last_mut().expect("the boot recovery");
+            let (eligible, served) = recovered.sweep.expect("the boot's sweep");
+            assert!(
+                eligible > 1 && eligible == served,
+                "a whole sweep of several objects"
+            );
+            recovered.sweep = Some((1, 1));
+            let partial = cell.judged();
+            let recovered = cell.recoveries.last_mut().expect("the boot recovery");
+            recovered.sweep = None;
+            (passed, partial, cell.judged())
+        },
+    );
+    assert_eq!(passed, Judged::Passed);
+    assert_eq!(partial, Judged::Violated(oracles::ACCOUNT));
+    assert_eq!(none, Judged::Passed);
+}
+
+/// The fleet records `None` when a sweep encounters a fenced tenure. `Cell::fenced_tenure` recognizes the fence when
+/// the owner's latest event has kind `Ended` in the volume record named by `record.active`.
+#[test]
+fn a_sweep_that_meets_its_tenure_fenced_records_no_counts() {
+    let (whole, fenced, judged) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let tenure = fleet.live[0].as_ref().expect("s0's boot tenure").tenure;
+            let sweep = |fleet: &mut Driven<'_, '_>| {
+                let swept = fleet
+                    .fleet
+                    .recovered(&mut fleet.live, 0, tenure, 0, (false, false));
+                swept.expect("a sweep that stops on no wait");
+                let recovered = fleet.fleet.cells[0].recoveries.last();
+                recovered.expect("the sweep's recovery").sweep
+            };
+            let whole = sweep(&mut fleet);
+            let record = fleet.fleet.cells[0].record_read();
+            assert!(!fleet.fleet.cells[0].fenced_tenure(tenure, &record));
+            let key = Key::Volume(record.active);
+            let item = fleet.fleet.store.0.borrow().current(&key).cloned();
+            let item = item.expect("the shard's volume record");
+            let mut ended = VolumeRecord::decode(&item.value).expect("a volume record");
+            let owner = ended
+                .events
+                .iter_mut()
+                .rfind(|event| event.host == record.owner);
+            owner.expect("the owner's attach").kind = crate::failover::records::EventKind::Ended;
+            let write = Write::Exact {
+                expect: item.version,
+                value: ended.encode(),
+            };
+            let committed = Store::write(&mut fleet.fleet.store.clone(), &key, &write);
+            assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+            assert!(fleet.fleet.cells[0].fenced_tenure(tenure, &record));
+            let fenced = sweep(&mut fleet);
+            (whole, fenced, fleet.fleet.cells[0].judged())
+        },
+    );
+    let (eligible, served) = whole.expect("a whole sweep");
+    assert!(eligible > 0 && eligible == served, "{whole:?}");
+    assert_eq!(fenced, None);
+    assert_eq!(judged, Judged::Passed);
+}
+
 #[test]
 fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages_share() {
     let config = six();

@@ -170,6 +170,14 @@ pub fn takeover<'a>(
     Takeover::nominated(restart(inputs, peers), witness, now)
 }
 
+pub fn at_mark<'a>(
+    inputs: &Inputs,
+    peers: &'a [Peer],
+    witness: &Revalidated,
+) -> Option<Takeover<'a>> {
+    Takeover::at_mark(restart(inputs, peers), witness)
+}
+
 /// The reads of one check, each `None` when its read returned no value. The caller takes them in READ-ORDER: the
 /// owner's poll obtains the Report and the listing before it reads the volume record, then the shard record; the
 /// builder checks no order. With `volume` unread the poll admits a listed instance of every host in `peers` and of no

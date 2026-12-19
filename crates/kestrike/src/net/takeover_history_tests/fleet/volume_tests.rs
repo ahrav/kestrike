@@ -8,9 +8,11 @@ use super::*;
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Gauge;
+use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
 const H0: u64 = 1001;
+const H1: u64 = 1002;
 const H3: u64 = 1004;
 const H5: u64 = 1006;
 /// The shard numbers of the faulted cell and of the cell impaired beside it.
@@ -151,7 +153,29 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
         .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
         .collect();
     // The stalled volume delivers no completion, so the takeover's first Report after its compare-and-swap times out.
-    assert_eq!(attempts, [(S3, H0, Some("FirstReport"))]);
+    let (taken, waited) = attempts.split_last().expect("H0's takeover");
+    assert_eq!(*taken, (S3, H0, Some("FirstReport")));
+    let marked = (report.recon.outcomes.iter())
+        .find(|row| {
+            let fenced = matches!(row.step, Step::ReleaseAttach { shard, host } if (shard.get(), host.get()) == (S3, H3));
+            fenced && row.advanced()
+        })
+        .map(|row| row.round)
+        .expect("the fence's mark of H3's entry");
+    let rounds: Vec<u64> = (report.hosts.takeovers.iter())
+        .map(|attempt| attempt.round)
+        .collect();
+    let (taken_at, waited_at) = rounds.split_last().expect("H0's takeover");
+    assert!(
+        !waited.is_empty()
+            && waited
+                .iter()
+                .all(|attempt| *attempt == (S3, H0, Some("Stopped")))
+            && waited_at.iter().all(|round| *round <= marked)
+            && *taken_at > marked,
+        "H0's periods end Stopped while its takeover's step 1 refuses Unfenced, until the fence's mark of H3's \
+         entry at round {marked}: {attempts:?} at {rounds:?}"
+    );
     let recovered = recovered_by_the_arm(&report);
     assert!(held < recovered && runs[0].1 < recovered, "{runs:?}");
     no_standby_while_held(&report, recovered);
@@ -2099,10 +2123,10 @@ fn a_damaged_root_plant_at_a_cell_that_holds_no_earlier_format_plants_nothing() 
     assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
-/// A replacement volume starts its cell's attempt counts again. In the lone-loss run H0, s3's standby, takes s3
-/// over on the lost volume and holds, one attempt of H0 on that volume. The reconciler replaces the volume, and H0
-/// activates the replacement by the fresh path and serves: its first attempt on the new volume. A hold of H0's next
-/// incarnation then reads two attempts, the fresh activation and the hold, and none of the lost volume's.
+/// A replacement volume starts its cell's attempt counts again. In the lone-loss run, H0's held takeover of s3
+/// counts as one attempt on the lost volume. The reconciler assigns the replacement to H1, which activates it by the
+/// fresh path and serves. A hold of H1's next incarnation then reads two attempts, the fresh activation and the
+/// hold.
 #[test]
 fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     use crate::failover::report::RecoveryRefusal;
@@ -2117,7 +2141,11 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.run_hosts(live, slots)?;
         let member = fleet.cells[FAULTED].holder;
-        assert_eq!(fleet.topology.members[member].host.get(), H0);
+        assert_eq!(
+            fleet.topology.members[member].host.get(),
+            H1,
+            "the loop's Replace names H1 while H0's takeover waits for the fence's mark of H3's entry"
+        );
         let held_on_the_lost_volume = (fleet.log.takeovers.iter())
             .any(|attempt| (attempt.shard, attempt.host) == (S3, H0) && attempt.refused.is_some());
         assert!(held_on_the_lost_volume, "{:?}", fleet.log.takeovers);
@@ -2135,7 +2163,7 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
         assert_eq!(
             held.status().recovery(0).attempts,
             Some(2),
-            "the fresh activation and the hold"
+            "the fresh activation and the hold, and none of the lost volume's attempts"
         );
         Ok(())
     });
