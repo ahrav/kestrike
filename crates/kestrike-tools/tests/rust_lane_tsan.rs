@@ -43,7 +43,6 @@ static VERBOSE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the verbose pattern compiles")
 });
 
-const TSAN_SHALLOW: &str = "storage::device::spdk::hardware_tests::cell::binding_tests::the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line";
 const TSAN_CONTROL: &str =
     "storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
 const TSAN_POSITIVE: &str =
@@ -506,7 +505,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     new_file(&run_dir.join("list.txt"), listing.as_bytes());
     let run = run.replace("@EXE@", utf8(&exe));
     let command = format!(
-        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' --skip '{TSAN_CONTROL}' --skip '{TSAN_SHALLOW}'`\n"
+        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' --skip '{TSAN_CONTROL}'`\n"
     );
     let colored = STATUS.replace_all(&run, "\x1b[1m\x1b[92m${1}\x1b[0m${2}");
     let forms = [
@@ -595,9 +594,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let build = format!("{sanitized} --lib --test storage_unit --");
     let listed = format!("{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |");
     assert!(calls.contains(&listed), "{calls}");
-    let selected = format!(
-        "{build} storage:: index:: net::client::route --skip {TSAN_CONTROL} --skip {TSAN_SHALLOW} |"
-    );
+    let selected = format!("{build} storage:: index:: net::client::route --skip {TSAN_CONTROL} |");
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
     let control_reports = utf8(&evidence.join("tsan-control/report")).to_owned();
@@ -679,8 +676,6 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "net::client::route",
         "--skip",
         TSAN_CONTROL,
-        "--skip",
-        TSAN_SHALLOW,
     ]));
     let control = vec![
         "env".to_owned(),
@@ -726,10 +721,6 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "and is no evidence about reordering on a weakly ordered CPU\n"
     );
     assert!(summary.contains(credit), "{summary}");
-    let shallow = format!(
-        "- the selection skips {TSAN_SHALLOW}: the job's shallow clone holds no history of the recipe's start commit, whose files the case reads\n"
-    );
-    assert!(summary.contains(&shallow), "{summary}");
     let result = format!(
         "- ThreadSanitizer run: kestrike {}; storage_unit {}; no report.\n",
         TSAN_RESULT.trim_end(),
@@ -862,7 +853,7 @@ fn the_tsan_step_reads_reports_at_the_evidence_path_cargo_s_test_processes_write
     assert_eq!(ran.step.code, Some(0), "linked: {}", ran.output());
     let run = format!("log_path={} |", utf8(&ran.evidence.join("tsan-run/report")));
     assert!(ran.calls.contains(&run), "{}", ran.calls);
-    let selected = format!(" --skip {TSAN_CONTROL} --skip {TSAN_SHALLOW} | ");
+    let selected = format!(" --skip {TSAN_CONTROL} | ");
     let selection_call = ran
         .calls
         .lines()
