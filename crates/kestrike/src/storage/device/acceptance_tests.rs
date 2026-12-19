@@ -197,7 +197,6 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         ),
         "{forged}"
     );
-    let words: Vec<&str> = forged.split(' ').collect();
     assert_eq!(
         (
             forged.matches("instance=").count(),
@@ -207,11 +206,15 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         (1, 1, 0),
         "a blank or `=` of an ID adds no field to the line: {forged}"
     );
+    let serial = Fields {
+        serial: "s nsid=9 kind=x",
+        ..EBS
+    };
+    let record = form(DeviceKind::Ebs, serial).report(MAPPED).to_string();
+    let line = record.lines().next().unwrap();
     assert!(
-        words[0].starts_with("instance=")
-            && words[1].starts_with("boot=")
-            && words[2].starts_with("address="),
-        "{forged}"
+        line.ends_with(r" kind=ebs serial=s\u{20}nsid\u{3d}9\u{20}kind\u{3d}x nsid=1"),
+        "a blank or `=` of the controller's serial adds no field to the line: {line}"
     );
 }
 
@@ -2139,28 +2142,41 @@ fn a_volume_with_upper_case_digits_is_named_only_on_a_row_whose_serial_is_the_vo
         (DeviceKind::Hdd, EBS_PCI, Ok(())),
         (DeviceKind::Nvme, CD01, Err(r#"Format("nvme.volume")"#)),
         (DeviceKind::Hdd, CD02, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Nvme, EBS_PCI, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Ebs, CD01, Err(r#"Format("nvme.volume")"#)),
     ] {
-        let named = |volume: &str| {
+        let printed = |volume: &str| {
             let mut changed = device.clone();
             (changed.kind, changed.pci) = (kind, pci);
             volume.clone_into(&mut changed.volume);
-            Named::of(&changed)
-                .map(|named| named.entry().volume.clone())
-                .map_err(|error| format!("{error:?}"))
+            let named = Named::of(&changed).map_err(|error| format!("{error:?}"))?;
+            let line = OpenReport::of(named, MAPPED, Err(&SpdkAttachError::Connect))
+                .map_err(|unreported| format!("{unreported:?}"))?
+                .to_string();
+            let word = line
+                .split(' ')
+                .find_map(|word| word.strip_prefix("volume="));
+            word.map(str::to_owned).ok_or(line)
         };
         for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdeF0"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 upper_case
                     .map(|()| volume.to_owned())
                     .map_err(str::to_owned),
                 "{kind:?} {pci:x?} {volume}"
             );
         }
-        assert_eq!(named(VOLUME), Ok(VOLUME.to_owned()), "{kind:?} {pci:x?}");
+        for volume in ["vol-0", "vol-01234567", VOLUME] {
+            assert_eq!(
+                printed(volume),
+                Ok(volume.to_owned()),
+                "{kind:?} {pci:x?} {volume}"
+            );
+        }
         for volume in ["vol0123456789abcdef0", "vol-0123456789abcdef01", "vol-"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 Err(r#"Format("nvme.volume")"#.to_owned()),
                 "{kind:?} {pci:x?} {volume}"
             );
