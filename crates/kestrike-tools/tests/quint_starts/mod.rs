@@ -15,6 +15,11 @@
 //! It checks for one row per family case but a replay, the all-cases run and the probes, in that
 //! order, each with
 //! the reports of its position.
+//!
+//! The recordings of `quint/check.py` cover the families outside `born_in_rust.json`. Each family in
+//! `born_in_rust.json` has exactly one replay holder: `tests/quint_<family>_cli.rs`. The holder quotes
+//! each case name the runner declares for that family, and a `_recorded.json` name in its text fails
+//! `each_family_of_the_run_table_has_one_command_level_replay`.
 
 mod corpus;
 mod probes;
@@ -27,7 +32,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
-use kestrike_tools::quint_check::RUN_TABLE;
+use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
 
 use self::corpus::{
     COMMIT, Corpus, MEMBERS, PROGRAMS, PYTHON, RUNNER, array, checked, member, object, string, text,
@@ -149,11 +154,57 @@ const NAMED: [(&str, &str); 6] = [
     ("suffix", "quint_suffix.rs"),
 ];
 
+/// `Born` represents one `families` entry in `born_in_rust.json`, the list of the families outside the
+/// Python runner's recordings. `family` and `models` come from the JSON entry. [`DISPATCH`] supplies
+/// `names`, the runner's case names of the family; `born_in_rust.json` supplies the `cases` count, which
+/// the library's names cases (`src/quint_check/names_tests.rs`) check against the runner.
+///
+/// Recording comparisons cover families outside `born_in_rust.json`. [`RUN_TABLE`] selects the families
+/// `run_case` runs; [`DISPATCH`] defines each family's cases.
+/// Each listed family has exactly one command-level replay holder: `tests/quint_<family>_cli.rs`. The
+/// holder quotes each of the family's case names, and a `_recorded.json` name in its text fails
+/// [`each_family_of_the_run_table_has_one_command_level_replay`]. That test checks source text, and the
+/// file's own cases determine which of the family's cases run.
+pub(crate) struct Born {
+    pub(crate) family: String,
+    pub(crate) models: Vec<String>,
+    pub(crate) names: Vec<String>,
+}
+
+/// `born_in_rust` returns the entries in file order with case names from [`DISPATCH`].
+pub(crate) fn born_in_rust() -> Vec<Born> {
+    let list = json::parse_unique(include_str!("born_in_rust.json")).expect("the list is JSON");
+    let quint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let cases = DISPATCH.cases(&quint).expect("the runner lists its cases");
+    let family = |row: &Value| -> Result<Born, String> {
+        let row = object(row)?;
+        let family = text(row, "family")?.to_owned();
+        let own = cases.iter().map(|case| case.fields());
+        let own = own.filter(|fields| fields.family == family);
+        let models = array(row, "models")?.iter().map(string);
+        Ok(Born {
+            names: own.map(|fields| fields.name.clone()).collect(),
+            models: models
+                .map(|model| model.map(str::to_owned))
+                .collect::<Result<_, _>>()?,
+            family,
+        })
+    };
+    let families = object(&list).and_then(|list| array(list, "families"));
+    let families = families.and_then(|rows| rows.iter().map(family).collect());
+    families.unwrap_or_else(|fault| panic!("born_in_rust.json: {fault}"))
+}
+
 /// A family of `RUN_TABLE` runs through the native runner alone, so a command-level replay holds
 /// it: this module's for a family of [`FAMILIES`], and for each other one exactly one of the run
 /// document of a directory `tests/quint_replay*/`, whose cases that directory's module runs, and
 /// the family's own test file `tests/quint_<family>_replay.rs` or `tests/quint_<family>_cli.rs`,
 /// or the file [`NAMED`] gives it.
+///
+/// For families outside [`born_in_rust`], each test-file holder must name a `_recorded.json` document.
+/// Each family in [`born_in_rust`] uses `tests/quint_<family>_cli.rs` as its holder. This test fails if
+/// the holder's source contains `_recorded.json`, and it requires the source to quote each case name
+/// the runner declares for the family.
 #[test]
 fn each_family_of_the_run_table_has_one_command_level_replay() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -174,6 +225,7 @@ fn each_family_of_the_run_table_has_one_command_level_replay() {
     replays.sort_unstable();
     assert!(replays.iter().any(|replay| replay == "quint_starts"));
     assert!(replays.len() > 1, "{replays:?}");
+    let born = born_in_rust();
     for family in RUN_TABLE {
         let document = format!("{family}_run_recorded.json");
         let mut holders: Vec<String> = replays
@@ -195,6 +247,32 @@ fn each_family_of_the_run_table_has_one_command_level_replay() {
         let own = FAMILIES.iter().any(|own| own.name == *family);
         assert_eq!(holders.len(), 1, "{family}: {holders:?}");
         assert_eq!(holders[0] == "quint_starts", own, "{family}: {holders:?}");
+        let holder = holders[0].as_str();
+        let native = born.iter().find(|listed| listed.family == *family);
+        if !holder.ends_with(".rs") {
+            assert!(native.is_none(), "{family}: {holder}");
+            continue;
+        }
+        let source = fs::read_to_string(tests.join(holder)).unwrap();
+        let names_recording = source.contains("_recorded.json");
+        let Some(native) = native else {
+            assert!(names_recording, "{family}: {holder} names no recording");
+            continue;
+        };
+        assert_eq!(holder, format!("quint_{family}_cli.rs"));
+        assert!(!names_recording, "{family}: {holder} names a recording");
+        assert!(!native.names.is_empty(), "{family}");
+        for name in &native.names {
+            let quoted = format!("\"{name}\"");
+            assert!(source.contains(&quoted), "{family}: {holder} lacks {name}");
+        }
+    }
+    for listed in &born {
+        assert!(
+            RUN_TABLE.contains(&listed.family.as_str()),
+            "{}",
+            listed.family
+        );
     }
     for family in &FAMILIES {
         assert!(RUN_TABLE.contains(&family.name), "{}", family.name);
