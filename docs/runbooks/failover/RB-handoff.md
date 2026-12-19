@@ -180,9 +180,11 @@
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off
   that host by a later handoff (step 5).
   The enqueue result reads `Closed` or `Full`, a confirmed non-enqueue: the loop queued nothing, and no tick
-  decides that submission. Record the result against the request's id, with no decision to record, release
-  `{directory_lock}` as the Precondition binds every release of this step, only where no submission of this run
-  is unaccounted for, and stop. A handoff of the shard starts again at step 1 once a read shows the refusal's
+  decides that submission. Record the result against the request's id, with no decision to record. Where
+  another submission of this run is unaccounted for, the branch below governs the run: keep `{directory_lock}`
+  and keep reading, and neither stop nor start again at step 1. Where none is, release `{directory_lock}`, as
+  the Precondition binds every release of this step, and stop.
+  A handoff of the shard starts again at step 1 once a read shows the refusal's
   end. Behind `Closed` that read is a document of `status.json` whose `gate` is not `null`: `gate` reads `null`
   while the deploy phase is not open (`status` in `failover/zone_loop/deploy.rs`). Behind `Full` it is the
   outcome of a later deploy phase (`ZoneLoop::deployed`), whose readback reads `TBD - BLOCKS EXECUTION`
