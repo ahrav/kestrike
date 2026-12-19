@@ -46,7 +46,8 @@ pub enum Exit {
     Complete,
     /// The listing failed or named a volume in two forms, and the run printed no volume line.
     Incomplete,
-    /// The boot clock failed to read. The run called no source and printed no line.
+    /// The boot clock failed to read. The run called no source and wrote no line to its writer; the binary names
+    /// the error on standard error.
     Clock(io::Error),
 }
 

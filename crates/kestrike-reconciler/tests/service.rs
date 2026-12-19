@@ -316,10 +316,17 @@ mod init {
         assert_eq!(fs::read(&watermark).unwrap(), recorded);
     }
 
+    /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
+    /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         let scratch = Scratch::new("refused-config");
         let config = scratch.config(|config| config["tick_us"] = json!(0));
+        let inputs = || {
+            ["config.json", "directory.json", "status.key"]
+                .map(|name| fs::read(scratch.path().join(name)).unwrap())
+        };
+        let original = inputs();
         for name in ["init", "run", "verdict"] {
             let output = command(name, &config);
             assert_eq!(output.status.code(), Some(2), "{name}");
@@ -328,8 +335,10 @@ mod init {
                 "{name}: {}",
                 stderr(&output)
             );
+            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            assert!(inputs() == original, "{name}: a fixture file changed");
         }
-        assert!(!scratch.path().join("state").exists());
     }
 
     #[test]

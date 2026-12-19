@@ -1722,15 +1722,25 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
 
 /// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
 /// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
-/// a listing that repeats a row in one form, and a listing that names a volume in two forms by its condition,
-/// its attachments, its capacity or its layout tag, that composition gives the tick's `complete.volumes`.
+/// a listing that repeats a row in one form, and a listing that names a volume in two forms by its state, its
+/// status, its attachments, its capacity or its layout tag, that composition gives the tick's
+/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
 #[test]
 fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
     type Change = fn(&mut ListedVolume);
-    let cases: [(&str, bool, Option<Change>); 6] = [
+    let cases: [(&str, bool, Option<Change>); 7] = [
         ("a failed listing", false, None),
         ("a row repeated in one form", true, Some(|_| {})),
-        ("the condition", false, Some(|row| row.condition = error())),
+        (
+            "the state",
+            false,
+            Some(|row| row.condition.state = ListedVolumeState::Error),
+        ),
+        (
+            "the status",
+            false,
+            Some(|row| row.condition.status = VolumeStatus::Impaired),
+        ),
         (
             "the attachments",
             false,
@@ -1759,6 +1769,7 @@ fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
                 .map(|row| (row.volume, row.condition))
                 .collect();
             let taken = VolumeMemory::new(&bounds()).observe(Ok(&conditions), 1, START);
+            assert_eq!(one_form(&listed), expected, "one_form: {case}");
             one_form(&listed) && taken.is_ok()
         });
         assert_eq!(composed, expected, "{case}");
