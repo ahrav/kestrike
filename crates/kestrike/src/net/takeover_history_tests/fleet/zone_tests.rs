@@ -1109,24 +1109,19 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
     println!("fleet: scheduled zone: {count} checks passed");
 }
 
-/// H0 of `az` pauses, its standbys take its three shards over and it resumes; then zone 1 stops and returns. While the
-/// zone is down its loop ends H0's leftover live entries, each one volume-record commit that moves the entry from
-/// `Attach` to `Ended` with its pair kept, under the zone host hold, and sends no create, attach or detach. After the
-/// return the record-named owners restart warm and fenced, their serving duties poll with the control plane the fleet
-/// publishes, each drops H0's ended pair, and the loop sends each of H0's instances its detach. After two clean
-/// listings a detach settle time apart the loop marks each of the three entries gone.
 #[test]
 #[ignore = "the zone rule's case of a zone lost after a host's pause; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
-    let mut report = passing(&Config::zone_paused(1));
+    let mut report = standby_lost_run(None);
+    unfenced(&report);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     let zones = &report.zones;
     assert_eq!((zones.down_writes, zones.down_calls), (0, 0));
     assert_eq!(zones.down_requests, [0, 0, 0]);
     assert_eq!(zones.down_releases, 0);
-    let h0 = report.shards[0].owner.get();
     assert!(
-        zones.leftover.iter().all(|&(_, host)| host == h0),
-        "{:?} of {h0}",
+        zones.leftover.iter().all(|&(_, host)| host == H5),
+        "{:?} of H5",
         zones.leftover
     );
     assert_eq!(zones.down_ends, zones.leftover);
@@ -1136,8 +1131,12 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         zones.end_ticks
     );
     let leftover = zones.leftover.len();
-    assert_eq!((leftover, zones.dropped, zones.detached), (3, 3, 3));
-    assert_eq!(zones.reclaimed, 3, "each leftover entry is marked gone");
+    assert_eq!(
+        (leftover, zones.dropped, zones.detached),
+        (2, 2, 2),
+        "H5 of az, the standby of s3 and s5 and the owner of no shard, crashes and returns, then zone 1 stops and returns: while the zone is down its loop ends H5's two leftover live entries, each one volume-record commit that moves the entry from Attach to Ended with its pair kept, under the zone host hold, and sends no create, attach or detach; after the return the record-named owners restart warm and fenced, their serving duties drop each of H5's ended pairs, the loop sends each of H5's instances its detach, and after two clean listings a detach settle time apart it marks both entries gone"
+    );
+    assert_eq!(zones.reclaimed, 2, "each leftover entry is marked gone");
     assert!(zones.returned);
     assert_eq!(zones.unplaced, DOWN);
     provisions_nothing(&report);
@@ -1154,7 +1153,7 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
     // outside the hold does among the altered copies above.
     let ticks = report.zones.end_ticks.clone();
     let mut foreign = ticks.clone();
-    foreign[0].1 = h0 + 1;
+    foreign[0].1 = H5 + 1;
     let unheld = ticks
         .iter()
         .map(|&(shard, host, round, _)| (shard, host, round, false));
