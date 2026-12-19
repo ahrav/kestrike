@@ -195,6 +195,9 @@ fn an_empty_temporary_directory_is_the_shared_root_on_both_sides() {
 /// reader refuses that directory itself, for a directory above it, the first check is
 /// refused, and the case holds that refusal alone. The case holds the guard of the pre-push
 /// cases that store a signal in the record the reader reads.
+///
+/// Each directory takes an explicit mode: a umask of 002 leaves a new directory writable by
+/// its group, and the reader refuses a `TMPDIR` of that mode.
 #[test]
 fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_replace() {
     use std::os::unix::fs::PermissionsExt;
@@ -247,8 +250,7 @@ fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_
     let differ = "the command's environment names the temporary directory ";
     let other = made("other", 0o700);
     let closed = made("closed", 0o700);
-    let inside = closed.join("tmp");
-    fs::create_dir(&inside).expect("a directory inside the closed place");
+    let inside = made("closed/tmp", 0o700);
     let places = [closed.clone()];
     for (supplied, process) in [(&private, &other), (&inside, &private), (&private, &inside)] {
         let refused = checked(&named(supplied), process, &places).expect_err("two directories");
@@ -266,8 +268,7 @@ fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_
     assert_eq!(checked(&named(&inside), &inside, &[]), Ok(inside));
     // A directory that every user can write, and one of the caller's alone inside it.
     let open = made("open", 0o777);
-    let below = open.join("tmp");
-    fs::create_dir(&below).expect("a directory inside the open one");
+    let below = made("open/tmp", 0o700);
     for (mode, passes) in [
         (0o777, false),
         (0o720, false),

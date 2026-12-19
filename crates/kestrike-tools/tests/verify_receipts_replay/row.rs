@@ -1258,6 +1258,9 @@ pub(super) fn ran(case: &Case) -> Ran {
     }
     for (standin, mode) in [("open-above-tmp", 0o777), ("sticky-above-tmp", 0o1777)] {
         if case.standin == standin {
+            // Mode 0700 keeps `work` private under every umask, so the run's check of the
+            // directories above `TMPDIR` reaches `open`.
+            moded(&work, 0o700);
             let open = work.join("open");
             for (directory, mode) in [(open.clone(), mode), (open.join("tmp"), 0o700)] {
                 fs::create_dir(&directory).expect("a directory is made");
@@ -1969,7 +1972,7 @@ const CASES: &[Case] = &[
         standin: "shared-tmp", said: "is writable by its group or by other users and has no sticky bit", ..REFUSED },
     Case { name: "a stored record's run under a temporary directory in a directory that every user can write",
         shows: "the receipt is the one write: the same for a temporary directory of the caller's alone whose parent every user can write, with no sticky bit: the directory's own mode protects the files in it and not its name, which a writer of the parent can give to another directory; exit 2 with no receipt",
-        standin: "open-above-tmp", said: "is writable by its group or by other users and has no sticky bit", ..REFUSED },
+        standin: "open-above-tmp", said: "/work/open, which is writable by its group or by other users and has no sticky bit", ..REFUSED },
     Case { name: "a stored record's run under a temporary directory in a sticky directory that every user can write",
         shows: "the twin of the row above: in a directory with the sticky bit an entry is renamed by its owner alone, so a temporary directory of the caller's there keeps its name, as one under a plain /tmp does; exit 0 as before",
         standin: "sticky-above-tmp", said: CREDITED, ..GOOD },
