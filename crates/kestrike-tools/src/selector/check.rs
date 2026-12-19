@@ -1957,12 +1957,14 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles.
-const ORDINARY_LINES: [&str; 4] = [
+/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles. The ordinary build
+/// accepts `cfg(any(test,feature="measure"))` because `test` alone satisfies the predicate.
+const ORDINARY_LINES: [&str; 5] = [
     "cfg(test)",
     "cfg(all(test,target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+    "cfg(any(test,feature=\"measure\"))",
 ];
 
 /// `LOOM_LINES` identifies module files that the Loom build alone compiles.
@@ -2359,7 +2361,7 @@ struct Returner {
 }
 
 /// The returners of `storage`: below the keeper `device/spdk/hardware_tests.rs`, the measurement
-/// cell's `mod.rs` returns thirteen of the cell's test files. The comment at that `unit_test!`
+/// cell's `mod.rs` returns fourteen of the cell's test files. The comment at that `unit_test!`
 /// states why the nine above it stay the keeper's.
 const STORAGE_RETURNERS: [Returner; 1] = [Returner {
     file: "device/spdk/hardware_tests/cell/mod.rs",
@@ -2374,6 +2376,7 @@ const STORAGE_RETURNERS: [Returner; 1] = [Returner {
         "storage::device::spdk::hardware_tests::cell::rules_tests::",
         "storage::device::spdk::hardware_tests::cell::shape_tests::",
         "storage::device::spdk::hardware_tests::cell::state_tests::",
+        "storage::device::spdk::hardware_tests::cell::subcommands_tests::",
         "storage::device::spdk::hardware_tests::cell::tape_tests::",
         "storage::device::spdk::hardware_tests::cell::timed_tests::",
         "storage::device::spdk::hardware_tests::cell::workload_tests::",

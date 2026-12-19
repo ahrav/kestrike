@@ -1134,7 +1134,7 @@ The unit tests of `storage` build in a fourth unit-test target,
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
 `STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists.
-Thirteen test files of the measurement cell build in `storage_unit` as
+Fourteen test files of the measurement cell build in `storage_unit` as
 well: the cell's `mod.rs` declares them below a `unit_test!` of its own,
 which hands their tests back to that target, and `STORAGE_RETURNERS` of
 the same file lists them. After a change

@@ -25,8 +25,8 @@ both files beside the kind's directory, and every later run holds the two files 
 kind's receipt" states.
 
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
-binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
-`cell/binding.rs` names. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
+`cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
 controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
 bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
@@ -42,6 +42,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
+| `kinds_subcommand` | the dispatch of the binary's `kinds-*` subcommands to the other kinds' commands | a stub that prints the subcommand list and exits 2; the start tree builds no binary, so no start-form run calls it |
+| `planned_record`, `session_at` | the shard record literal the cell plans with, and the session its bump activates over the simulated store | the start commit's `store_tests::record` and `recovery::session_at` |
 | `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
@@ -70,11 +72,17 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
-single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
-module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
+`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
+single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
+module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
+and two items of the binding cases (`cell/binding_tests.rs`). The first is the five block-device methods of the
+case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
+the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
+`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver (`cell/cap.rs`) names
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs` and two in `cell/binding_tests.rs`, and none in any other
+`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
@@ -482,7 +490,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-8e93ede982c233a3a443f93123b1c7d4f2e027e7df3c4e123ca6f872e9db1ea6  $tree/$volume/warm_cycle_tests.rs
+0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
@@ -594,7 +602,7 @@ clean "$root"
 git worktree add --detach "$tree" "$start"
 git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
-9e7c47f3c18a7c8cf5a3dc08251a5d4fe31dc1c7d61e1f9f35095ec2970b3fa9  $tree/$cell/warmed.patch
+ae10efc8b20c43095a038631b847a98eedeadfd9485ec8b0d6042cf7cdfc612d  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
 EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
@@ -1514,7 +1522,7 @@ as no pair.
 - The functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
   `Rig::read_failure` reach the start checkout as the file
   `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`, in two hunks: four added lines for the
-  default `Rig::read_failure` that the cell's rigs override, and 70 for the four functions. The test build's
+  default `Rig::read_failure` that the cell's rigs override, and 71 for the four functions. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,

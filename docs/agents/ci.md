@@ -129,15 +129,16 @@ Pull requests and pushes to `main` run, in dependency order:
    defines its own; and
    `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
-   the measurement cell and `warm_cycle`, which the hardware lane runs and
-   whose release build is the executable each measurement runs, and the
+   the measurement cell and `warm_cycle`, which the hardware lane runs, and
+   whose commands the binary `kestrike-measure` runs in each measurement once
+   the recipe's later block builds it, and the
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
    in the library's target. Below the first of those 35, one `unit_test!`
    hands tests back to `storage_unit`: the measurement cell's `mod.rs`
    declares its entry modules and nine of its test files above it, which
-   stay in the library's target, and thirteen test files below it, which
+   stay in the library's target, and fourteen test files below it, which
    build in `storage_unit`. A test file of the cell stays where it starts
    the test executable with the name of a case that stays there, holds a
    case that such a file starts by name, calls
@@ -869,7 +870,7 @@ when the step's test selection or the nightly pin changes.
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
   CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
-  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  `cargo kani -p kestrike --lib --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
   `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`

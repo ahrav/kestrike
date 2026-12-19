@@ -33,7 +33,7 @@ use super::state;
 use super::tape::Tape;
 use crate::failover::evidence::Pair;
 use crate::native::EnvConfig;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
@@ -2116,7 +2116,7 @@ struct Stored<'a, 'b> {
 
 impl<'a, 'b> Stored<'a, 'b> {
     fn new(
-        arena: &'a BufferArena<crate::storage::owner_fixture::TestPlatform>,
+        arena: &'a BufferArena<crate::storage::test_platform::TestPlatform>,
         plan: &Plan,
         lock: &'b mut OwnerLock,
         dir: &'b Path,
@@ -4689,15 +4689,15 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
     }
 }
 
-/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. `with` watches each path in `dirs` for events matching `mask`. Inotify can coalesce identical unread events.
-pub(crate) struct Opens(std::fs::File);
+/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. Inotify can coalesce identical unread events.
+struct Opens(std::fs::File);
 
 impl Opens {
     fn of(dirs: &[&Path]) -> Self {
         Self::with(dirs, libc::IN_OPEN | libc::IN_ACCESS)
     }
 
-    pub(crate) fn with(dirs: &[&Path], mask: u32) -> Self {
+    fn with(paths: &[&Path], mask: u32) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
@@ -4705,8 +4705,8 @@ impl Opens {
         assert!(fd >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `fd` is an open descriptor that this function alone owns.
         let watch = unsafe { std::fs::File::from_raw_fd(fd) };
-        for dir in dirs {
-            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        for path in paths {
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
             // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
             let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
             assert!(added >= 0, "{}", std::io::Error::last_os_error());
@@ -4715,7 +4715,7 @@ impl Opens {
     }
 
     /// `taken` drains the queue and returns the number of events it held.
-    pub(crate) fn taken(&mut self) -> usize {
+    fn taken(&mut self) -> usize {
         use std::io::Read;
         const HEADER: usize = 16;
         let (mut events, mut buffer) = (0, [0_u8; 4096]);
