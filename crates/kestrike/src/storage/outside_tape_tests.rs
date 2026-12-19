@@ -1,7 +1,7 @@
 use super::outside_arm::{
     CELL_UNITS, Command, FLIGHTS, Flight, SPAN, Terms, cell_hits, quantile, run, scattered,
 };
-use super::outside_tape::{Played, Tape, Volume, play, poisson};
+use super::outside_tape::{Played, Tape, Volume, play, play_ahead, poisson};
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
     let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
@@ -350,4 +350,160 @@ fn a_volume_of_three_arms_under_one_read_command_keeps_one_arm_at_work() {
         spread.seconds,
         narrow.seconds
     );
+}
+
+const EXTENT: u32 = 258_048;
+
+fn runs_of(seed: u64, count: usize, extents: u32, piece: u32) -> (Vec<Command>, Vec<usize>) {
+    let (firsts, _) = scattered(seed, SPAN as u64 / 2, 4096, count);
+    let (mut commands, mut ends) = (Vec::new(), Vec::with_capacity(count));
+    for first in firsts {
+        let mut start = first.start;
+        let mut left = extents * EXTENT;
+        while left > 0 {
+            let bytes = left.min(piece);
+            commands.push(Command {
+                start,
+                bytes,
+                write: false,
+            });
+            start += u64::from(bytes);
+            left -= bytes;
+        }
+        ends.push(commands.len());
+    }
+    (commands, ends)
+}
+
+fn wide(requests: usize, ahead: u32) -> Flight {
+    Flight {
+        requests,
+        reads: requests * (1 + ahead as usize),
+        writes: 1,
+        fill: 1,
+    }
+}
+
+#[test]
+fn a_run_of_extents_read_alone_keeps_its_wait_at_every_count_ahead() {
+    let terms = Terms::fitted();
+    let (commands, ends) = runs_of(9, 200, 17, EXTENT);
+    let arrive_us: Vec<f64> = (0..ends.len()).map(|at| at as f64 * 1e6).collect();
+    let tape = Tape {
+        commands: &commands,
+        ends: &ends,
+        arrive_us: &arrive_us,
+    };
+    let rest = 16.0 * f64::from(EXTENT) / terms.track_bytes * terms.turn_us;
+    let mut waits = Vec::new();
+    for ahead in [0, 1, 3, 7] {
+        let played = play_ahead(terms, Volume::one(1.0), wide(8, ahead), ahead, tape);
+        assert_eq!(played.ended.len(), 200);
+        assert_eq!(played.firsts.len(), 200);
+        for ((_, ended), first) in played.ended.iter().zip(&played.firsts) {
+            assert_eq!(ended.commands, 17);
+            assert!(*first > 0.0 && *first <= ended.wait_us, "{ahead}");
+            if ahead == 0 {
+                assert_eq!(ended.positionings, 1);
+                let behind = (ended.wait_us - first) / rest;
+                assert!((behind - 1.0).abs() < 0.03, "{behind}");
+            } else {
+                assert!(ended.positionings <= 3, "{ahead}: {}", ended.positionings);
+            }
+        }
+        waits.push(read(&played, true).mean_us);
+    }
+    for wait in &waits[1..] {
+        assert!((wait / waits[0] - 1.0).abs() < 0.05, "{waits:?}");
+    }
+}
+
+#[test]
+fn two_runs_that_overlap_take_turns_with_no_command_ahead_and_keep_the_arm_with_one() {
+    let terms = Terms::fitted();
+    let (commands, ends) = runs_of(13, 400, 17, EXTENT);
+    let arrive_us: Vec<f64> = (0..ends.len()).map(|at| (at / 2) as f64 * 2e6).collect();
+    let tape = Tape {
+        commands: &commands,
+        ends: &ends,
+        arrive_us: &arrive_us,
+    };
+    let turns = play(terms, Volume::one(1.0), wide(2, 0), tape);
+    assert!(
+        (turns.ended.iter()).all(|(_, ended)| ended.positionings >= 16),
+        "each command of a get that shares the arm is positioned"
+    );
+    let kept = play_ahead(terms, Volume::one(1.0), wide(2, 1), 1, tape);
+    assert!(
+        (kept.ended.iter()).all(|(_, ended)| ended.positionings <= 5),
+        "a get with its next command at the disk keeps the arm"
+    );
+    let (turns, kept) = (read(&turns, true), read(&kept, true));
+    assert!(kept.positionings < 2.0, "{}", kept.positionings);
+    assert!(
+        turns.mean_us > 3.0 * kept.mean_us,
+        "{} {}",
+        turns.mean_us,
+        kept.mean_us
+    );
+}
+
+#[test]
+fn a_command_ahead_keeps_the_arm_while_the_commands_out_fit_the_read_commands_and_the_disks_choice()
+{
+    let terms = Terms::fitted();
+    let (commands, ends) = runs_of(17, 800, 17, EXTENT);
+    let arrive_us = at_once(ends.len());
+    let tape = Tape {
+        commands: &commands,
+        ends: &ends,
+        arrive_us: &arrive_us,
+    };
+    let positionings = |flight: Flight, ahead: u32| {
+        read(
+            &play_ahead(terms, Volume::one(1.0), flight, ahead, tape),
+            true,
+        )
+        .positionings
+    };
+    let narrow = positionings(FLIGHTS[1], 1);
+    let held = positionings(wide(8, 1), 1);
+    let deep = positionings(wide(8, 3), 3);
+    assert!(wide(8, 1).reads <= terms.held && wide(8, 3).reads > terms.held);
+    assert!(narrow > 8.0, "{narrow}");
+    assert!(held < 3.0, "{held}");
+    assert!(deep > 1.5 * held, "{deep} {held}");
+}
+
+#[test]
+fn outside_probe_prints_runs_of_extents_at_each_count_ahead() {
+    if std::env::var_os("OUTSIDE_PROBE").is_none() {
+        return;
+    }
+    let terms = Terms::fitted();
+    let (commands, ends) = runs_of(9, 2_000, 17, EXTENT);
+    for (name, gap_us, in_flight) in [("alone", 1e6, 1), ("pairs", 2e6, 2), ("eights", 8e6, 8)] {
+        let arrive_us: Vec<f64> = (0..ends.len())
+            .map(|at| (at / in_flight) as f64 * gap_us)
+            .collect();
+        let tape = Tape {
+            commands: &commands,
+            ends: &ends,
+            arrive_us: &arrive_us,
+        };
+        for ahead in [0, 1, 3, 7] {
+            let played = play_ahead(terms, Volume::one(1.0), wide(8, ahead), ahead, tape);
+            let most =
+                (played.ended.iter()).fold(0, |most, (_, ended)| most.max(ended.positionings));
+            let mut firsts = played.firsts.clone();
+            let waits = read(&played, true);
+            println!(
+                "TAPE runs arrive={name} ahead={ahead} positionings={:.3} most={most} mean_ms={:.2} p99_ms={:.2} first_p50_ms={:.2}",
+                waits.positionings,
+                waits.mean_us / 1e3,
+                waits.p99_us / 1e3,
+                quantile(&mut firsts, 0.5) / 1e3
+            );
+        }
+    }
 }

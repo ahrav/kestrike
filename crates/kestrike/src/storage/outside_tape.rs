@@ -1,7 +1,7 @@
 //! [`play`] uses tape arrival times to schedule requests across one or more [`Arm`]s. [`run`](super::outside_arm::run) drives one arm in a closed loop.
 //!
 //! - `play` admits requests in tape order while fewer than `flight.requests` are active. A request's wait runs from its arrival to its last command's completion.
-//! - An active request sends one read or up to `flight.fill` writes at a time. The volume admits commands in line order, with limits of `flight.reads` reads and `flight.writes` writes across all arms.
+//! - `play` allows one outstanding read per request; [`play_ahead`] allows up to `1 + ahead`. Both allow up to `flight.fill` outstanding writes per request. The volume admits commands in line order, with limits of `flight.reads` reads and `flight.writes` writes across all arms.
 //! - A command's arm is `start / span`, and its place on that arm is `start % span`.
 //! - At each completion, an arm chooses the command with the least combined seek and wait time among its first `held` pending arrivals.
 
@@ -43,6 +43,8 @@ pub(crate) struct Played {
     pub positionings: u64,
     /// Ended requests in completion order, each paired with its tape index.
     pub ended: Vec<(usize, Ended)>,
+    /// For each entry of `ended`, the time from the request's arrival to its first command's completion.
+    pub firsts: Vec<f64>,
     /// For each arm, the summed time from choosing a command to completing it.
     pub busy_us: Vec<f64>,
     /// For each arm, the count of commands served.
@@ -57,6 +59,7 @@ struct Active {
     left: u32,
     lined: bool,
     began_us: f64,
+    first_us: Option<f64>,
     tally: Ended,
 }
 
@@ -75,6 +78,7 @@ struct Disk {
 
 struct Player<'t> {
     flight: Flight,
+    ahead: u32,
     terms: Terms,
     volume: Volume,
     tape: Tape<'t>,
@@ -119,6 +123,7 @@ impl Player<'_> {
                     left: (end - first) as u32,
                     lined: true,
                     began_us: self.tape.arrive_us[at],
+                    first_us: None,
                     tally,
                 });
                 self.lines[usize::from(held[0].write)].push_back(slot);
@@ -136,9 +141,10 @@ impl Player<'_> {
         }
         let next = self.tape.commands[active.next];
         let last = self.tape.commands[active.next - 1];
-        let room = match next.write && last.write {
-            true => active.out < self.flight.fill,
-            false => active.out == 0,
+        let room = match (next.write, last.write) {
+            (true, true) => active.out < self.flight.fill,
+            (false, false) => active.out <= self.ahead,
+            _ => active.out == 0,
         };
         if room {
             active.lined = true;
@@ -187,10 +193,12 @@ impl Player<'_> {
             active.out -= 1;
             active.left -= 1;
             active.tally.positionings += u32::from(positioned);
+            let first_us = *active.first_us.get_or_insert(done - active.began_us);
             if active.left == 0 {
                 let mut tally = active.tally;
                 tally.wait_us = done - active.began_us;
                 self.played.ended.push((active.at, tally));
+                self.played.firsts.push(first_us);
                 self.active[sent.slot] = None;
             } else {
                 self.line(sent.slot);
@@ -247,9 +255,20 @@ impl Player<'_> {
 }
 
 pub(crate) fn play(terms: Terms, volume: Volume, flight: Flight, tape: Tape<'_>) -> Played {
+    play_ahead(terms, volume, flight, 0, tape)
+}
+
+pub(crate) fn play_ahead(
+    terms: Terms,
+    volume: Volume,
+    flight: Flight,
+    ahead: u32,
+    tape: Tape<'_>,
+) -> Played {
     assert_eq!(tape.ends.len(), tape.arrive_us.len(), "a time a request");
     let mut player = Player {
         flight,
+        ahead,
         terms,
         volume,
         tape,
