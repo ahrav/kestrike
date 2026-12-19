@@ -3,7 +3,7 @@
 //! record. [`base_contract`] reads the base from the checkout's own repository: each Git child runs
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
 //! environment, with `GIT_NO_REPLACE_OBJECTS=1`, so that a `refs/replace` entry of the repository
-//! stands in for no object of a commit, with `GIT_GRAFT_FILE` empty, so that a graft file gives
+//! stands in for no object of a commit, with `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE` empty, so that a graft file or a shallow file gives
 //! no commit other parents than it stores, with the targets of Git's second tracing off where
 //! the caller's environment names none, so that a target of the caller's Git configuration
 //! writes no trace, and without the variables that set Git's pathspec mode, so
@@ -38,6 +38,11 @@ const GIT_PLACES: [&str; 3] = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTOR
 /// The variable that names Git's graft file. Set and empty it names no file, so a Git child
 /// reads each commit's stored parents whatever graft file the repository holds.
 const GRAFTS: &str = "GIT_GRAFT_FILE";
+/// The variable that names Git's shallow file, which gives each commit it lists no parents.
+/// Set and empty it names no file, so a Git child reads each commit's stored parents whatever
+/// shallow file the repository holds, and fails where a clone lacks a parent's object, in the
+/// place of an answer over a cut history.
+const SHALLOW: &str = "GIT_SHALLOW_FILE";
 /// The targets of Git's second tracing, which the caller's Git configuration can set as well.
 /// The value `0` turns a target off, and a target of the configuration does not override it;
 /// a variable that is set and empty leaves the configuration's target in force.
@@ -179,9 +184,9 @@ pub struct Base {
 /// sets `GIT_NO_REPLACE_OBJECTS=1`, so the child reads each object as the repository stores it:
 /// the admission and the pointer rule compare a head with the base's own project files, entries
 /// and blobs, whatever `refs/replace` entry the caller's repository holds. The child runs with
-/// [`GRAFTS`] set and empty, so a merge base and an ancestry follow each commit's stored
-/// parents whatever graft file the caller's repository holds or the caller's environment
-/// names. Each of [`TRACE_TARGETS`] that `environ` leaves unset or empty is set to `0`, so a
+/// [`GRAFTS`] and [`SHALLOW`] set and empty, so a merge base and an ancestry follow each commit's stored
+/// parents whatever graft file or shallow file the caller's repository holds or the caller's environment
+/// names; in a clone that lacks the object of a parent, a child that walks to it fails. Each of [`TRACE_TARGETS`] that `environ` leaves unset or empty is set to `0`, so a
 /// target of that tracing in the caller's Git configuration writes no trace of a child; a
 /// target that the caller's environment names stays the caller's, and the variables of Git's
 /// first tracing, which no configuration sets, stay as `environ` has them.
@@ -196,6 +201,7 @@ pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Resul
         remove(&mut given, name);
     }
     set(&mut given, GRAFTS, OsString::new());
+    set(&mut given, SHALLOW, OsString::new());
     for name in TRACE_TARGETS {
         if get(&given, name).is_none_or(|target| target.is_empty()) {
             set(&mut given, name, "0".into());

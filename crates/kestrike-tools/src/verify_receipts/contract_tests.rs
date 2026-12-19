@@ -779,6 +779,60 @@ fn the_merge_base_follows_each_commit_s_stored_parents_whatever_graft_file_the_c
     }
 }
 
+/// The history that `HEAD` shares with a base is the one that the commits store, whatever
+/// shallow file the caller's repository holds or the caller's environment names. A shallow
+/// file that names the head gives it no parent, so a Git that reads the file finds no commit
+/// that the head and the base share ahead of the head, and the base's catalog, with the
+/// invariant the head changed, would be compared with nothing. The repository holds each
+/// commit's objects, so a child that reads no shallow file follows the stored parents.
+#[test]
+fn the_merge_base_follows_each_commit_s_stored_parents_whatever_shallow_file_the_caller_holds() {
+    let scratch = repository(
+        "contract-shallow",
+        &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
+    );
+    let top = &scratch.0;
+    commit(top, "root");
+    write(top, CATALOG, &catalog(&[("a", "two")]));
+    let base = commit(top, "base");
+    let head = commit(top, "head");
+    let shallow = format!("{head}\n");
+    let parent_of_head = |environ: &Environ| {
+        let asked = ["rev-parse", "--verify", "--quiet", "HEAD^"];
+        let printed = super::contract::git_read(top, environ, &asked.map(OsStr::new));
+        printed
+            .unwrap()
+            .map(|printed| String::from_utf8(printed).unwrap())
+    };
+    // The file of the repository's own, and a file that the caller's environment names.
+    let named = top.join("shallow-of-the-caller");
+    let mut pointed = environ();
+    set(&mut pointed, "GIT_SHALLOW_FILE", named.clone().into());
+    for (file, environ) in [(top.join(".git/shallow"), environ()), (named, pointed)] {
+        fs::write(&file, &shallow).unwrap();
+        let mut given = vec!["-C", top.to_str().unwrap()];
+        given.extend(["rev-list", "--count", "HEAD"]);
+        let read_through = starts_git(&environ, &given);
+        assert_eq!(read_through.trim(), "1", "the repository reads the file");
+        let parent = parent_of_head(&environ);
+        assert_eq!(
+            parent.as_deref().map(str::trim),
+            Some(base.as_str()),
+            "{}",
+            file.display()
+        );
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{}", file.display());
+        assert_eq!(
+            read.invariants.get(&Text::from("a")),
+            Some(&Value::String("two".into())),
+            "{}",
+            file.display()
+        );
+        fs::remove_file(&file).unwrap();
+    }
+}
+
 /// A Git child of the shared start writes no trace to a target that the caller's Git
 /// configuration names: with no variable of the second tracing in the environment, and with
 /// one that is set and empty, under which Git keeps the configuration's target, the child
