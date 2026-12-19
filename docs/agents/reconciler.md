@@ -293,6 +293,26 @@ the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
 
+`run` loads `watermark` only as a regular file of the service's user with
+mode 0600, and checks the entry ahead of the store table's open. An entry
+of another owner, another mode or another type, a symbolic link and a
+directory among them, exits 4 with
+`state directory: the watermark is not a regular file of this process's user with mode 0600; no byte of it was read`.
+The line says nothing of the file's marks. Where a command changed the mode
+of the file the service last wrote and nothing else of it, that file still
+holds every raise: set the mode back to 0600 as the service's user and
+restore nothing. Where the owner or the type differs, or where a copy, a
+restore or a snapshot put the entry under the name, the entry can hold
+other marks than the service raised, and the rule of the paragraph above on
+a restored copy applies to it. An entry that passes that check and whose
+bytes fail the watermark's decoding, or that is longer than the service
+loads, exits 4 with
+`state directory: the watermark file does not decode; keep the unit stopped and the file as it is`,
+at the load ahead of the table's open or at the client's reload once the
+table is open. That file gives the store client no floor, and only a copy
+that holds every raise the service made takes its place. Keep the refused
+file beside such a copy: it is the record of what the directory held.
+
 ## Status output
 
 Each tick replaces two files in the state directory, each by a rename,

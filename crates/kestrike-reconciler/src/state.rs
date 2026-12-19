@@ -43,6 +43,22 @@ pub enum StateError {
     /// that preceded the service, such as a file system root's `lost+found`, look alike, and an empty watermark
     /// could reset the one an earlier run raised.
     Used,
+    /// `Foreign` names a watermark entry whose type, owner or mode [`Watermarks::private`] refuses.
+    Foreign,
+    /// The log's load or reload refused the watermark file's bytes.
+    Undecodable,
+}
+
+impl StateError {
+    /// `loading` maps the log's bare `InvalidData` to [`StateError::Undecodable`] and every other error to
+    /// [`StateError::Io`]. The hard-link refusal carries a source, so it stays [`StateError::Io`] and prints its
+    /// own text.
+    pub fn loading(error: io::Error) -> Self {
+        match error.kind() == io::ErrorKind::InvalidData && error.get_ref().is_none() {
+            true => Self::Undecodable,
+            false => Self::Io(error),
+        }
+    }
 }
 
 impl fmt::Display for StateError {
@@ -63,6 +79,13 @@ impl fmt::Display for StateError {
                 "the directory holds no watermark and an entry other than `watermark.tmp`, and `init` records the \
                  empty watermark only in a directory without such an entry; restore the watermark of a directory \
                  that has run before, and give a first initialization an empty directory",
+            ),
+            Self::Foreign => f.write_str(
+                "the watermark is not a regular file of this process's user with mode 0600; no byte of it was \
+                 read",
+            ),
+            Self::Undecodable => f.write_str(
+                "the watermark file does not decode; keep the unit stopped and the file as it is",
             ),
         }
     }
@@ -232,6 +255,18 @@ impl Watermarks {
         match entry.is_file() && entry.nlink() > 1 {
             true => Err(StateError::Linked),
             false => Ok(()),
+        }
+    }
+
+    /// `private` requires a regular watermark file owned by this process's user with permission bits `0600`
+    /// (`mode & 0o777`), the rule the log's load and reload hold the file to. Another type, owner or mode yields
+    /// [`StateError::Foreign`].
+    pub fn private(&self) -> Result<(), StateError> {
+        let entry = (self.state.at(WATERMARK).symlink_metadata()).map_err(StateError::Io)?;
+        let owned = entry.uid() == crate::file::user().map_err(StateError::Io)?;
+        match entry.is_file() && owned && entry.mode() & 0o777 == 0o600 {
+            true => Ok(()),
+            false => Err(StateError::Foreign),
         }
     }
 }

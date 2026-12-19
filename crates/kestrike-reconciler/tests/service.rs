@@ -930,7 +930,7 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(4));
         let (exit, calls) = super::calls(&undecoded);
         assert!(
-            exit.as_str().unwrap().starts_with("State(Io("),
+            exit.as_str().unwrap().starts_with("State(Undecodable"),
             "a watermark under two names that fails its decode exits with the decode's error: {exit}"
         );
         assert!(calls.is_empty(), "{calls:?}");

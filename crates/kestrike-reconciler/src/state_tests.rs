@@ -97,7 +97,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     let state = State::create(&path).unwrap();
     state.init().unwrap();
     let mut log = state.log().unwrap();
-    let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let text = |error| crate::run::Exit::State(StateError::loading(error)).to_string();
     let second = scratch.path().join("second");
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     assert_eq!(
@@ -113,7 +113,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     fs::write(path.join(WATERMARK), b"no watermark\n").unwrap();
     assert_eq!(
         text(log.reload().unwrap_err()),
-        "state directory: invalid data",
+        "state directory: the watermark file does not decode; keep the unit stopped and the file as it is",
         "control: a watermark under one name that does not decode"
     );
 }
@@ -214,4 +214,58 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
         settings.contains(&("ReadWritePaths", "-/var/lib/kestrike-reconciler")),
         "{settings:?}"
     );
+}
+
+#[test]
+fn private_passes_the_recorded_watermark_and_refuses_another_mode_or_type() {
+    let scratch = Scratch::new("private");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let log = State::open(&path).unwrap().log().unwrap();
+    let file = path.join(WATERMARK);
+    let foreign = "state directory: the watermark is not a regular file of this process's user with mode 0600; no \
+                   byte of it was read";
+    let text = |log: &super::Watermarks| {
+        (log.private().err()).map(|error| crate::run::Exit::State(error).to_string())
+    };
+    assert_eq!(text(&log), None, "control: the file `init` recorded");
+    let recorded = fs::read(&file).unwrap();
+    for mode in [0o644, 0o640, 0o400, 0o700] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(text(&log).as_deref(), Some(foreign), "mode {mode:o}");
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(text(&log), None, "the mode set back");
+    assert_eq!(fs::read(&file).unwrap(), recorded);
+    let aside = scratch.path().join("aside");
+    fs::rename(&file, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &file).unwrap();
+    assert_eq!(text(&log).as_deref(), Some(foreign), "a symbolic link");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(text(&log).as_deref(), Some(foreign), "a directory");
+}
+
+#[test]
+fn loading_names_bytes_that_do_not_decode_and_keeps_every_other_error() {
+    let scratch = Scratch::new("loading");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    let file = path.join(WATERMARK);
+    let recorded = fs::read(&file).unwrap();
+    let undecodable = "state directory: the watermark file does not decode; keep the unit stopped and the file as it is";
+    let text = |error| crate::run::Exit::State(StateError::loading(error)).to_string();
+    let mut flipped = recorded.clone();
+    flipped[80] ^= 0x07;
+    for bytes in [&flipped[..], &recorded[..4096], &[][..]] {
+        fs::write(&file, bytes).unwrap();
+        assert_eq!(text(log.load().unwrap_err()), undecodable, "load");
+        assert_eq!(text(log.reload().unwrap_err()), undecodable, "reload");
+    }
+    fs::write(&file, &recorded).unwrap();
+    assert_eq!(log.reload().unwrap(), Watermark::default());
+    fs::remove_file(&file).unwrap();
+    let absent = text(log.load().unwrap_err());
+    assert!(absent.contains("No such file or directory"), "{absent}");
 }

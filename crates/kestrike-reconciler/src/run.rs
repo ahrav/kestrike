@@ -153,8 +153,11 @@ where
         Ok(log) => log,
         Err(error) => return Exit::State(error),
     };
+    if let Err(error) = log.private() {
+        return Exit::State(error);
+    }
     if let Err(error) = log.load() {
-        return Exit::State(StateError::Io(error));
+        return Exit::State(StateError::loading(error));
     }
     if let Err(error) = log.unshared() {
         return Exit::State(error);
@@ -192,7 +195,7 @@ where
 {
     let client = match Client::open(Dynamo(exchange), log) {
         Ok(client) => client,
-        Err(error) => return Exit::State(StateError::Io(error)),
+        Err(error) => return Exit::State(StateError::loading(error)),
     };
     let config = service.bounds.config();
     let (zone, tick_us) = (config.zone, config.tick_us);
