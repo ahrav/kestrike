@@ -136,6 +136,11 @@ const RUN_ID: &str = "row";
 /// features that the members of a selection ask of it, so the build of one package can leave
 /// out code that a sibling turns on in the lane's run.
 const SELECTION: &str = "--workspace";
+/// The variable that each rerun's environment holds as `1`: under it a case of the product's
+/// tests whose body cannot run on the host, a mount that the host refuses say, fails where
+/// it passes without it, as in the lane's own rerun of its mount cases. A rerun that passes
+/// a case without its body would report a surviving mutant that no check met.
+const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
 /// The names by which Cargo takes the directory of a build's artifacts and the directory of
 /// its intermediate units, where it also keeps the build's lock and the test executables a
 /// rerun starts. Cargo places the second in the first only where neither this name nor a
@@ -1208,7 +1213,9 @@ fn step(
 /// [`children`] made, and that entry is held ahead of each rerun to a directory of the
 /// caller's alone, by [`Scratch::made`], as [`child`] holds the copy's temporary directory: a
 /// test of an earlier rerun can leave a link or another entry at the name, below which a
-/// later test would write outside the copy.
+/// later test would write outside the copy. Each rerun holds [`REQUIRE_BODY`], so a case
+/// whose body does not run on the host fails, with no text of the row's, and leaves no
+/// verdict.
 ///
 /// # Errors
 ///
@@ -1235,7 +1242,8 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         }
     };
     alone()?;
-    let environ = children(run.environ, &workflow(run)?, copy)?;
+    let mut environ = children(run.environ, &workflow(run)?, copy)?;
+    environ::set(&mut environ, REQUIRE_BODY, "1".into());
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         copy.made("home")?;
@@ -1536,16 +1544,18 @@ impl Arm for Workspace {
     /// arm's plan read the same commit and hands the run its reported name alone. A signal
     /// during that reading ends the run as incomplete. The reading and the reruns are two
     /// children of one copy, and [`children`] makes the home directory of each anew and takes
-    /// no entry that stands at its name: the reading's home is removed here behind the
-    /// reading, with what the reading left there, so the first rerun starts under a home that
-    /// holds nothing. The copy is held to the judged commit behind the reading, ahead of the
+    /// no entry that stands at its name: the reading's home is moved aside here behind the
+    /// reading, to the name `home-of-the-reading` beside the worktree, with what the reading
+    /// left there, so the first rerun starts under a home that holds nothing, and the
+    /// reading's home goes with the copy. One copy holds one reading, so the name is taken
+    /// once. The copy is held to the judged commit behind the reading, ahead of the
     /// mutant's line: [`rerun`] takes the target as the copy holds it, so a line that the
     /// reading's child changed there would stand in the text that the mutant is applied to.
     ///
     /// # Errors
     ///
     /// The refusals of the reading, of [`worded`] and of [`rerun`]; the reading's home cannot
-    /// be removed; and the copy's `HEAD` or a file of it differs from the judged commit behind
+    /// be moved aside; and the copy's `HEAD` or a file of it differs from the judged commit behind
     /// the reading.
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         let tests = selected(run)?;
@@ -1561,7 +1571,8 @@ impl Arm for Workspace {
                 }
             };
             let home = copy.beside("home");
-            fs::remove_dir_all(&home).map_err(|error| Fault::system(&home, &error))?;
+            let aside = copy.beside("home-of-the-reading");
+            fs::rename(&home, &aside).map_err(|error| Fault::system(&home, &error))?;
             copy.held()?;
             if let Some(other) = copy.differs(None)? {
                 return Err(refusal(format!(

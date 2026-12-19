@@ -739,7 +739,9 @@ esac
 /// test then fails with the row's text. At 31 the second unit's test, which a selection of
 /// both reruns first, puts a link to the caller's home directory in the place of its own home
 /// directory, and the first unit's test, where it starts, leaves a file below its home
-/// directory; both pass.
+/// directory; both pass. At 32 the first unit's test is a case whose body does not run on
+/// the host: it passes, and it fails, with a text of its own, where its environment holds
+/// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -827,6 +829,7 @@ case "$step:$id" in
   31:unit::two)
     rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/home" "$HOME" || exit 9 ;;
   31:unit::one) : > "$HOME/a-file-of-a-later-rerun" || exit 9 ;;
+  32:unit::one) [ -z "${KESTRIKE_REQUIRE_BODY-}" ] || failed "$id did not run its body" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -2308,7 +2311,7 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "interrupt-copy", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the lane's run", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant the row's own check rejects, by a record",
-        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; exit 1",
+        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },
     Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
         shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
@@ -2565,6 +2568,10 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt is the one write: a file written into the caller's home directory through a link that an earlier rerun left: the reruns of one copy share the home directory beside the copy, and the command holds that entry, ahead of each rerun, to a directory of the caller's alone, as it holds the copy's temporary directory ahead of each child; the later test, which writes below its home, is not started, and the run ends at exit 2 with no receipt and the caller's home as it stood",
         row: UNITS, mutant: [OLD, "fetch_add(31, Ordering::Relaxed)"],
         said: "the entry home of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
+    Case { name: "a selected test whose body does not run on the host",
+        shows: "the rejection is the row's own check's: a surviving mutant from a case that did not run: each rerun holds KESTRIKE_REQUIRE_BODY, under which a case whose body cannot run on the host fails, as the lane's own rerun of its mount cases holds it; the stand-in test passes without that variable and fails with it, with a text that is not the row's, so the run ends at exit 2 with no receipt, where it would report a surviving mutant at exit 0",
+        mutant: [OLD, "fetch_add(32, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
     Case { name: "a reading of the package's targets that changes the mutant's target in the copy",
         shows: "the mutant: one line and no other: the mutant's own copy is held to the judged commit behind the reading of the package's targets, ahead of the mutant's line; the stand-in Cargo adds a line to the target as it lists the packages, and the run ends at exit 2 with no receipt, where a rerun would give a verdict on a text that is not the commit's with the row's one line changed",
         standin: "metadata-edit",
