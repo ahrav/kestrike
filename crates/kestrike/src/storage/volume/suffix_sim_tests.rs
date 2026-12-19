@@ -4211,8 +4211,10 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    // The control's pair runs each arm under two sets: the set of every other pair, which still fences the slot its
-    // tenure started from, and under `left` a set whose starting slot left it.
+    // Each pair runs each arm under two sets: one that still fences the slot its tenure started from, and under
+    // `left` one whose starting slot left it. Under the second a step that told the log of a record of the tenure's
+    // own checkpoint and suffix would return the charge to zero, so the arms of another pair hold the charge where
+    // the set alone would not keep it.
     for (((write, (attached, logged), seeded), (source, committed, derived)), left) in
         [BlockWrite::Atomic, BlockWrite::Sealed]
             .into_iter()
@@ -4220,10 +4222,9 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
             .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
             .flat_map(|arm| [false, true].map(|left| (arm, left)))
-            .filter(|&(((_, pair, _), _), left)| !left || pair == (tenure, tenure))
     {
         let arm = format!(
-            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
+            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}, under a set whose starting slot left it: {left}"
         );
         let (storage, records) = open_below_the_cut(write, mine, (attached, logged), committed);
         // The log charges one omitted unit behind the seeded flag: a seeded `false` beside a named checkpoint
@@ -4334,11 +4335,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
                 recorded: committed_suffix,
                 ..premise
             };
-            assert_eq!(
-                state(),
-                after,
-                "{arm}, under a set whose starting slot left it: {left}"
-            );
+            assert_eq!(state(), after, "{arm}");
             continue;
         }
         assert_eq!(
@@ -4594,22 +4591,30 @@ fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_unit
     }
 }
 
-/// A store step refuses a held read whose named checkpoint a warm load cannot read, ahead of the log and of every
-/// store request (REFUSE-BEFORE-ACK of `storage::recovery::suffix`). `open_suffix` refuses `Manifest` a record whose
+/// A store step refuses a held read whose named checkpoint a warm load cannot read, behind its tests of the pair
+/// and the layout and ahead of every change of the log and of every store request (REFUSE-BEFORE-ACK of
+/// `storage::recovery::suffix`). `open_suffix` refuses `Manifest` a record whose
 /// checkpoint names a slot at or past the layout's slot count or a unit count outside 1 to the slot's width, and
 /// the step holds its held read to the same rule, so it tells the log nothing of a record no load reads. Premise:
 /// the store of each refused arm holds a forged record, the tenure's record with the slot or the unit count of its
 /// checkpoint replaced, which no path of the program writes. The log of each arm is open under the set's tenure
-/// and charges one omitted unit, and the set holds the arm's read. The step over a forged record refuses
+/// and charges one omitted unit. The set of each arm holds the arm's read behind its own settled write of it, and
+/// its starting slot left it ([`set_behind_its_own_write`]): a step that tells the log of such a read clears the
+/// inheritance flag, returns the charge to zero and raises the capacity, as the control shows, so a refusal that
+/// stood behind any of those changes would leave the log changed. The step over a forged record refuses
 /// `Manifest` and samples no signal; the log's inheritance flag, its charge, its capacity and its recorded suffix
 /// read as they did ahead of the step, and the store receives no request. Over the control's record, whose
-/// checkpoint a load reads, the same step commits its extension with one request.
+/// checkpoint a load reads, the same step changes all four and commits its extension with one request. The step
+/// judges the fit of a held read alone: ahead of each arm's step, a step over the same read under another owner's
+/// target, which the set does not hold, is refused `Tenure` where its extension reaches the reservation, over a
+/// forged record as over the control's, and changes nothing of the log.
 #[test]
-fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahead_of_the_log_and_the_store()
+fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahead_of_every_change_of_the_log_and_of_the_store()
  {
     use super::super::super::checkpoint::WriteRefused;
     use super::super::super::device::BlockWrite;
     use super::super::super::store::Key;
+    use crate::failover::records::Host;
     let session = predecessor_session().get();
     let tenure = (shard(), session);
     let mine = Suffix {
@@ -4679,7 +4684,7 @@ fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahe
             "{arm}: premise: the store holds the arm's record"
         );
         let own = Own::of(read.value());
-        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        let (mut possible, read) = set_behind_its_own_write(&mut host, tenure, (&read, own));
         let (before, sent) = (state(), requests());
         assert_eq!(
             before,
@@ -4687,15 +4692,33 @@ fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahe
             "{arm}: premise: the log reads inherited, charges one omitted unit and holds the capacity of floor 0 \
              and the tenure's recorded suffix"
         );
+        let other = Own {
+            owner: Host::new(own.owner.get() + 1).unwrap(),
+            ..own
+        };
+        let (unheld, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), other),
+            &storage,
+            bounds,
+        );
+        assert_eq!(
+            (unheld.err(), due, state(), requests() - sent),
+            (Some(WriteRefused::Tenure), None, before, 0),
+            "{arm}: over the read under a target the set does not hold, the step judges no fit: its extension is \
+             refused for the tenure with no signal and no request, and the log stays"
+        );
         let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
         if fits {
             let extended =
                 stepped.map(|read| read.value().ancestry.as_slice().last().map(|own| own.end));
+            let told = (false, false, 26, Suffix { end: 10, ..mine });
             assert_eq!(
-                (extended, due.is_some(), requests() - sent),
-                (Ok(Some(10)), true, 1),
-                "{arm}: premise: the set holds the read, and the step over a record a load reads samples the log \
-                 and commits its extension"
+                (extended, due.is_some(), requests() - sent, state()),
+                (Ok(Some(10)), true, 1, told),
+                "{arm}: premise: the set holds the read, and the step over a record a load reads clears the log's \
+                 flag and its charge, raises its capacity to floor 4 and commits its extension"
             );
             continue;
         }
