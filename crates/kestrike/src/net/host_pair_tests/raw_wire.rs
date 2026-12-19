@@ -135,10 +135,11 @@
 //!   its rows then end `lost`. The counts are of the exchanges in flight. The bound takes four things as
 //!   given and checks none of them: the ring's count, which binds as the port's startup report prints it;
 //!   that a ring hands its datagrams over in the order they arrived; how much the receiving host's allowance
-//!   queues before it drops, for which the host's provider names no depth; and that no DATA datagram of an
-//!   exchange still stands on the way once the exchange ended `lost`, since a request that replaces a held
-//!   run starts the run's count at nothing, so such datagrams would stand beside the next run's, 8 a slot at
-//!   the most. A part with no row `lost` rests nothing on the fourth.
+//!   queues before it drops, for which the host's provider names no depth; and that no datagram of an
+//!   exchange still stands on the way, to either end, once the exchange ended `lost`, since a request that
+//!   replaces a held run starts the run's count at nothing: such DATA datagrams would stand beside the next
+//!   run's, 8 a slot at the most, and such a request and its receipts beside the slot's next request. A part
+//!   rests nothing on the fourth where neither it nor a part before it holds a row `lost`.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run, a receipt among them, one of the end's [`BATCH`] batch headers, a copy of its
 //!   slot's header that takes a DATA datagram's place or a receipt's count at the send. A DATA datagram
