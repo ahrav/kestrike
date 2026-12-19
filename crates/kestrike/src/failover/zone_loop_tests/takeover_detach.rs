@@ -233,7 +233,7 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         latest.is_some_and(|event| event.kind == EventKind::Detach)
     };
     let mut listed_at_mark = None;
-    let nomination = nominating(record.shard, volume, Some(1_000_000));
+    let nomination = nominating(&record, Some(1_000_000));
     for _ in 0..TICKS {
         let listed = lists(&cell, volume, owner);
         let survey = cell.survey_of(|number| match number == standby.get() {
