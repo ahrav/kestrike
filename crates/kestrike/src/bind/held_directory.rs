@@ -33,7 +33,7 @@ thread_local! {
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
     /// A simulated attempt returns `EINTR` before the `openat` system call.
-    pub(super) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -103,7 +103,7 @@ fn component(name: &OsStr) -> io::Result<CString> {
 /// The retry limit prevents repeated signal interruptions from keeping `HeldDirectory::openat` in the retry loop
 /// indefinitely.
 /// Eight retries tolerate a short burst of signals, and a ninth consecutive interruption returns `Interrupted`.
-pub(super) const OPEN_RETRIES: u32 = 8;
+pub(crate) const OPEN_RETRIES: u32 = 8;
 
 impl HeldDirectory {
     /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
