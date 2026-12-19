@@ -1,0 +1,411 @@
+//! The owner's fence steps of the zone loop, each asked of its own check: the listing a step reads in its own
+//! call and the record it rereads are changed behind the survey the step acts on, so the plan and the survey's
+//! listing pass and the step's check alone decides.
+//!
+//! Each case runs a cell whose owner is lost and whose standby nominates. A doc comment names the planted defect
+//! its case fails under: one check of `zone_loop::reclaim` removed for the owner's entry.
+
+use crate::failover::attachments::InstanceId;
+use crate::failover::records::{EventKind, Host, VolumeId};
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::reclaim::Sent;
+
+use super::actuate::{Cell, plant_volume};
+use super::directory::instance;
+use super::takeover_fence::{
+    FRESH_US, TICKS, detach_calls, fenced_cell, marked, nominated_tick, nomination, run,
+};
+use super::world::Event;
+
+/// An instance ID that the cell's directory gives no host and that no entry of its volume records binds.
+fn unrecorded() -> InstanceId {
+    InstanceId::new("i-0123456789abcdef0").unwrap()
+}
+
+/// A cell with its owner lost, its standby, the active volume and the time of its last round.
+struct Fence {
+    cell: Cell,
+    owner: Host,
+    standby: Host,
+    volume: VolumeId,
+    at: u64,
+}
+
+impl Fence {
+    /// Runs rounds under the standby's nomination until `reached` holds.
+    fn until(reached: impl Fn(&Cell, Host) -> bool) -> Self {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        cell.lose(owner.get());
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| reached(cell, owner));
+        assert!(reached(&cell, owner), "not reached within {TICKS} rounds");
+        let at = seen.last().unwrap().0;
+        Self {
+            cell,
+            owner,
+            standby,
+            volume,
+            at,
+        }
+    }
+
+    /// The round in which the loop keeps the first clean listing of the owner's ended entry.
+    fn kept() -> Self {
+        Self::until(|cell, owner| {
+            let entry = cell.volume(1).latest_entry(owner).map(|(seq, _)| seq);
+            let volume = cell.shard(1).active;
+            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(volume, seq)))
+        })
+    }
+
+    fn settle(&self) -> u64 {
+        self.cell.bounds.config().detach_settle_us
+    }
+
+    fn survey(&mut self) -> Survey {
+        let entry = nomination(&self.cell, FRESH_US);
+        let standby = self.standby.get();
+        self.cell.survey_of(|number| match number == standby {
+            true => vec![entry],
+            false => Vec::new(),
+        })
+    }
+
+    fn round(&mut self) -> Vec<Outcome> {
+        nominated_tick(&mut self.cell, self.standby, FRESH_US).1
+    }
+
+    /// The survey of the round one settle time behind the kept listing, whose release step writes the mark.
+    /// Every release step of the owner before it waits `Settling` and writes none.
+    fn mark_round(&mut self) -> Survey {
+        while self.cell.now_us < self.at + self.settle() {
+            let outcomes = self.round();
+            let waited = self.release(&outcomes);
+            assert_eq!(waited, Some(Verdict::Wait(Reason::Settling)));
+            assert!(!self.marked(), "a mark ahead of the second listing");
+        }
+        self.survey()
+    }
+
+    fn marked(&self) -> bool {
+        marked(&self.cell.volume(1), self.owner)
+    }
+
+    /// The round, by its time, whose steps write the mark.
+    fn marked_at(&mut self) -> u64 {
+        let (standby, owner) = (self.standby, self.owner);
+        let marked = |cell: &Cell| marked(&cell.volume(1), owner);
+        let seen = run(&mut self.cell, Some(standby), TICKS, marked);
+        assert!(self.marked(), "no mark within {TICKS} rounds");
+        seen.last().unwrap().0
+    }
+
+    fn rows(&mut self) -> &mut Vec<String> {
+        let volume = self.volume;
+        let mut rows = self.cell.fixture.world.volumes.iter_mut();
+        &mut rows.find(|row| row.volume == volume).unwrap().attachments
+    }
+
+    /// The owner's ended entry is rewritten to bind [`unrecorded`], as by a writer outside the loop.
+    fn rebind(&self) {
+        let (seq, _) = self.cell.volume(1).latest_entry(self.owner).unwrap();
+        plant_volume(&self.cell, 1, |held| {
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = Some(unrecorded());
+        });
+    }
+
+    /// The key of the loop's detach request times for the owner's instance on the active volume.
+    fn detach_entry(&self) -> (VolumeId, InstanceId) {
+        (self.volume, instance(self.owner.get()))
+    }
+
+    fn release(&self, outcomes: &[Outcome]) -> Option<Verdict> {
+        let owner = self.owner;
+        let own = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == owner);
+        verdict(outcomes, own)
+    }
+
+    fn detach(&self, outcomes: &[Outcome]) -> Option<Verdict> {
+        let owner = self.owner;
+        verdict(
+            outcomes,
+            |step| matches!(step, Step::Detach { host, .. } if *host == owner),
+        )
+    }
+}
+
+fn verdict(outcomes: &[Outcome], wanted: impl Fn(&Step) -> bool) -> Option<Verdict> {
+    let mut found = outcomes.iter().filter(|outcome| wanted(&outcome.step));
+    found.next().map(|outcome| outcome.verdict)
+}
+
+fn detaches(step: &Step, owner: Host) -> bool {
+    matches!(step, Step::Detach { host, .. } if *host == owner)
+}
+
+/// A cell at the first survey that plans the owner's `Detach`, with that survey.
+fn detach_planned() -> (Fence, Survey) {
+    let mut fence = Fence::until(|cell, owner| cell.volume(1).live(owner).is_none());
+    let owner = fence.owner;
+    for _ in 0..TICKS {
+        let survey = fence.survey();
+        if (survey.plan().steps.iter()).any(|step| detaches(step, owner)) {
+            return (fence, survey);
+        }
+        fence.cell.actuate(&survey);
+        fence.cell.after_actuate();
+    }
+    panic!("no survey within {TICKS} rounds plans the owner's detach");
+}
+
+/// RELEASE-SETTLED for the owner's entry: the release step waits `Settling` from its kept listing on and writes
+/// the mark in the round one settle time behind it. Planted defect `loop-release-kept-settle`: the step asks
+/// the mark of the reconciler in each of those rounds.
+#[test]
+fn the_owners_release_step_waits_settling_until_one_settle_time_behind_its_kept_listing() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Advance), true)
+    );
+    fence.cell.clean();
+}
+
+/// ATTACH-OUTSIDE-DESIRED-STATE through the loop: an instance that no entry of the volume record binds, and that
+/// the directory gives no host, is listed on the active volume behind the owner's detach request. While it is
+/// listed the release step writes no mark and alarms `Foreign`, as the loss flip's fence does; the two listings
+/// start again once it is gone, and the mark follows them.
+#[test]
+fn a_listed_instance_that_no_entry_binds_holds_the_owners_mark_back() {
+    let mut fence = Fence::until(|cell, owner| detach_calls(cell, owner) > 0);
+    let volume = fence.volume;
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let mut alarmed = false;
+    for _ in 0..TICKS {
+        let outcomes = fence.round();
+        assert!(
+            !fence.marked(),
+            "a mark under a listing that shows an instance no entry binds"
+        );
+        alarmed = fence.release(&outcomes) == Some(Verdict::Alarm(Reason::Foreign));
+        if alarmed {
+            break;
+        }
+    }
+    assert!(alarmed, "no alarm within {TICKS} rounds");
+    fence.cell.fixture.world.detach(volume, unrecorded());
+    let gone_at = fence.cell.now_us;
+    let marked_at = fence.marked_at();
+    assert!(
+        marked_at >= gone_at + fence.settle(),
+        "the mark at {marked_at}, the instance gone at {gone_at}"
+    );
+}
+
+/// RELEASE-SETTLED: the step writes only behind a listing read in its own call that parses whole. Planted
+/// defect `loop-release-fresh-unreadable`: the survey's listing and the kept one are clean, so the mark is
+/// written beside the row.
+#[test]
+fn a_row_that_is_no_instance_id_in_the_release_steps_own_listing_writes_no_mark() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    fence.rows().push(String::new());
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Wait(Reason::Unlisted)), false)
+    );
+}
+
+/// RELEASE-SETTLED: a listing read in the step's own call that shows the instance waits `Moved`. Planted defect
+/// `loop-release-fresh-listed`: the step keeps a new first listing and waits `Settling`.
+#[test]
+fn the_owners_instance_in_the_release_steps_own_listing_waits_moved() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    let (volume, owner) = (fence.volume, fence.owner);
+    fence
+        .cell
+        .fixture
+        .world
+        .attach(volume, instance(owner.get()));
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Wait(Reason::Moved)), false)
+    );
+}
+
+/// The settle times of the release step are kept by the surveyed instance, so a witness whose entry binds another
+/// waits `Moved`. Planted defect `loop-mark-bound`: the mark is written for the other instance behind listings
+/// kept for the surveyed one.
+#[test]
+fn a_release_over_an_entry_that_binds_another_instance_since_the_survey_writes_no_mark() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    fence.rebind();
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Wait(Reason::Moved)), false)
+    );
+}
+
+/// RELEASE-SETTLED counts the last detach request of the entry's instance on the volume, whichever step sent
+/// it: the loop's memory holds one that returned at the mark's round, as a loss flip's fence leaves it, and the
+/// release step waits `Settling`. Planted defect `loop-release-detach-time`: the step counts the entry's own
+/// request alone and writes the mark.
+#[test]
+fn a_detach_request_of_the_owners_instance_that_returned_this_round_writes_no_mark() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    let (entry, now_us) = (fence.detach_entry(), fence.cell.now_us);
+    let sent = Sent {
+        at_us: now_us,
+        returned_us: Some(now_us),
+    };
+    fence.cell.zone.detached.insert(entry, sent);
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Wait(Reason::Settling)), false)
+    );
+}
+
+/// REQUEST-RETURNED: a detach request of the entry's instance with no survey behind it has no return time, and
+/// the release step waits `Settling`. Planted defect `loop-release-returned`: the step reads the request as
+/// none and writes the mark.
+#[test]
+fn a_detach_request_of_the_owners_instance_with_no_survey_behind_it_writes_no_mark() {
+    let mut fence = Fence::kept();
+    let survey = fence.mark_round();
+    let (entry, now_us) = (fence.detach_entry(), fence.cell.now_us);
+    let sent = Sent {
+        at_us: now_us,
+        returned_us: None,
+    };
+    fence.cell.zone.detached.insert(entry, sent);
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.release(&outcomes), fence.marked()),
+        (Some(Verdict::Wait(Reason::Settling)), false)
+    );
+}
+
+/// SIGHTING-RESETS in the step's own listing: the instance shows in the listing the release step reads one round
+/// behind its kept listing and is gone again before the next survey, so no survey shows it. The two listings
+/// start again behind the sighting. Planted defect `loop-saw-owner`: the kept listing stays and the mark comes
+/// one settle time behind it.
+#[test]
+fn a_sighting_in_the_release_steps_own_listing_starts_the_owners_two_listings_again() {
+    let mut fence = Fence::kept();
+    let (volume, owner) = (fence.volume, instance(fence.owner.get()));
+    let sighted_at = fence.cell.now_us;
+    let survey = fence.survey();
+    fence.cell.fixture.world.attach(volume, owner);
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    fence.cell.fixture.world.detach(volume, owner);
+    assert_eq!(fence.release(&outcomes), Some(Verdict::Wait(Reason::Moved)));
+    let marked_at = fence.marked_at();
+    assert!(
+        marked_at >= sighted_at + fence.settle(),
+        "the mark at {marked_at}, the sighting at {sighted_at}"
+    );
+}
+
+/// SIGHTING-RESETS in a survey: one survey's listing shows the instance one round behind the kept listing, and
+/// the instance is gone again before the next. Planted defect `loop-forget-sighted-owner`: the kept listing
+/// stays and the mark comes one settle time behind it.
+#[test]
+fn a_sighting_in_a_survey_starts_the_owners_two_listings_again() {
+    let mut fence = Fence::kept();
+    let (volume, owner) = (fence.volume, instance(fence.owner.get()));
+    let sighted_at = fence.cell.now_us;
+    fence.cell.fixture.world.attach(volume, owner);
+    fence.survey();
+    fence.cell.after_actuate();
+    fence.cell.fixture.world.detach(volume, owner);
+    let marked_at = fence.marked_at();
+    assert!(
+        marked_at >= sighted_at + fence.settle(),
+        "the mark at {marked_at}, the sighting at {sighted_at}"
+    );
+}
+
+/// DETACH-LISTED: a listing read in the detach step's own call that omits the instance and holds a row that is
+/// no instance ID waits `Unlisted`. Planted defect `loop-detach-unreadable`: the step advances.
+#[test]
+fn a_row_that_is_no_instance_id_in_the_detach_steps_own_listing_waits_unlisted() {
+    let (mut fence, survey) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    fence
+        .cell
+        .fixture
+        .world
+        .detach(volume, instance(owner.get()));
+    fence.rows().push(String::new());
+    let outcomes = fence.cell.actuate(&survey);
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Wait(Reason::Unlisted)), 0)
+    );
+}
+
+/// DETACH-LISTED: the detach goes to the surveyed entry's instance, so a witness whose entry binds another waits
+/// `Moved`. Planted defect `loop-detach-surveyed`: the step asks the detach of the other instance, which the
+/// listing shows.
+#[test]
+fn a_detach_over_an_entry_that_binds_another_instance_since_the_survey_asks_none() {
+    let (mut fence, survey) = detach_planned();
+    let volume = fence.volume;
+    fence.rebind();
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let outcomes = fence.cell.actuate(&survey);
+    let events = fence.cell.fixture.world.events();
+    let asked = |event: &Event| matches!(*event, Event::Detach(_, at) if at == unrecorded());
+    assert_eq!(
+        (fence.detach(&outcomes), events.iter().any(asked)),
+        (Some(Verdict::Wait(Reason::Moved)), false)
+    );
+}
+
+/// END-BINDS at the owner's end: the owner's live entry binds no instance and an attach entry of the record
+/// binds the instance the directory lists for the owner, so the end has no instance to bind. The plan gives no
+/// `End` for such an entry; a step that is handed one alarms `Binding` and writes nothing. Planted defect
+/// `loop-end-lookup-bound`: the step asks the end of the reconciler, whose write the record's successor rule
+/// refuses, and waits `Moved`.
+#[test]
+fn an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_binding() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let seq = cell.volume(1).live(owner).unwrap();
+    plant_volume(&cell, 1, |held| {
+        for entry in &mut held.events {
+            let attached = entry.kind == EventKind::Attach;
+            match (entry.seq == seq, attached && entry.host == standby) {
+                (true, _) => entry.instance = None,
+                (_, true) => entry.instance = Some(instance(owner.get())),
+                _ => {}
+            }
+        }
+    });
+    let mut survey = cell.survey();
+    let end = Step::End {
+        shard: cell.shard(1).shard,
+        host: owner,
+    };
+    let plan = survey.edit().plan;
+    (plan.steps, plan.refused) = (vec![end], Vec::new());
+    let outcomes = cell.actuate(&survey);
+    let ended = verdict(&outcomes, |step| *step == end);
+    assert_eq!(
+        (ended, cell.volume(1).live(owner)),
+        (Some(Verdict::Alarm(Reason::Binding)), Some(seq))
+    );
+}

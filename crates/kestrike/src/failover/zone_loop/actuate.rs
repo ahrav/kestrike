@@ -320,7 +320,9 @@ pub enum Reason {
     /// The replacement volume's attachment listing shows another instance or a second attachment of its attaching
     /// host's instance, or, for a replacement the shard record names spare, no attachment of that instance; or the
     /// replacement's record reads retired, as after an earlier rejection.
-    /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record.
+    /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record,
+    /// and when the active volume of an owner under the takeover fence lists, at its release step, an instance
+    /// that no attach or ended entry of its record binds.
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,

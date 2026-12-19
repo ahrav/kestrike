@@ -74,7 +74,8 @@ pub static REUSED_KEY: LazyLock<Vec<String>> = LazyLock::new(|| [
     "statusDeposition(false)", "reportPoll",
 ].map(String::from).into());
 
-pub const RECLAIM_ROOTED_RUNS: [&str; 2] = ["reusedAttachmentKey", "reusedAttachmentKeyRestartReachesFb"];
+pub const RECLAIM_ROOTED_RUNS: [&str; 2] =
+    ["reusedAttachmentKey", "reusedAttachmentKeyRestartReachesFb"];
 
 pub const EMAX_FOUR: Replacement = ("pure val EMAX = 3", "pure val EMAX = 4");
 pub const EMAX_FIVE: Replacement = ("pure val EMAX = 3", "pure val EMAX = 5");

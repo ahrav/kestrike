@@ -1256,7 +1256,7 @@ impl Replay {
                 requested: 0,
                 settle: 1,
             };
-            reconciler.mark_deposed(&gate, &witness, &listings, timing)
+            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
         } else {
             let lookup = Some(takeover_tests::instance_of(record.owner));
             reconciler.end_deposed(&gate, &witness, lookup)

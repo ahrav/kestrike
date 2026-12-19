@@ -50,13 +50,14 @@ pub(crate) fn deposed(check: &str) -> bool {
 /// The entry a deposed host's incarnation leaves in [`ZoneLog::deposed`] when it acquired a tenure.
 pub(crate) const RESTARTED: &str = "Restarted";
 
+pub(crate) const STANDBY_LOST: usize = 5;
+
 /// The rounds a lost zone stays down.
 pub(crate) const ZONE_DOWN_ROUNDS: u64 = 60;
 
 /// The rounds H3 stays down in [`Scenario::ZoneDeposed`](super::hosts::Scenario::ZoneDeposed) before its own crash
-/// heals. H3 crashes at round 19 and its zone stops at round 72 and returns at round 132, so the crash heals at
-/// round 109, inside the outage, and H3 returns with its zone, when the last crash holding it heals.
-pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 90;
+/// heals.
+pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 156;
 
 /// The counts the fleet holds from the round a zone's last host stopped until its hosts return.
 pub(super) struct Outage {

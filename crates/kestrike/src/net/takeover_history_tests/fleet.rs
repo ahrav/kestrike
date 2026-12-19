@@ -923,24 +923,22 @@ impl Config {
         Self::az(root, Scenario::ZoneDeposed)
     }
 
-    /// The tenure slots the run allocates: [`cycles::SLOTS_PER_HOST`] per member under `Scenario::Cycles`, four per
-    /// shard and two per member under `Scenario::ZonePaused`, and otherwise one per owner and standby role, and in a
-    /// host scenario two more per owned shard on a two-zone layout or [`REPAIR_SLOTS`] per host when reconcilers run.
+    /// The run allocates this many tenure slots.
     pub(crate) fn slots(&self) -> u32 {
         if self.scenario == Scenario::Cycles {
             let members = self.shape.members() as usize;
             return (members * cycles::SLOTS_PER_HOST) as u32;
         }
+        let members = self.shape.members();
         if self.scenario == Scenario::ZonePaused {
-            let members = self.shape.members();
             return self
                 .shape
                 .shards
                 .saturating_mul(4)
-                .saturating_add(members * 2);
+                .saturating_add(members * 3);
         }
         match self.scenario.hosted() && self.zoned() {
-            true => self.shape.shards.saturating_mul(4),
+            true => self.shape.shards.saturating_mul(4).saturating_add(members),
             false => self.scenario.tenures(&self.shape),
         }
     }
@@ -4284,6 +4282,8 @@ impl<'c> Fleet<'c> {
             // Two more slots per owned shard bring `az` to 32 tenure slots.
             let owners = fleet.cells.iter().map(|cell| cell.placement.owner);
             members.extend(owners.flat_map(|owner| [owner; 2]));
+            let hosts = fleet.topology.members.len();
+            members.extend(0..hosts);
             if fleet.config.scenario == Scenario::ZonePaused {
                 // The paused host's standbys take its shards over, and every host restarts the shards it holds on its
                 // zone's return: two more slots per host.
@@ -4306,7 +4306,7 @@ impl<'c> Fleet<'c> {
         assert_eq!(
             members.len(),
             fleet.config.slots() as usize,
-            "the checked slots"
+            "the checked slots: on a two-zone layout each member holds one slot past its seeded roles and owned shards, for a takeover of a shard whose standby its zone's reconciler enrolled it as, beside the takeover of the shard its seeded standby role names"
         );
         let returns = fleet.return_slots();
         let planned = u32::try_from(members.len() + returns.len()).unwrap_or(u32::MAX);
