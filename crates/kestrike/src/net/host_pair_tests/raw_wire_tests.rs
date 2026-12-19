@@ -3139,7 +3139,9 @@ fn a_fill_a_second_behind_its_send_is_lost_ahead_of_the_batch_that_would_send_it
 
 /// SPAN and PREPARED: a part runs inside the memory that stood before it. Over the in-memory link, whose own
 /// work is not counted, two rate parts at depth 2, of hits and of fills of a one-datagram and a thirty-datagram
-/// object, with sends the link takes in part, allocate nothing on either end.
+/// object, with sends the link takes in part, allocate nothing on either end. The hits are held exchanges,
+/// their receipts among the part's datagrams, and the responder's transport takes three datagrams of each of
+/// its first eight batches, so the first receipt names three.
 #[test]
 fn a_part_allocates_nothing_on_either_end() {
     let ((mut near, far), probes) = ends_over(16);
@@ -3147,6 +3149,7 @@ fn a_part_allocates_nothing_on_either_end() {
         probe.sent.borrow_mut().reserve(1 << 16);
         probe.stamps.borrow_mut().reserve(1 << 16);
     }
+    probes[1].caps.borrow_mut().extend([3; 8]);
     let far = RefCell::new(far);
     let clock = stepped(|_| far.borrow_mut().answer());
     let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(256));
@@ -3162,6 +3165,11 @@ fn a_part_allocates_nothing_on_either_end() {
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
     let short = probes.iter().any(|probe| probe.sent.borrow().len() > 64);
     assert!(short, "more datagrams than the link holds at once");
+    assert!(probes[1].caps.borrow().is_empty(), "eight capped batches");
+    let sent = probes[0].stamps.borrow();
+    let first = sent.iter().find(|sent| sent.0 == RECEIPT);
+    assert_eq!(first, Some(&(RECEIPT, 0, 3)), "the first window, three");
+    assert_eq!(took_of(&probes[0], HIT), 0, "each hit a held exchange");
 }
 
 /// SPAN and EXCHANGE: a fill whose reply arrives a second behind its send is lost at the reply and sends no
@@ -4378,9 +4386,7 @@ fn took_of(probe: &Probe, kind: u8) -> usize {
 /// under the exchange's sequence, object bytes and word, which names the DATA datagrams its slot has counted
 /// when it leaves. The slot goes on counting while its receipt has still to leave, so one receipt names the
 /// count of two receives where the transport took none between them. A hit that ends at its receive owes no
-/// receipt, and one that ends while its receipt waits sends none. A rate part of held hits, its receipts
-/// among its datagrams, allocates nothing on either end, where the responder's transport takes three
-/// datagrams of each of its first eight batches.
+/// receipt, and one that ends while its receipt waits sends none.
 #[test]
 fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow() {
     let (total, word) = (241_059, 0x1112_1314_1516_1718_u64);
@@ -4440,34 +4446,6 @@ fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow(
     assert!(pinger.end.sending.is_empty() && !pinger.rows[2].lost);
     pinger.flush(0);
     assert_eq!(took_of(&probes[0], RECEIPT), 1, "the long hit's one");
-    drop(pinger);
-    let ((mut near, far), probes) = ends_over(16);
-    for probe in &probes {
-        probe.sent.borrow_mut().reserve(1 << 16);
-        probe.stamps.borrow_mut().reserve(1 << 16);
-    }
-    probes[1].caps.borrow_mut().extend([3; 8]);
-    let far = RefCell::new(far);
-    let clock = stepped(|_| far.borrow_mut().answer());
-    let mut pinger = Pinger::new(&mut near, vec![total, 8076], storage(256));
-    let before = crate::instrument::allocations();
-    pinger.closed(&[row(0, 0, 0), row(0, 1, 1)], false, 2, 60_000, &clock);
-    let allocated = crate::instrument::allocations() - before;
-    assert_eq!(allocated, 0, "allocations inside the held part");
-    assert!(probes[1].caps.borrow().is_empty(), "eight capped batches");
-    let first = probes[0]
-        .stamps
-        .borrow()
-        .iter()
-        .copied()
-        .find(|sent| sent.0 == RECEIPT);
-    assert_eq!(
-        first,
-        Some((RECEIPT, 0, 3)),
-        "the first window arrived three datagrams at a time"
-    );
-    assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
-    assert!(took_of(&probes[0], RECEIPT) > 0 && took_of(&probes[0], HIT) == 0);
 }
 
 /// EXCHANGE and SPAN: a held hit that loses a DATA datagram on the way is sent whole and ends as a row `lost`
