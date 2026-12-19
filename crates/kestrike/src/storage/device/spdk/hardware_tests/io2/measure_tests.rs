@@ -220,11 +220,22 @@ pub(super) struct Run {
     /// The sealed copies of the arm "none"'s samples and of the capture samples.
     copies: (Option<Pinned>, std::cell::OnceCell<Option<Pinned>>),
     tools: Result<Tools, String>,
+    /// Whether the run's end states the arm "none"'s closed spans, counted from its samples, as a run's driver hands them over: set for a run made with samples of its own ([`Run::sampled`]).
+    spanned: bool,
 }
 
 impl Run {
     /// `abandon_us` abandons the capture tenure's pass at that reading.
     pub(super) fn new(abandon_us: Option<u64>) -> Self {
+        Self::made(abandon_us, None)
+    }
+
+    /// [`new`](Self::new) with `samples` as the arm "none"'s samples in the place of the simulated rig's. The run publishes and seals that text, and its end states under `spans` and `saturation` what `phased` and `saturated` count from it, as the driver of a run hands them to its end.
+    pub(super) fn sampled(abandon_us: Option<u64>, samples: Samples) -> Self {
+        Self::made(abandon_us, Some(samples))
+    }
+
+    fn made(abandon_us: Option<u64>, samples: Option<Samples>) -> Self {
         let (state, device) = (Dir::new(), Dir::new());
         let hook = |storage: &crate::storage::Storage<TestPlatform>| {
             super::cell_form::membership(storage).unwrap().abandon();
@@ -233,7 +244,11 @@ impl Run {
             Some(at_us) => hooked(&plan(), &device, at_us, hook),
             None => played(&plan(), &device),
         };
-        let none = five(&device);
+        let mut none = five(&device);
+        let spanned = samples.is_some();
+        if let Some(samples) = samples {
+            none.samples = samples;
+        }
         let sealing =
             OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
         let samples = super::super::cell::record::SAMPLES;
@@ -245,6 +260,7 @@ impl Run {
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
             tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+            spanned,
         }
     }
 
@@ -261,6 +277,10 @@ impl Run {
         capture: bool,
         shape: Option<Value>,
     ) -> Ended {
+        // A run's driver counts the closed spans from the samples of a tenure that ran, and hands its end none for one that did not.
+        let counted = (ran.as_ref().ok()).filter(|_| self.spanned);
+        let spans = counted.map_or(Vec::new(), |ran| phased(&ran.samples));
+        let saturation = counted.and_then(|ran| saturated(&ran.samples, &spans, |_, _| None));
         let end = End {
             inputs,
             kind: "made",
@@ -270,8 +290,8 @@ impl Run {
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
             restart_span_s: 120,
-            saturation: None,
-            spans: &[],
+            saturation,
+            spans: &spans,
             seal: &Pinned::of,
         };
         let released = Ok("ok".to_owned());

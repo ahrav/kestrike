@@ -9,11 +9,14 @@ use serde_json::{Value, json};
 use super::super::cell::exercise::{Scene, check};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::ledger::{Book, Header, Ledger};
-use super::super::cell::ops::Class;
+use super::super::cell::ops::{Class, Op, Outcome};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::record::{Ended, RECORD};
 use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::samples::{FILE_LIMIT, Samples};
+use super::super::cell::tape::Tape;
+use super::super::cell::timed::Sample;
 use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
@@ -21,7 +24,7 @@ use super::measure_tests::{
     CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
 };
 use super::relay::{self, CAPTURED, SUFFIX};
-use super::tenure_tests::{Dir, FIRST_US};
+use super::tenure_tests::{Dir, FIRST_US, TAPE, plan};
 
 /// The arm "none"'s lines of a run with no targets file: the five measures of the arm and the two recovery figures.
 const NONE: [&str; 7] = [
@@ -70,9 +73,93 @@ fn published(inputs: &Inputs, ended: Ended) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// The microseconds of the two recovery figures that [`NONE`]'s lines state: the first recovered hit behind the restart's command, and the refill's last acknowledged fill behind its command.
+const FIRST_HIT_US: u64 = 60_250_999;
+const REFILL_US: u64 = 412_500_000;
+
+/// The arm "none"'s samples of a fixture run: five closed phases whose rows carry the seven lines of [`NONE`], in place of the simulated rig's, whose spans are shorter than the two recovery figures of those lines. The load and the refill each hold one acknowledged fill for each key below the plan's population and no other row; the steady holds two hits and a get of a new key that missed with its acknowledged fill; the saturation holds two hits; and the restart holds one hit that ends [`FIRST_HIT_US`] behind the phase's command. The restart span closes 120 s behind its command, the restart span of the fixture's end, and the refill's last fill ends [`REFILL_US`] behind its command, inside the span.
+fn sampled() -> Samples {
+    let tape = Tape::parse(TAPE).unwrap();
+    let population = plan().population;
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(tape.header(), "made-run-1").unwrap();
+    let row = |op: Op, key: u64, (start_us, end_us): (u64, u64), outcome: Outcome| Sample {
+        intended_us: start_us,
+        start_us,
+        end_us,
+        op,
+        key,
+        bytes: 1 << 20,
+        outcome,
+    };
+    // One acknowledged fill for each key below the population, the last of them ending at `last_us`.
+    let fills = |from_us: u64, last_us: u64| -> Vec<Sample> {
+        let fill = |key: u64| {
+            let end_us = match key + 1 == population {
+                true => last_us,
+                false => from_us + key + 800,
+            };
+            row(Op::Fill, key, (from_us + key, end_us), Outcome::Acked)
+        };
+        (0..population).map(fill).collect()
+    };
+    let mut span = |phase: &'static str, at: (u64, Option<u64>, u64), rows: Vec<Sample>| {
+        let (begin_us, command_us, end_us) = at;
+        samples.begin(phase, begin_us, command_us).unwrap();
+        for row in rows {
+            samples.take(row).unwrap();
+        }
+        samples.end(end_us).unwrap();
+    };
+    span(
+        "load",
+        (5_000_000, None, 5_010_000),
+        fills(5_000_000, 5_009_000),
+    );
+    let steady = vec![
+        row(Op::Get, 4, (6_000_000, 6_000_284), Outcome::Hit),
+        row(Op::Get, population, (6_333_333, 6_333_617), Outcome::Miss),
+        row(Op::Fill, population, (6_333_627, 6_334_517), Outcome::Acked),
+        row(Op::Get, 0, (6_666_666, 6_666_950), Outcome::Hit),
+    ];
+    span("steady", (6_000_000, None, 8_000_000), steady);
+    let saturation = vec![
+        row(Op::Get, 7, (8_100_000, 8_300_000), Outcome::Hit),
+        row(Op::Get, 1, (8_300_000, 8_500_000), Outcome::Hit),
+    ];
+    span("saturation", (8_100_000, None, 9_100_000), saturation);
+    let command_us = 9_200_050;
+    let recovered = row(
+        Op::Get,
+        4,
+        (command_us, command_us + FIRST_HIT_US),
+        Outcome::Hit,
+    );
+    let restart = (9_200_000, Some(command_us), command_us + 120_000_000);
+    span("restart", restart, vec![recovered]);
+    let command_us = 130_000_040;
+    let refill = (130_000_000, Some(command_us), command_us + REFILL_US + 60);
+    span(
+        "refill",
+        refill,
+        fills(command_us + 60, command_us + REFILL_US),
+    );
+    samples
+}
+
+/// A fixture run: both arms over the simulated rig, with [`sampled`] as the arm "none"'s samples, so that its end states the spans a run's driver counts from that text. `abandon_us` abandons the capture tenure's pass at that reading.
+fn run_abandoned(abandon_us: Option<u64>) -> Run {
+    Run::sampled(abandon_us, sampled())
+}
+
+/// A fixture run whose capture pass runs to its end ([`run_abandoned`]).
+fn run() -> Run {
+    run_abandoned(None)
+}
+
 /// [`WHOLE`] preserves the published text of a complete two-arm run for reuse across cases.
 static WHOLE: LazyLock<String> = LazyLock::new(|| {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     published(&inputs, run.ended(&inputs, Ok(&run.none), true));
@@ -81,6 +168,41 @@ static WHOLE: LazyLock<String> = LazyLock::new(|| {
 
 fn whole() -> Value {
     serde_json::from_str(&WHOLE).unwrap()
+}
+
+/// The fixture's record states what a run's end forms from the arm "none"'s samples: the five closed phases' entries under `spans`, each with the count of its rows and its length, and the saturation span. The entries carry the seven lines of [`NONE`]: a hit and an acknowledged fill in `steady`, hits in `saturation`, one acknowledged fill for each key below the population in `load` and in `refill` and no other row there, a hit in `restart`, and a `restart` and a `refill` span no shorter than the two recovery figures. Both capture spans state hits, which the capture tenure sampled over the simulated rig.
+#[test]
+fn the_fixture_s_record_states_the_spans_its_end_counted_from_the_arm_none_s_samples() {
+    let whole = whole();
+    let entry = |phase: &str, length_us: u64, counts: [u64; 2]| {
+        json!({
+            "phase": phase, "length_us": length_us, "completed": counts[0], "hits": counts[1],
+            "refused": 0, "failed": 0, "fills_refused": 0, "fills_failed": 0,
+        })
+    };
+    let stated = json!([
+        entry("load", 10_000, [8, 0]),
+        entry("steady", 2_000_000, [4, 2]),
+        entry("saturation", 1_000_000, [2, 2]),
+        entry("restart", 120_000_050, [1, 1]),
+        entry("refill", REFILL_US + 100, [8, 0]),
+    ]);
+    assert_eq!(whole["spans"], stated, "{whole}");
+    assert!(whole["spans"][3]["length_us"].as_u64() >= Some(FIRST_HIT_US));
+    assert!(whole["spans"][4]["length_us"].as_u64() >= Some(REFILL_US));
+    assert_eq!(whole["first_recovered_hit"], json!(60.250999), "{whole}");
+    assert_eq!(whole["refill_time"], json!(412.5), "{whole}");
+    let saturation = &whole["saturation"];
+    let counted = (&saturation["completed"], &saturation["hits"]);
+    assert_eq!(counted, (&json!(2), &json!(2)), "{whole}");
+    assert_eq!(saturation["length_us"], 1_000_000, "{whole}");
+    let capture = whole["capture"]["spans"].as_array().expect("the spans");
+    let phases: Vec<&Value> = capture.iter().map(|span| &span["phase"]).collect();
+    assert_eq!(phases, ["steady", "saturation"], "{whole}");
+    for span in capture {
+        assert!(span["hits"].as_u64() >= Some(1), "{span}");
+    }
+    assert_eq!(checked(holding().path()).0, 0, "the checker reads it");
 }
 
 /// Each case can modify its copy of [`WHOLE`] independently.
@@ -123,7 +245,7 @@ fn checked_under(var: &dyn Fn(&str) -> Option<OsString>) -> (i32, Option<Value>)
 /// A run that ended with exit 0, no cut and a relayed line of every row each arm owes reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The record states for each arm the ids it relayed, the two recovery lines among the arm "none"'s, and the ids it owes. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
 #[test]
 fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -170,7 +292,7 @@ const ONE_ROW: [&str; 3] = [NONE[2], NONE[5], NONE[6]];
 /// `ok` reads the ids each arm relayed against the ids it owes: the arm "none" of this record relayed one of its five rows, `hit-throughput`, beside its two recovery lines, and the capture arm all three of its own, so the run reads `judged:lines`, though it ended with exit 0, no cut and a line of each arm. The judge drops a percentile with too few counted samples and still exits 0, so such a run is one a count of lines cannot tell from a whole one.
 #[test]
 fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_judged_lines() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge_with(&inputs, &ONE_ROW, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -212,7 +334,7 @@ fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_judged_lines() {
 /// A capture arm that relayed two of its three rows reads `judged:lines` beside an arm "none" that relayed all five of its own: the capture judge of this run printed no line of `hit-latency-p99`.
 #[test]
 fn a_run_whose_capture_arm_relayed_two_of_its_three_rows_reads_judged_lines() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     let two: Vec<&str> = (CAPTURE_LINES.iter().copied())
         .filter(|line| !line.contains("made.hit-latency-p99\""))
@@ -254,7 +376,7 @@ fn a_record_with_no_targets_file_owes_the_rows_of_its_kind_whatever_owed_it_stat
     let runs: [(&str, &[&str], &[&str]); 2] =
         [("none", &ONE_ROW, &CAPTURE_LINES), ("capture", &NONE, &two)];
     for (arm, none, capture) in runs {
-        let run = Run::new(None);
+        let run = run();
         let inputs = inputs(run.state.path(), false);
         stand_in(&inputs, capture, 0);
         let lines: String = none.iter().map(|line| format!("{line}\n")).collect();
@@ -317,7 +439,7 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
  {"id": "made.hit-latency-p50-capture", "value": 0.4},
  {"id": "made.hit-throughput-capture", "value": 8}
 ]}"#;
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), ROWS).unwrap();
     let owed = (
@@ -386,7 +508,7 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
 /// A run whose record states a cut reads `judged:cut`, and so does one whose record states an exit other than 0 with no cut, here a refused judge of the arm "none", whose result still states the restart's open. A run cut ahead of its first open states no open.
 #[test]
 fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Err("the bind: refused".to_owned()), true);
@@ -421,7 +543,7 @@ fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
 /// A run whose capture lines were withheld under the 95 percent rule reads `judged:capture-withheld`, with the arm "none"'s figures and the restart's open as the record states them.
 #[test]
 fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withheld() {
-    let mut run = Run::new(None);
+    let mut run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let span = &mut run.capture.spans[1];
@@ -456,8 +578,8 @@ fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withhe
 /// A run that lacks the capture arm's lines for another cause than the share rule reads `judged:lines`: a capture judge that refused, and a pass that ended early, whose word is `cut` while the record's own `cut` is null.
 #[test]
 fn a_run_that_lacks_an_arm_s_lines_for_another_cause_reads_judged_lines() {
-    let refused = Run::new(None);
-    let early = Run::new(Some(FIRST_US + 600_000));
+    let refused = run();
+    let early = run_abandoned(Some(FIRST_US + 600_000));
     for (run, status, word) in [(&refused, 3, "judge"), (&early, 0, "cut")] {
         let inputs = inputs(run.state.path(), false);
         judge(&inputs, status);
@@ -811,7 +933,7 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
 /// A failed seal preserves both arms' members, the `printed` flags and the ids among them, even though the record reports zero `measures`. The checker accepts the exit-1 record with `reason_code` `judged:cut` and rejects the same record with exit 0.
 #[test]
 fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -849,7 +971,7 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
 /// A run whose standard output refused its lines reads `judged:cut`: the measure case publishes its record ahead of the lines' delivery and, where a write of them fails, publishes it once more with exit 1 and the error's kind under `undelivered`, so the record of a command that ended with status 1 and delivered no output does not read `ok`. That second record keeps its `arms` and its `seen` as the first stated them, both arms printed and both events seen beside their figures, and `RESULT` states both recovery figures as null for it: a record whose exit is not 0 restates none. The record's `undelivered` is held to null or a text.
 #[test]
 fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -972,7 +1094,7 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
 /// A run whose first figure equals the restart span reads `ok` and prints no first hit: the judge's line reads the span's seconds where no hit was recovered inside the span, so the record states the recovered hit as not seen, and the case prints null where the span's milliseconds stand in the record. The run's lines hold no line of the refill, so the record states the refill as not seen and the case prints null for it as well.
 #[test]
 fn a_run_whose_first_figure_equals_the_restart_span_prints_no_first_hit_beside_ok() {
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     let span = r#"MEASURE {"target": "made.first-recovered-hit", "value": 120.000000, "low": 120.000000, "high": 120.000000}"#;
     let lines = [NONE[0], NONE[1], NONE[2], NONE[3], NONE[4], span];
@@ -1652,18 +1774,17 @@ fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
     assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
 }
 
-/// `restarted` sets the record's `spans` to the five phases' entries, with `hits` as the hits of the `restart` entry.
+/// `restarted` sets the `hits` of the `restart` entry of the record's `spans` to `hits`. The record's `spans` are the fixture's: the five phases' entries as the run's end counted them from the arm "none"'s samples ([`sampled`]), which stay as they stand.
 fn restarted(record: &mut Value, hits: u64) {
-    let span = |phase: &str, hits: u64| {
-        json!({
-            "phase": phase, "length_us": 120_000_000_u64, "completed": 6, "hits": hits,
-            "refused": 0, "failed": 0, "fills_refused": 0, "fills_failed": 0,
-        })
-    };
-    let gets = [("load", 0), ("steady", 6), ("saturation", 6)];
-    let after = [("restart", hits), ("refill", 0)];
-    let spans = gets.into_iter().chain(after);
-    record["spans"] = spans.map(|(phase, hits)| span(phase, hits)).collect();
+    let phases: Vec<&Value> = (record["spans"].as_array()).map_or(Vec::new(), |spans| {
+        spans.iter().map(|span| &span["phase"]).collect()
+    });
+    assert_eq!(
+        phases,
+        ["load", "steady", "saturation", "restart", "refill"],
+        "the fixture's five entries"
+    );
+    record["spans"][3]["hits"] = hits.into();
 }
 
 /// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`, and so does a `restart` span whose `hits` are no unsigned whole number or are not stated. The checker rejects the record with status 1. The checker accepts the same flag when `spans` is empty and `exit` is 0.
@@ -1672,10 +1793,13 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     let dir = holding();
     let state = dir.path();
     let whole = whole();
-    assert_eq!(whole["spans"], json!([]), "{whole}");
+    assert_eq!(whole["spans"][3]["phase"], "restart", "{whole}");
+    assert_eq!(whole["spans"][3]["hits"], 1, "{whole}");
     assert_eq!(whole["seen"]["first_recovered_hit"], true, "{whole}");
     let read = (0, Some((json!(60250), json!(412.5))));
     assert_eq!(figured(state, &|_| {}), read, "the whole record");
+    let unlisted = figured(state, &|record| record["spans"] = json!([]));
+    assert_eq!(unlisted, read, "no entry of spans");
     let empty = figured(state, &|record| restarted(record, 0));
     assert_eq!(empty, (1, None), "exit 0: a restart span of no hit");
     let exit = figured(state, &|record| {
@@ -1967,7 +2091,7 @@ fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_l
     }
     assert_eq!(source.matches("the last line's delivery").count(), 0);
     assert_eq!(source.matches("were not delivered states").count(), 0);
-    let run = Run::new(None);
+    let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -2092,7 +2216,7 @@ fn a_targets_sha256_that_is_neither_null_nor_a_digest_is_refused_beside_either_c
 
 /// The share rule withholds the capture arm in [`SHARED`] because the `saturation` span's `in_flight_us` falls one microsecond below `ceil(0.95 × length_us)`.
 static SHARED: LazyLock<String> = LazyLock::new(|| {
-    let mut run = Run::new(None);
+    let mut run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let span = &mut run.capture.spans[1];
@@ -2432,7 +2556,7 @@ fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_
 /// A published record of a run whose pass ended early states one text under `capture.cut` and `capture.pass.ended`, withholds its capture arm with the word `cut` and reads `judged:lines`.
 #[test]
 fn a_run_whose_pass_ended_early_states_both_texts_and_reads_judged_lines() {
-    let run = Run::new(Some(FIRST_US + 600_000));
+    let run = run_abandoned(Some(FIRST_US + 600_000));
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
