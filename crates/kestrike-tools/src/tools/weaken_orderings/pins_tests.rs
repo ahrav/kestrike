@@ -355,8 +355,9 @@ fn a_bare_value_that_opens_with_a_yaml_indicator_is_refused_by_name_and_asks_for
 /// hand on the top-level one. So is `RUSTUP_TOOLCHAIN`, under which rustup starts another
 /// toolchain than `STABLE` names, in every form but the one that hands the job the
 /// workflow's own `STABLE`. The name is found as a key in a block mapping, in a flow mapping
-/// and in quotes. A name that is no pin, a pin's name inside a longer name or behind a `$`,
-/// a colon with no blank behind it, as a shell's default, and a comment's line are none; the
+/// and in quotes, and in quotes also with no blank behind its colon, as a flow mapping of
+/// JSON's form writes a key. A name that is no pin, a pin's name inside a longer name or behind a `$`,
+/// a bare name's colon with no blank behind it, as a shell's default, and a comment's line are none; the
 /// checkout's own workflow, whose steps set `CARGO_BUILD_JOBS` and `RUSTUP_TOOLCHAIN` as its
 /// `STABLE`, is read.
 #[test]
@@ -386,6 +387,16 @@ fn a_pin_stated_again_behind_the_jobs_is_refused_by_its_name_and_line() {
             "        env: {\"KANI\": x}",
             "KANI",
             "        env: {\"KANI\": x}",
+        ),
+        (
+            "        env: {\"STABLE\":\"1.80.0\"}",
+            "STABLE",
+            "        env: {\"STABLE\":\"1.80.0\"}",
+        ),
+        (
+            "        env: {'NIGHTLY':other, A: b}",
+            "NIGHTLY",
+            "        env: {'NIGHTLY':other, A: b}",
         ),
         (
             "        env:\n          'LLVM' : x",
