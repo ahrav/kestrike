@@ -449,6 +449,43 @@ impl Relisted {
     }
 }
 
+/// LEFTOVER-DETACH: a displaced volume's attachment that outlives the loss flip. A read of the volume record showed
+/// it retired, naming `shard`, with `host`'s entry `seq` bound to `instance`, and a read of `shard`'s record behind
+/// it showed that record name `volume` in no role. The graceful detach of a listed attachment of `instance` takes
+/// this witness, so an instance that relists on the displaced volume after the fence's listings, whose entry the
+/// flip's mark ended, is detached behind the flip. A retired record takes no new entry and no shard record names it
+/// again, so the two reads stand for every later step that takes the witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leftover {
+    shard: Shard,
+    volume: VolumeId,
+    host: Host,
+    seq: u32,
+    instance: InstanceId,
+}
+
+impl Leftover {
+    pub fn shard(&self) -> Shard {
+        self.shard
+    }
+
+    pub fn volume(&self) -> VolumeId {
+        self.volume
+    }
+
+    pub fn host(&self) -> Host {
+        self.host
+    }
+
+    pub fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    pub fn instance(&self) -> InstanceId {
+        self.instance
+    }
+}
+
 /// A volume record entry as its `AttachmentEvent`'s `(host, seq, instance)`.
 pub type BoundEntry = (Host, u32, Option<InstanceId>);
 
@@ -1634,6 +1671,50 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let (seq, instance) = relist_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
+            volume,
+            host,
+            seq,
+            instance,
+        })
+    }
+
+    /// LEFTOVER-DETACH: the witness the detach of `instance`'s attachment of `volume` takes, from a read of the volume
+    /// record that shows it retired, naming a shard, with an entry bound to `instance`, the latest such entry's host
+    /// and sequence number, and a read of that shard's record behind it that names `volume` neither active nor spare.
+    /// The detach call that takes the witness runs under [`StandbyGate`].
+    ///
+    /// # Errors
+    ///
+    /// The store client's errors; [`ReconcileError::Conflict`] when the volume record is short of retired, names no
+    /// shard or holds no entry bound to `instance`, and when the shard record names `volume` active or spare;
+    /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach.
+    pub fn leftover(
+        &mut self,
+        _gate: &StandbyGate,
+        volume: VolumeId,
+        instance: InstanceId,
+    ) -> Result<Leftover, ReconcileError> {
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        let held = read.value();
+        let shard = held.shard.ok_or(ReconcileError::Conflict)?;
+        if held.state < VolumeState::Retired {
+            return Err(ReconcileError::Conflict);
+        }
+        let bound = held
+            .events
+            .iter()
+            .rev()
+            .find(|entry| entry.instance == Some(instance));
+        let entry = bound.ok_or(ReconcileError::Conflict)?;
+        let (host, seq) = (entry.host, entry.seq);
+        let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
+        shared(&record)?;
+        let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
+        if record.active == volume || spare {
+            return Err(ReconcileError::Conflict);
+        }
+        Ok(Leftover {
+            shard,
             volume,
             host,
             seq,

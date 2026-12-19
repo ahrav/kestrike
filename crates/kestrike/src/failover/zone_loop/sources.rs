@@ -5,7 +5,9 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{DeposedInstance, Detachable, DisplacedInstance, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -131,13 +133,15 @@ pub trait Attacher {
 
 /// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
 /// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
-/// ([`DisplacedInstance`]), or the owner's ended entry under the takeover fence ([`DeposedInstance`]).
+/// ([`DisplacedInstance`]), the owner's ended entry under the takeover fence ([`DeposedInstance`]), or an attachment
+/// of a retired displaced volume that no shard record names ([`Leftover`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
     Displaced(DisplacedInstance<'a>),
     Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -147,6 +151,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.volume(),
             Self::Displaced(witness) => witness.volume(),
             Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -156,6 +161,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.instance(),
             Self::Displaced(witness) => witness.instance(),
             Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }

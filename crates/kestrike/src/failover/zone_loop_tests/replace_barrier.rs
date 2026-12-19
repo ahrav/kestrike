@@ -1003,3 +1003,76 @@ fn a_relisting_seen_on_an_attacher_wait_writes_the_barrier() {
 fn a_relisting_seen_on_a_spent_tick_writes_the_barrier() {
     barred_ahead_of_the_fence(Ahead::Budget);
 }
+
+/// The readable instances the world's row of `volume` lists attached.
+fn attached(cell: &Cell, volume: VolumeId) -> Vec<InstanceId> {
+    let rows = cell.fixture.world.volumes.iter();
+    let row = rows.clone().find(|row| row.volume == volume).unwrap();
+    let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
+    ids.collect()
+}
+
+/// LEFTOVER-DETACH behind the release-first order: a flip commit parked at the witness's version lands before any
+/// loop lists the displaced owner again, so the flip commits over the relisting and the displaced record retires
+/// with the mark. The reconciliation behind the flip then detaches the relisted owner from the retired volume: the
+/// world's listing of the volume drops it within the ticks of a settle period, and the world's checks, which hold
+/// the detach to a retired volume no shard record names, record no break. In the second arm the first detach reads
+/// unknown and leaves the owner attached, and the loop restarts, so the detach behind it comes from the survey and
+/// the records alone. Without the leftover detach the owner stays listed on the retired volume and the zone double
+/// admits its I/O.
+fn a_relisting_behind_a_committed_flip_is_detached(restarted: bool) {
+    use super::super::world::DetachFault;
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    if restarted {
+        let unknown = DetachFault::Unknown { detached: false };
+        cell.fixture.world.faults.detach.push_back(unknown);
+    }
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    let retired = turn(&mut cell);
+    flipped_once(&cell, &lost);
+    let mut detaches: Vec<_> = retired.detaches;
+    if restarted {
+        assert_eq!(
+            detaches,
+            [(lost.active, owner)],
+            "the first leftover detach"
+        );
+        assert!(attached(&cell, lost.active).contains(&owner));
+        cell.restart();
+    }
+    for _ in 0..SETTLE_US / (10 * S) {
+        if !attached(&cell, lost.active).contains(&owner) {
+            break;
+        }
+        let turned = turn(&mut cell);
+        detaches.extend(turned.detaches);
+    }
+    let sent = 1 + usize::from(restarted);
+    assert_eq!(detaches, vec![(lost.active, owner); sent], "{restarted}");
+    assert!(
+        !attached(&cell, lost.active).contains(&owner),
+        "{restarted}: the relisted owner stays attached to the retired volume"
+    );
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    cell.clean();
+}
+
+#[test]
+fn the_reconciliation_behind_a_flip_detaches_an_owner_relisted_on_the_retired_volume() {
+    a_relisting_behind_a_committed_flip_is_detached(false);
+}
+
+#[test]
+fn a_restarted_loop_detaches_an_owner_relisted_on_the_retired_volume() {
+    a_relisting_behind_a_committed_flip_is_detached(true);
+}

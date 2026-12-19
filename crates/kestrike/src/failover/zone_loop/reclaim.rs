@@ -42,7 +42,7 @@
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
@@ -357,6 +357,78 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
     /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
+    /// LEFTOVER-DETACH: the reconciliation behind a loss flip that retires an instance listed on the displaced volume
+    /// after the fence's listings. For each row of the survey's whole volume listing whose volume no shard record of
+    /// the survey names active or spare, and for each readable instance the row shows outside the spacing of
+    /// DETACH-LISTED, the step reads the witness ([`Reconciler::leftover`]): the volume record retired, naming a
+    /// shard, with an entry bound to the instance, and that shard's record naming the volume in no role. It then lists
+    /// the volume's attachments and, where that listing shows the instance, sends one graceful detach, one shared call
+    /// each, whose request time joins the per-volume, per-instance map the reclaim steps and the fence keep. The rows
+    /// come from the survey, so a restarted loop finds the same attachments with no memory of the flip. A witness the
+    /// records refuse, a failed listing and a spent call budget send nothing.
+    ///
+    /// [`Reconciler::leftover`]: crate::failover::reconcile::Reconciler::leftover
+    pub(super) fn leftovers(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &mut Tick<'_>,
+        budget: &mut Budget,
+        effects: &mut (impl Attacher + ControlPlane),
+    ) {
+        let Ok(rows) = tick.view.volumes.as_ref() else {
+            return;
+        };
+        let records = tick
+            .view
+            .shards
+            .iter()
+            .filter_map(|held| held.records.as_ref().ok()?.as_ref());
+        let named: BTreeSet<VolumeId> = (records.flat_map(|held| {
+            let spare = held.record.spare.map(|(spare, _)| spare);
+            [Some(held.record.active), spare]
+        }))
+        .flatten()
+        .collect();
+        let mut due: Vec<(VolumeId, InstanceId)> = (rows.iter())
+            .filter(|row| !named.contains(&row.volume))
+            .flat_map(|row| {
+                let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
+                ids.map(|instance| (row.volume, instance))
+            })
+            .collect();
+        due.sort_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
+        due.dedup();
+        for (volume, instance) in due {
+            if self.detach_settling(&(volume, instance), tick.now_us) {
+                continue;
+            }
+            let witness = match self.reconciler.leftover(gate, volume, instance) {
+                Ok(witness) => witness,
+                Err(ReconcileError::Conflict) => continue,
+                Err(error) => {
+                    self.failed(error);
+                    continue;
+                }
+            };
+            let Ok(ids) = effects.attachments(&volume) else {
+                continue;
+            };
+            self.saw(&mut tick.fresh, volume, &ids);
+            if !ids.iter().any(|id| id == instance.as_str()) {
+                continue;
+            }
+            if !budget.spend_shared_call() {
+                return;
+            }
+            effects.detach(Witness::Leftover(&witness));
+            let sent = Sent {
+                at_us: tick.now_us,
+                returned_us: None,
+            };
+            self.detached.insert((volume, instance), sent);
+        }
+    }
+
     pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
         let settle_us = self.bounds.config().detach_settle_us;
         let last = self.detached.get(entry);

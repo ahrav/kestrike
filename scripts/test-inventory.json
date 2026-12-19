@@ -1993,6 +1993,8 @@
             "failover::zone_loop::tests::replace::barrier::a_relisting_seen_on_an_unlisted_wait_writes_the_barrier",
             "failover::zone_loop::tests::replace::barrier::a_relisting_seen_on_an_attacher_wait_writes_the_barrier",
             "failover::zone_loop::tests::replace::barrier::a_relisting_seen_on_a_spent_tick_writes_the_barrier",
+            "failover::zone_loop::tests::replace::barrier::the_reconciliation_behind_a_flip_detaches_an_owner_relisted_on_the_retired_volume",
+            "failover::zone_loop::tests::replace::barrier::a_restarted_loop_detaches_an_owner_relisted_on_the_retired_volume",
             "failover::zone_loop::tests::replace::fence::a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again",
             "failover::zone_loop::tests::replace::fence::a_hold_latched_behind_the_fence_writes_no_flip_until_its_release",
             "failover::zone_loop::tests::replace::fence::a_loss_that_stops_reading_confirmed_waits_with_its_fence_kept_and_alarms_at_the_bound",

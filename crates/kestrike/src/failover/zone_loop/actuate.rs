@@ -1007,6 +1007,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // LEFTOVER-DETACH in `zone_loop::reclaim`: behind the steps, the calls they left detach a retired displaced
+        // volume's attachments.
+        self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {
