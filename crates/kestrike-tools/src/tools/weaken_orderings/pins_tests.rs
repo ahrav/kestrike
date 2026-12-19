@@ -356,10 +356,12 @@ fn a_bare_value_that_opens_with_a_yaml_indicator_is_refused_by_name_and_asks_for
 /// toolchain than `STABLE` names, in every form but the one that hands the job the
 /// workflow's own `STABLE`. The name is found as a key in a block mapping, in a flow mapping
 /// and in quotes, and in quotes also with no blank behind its colon, as a flow mapping of
-/// JSON's form writes a key. A name that is no pin, a pin's name inside a longer name or behind a `$`,
+/// JSON's form writes a key, and as an explicit key, behind a `?` at its line's start, whose
+/// value stands on the next line. A name that is no pin, a pin's name inside a longer name or behind a `$`,
 /// a bare name's colon with no blank behind it, as a shell's default, and a comment's line are none; the
 /// checkout's own workflow, whose steps set `CARGO_BUILD_JOBS` and `RUSTUP_TOOLCHAIN` as its
-/// `STABLE`, is read.
+/// `STABLE`, is read. The jobs open at the key `jobs` with its colon, with blanks between the
+/// two as with none.
 #[test]
 fn a_pin_stated_again_behind_the_jobs_is_refused_by_its_name_and_line() {
     let behind = |line: &str| {
@@ -397,6 +399,16 @@ fn a_pin_stated_again_behind_the_jobs_is_refused_by_its_name_and_line() {
             "        env: {'NIGHTLY':other, A: b}",
             "NIGHTLY",
             "        env: {'NIGHTLY':other, A: b}",
+        ),
+        (
+            "        env:\n          ? STABLE\n          : \"1.80.0\"",
+            "STABLE",
+            "          ? STABLE",
+        ),
+        (
+            "        env:\n          ? 'NIGHTLY' # the key\n          : other",
+            "NIGHTLY",
+            "          ? 'NIGHTLY' # the key",
         ),
         (
             "        env:\n          'LLVM' : x",
@@ -442,6 +454,7 @@ fn a_pin_stated_again_behind_the_jobs_is_refused_by_its_name_and_line() {
         "        env:\n          CARGO_BUILD_JOBS: \"2\"",
         "        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}",
         "        env:\n          MY_STABLE: x\n          STABLE_TOO: y",
+        "        env:\n          ? MY_STABLE\n          : x\n          ? STABLE_TOO\n          : y",
         "      # STABLE: a comment of the job\n        # NIGHTLY: one of a step",
         "        run: rustup toolchain install \"$STABLE\" \"${NIGHTLY:-none}\" $STABLE: x",
     ] {
@@ -452,6 +465,12 @@ fn a_pin_stated_again_behind_the_jobs_is_refused_by_its_name_and_line() {
         scalars(&returned).is_err(),
         "a carriage return ends a line as a line feed does"
     );
+    let spaced = behind("      STABLE: x").replace("\njobs:", "\njobs \t:");
+    let refused =
+        scalars(&spaced).expect_err("the jobs behind a key with blanks ahead of its colon");
+    assert!(refused.contains(", which names STABLE: "), "{refused}");
+    let other = behind("      STABLE: x").replace("\njobs:", "\njobsite:");
+    assert_eq!(scalars(&other), Ok(top.clone()), "a longer key than jobs");
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let own = std::fs::read_to_string(top.join(".github/workflows/agent-checks.yml"));
     let own = own.expect("the checkout's workflow reads");
