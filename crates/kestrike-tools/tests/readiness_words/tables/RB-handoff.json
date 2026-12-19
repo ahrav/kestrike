@@ -370,9 +370,10 @@
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Retry or reconcile"}],
    "in": ["A resend follows a read, never elapsed time alone.",
-          "Where the Deviation has the responder wait and send again, the resend follows a read that shows the end of what the refusal waits for, or, behind `Refused` with `spacing`, the rest of `{wave_spacing_us}` since the earlier admission on the owner host; where no read shows that admission's time, the whole bound counted from the refusal's deciding tick covers the rest.",
+          "Where the Deviation has the responder wait and send again, the resend follows a read that shows the end of what the refusal waits for, or, behind `Refused` with `spacing`, the rest of `{wave_spacing_us}` since the earlier admission on the owner host; where no read shows that admission's time, the whole bound counted from the read of the `spacing` decision covers the rest, and no count runs from the time a document publishes for the deciding tick, which can stand ahead of an admission that tick made.",
           "While a submission of this run is unaccounted for, send no further request for the shard.",
-          "No record of this step is edited on a timer (Evidence)."]},
+          "No record of this step is edited on a timer (Evidence)."],
+   "out": ["counted from the refusal's deciding tick"]},
   {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
@@ -434,5 +435,13 @@
   {"case": "a_committed_handoff_records_each_submission_before_its_decision_and_keeps_the_lock_while_one_is_unaccounted_for",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "pub fn rebuild("}, {"before": "\n    }\n"}],
-   "count": {"self.actions = actions;": 1, "self.rebuilt = true;": 1}}
+   "count": {"self.actions = actions;": 1, "self.rebuilt = true;": 1}},
+  {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
+   "document": "crates/kestrike/src/failover/rollout/gate.rs",
+   "region": [{"after": "fn handoff("}, {"before": "\n    }\n"}],
+   "count": {"admitted_us: observation.now_us,": 1}},
+  {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
+   "document": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+   "region": [{"after": "fn admits("}, {"before": "\n    }\n"}],
+   "count": {"let elapsed = now_us.checked_sub(surveyed_us).ok_or(Discard::Rewound)?;": 1, "if elapsed >= self.bounds.config().tick_us {": 1}}
 ]}

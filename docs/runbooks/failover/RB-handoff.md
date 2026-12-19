@@ -210,9 +210,10 @@
   A resend follows a read, never elapsed time alone. Where the Deviation has the responder wait and send again,
   the resend follows a read that shows the end of what the refusal waits for, or, behind `Refused` with
   `spacing`, the rest of `{wave_spacing_us}` since the earlier admission on the owner host; where no read shows
-  that admission's time, the whole bound counted from the refusal's deciding tick covers the rest. While a
-  submission of this run is unaccounted for, send no further request for the shard. No record of this step is
-  edited on a timer (Evidence).
+  that admission's time, the whole bound counted from the read of the `spacing` decision covers the rest, and no
+  count runs from the time a document publishes for the deciding tick, which can stand ahead of an admission
+  that tick made. While a submission of this run is unaccounted for, send no further request for the shard. No
+  record of this step is edited on a timer (Evidence).
 - **Rollback or roll-forward:** before the withdrawal the owner resumes in place.
 - **Evidence:** for each submission, in this order: the request id, the shard and the `(g, E)` it names, and the
   time; the enqueue result against that id; the deciding tick and the decision; and the actual target, the target
