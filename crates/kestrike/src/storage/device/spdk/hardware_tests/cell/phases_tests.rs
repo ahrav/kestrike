@@ -82,7 +82,7 @@ pub(crate) fn plan() -> Plan {
 
 fn run_with(plan: &Plan, tape: &str, scratch: &Scratch, step_us: u64) -> (Ran, Vec<u8>) {
     let tape = Tape::parse(tape).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let cap = plan.shape.bytes as usize;
@@ -354,7 +354,7 @@ fn strained<const POLLS: usize>(
         exchange,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::<POLLS>::patient(&arena, &plan.shape, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
@@ -763,7 +763,7 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
 }
 
 /// On the simulated disk, poll `WARM_TURNS` completes the warm load of `WARM_TAPE`'s checkpoint.
-const WARM_TURNS: usize = 12;
+const WARM_TURNS: usize = 11;
 
 /// When the rig's patience is one poll short of the warm load but the restart span covers it, the restart opens warm on a single attach and hits a loaded key before the span ends.
 #[test]
@@ -1650,7 +1650,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
         };
         let scratch = Scratch::new();
         state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
-        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
         rig.media.borrow_mut().fill(MARKER);
         let now = Cell::new(FIRST_US);
@@ -1670,7 +1670,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
 fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_closed() {
     let (plan, scratch) = (plan(), Scratch::new());
     let tape = Tape::parse(TAPE).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || None);
     assert_eq!(cut_of(&ran), Some("clock"));
@@ -4027,7 +4027,7 @@ type Stepped = Vec<(u64, usize)>;
 
 fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped, Vec<String>) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let steps = rig.steps.clone();
@@ -4059,7 +4059,7 @@ fn released_over(
     lends_from_us: Option<u64>,
 ) -> (Ran, String) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(tape).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     rig.exchange = lends_from_us.map(|from_us| (from_us, Exchange::lending(HELD_TURNS)));
@@ -4177,7 +4177,7 @@ fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenu
 #[test]
 fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next_phase_s_begin() {
     let (plan, scratch, tape) = (plan(), Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let ran = gated(&mut rig, scratch.path(), &plan, &tape, walled(&now), None);
@@ -4202,7 +4202,7 @@ fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     assert_eq!(
         digest,
-        "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90"
+        "77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f"
     );
 }
 

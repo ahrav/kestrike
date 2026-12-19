@@ -518,6 +518,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
             "session": first.session,
             "owner_file": false,
             "fallback": null,
+            "warm_reads_peak": null,
             "authority": "fixture",
             "coverage": "harness",
         })
@@ -543,20 +544,24 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     );
     assert!(second.owner_file && !second.fallback);
     assert!(second.session > Some(file.session));
-    assert_eq!(
-        second.json(),
-        serde_json::json!({
-            "open": "warm",
-            "reason_code": "Open",
-            "format_version": 0x8004,
-            "generation": 3,
-            "session": second.session,
-            "owner_file": true,
-            "fallback": null,
-            "authority": "fixture",
-            "coverage": "harness",
-        })
-    );
+    let peak = super::binding::warm_reads_peak(tenure.volume());
+    assert!(peak.is_none_or(|peak| peak == 1), "{peak:?}");
+    assert_eq!(second.warm_reads_peak, peak);
+    let mut stated = serde_json::json!({
+        "open": "warm",
+        "reason_code": "Open",
+        "format_version": 0x8004,
+        "generation": 3,
+        "session": second.session,
+        "owner_file": true,
+        "fallback": null,
+        "authority": "fixture",
+        "coverage": "harness",
+    });
+    if let Some(peak) = peak {
+        stated["warm_reads_peak"] = peak.into();
+    }
+    assert_eq!(second.json(), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -1992,7 +1997,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     );
 }
 
-const WARM_STEPS: usize = 12;
+const WARM_STEPS: usize = 11;
 
 fn stopped_clean<'a>(arena: &'a BufferArena<TestPlatform>, dir: &std::path::Path) -> Sim<'a> {
     let mut sim = Sim::new(arena, shape().bytes);
@@ -2029,9 +2034,14 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
     let short = Scratch::new();
     let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, short.path()));
     let storages = Storages::default();
-    let (record, _tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
-    assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
-    assert_eq!(record.reason_code, "Bootstrapping");
+    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Cold, "Bootstrapping", true),
+        "{record:?}"
+    );
+    let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+    assert_eq!(record.session, Some(tenure.volume().session()));
 }
 
 struct Turns {
@@ -2185,6 +2195,95 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
     };
     assert_eq!((polls(&seen), polls(&seen[replay..])), (WARM_STEPS, 0));
     stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+super::binding::head_form! {
+    const DEEP_STEPS: usize = 199;
+
+    /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
+    fn deep_shape() -> Shape {
+        let class = Class {
+            metadata: 64,
+            body: 4096,
+        };
+        Shape {
+            keys: 2000,
+            classes: vec![class],
+            ..shape()
+        }
+    }
+
+    fn filled_and_stopped<'a>(
+        arena: &'a BufferArena<TestPlatform>,
+        dir: &std::path::Path,
+        shape: &Shape,
+    ) -> Sim<'a> {
+        let mut sim = Sim::new(arena, shape.bytes);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut sim, dir, shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let fills: Vec<Request> = (0..shape.keys)
+            .map(|key| Request {
+                op: Op::Fill,
+                key,
+                version: 1,
+                class: 0,
+            })
+            .collect();
+        let acked = drive_with(&mut sim, dir, &mut tenure, (SEED, &shape.classes), &fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+        clean_stop(&mut sim, tenure).unwrap();
+        sim
+    }
+
+    /// The cell arena lets the warm open reach its planned read concurrency. The same checkpoint over one maintenance
+    /// buffer serializes reads and takes more polls. With a budget of `DEEP_STEPS - 1` polls, the cell-arena open falls
+    /// back to a cold open and reports `Bootstrapping` as the reason.
+    #[test]
+    fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        let shape = deep_shape();
+        let deep = shape.cell_arena(TestPlatform::heap(4096));
+        let one = shape.arena(TestPlatform::heap(4096));
+        let polled = |arena: &BufferArena<TestPlatform>| {
+            let scratch = Scratch::new();
+            let sim = filled_and_stopped(arena, scratch.path(), &shape);
+            let mut rig = Tight::<{ 1 << 20 }>::over(sim);
+            let storages = Storages::default();
+            let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+            stop(&mut rig, tenure.unwrap()).unwrap();
+            (record, rig.steps)
+        };
+        let ((shallow, slow), (record, fast)) = (polled(&one), polled(&deep));
+        let reads = shape.values().warm_reads();
+        assert_eq!(
+            (shallow.open, shallow.warm_reads_peak),
+            (Opened::Warm, Some(1))
+        );
+        assert_eq!(
+            (record.open, record.warm_reads_peak),
+            (Opened::Warm, Some(reads))
+        );
+        assert_eq!(record.json()["warm_reads_peak"], reads);
+        assert!(
+            fast < slow,
+            "{fast} polls over the cell's arena, {slow} over one buffer"
+        );
+        assert_eq!(fast, DEEP_STEPS);
+        let short = Scratch::new();
+        let sim = filled_and_stopped(&deep, short.path(), &shape);
+        let mut rig = Tight::<{ DEEP_STEPS - 1 }>::over(sim);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, short.path(), &shape, &storages, &mut || Ok(()));
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{record:?}"
+        );
+        let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+        assert_eq!(record.session, Some(tenure.volume().session()));
+        assert_eq!(record.warm_reads_peak, None);
+        assert_eq!(record.json()["warm_reads_peak"], serde_json::Value::Null);
+    }
 }
 
 /// A get counts as a hit only with the pattern's bytes. The same records read under another seed complete with other bytes than that seed's pattern, and each reads `mismatched`. Once every payload byte on the medium is flipped no read completes, and each get reads `error`.
@@ -9344,13 +9443,16 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     single.captured.named.units = 1;
     let mut rig = Sim::new(arena, broad().bytes);
     let one = charge_of(&mut rig, &single).unwrap();
-    let dry = super::shape::charged(&broad()).unwrap();
+    let dry = super::shape::charged(&broad(), super::shape::Arena::Cell).unwrap();
     assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(arena, broad().bytes);
-    assert_eq!(super::shape::held(&broad(), charge - 1), Ok(()));
+    assert_eq!(
+        super::shape::held(&broad(), charge - 1, super::shape::Arena::Cell),
+        Ok(())
+    );
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
     let storages = Storages::default();

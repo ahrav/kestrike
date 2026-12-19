@@ -62,6 +62,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
 | `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
+| `warm_reads_peak` | the most slot and suffix reads a warm open held outstanding at once, as the volume's recovery report counts them; the open record of a warm open prints it | `None`: the recovery report of the start commit counts no reads outstanding, and the open record of a warm open leaves the member out, which the record's reader takes |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -72,17 +73,21 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express in four files: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
-and two items of the binding cases (`cell/binding_tests.rs`). The first is the five block-device methods of the
+two items of the binding cases (`cell/binding_tests.rs`), and in `cell/owner_tests.rs` the case of a warm open over
+the cell's arena with its fixtures. The first item of the binding cases is the five block-device methods of the
 case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
 the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
 `Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
-gated rig of `hardware_tests/gated/`, a module the start tree does not hold.
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold. The warm-open case holds the open to
+the peak and the polls of several slot reads outstanding at once, a depth that the volume of the start commit
+holds to `metadata_commands`, one at the case's shape.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/sim.rs`, one in `cell/owner_tests/reach.rs` and two in `cell/binding_tests.rs`, and none in any other
-`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs` and one in `cell/owner_tests.rs`,
+and none in any other `.rs` file at the top of this directory beside the two binding files. The capped driver
+(`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.

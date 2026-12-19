@@ -91,6 +91,7 @@ impl Units for Fake {
 
 fn record(open: Opened) -> OpenRecord {
     OpenRecord {
+        warm_reads_peak: (open == Opened::Warm).then_some(1),
         open,
         reason_code: if open == Opened::Refused {
             "Layout"
@@ -709,7 +710,7 @@ fn the_pinned_record_lines_read_back() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
-    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
+    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890,\"warm_reads_peak\":null}\n";
     let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
     assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
@@ -770,6 +771,34 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(ready_record(&base, 1, &digest), confirmed);
     std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
     assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
+}
+
+#[test]
+fn a_warm_open_record_prints_its_peak_and_reads_back() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let warm = OpenRecord {
+        warm_reads_peak: Some(8),
+        ..record(Opened::Warm)
+    };
+    let line = open_record(&base, 1, &warm);
+    assert!(line.contains(",\"warm_reads_peak\":8}"), "{line}");
+    std::fs::write(dir.join(record_name("open", 1)), &line).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, line.clone()));
+    let unpeaked = OpenRecord {
+        warm_reads_peak: None,
+        ..warm
+    };
+    let bare = open_record(&base, 1, &unpeaked);
+    assert_eq!(bare, line.replace(",\"warm_reads_peak\":8}", "}"));
+    std::fs::write(dir.join(record_name("open", 1)), &bare).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, bare));
+    let null = line.replace(",\"warm_reads_peak\":8}", ",\"warm_reads_peak\":null}");
+    assert_ne!(null, line);
+    std::fs::write(dir.join(record_name("open", 1)), &null).unwrap();
+    assert!(opening(dir, 1, &base).is_err(), "{null}");
 }
 
 /// A start's wait admits the ready record and the open record of its own launch alone. A ready record of another launch, or one of no launch, ends the wait with an error that names the ready record, and so does an open record of another launch or of none beside a ready record of the launch. A reader of no launch reads the records of every launch.

@@ -168,6 +168,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
     std::fs::create_dir(&open_dir).unwrap();
     std::fs::create_dir(&ledger_dir).unwrap();
     let record = OpenRecord {
+        warm_reads_peak: Some(1),
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
         reason: None,
@@ -9256,6 +9257,7 @@ fn loaded_digest() -> String {
 fn opened(open: Opened) -> OpenRecord {
     let (warm, accepted) = (open == Opened::Warm, open != Opened::Refused);
     OpenRecord {
+        warm_reads_peak: warm.then_some(1),
         open,
         reason_code: if accepted {
             "Open".to_owned()
@@ -14390,7 +14392,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
         &hunk[..hunk.find(to).unwrap()]
     };
     let untaken = hunk("ifletErr(refused)=taken(", "letauthorities=");
-    let unplaced = hunk("letarena=matcharena(", "letguard=");
+    let unplaced = hunk("letarena=matchcell_arena(", "letguard=");
     let relinquished = concat!(
         "matchrelinquished(dir,(ordinal,&boot,hand.early),&refused,unbound(env))",
         "{true=>hand.back(lock,Some(&binding),false),false=>drop(lock),}returnfalse;}",

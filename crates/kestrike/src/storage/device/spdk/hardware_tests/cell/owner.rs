@@ -279,8 +279,20 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.values().pools().unwrap_or_else(|| {
+        self.pooled(self.values().pools())
+    }
+
+    pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
+        self.pooled(self.values().cell_pools())
+    }
+
+    fn pooled(
+        &self,
+        pools: Option<Result<ValidatedBufferConfig, String>>,
+    ) -> Result<ValidatedBufferConfig, String> {
+        pools.unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
@@ -289,17 +301,30 @@ impl Shape {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn try_arena(
         &self,
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
-        let validated = self.pools()?;
-        super::shape::unbudgeted_arena(&validated, platform)
+        super::shape::unbudgeted_arena(&self.pools()?, platform)
+    }
+
+    pub(crate) fn try_cell_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        super::shape::unbudgeted_arena(&self.cell_pools()?, platform)
     }
 
     #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
+        self.try_cell_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -344,7 +369,8 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         volume.block_roots = self.roots()?;
-        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        const GUARDED: usize = 2;
+        let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.
@@ -355,8 +381,13 @@ impl Shape {
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
+            // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            recovery.input_bytes = recovery.input_bytes.max(guard);
+            let reads = values.warm_reads() as usize;
+            let guards = GUARDED.saturating_mul(guard);
+            let input = window.saturating_mul(reads).saturating_add(guards);
+            recovery.input_bytes = recovery.input_bytes.max(input);
+            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
         let config = StorageConfig {
             page_size: 4096,
@@ -537,11 +568,13 @@ pub(crate) struct OpenRecord {
     pub(crate) fallback: bool,
     pub(crate) unproven: bool,
     pub(crate) cut: Option<Cut>,
+    pub(crate) warm_reads_peak: Option<u32>,
 }
 
 impl OpenRecord {
+    /// When `warm_reads_peak` is `None`, a warm open omits the field; other opens serialize it as `null`.
     pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut record = serde_json::json!({
             "open": self.open.word(),
             "reason_code": self.reason_code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -549,9 +582,17 @@ impl OpenRecord {
             "session": self.session,
             "owner_file": self.owner_file,
             "fallback": if self.fallback { Some("harness") } else { None },
+            "warm_reads_peak": self.warm_reads_peak,
             "authority": "fixture",
             "coverage": "harness",
-        })
+        });
+        if self.open == Opened::Warm
+            && self.warm_reads_peak.is_none()
+            && let Some(members) = record.as_object_mut()
+        {
+            members.remove("warm_reads_peak");
+        }
+        record
     }
 }
 
@@ -1298,6 +1339,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         fallback: false,
         unproven: false,
         cut: None,
+        warm_reads_peak: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
         if !dir.is_absolute() {
@@ -1355,6 +1397,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
+                            record.warm_reads_peak = super::binding::warm_reads_peak(&volume);
                             let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {

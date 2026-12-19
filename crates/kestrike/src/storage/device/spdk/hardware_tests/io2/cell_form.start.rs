@@ -1,9 +1,9 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Four take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, which holds for every numbers over this cell, whose values hold none, and `checked`, the cell's input check, which counts the pages of the arena that the cell's `device::arena` builds. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
 use std::path::Path;
 
 use super::super::cell::binding::Recorded;
-use super::super::cell::measure::{self, Steps, Tenures};
+use super::super::cell::measure::{self, Checked, Steps, Tenures};
 use super::super::cell::owner::Shape;
 use super::super::cell::record::Unjudged;
 
@@ -43,6 +43,10 @@ pub(super) fn tenures<'t>(
 pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     let _ = (of, admitted);
     true
+}
+
+pub(super) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    measure::checked(var)
 }
 
 /// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the temporary directory in its canonical form where [`scratch_checked`] takes it. The start commit's crate selects no base with a second place to fall back to, so a temporary directory that the rule refuses ends the case here, with the path the rule refuses it with.

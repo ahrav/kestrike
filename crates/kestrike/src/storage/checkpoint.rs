@@ -1555,7 +1555,8 @@ impl SlotReader {
     /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than [`WINDOWS`] windows are
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
-    /// end.
+    /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
+    /// for that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
         let (issued, released) = (self.issued, self.decode.released());
@@ -1566,7 +1567,6 @@ impl SlotReader {
         if full || exhausted || self.decode.done() {
             return None;
         }
-        self.issued += 1;
         if let Some((lsn, end)) = self.runs.last_mut() {
             let ((first, region), unit) = (self.delta, IO_UNIT as u64);
             let byte = first + *lsn % region * unit;
@@ -1574,6 +1574,10 @@ impl SlotReader {
             let count = (*end - *lsn).min(region - *lsn % region).min(room / unit);
             let range =
                 DeviceRange::new(byte, (count * unit) as u32).expect("a block read is in range");
+            if self.blocks.iter().any(|(pending, _)| *pending == range) {
+                return None;
+            }
+            self.issued += 1;
             self.blocks.push((range, *lsn));
             *lsn += count;
             if lsn == end {
@@ -1581,6 +1585,7 @@ impl SlotReader {
             }
             return Some(range);
         }
+        self.issued += 1;
         let range = self.read_at(self.next);
         self.next = range.end();
         self.flight.push(range);

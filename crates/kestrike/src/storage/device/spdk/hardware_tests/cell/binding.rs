@@ -1673,6 +1673,12 @@ pub(crate) fn volume_on(
     crate::storage::test_volume_on(cpus, payload, units, slots)
 }
 
+pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u32> {
+    Some(volume.recovery_report().warm_reads_peak)
+}
+
 #[cfg(test)]
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};

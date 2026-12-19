@@ -1629,6 +1629,13 @@ pub(crate) fn volume_on(
     }
 }
 
+pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u32> {
+    let _ = volume;
+    None
+}
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}

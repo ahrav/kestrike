@@ -10,10 +10,9 @@ use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, Reco
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
-    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
-    finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
-    parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged,
-    timely,
+    Untenured, admit, approved, bind, clock_us, collides, concluded, device, finished_held,
+    generator, handed_back, handed_serial, held_to, inside, load_of, mark_written, parted, queued,
+    regular, release, retired, runnable, sealing_inputs, settled, shed, staged, timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
@@ -27,7 +26,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::cell_form::{guarded, tenures};
+use super::cell_form::{checked, guarded, tenures};
 use super::relay::{CAPTURED, Copied, SUFFIX, Saturated, Windowed, amended, copy_of, renamed};
 use super::stand::{Volume, tenured};
 use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};

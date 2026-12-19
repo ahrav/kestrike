@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, state_of,
-    unbound,
+    Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
+    state_of, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
@@ -21,7 +21,7 @@ use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
-use super::shape::{Record, arena_pages};
+use super::shape::{Arena, Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -1599,7 +1599,7 @@ fn driven<T>(
     if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
-    let arena = match arena(of.shape, TestPlatform::linux()) {
+    let arena = match cell_arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
@@ -2563,8 +2563,21 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-/// `checked` reads the thread's affinity mask once and uses that snapshot for planning. Errors from `cpus` or `startable` take precedence over input errors.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    checked_over(var, Arena::Cell)
+}
+
+#[cfg(test)]
+pub(crate) fn stand_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
+    checked_over(var, Arena::Stand)
+}
+
+fn checked_over(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    arena: Arena,
+) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
@@ -2603,7 +2616,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    super::shape::dry_checked(&plan.shape)?;
+    super::shape::dry_checked(&plan.shape, arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
@@ -2618,7 +2631,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
+    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
     Ok(Checked {
         inputs,
         workload,
@@ -2716,13 +2729,13 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    shape: &Shape,
+    pools: Result<crate::storage::ValidatedBufferConfig, String>,
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
         return Ok(None);
     };
-    let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
+    let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(

@@ -660,7 +660,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
+    const LOAD_POLLS: usize = 12 + OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();

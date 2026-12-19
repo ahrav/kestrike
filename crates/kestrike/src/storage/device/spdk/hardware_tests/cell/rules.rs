@@ -87,7 +87,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`. `fallback` is `harness` beside a cold open of `Composition::Fixture` that names an owner file and null beside every other open, except that a refused open of `Composition::Cache` carries null or one of `CACHE_FALLBACKS`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -105,7 +105,16 @@ impl Opening {
             None => Some(0),
             Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
         };
-        if launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
+        let warm = word("open") == Some("warm");
+        let peak = match object.get("warm_reads_peak") {
+            None => Some(0),
+            Some(serde_json::Value::Null) => (!warm).then_some(1),
+            Some(peak) => (peak.as_u64())
+                .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
+                .map(|_| 1),
+        };
+        let optional = launch.zip(peak).map(|(launch, peak)| launch + peak);
+        if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }
         object
