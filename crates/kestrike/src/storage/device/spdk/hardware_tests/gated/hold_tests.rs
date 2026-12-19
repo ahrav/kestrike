@@ -1648,6 +1648,36 @@ fn a_recorded_tenure_opens_and_stops_clean_and_its_file_states_what_the_medium_h
     assert!(held > 0, "a write no later write covers");
 }
 
+/// A record that arms a hold states, in one line behind its header and ahead of its first attach's
+/// line, the regions the hold was armed by: the first byte of the delta region and of the payload under
+/// the arming's layout, with the record's instant. A record that arms no hold states nothing.
+#[test]
+fn a_record_that_arms_a_hold_states_the_hold_s_regions_behind_its_header() {
+    let scratch = Scratch::new();
+    let mut plain = Writes::begin(scratch.path(), &header()).unwrap();
+    assert!(!plain.regioned(), "no hold armed");
+    assert!(
+        !plain.latched() && filed(scratch.path()).is_empty(),
+        "and no line"
+    );
+    let holding = holding(Instant::SuffixLanded);
+    let lines = holding.lines();
+    let regions = json!({ "armed": {
+        "instant": "suffix-landed", "delta": 21 * UNIT, "payload": 32 * UNIT,
+    } });
+    assert_eq!(
+        lines.first(),
+        Some(&regions),
+        "the regions of the cases' layout"
+    );
+    let (armed, attaches) = (stated(&lines, "armed"), stated(&lines, "attach"));
+    assert_eq!((armed.len(), attaches.len()), (1, 1), "{lines:?}");
+    assert!(
+        lines[1].get("attach").is_some(),
+        "ahead of the attach's line"
+    );
+}
+
 /// The gated tenure composes the record once: it begins the record through `recorded`, runs the recorded tenure
 /// through `hold::tenured`, and counts a latched record as a tenure that did not serve.
 #[test]
@@ -1662,8 +1692,12 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     let parked = at("let held = |arming| holding(arming, shape, pattern, instants::parked());");
     let begun = at("recorded(base, ordinal, armed).map(held)");
     assert!(parked < begun, "{body}");
-    let arms = "writes.arm(&sized.layout, park);";
+    let arms = "writes.arm(&sized.layout, park)";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
+    // The record states its hold's regions behind that arming, once.
+    let states = "writes.regioned()";
+    assert_eq!(source.matches(states).count(), 1, "the regions' one line");
+    assert!(source.find(arms) < source.find(states), "behind the arming");
     let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
@@ -1723,6 +1757,8 @@ fn holding_over<D: Disk>(
     let park = Box::new(move || parked.set(parked.get() + 1));
     let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
     hold.turn = Box::new(move || turn(&device));
+    // The command that arms a record's hold has the record state that hold's regions.
+    assert!(writes.regioned(), "the line of the hold's regions");
     let writes = Rc::new(RefCell::new(writes));
     let held = HoldAt::new(inner(disk), Rc::clone(&writes));
     Holding {

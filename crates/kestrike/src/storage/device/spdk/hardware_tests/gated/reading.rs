@@ -151,7 +151,7 @@ use super::instant::Instant;
 use super::owner::Inside;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
-use crate::failover::records::ROOT_UNITS;
+use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
@@ -385,7 +385,8 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 
 /// `lined` takes one whole line of the record behind its header into `writes`, and an attach's line into
 /// `attaches`: `None` for a line that is no
-/// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
+/// object of the record's table, for a line of the record's arming of another form than
+/// [`armed_by`] takes, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
 /// device's or whose `ok` is not what that status
 /// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
@@ -469,6 +470,9 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
     if keyed(&["held"]) {
         return parked(line).map(drop);
     }
+    if keyed(&["armed"]) {
+        return armed_by(line).map(drop);
+    }
     if keyed(&["unheld"]) {
         // The wrapper states an arming that ended with no hold by its instant, the write's range and why.
         let ended = line["unheld"].as_object()?;
@@ -511,6 +515,25 @@ impl Parked {
             len: trip.len,
         }
     }
+}
+
+/// `armed_by` is what `line`, the line of a record's arming, states: the instant of the hold the record
+/// armed, and the regions the hold was armed by, the first byte of the delta region and the first byte
+/// of the payload ([`super::hold::Writes::regioned`]). `None` for a line of another form, an instant of
+/// no name, and an edge that is no byte a layout's regions begin at: each is a whole number of units,
+/// and the delta region begins at or past the first checkpoint slot's unit.
+fn armed_by(line: &Value) -> Option<(Instant, (u64, u64))> {
+    let armed = line.get("armed")?.as_object()?;
+    let instant = Instant::parse(armed.get("instant")?.as_str()?)?;
+    let edge = |name: &str| {
+        armed
+            .get(name)?
+            .as_u64()
+            .filter(|edge| edge % PIECE as u64 == 0)
+    };
+    let (delta, payload) = (edge("delta")?, edge("payload")?);
+    let placed = delta >= FIRST_SLOT_UNIT * PIECE as u64;
+    (armed.len() == 3 && placed).then_some((instant, (delta, payload)))
 }
 
 /// `parked` is the hold that `line`, a hold's line of the record, states: `None` for a line of another form,
@@ -1062,9 +1085,12 @@ impl Retained {
 /// ([`Retained::take`]), for a record
 /// that
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
-/// which [`settled`] refuses. The reason as well, for a record whose last line states a hold behind a
+/// which [`settled`] refuses. The reason as well, for a line that states the regions of an arming at
+/// another place than the record's first behind its header or under another instant than the header's,
+/// for a record whose last line states a hold and that states no regions its hold was armed by, and
+/// for a record whose last line states a hold behind a
 /// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
-/// ([`preempted`]): the wrapper's hold takes the first write its state names.
+/// under those regions ([`preempted`]): the wrapper's hold takes the first write its state names.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1075,6 +1101,9 @@ pub(crate) fn replay_within(
     let lines = (record.split_inclusive(|byte| *byte == b'\n')).skip(1);
     let mut retained = Retained::default();
     let mut reach: Option<(u64, usize)> = None;
+    // The regions the record's hold was armed by, where the record's first line behind its header
+    // states them.
+    let mut regions: Option<(u64, u64)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             // A last line with no line feed is an append the tenure's end cut. The wrapper appends no line
@@ -1105,6 +1134,20 @@ pub(crate) fn replay_within(
         let stated = (serde_json::from_slice::<Value>(line).ok())
             .filter(|stated| stated.to_string().as_bytes() == line);
         let ends = stated.as_ref().and_then(ended);
+        // The wrapper states the regions its hold was armed by once, behind the header and ahead of its
+        // first attach's line, under the instant of its record: a line of them at another place, or
+        // of another instant, is none of its lines.
+        if let Some((instant, armed)) = stated.as_ref().and_then(armed_by) {
+            if at > 0 || instant != header.instant {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states the regions of an arming, and is not the \
+                     record's first line behind its header or states another instant than the \
+                     header"
+                ));
+            }
+            regions = Some(armed);
+        }
         let taken = match &stated {
             Some(line) => retained.take(line, (pieces, attaches, writes)),
             None => Err(Untaken::Formless),
@@ -1173,15 +1216,24 @@ pub(crate) fn replay_within(
     let pieces =
         settled(&writes).map_err(|unsettled| format!("{WRITES} states {}", unsettled.stated()))?;
     let unjudged = (pieces.plan.len() - pieces.compared) as u64 - pieces.overlapped;
-    // A hold's write is the first its state names. A write stated ahead of it, with its completion's
-    // line, that the state names ahead of it is one the wrapper's hold would have taken: the record is
-    // no history of a tenure's hold, and no trip record beside it is read as one.
+    // A hold's write is the first its state names, by the regions the record states its hold was armed
+    // by. A record of a hold that states no regions gives the rule nothing to hold the hold to, and does
+    // not replay. A write stated ahead of the held one, with its completion's line, that the state
+    // names ahead of it is one the wrapper's hold would have taken: the record is no history of a
+    // tenure's hold, and no trip record beside it is read as one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
-    if parked.as_ref().is_some_and(|hold| preempted(hold, ahead)) {
-        return Err(format!(
-            "{WRITES} states the hold of a write that is not the first its state names: a write \
-             stated ahead of it, with its completion, is one the state names"
-        ));
+    if let Some(hold) = &parked {
+        let Some(regions) = regions else {
+            return Err(format!(
+                "{WRITES} states a hold and no line of the regions its hold was armed by"
+            ));
+        };
+        if preempted(&header, regions, hold, ahead) {
+            return Err(format!(
+                "{WRITES} states the hold of a write that is not the first its state names: a \
+                 write stated ahead of it, with its completion, is one the state names"
+            ));
+        }
     }
     // A landed hold's write is the last the record states at its range: the writes ahead of it state what
     // the range held when the wrapper read it at the hold.
@@ -1238,22 +1290,17 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
 }
 
 /// Whether a write of `ahead`, the writes the record states ahead of the write of `hold`, is one that
-/// the hold's state names ahead of that write ([`refuted`]): the selection rule of the wrapper's hold,
-/// applied to the writes a driver took for sure. A write the driver refused is none of them, and a
-/// write with no terminal counts as stated and not as taken. For a kept hold, whose write has no line,
+/// the state of the record's tenure, `of`, names ahead of that write under `regions`, the regions the
+/// record states its hold was armed by ([`refuted`]): the selection rule of the wrapper's hold, applied
+/// in the record's order to the writes a driver took for sure. A write the driver refused is none of
+/// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
-fn preempted(hold: &Parked, ahead: &[Stated]) -> bool {
-    let stated = |write: &Stated| {
-        // `lined` admitted each write's length as a device range's, which fits.
-        let range = (write.start, write.len as u32);
-        match write.fate {
-            Fate::Refused => None,
-            Fate::Flying => Some((range, false)),
-            Fate::Completed(_) => Some((range, true)),
-        }
-    };
-    let ahead: Vec<_> = ahead.iter().filter_map(stated).collect();
-    refuted(hold.instant, &ahead, (hold.start, hold.len))
+fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {
+    let completed = |write: &&Stated| matches!(write.fate, Fate::Completed(_));
+    // `lined` admitted each write's length as a device range's, which fits.
+    let range = |write: &Stated| (write.start, write.len as u32);
+    let ahead: Vec<_> = ahead.iter().filter(completed).map(range).collect();
+    refuted(of, regions, &ahead, (hold.start, hold.len))
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of

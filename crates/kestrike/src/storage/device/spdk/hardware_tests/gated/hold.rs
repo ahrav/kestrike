@@ -571,6 +571,29 @@ impl Writes {
         self.parked
     }
 
+    /// `regioned` appends and syncs the line that states the regions the record's hold was armed by:
+    /// the hold's instant, the first byte of the delta region and the first byte of the payload, as
+    /// [`regions`] gave them for the layout of the arming ([`Writes::arm`]). The command that armed the
+    /// hold calls it once, behind the arming and ahead of the tenure's first driver, so the line is the
+    /// record's first behind its header and stands ahead of the first attach's line. A replay holds the
+    /// hold to the write its state names by these two bytes ([`refuted`]), and takes no record of a hold
+    /// that lacks the line: the record states the regions itself, bound to its tenure by its header,
+    /// and no reader sizes them again from its own words. It returns whether the line is on stable
+    /// storage. A line that does not sync latches the record, as any line does, so no write of the
+    /// tenure passes on behind an arming the record does not state; a record that arms no hold states
+    /// nothing and returns `false`.
+    pub(crate) fn regioned(&mut self) -> bool {
+        let Some(hold) = self.hold.as_deref() else {
+            return false;
+        };
+        let line = json!({ "armed": {
+            "instant": hold.of.instant.name(),
+            "delta": hold.delta,
+            "payload": hold.payload,
+        } });
+        self.line(&line)
+    }
+
     /// `laid` holds the hold's regions to `layout`, the layout of the volume record that the tenure's
     /// sizing read and that the tenure's storage is built over. The hold was armed by the layout the
     /// owner sizes, which is the tenure's where the tenure seeds its store; a store that stands with a
@@ -1159,69 +1182,60 @@ impl Hold {
     }
 }
 
-/// `refuted` is whether the writes stated ahead of a hold's write prove that the hold of `instant` did
+/// `refuted` is whether the writes stated ahead of a hold's write prove that the hold of the tenure
+/// `of`, armed by the regions `delta` and `payload` that the record states ([`Writes::regioned`]), did
 /// not take the write of `held`, its start and its length, as the first its state names. `ahead` holds,
-/// in the record's order, each write stated ahead of the held one that no driver refused: its range, and
-/// whether a line states its completion. Only a write with a completion's line is one a driver took for
-/// sure: a refused write reached no device and counts for nothing ([`Hold::passed`]), and a write's line
-/// alone does not show that a driver took it. The hold is refuted where such a write is one the state's
-/// rule names ahead of `held` ([`Hold::takes`]). No line of the record states the tenure's layout, so
-/// where the rule needs a region's edge it takes what the held write itself shows of the tenure's
-/// regions:
+/// in the record's order, which is the order of the submits, the range of each write stated ahead of
+/// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
+/// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
+/// show that a driver took it.
 ///
-/// - The activation record's write and the first root slot's are the first of their shape ([`shaped`]):
-///   an earlier write of that shape refutes the hold.
-/// - The other root slot's write is of the first root slot's write's width and starts elsewhere. The
-///   root slots' writes of the held write's width ahead of it all start where the first of them did:
-///   one of them at the held start, or two of them at two starts, refute the hold. A root slot's write
-///   of another width is none the state names, and refutes nothing.
-/// - A segment's hold takes the tenure's first payload write, so the payload begins at or below the held
-///   start: an earlier write at or past that start refutes the hold.
-/// - A header's hold takes the first payload write that starts below the payload write before it. The
-///   earlier writes at or past the held start are payload writes: one of them that starts below the one
-///   before it refutes the hold.
-/// - A suffix's hold takes the first write of one unit in the delta region behind a payload write. The
-///   held range lies in the delta region, and a payload write stands among the writes ahead of the hold,
-///   so the payload begins at or below the furthest start one of them states: an earlier write of the
-///   held range behind a write at that furthest start refutes the hold.
+/// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
+/// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
+/// ([`Hold::takes`]), that write was the one the state names, or the state's first was ahead of it,
+/// and the hold of a later write is refuted; the write then counts as the wrapper counts it
+/// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
+/// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
+/// starts below the payload write before it; and a suffix block's is the first write of one unit in
+/// the delta region behind a payload write. A write's line with no terminal counts for nothing here,
+/// so the writes given are a part, in their order, of the writes a driver took, and each of those
+/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
 ///
-/// An earlier write below the held start of a fill's state may be a payload write or one of the delta
-/// region, which only the layout tells: it refutes nothing.
-pub(crate) fn refuted(instant: Instant, ahead: &[((u64, u32), bool)], held: (u64, u32)) -> bool {
-    let took = || {
-        let completed = ahead.iter().filter(|(_, completed)| *completed);
-        completed.map(|(range, _)| *range)
-    };
-    match instant {
-        Instant::ActivationWrite | Instant::RootSlotWrite => {
-            took().any(|range| shaped(instant, range))
-        }
-        Instant::RootSlotLanded => {
-            let slots = took().filter(|range| shaped(instant, *range) && range.1 == held.1);
-            let mut starts = slots.map(|(start, _)| start);
-            let first = starts.next();
-            first.is_some_and(|first| first == held.0 || starts.any(|start| start != first))
-        }
-        Instant::SegmentWrite | Instant::SegmentLanded => took().any(|(start, _)| start >= held.0),
-        Instant::HeaderWrite | Instant::HeaderLanded => {
-            let payload = took().map(|(start, _)| start);
-            let payload: Vec<u64> = payload.filter(|start| *start >= held.0).collect();
-            payload.windows(2).any(|pair| pair[1] < pair[0])
-        }
-        Instant::SuffixWrite | Instant::SuffixLanded => {
-            let furthest = ahead.iter().map(|((start, _), _)| *start).max();
-            let Some(furthest) = furthest.filter(|furthest| *furthest > held.0) else {
-                return false;
-            };
-            let filled =
-                |((start, _), completed): &((u64, u32), bool)| *completed && *start == furthest;
-            let again = |(range, completed): &((u64, u32), bool)| *completed && *range == held;
-            let (filled, again) = (ahead.iter().position(filled), ahead.iter().rposition(again));
-            filled
-                .zip(again)
-                .is_some_and(|(filled, again)| filled < again)
-        }
+/// The other root slot's write is the one rule that names its write by the first write a driver took
+/// of a root slot's shape, which a line with no terminal may state. It is held by what the completed
+/// writes alone show: the root slots' writes of the held write's width ahead of it all start where the
+/// first of them did, and elsewhere than the held write. One of them at the held start, or two of them
+/// at two starts, refute the hold, and a root slot's write of another width is none the state names.
+pub(crate) fn refuted(
+    of: &Header,
+    (delta, payload): (u64, u64),
+    ahead: &[(u64, u32)],
+    held: (u64, u32),
+) -> bool {
+    let instant = of.instant;
+    if instant == Instant::RootSlotLanded {
+        let slots = (ahead.iter()).filter(|range| shaped(instant, **range) && range.1 == held.1);
+        let mut starts = slots.map(|(start, _)| *start);
+        let first = starts.next();
+        return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
+    let mut hold = Hold {
+        dir: PathBuf::new(),
+        of: of.clone(),
+        delta,
+        payload,
+        void: None,
+        first_root: None,
+        filled: None,
+        landing: None,
+        turn: Box::new(|| {}),
+        park: Box::new(|| {}),
+    };
+    ahead.iter().any(|range| {
+        let named = hold.takes(*range);
+        hold.passed(*range);
+        named
+    })
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one

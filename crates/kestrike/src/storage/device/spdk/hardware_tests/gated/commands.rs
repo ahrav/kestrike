@@ -871,7 +871,8 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
 /// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
 /// ([`Writes::laid`]). `park` runs once the hold stands: the owner's command passes the unit's, which
-/// returns only with the process's end. Every other arming, and a
+/// returns only with the process's end. Where the record armed a hold, it then states the regions that
+/// hold was armed by, in a line of its own behind its header ([`Writes::regioned`]). Every other arming, and a
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
 pub(super) fn holding(
     mut arming: Arming,
@@ -881,8 +882,12 @@ pub(super) fn holding(
 ) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
         && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+        && writes.arm(&sized.layout, park).is_some()
     {
-        writes.arm(&sized.layout, park);
+        // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
+        // replay holds the hold to the write its state names by them. A line that does not sync has
+        // latched the record, and the tenure then passes no write on.
+        let _latched_where_unsynced = writes.regioned();
     }
     arming
 }
