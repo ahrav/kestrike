@@ -1,7 +1,7 @@
 //! Recorded identities determine family ownership before the pin's prefix rule applies.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -18,7 +18,7 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
         rows.len(),
-        2722,
+        2723,
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();
@@ -91,7 +91,7 @@ fn compare(
     pin: &Object,
     cases: &[Case],
     registered: &[&str],
-    mut log: impl Write,
+    say: &dyn Fn(&str),
 ) -> Result<(), String> {
     let owners: BTreeMap<_, _> = NAMES
         .iter()
@@ -107,7 +107,7 @@ fn compare(
                 family_names().filter(|f| name.strip_prefix(f).is_some_and(|s| s.starts_with('-')));
             let family = prefixes.next().unwrap_or("session");
             assert!(prefixes.next().is_none(), "ambiguous family for {name}");
-            writeln!(log, "{name}: {family}").unwrap();
+            say(&format!("{name}: {family}"));
             family
         };
         if registered.contains(&family) {
@@ -144,7 +144,7 @@ fn registered_names_and_outcomes_match_the_tree_pin() {
         object(object(&pin).get("cases").unwrap()),
         &DISPATCH.cases(&source()).unwrap(),
         &registered,
-        std::io::stderr(),
+        &recorded_tests::noticed,
     )
     .unwrap();
 }
@@ -163,14 +163,17 @@ fn the_pin_rejects_a_changed_outcome_and_reports_inferred_owners() {
     ];
     let pin = r#"{"cxT1":{"outcome":"violation live"},"capture-safety":{"outcome":"ok safety"},"join-typecheck":{"outcome":"ok"},"capturex-new":{"outcome":"ok"},"route-new":{"outcome":"ok"}}"#;
     let check = |pin: &str, families: &[&str]| {
-        let mut log = Vec::new();
+        let log = RefCell::new(Vec::new());
         let result = compare(
             object(&json::parse_unique(pin).unwrap()),
             &cases,
             families,
-            &mut log,
+            &|line| log.borrow_mut().push(line.to_owned()),
         );
-        assert_eq!(log, b"capturex-new: session\nroute-new: route\n");
+        assert_eq!(
+            log.into_inner(),
+            ["capturex-new: session", "route-new: route"]
+        );
         result
     };
     check(pin, &["capture", "join"]).unwrap();

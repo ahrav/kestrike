@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fixture_writers::{BINARY, Scratch, parsed, top, write_script};
+use crate::fixture_writers::{BINARY, parsed, top, write_script};
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const RECORD: &str = include_str!("../../src/quint_check/loss_writer_recorded.json");
@@ -77,11 +78,15 @@ fn number(row: &Object, key: &str) -> usize {
 }
 
 fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
-    let provenance = object(at(document, "recorded"));
+    // The note states what was recorded after `commit`; every other member is held to the literal below.
+    let mut provenance = object(at(document, "recorded")).clone();
+    if !matches!(provenance.remove("note"), Some(Value::String(_))) {
+        return Err("wrong frozen writer provenance".into());
+    }
     let expected = parsed(
-        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"e053180de18c8f7d23685331719eb6c6ba670652","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"2afd50f344762b4a3b8d90e72b23df1a4d8ce806","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
+        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"5f3e877efa59bdb0665177218468ee5906710bfe","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"8a6f72835452616a84d5cee96d20926509b0cb52","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
     );
-    if provenance != &expected {
+    if provenance != expected {
         return Err("wrong frozen writer provenance".into());
     }
     if hexdigest(word(document, "quint").as_bytes())
@@ -547,7 +552,7 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
     if rows.is_empty() {
         return Err("no writer cases executed".into());
     }
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let runs = rows
         .iter()
         .map(|row| number(object(row), "runs"))
@@ -556,7 +561,7 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
     let committed = raws(&scratch.0, &jobs[..runs]);
     let mut executed = 0;
     for row in rows.iter().map(object) {
-        let row_root = Scratch::beneath(&scratch.0);
+        let row_root = Scratch::within(&scratch.0, "test");
         let out = replay(&row_root.0, &scratch.0.join("raw"), document, row, jobs)
             .map_err(|error| format!("{}: {error}", word(row, "id")))?;
         compare_published(&out, row, jobs, &committed)?;
@@ -611,10 +616,10 @@ fn loss_writer_replay_rejects_missing_rows_output_and_wrong_provenance() {
         replay_rows(&original, jobs, &[]),
         Err("no writer cases executed".into())
     );
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let committed = raws(&scratch.0, jobs);
     let first = object(&rows[0]);
-    let row_root = Scratch::beneath(&scratch.0);
+    let row_root = Scratch::within(&scratch.0, "test");
     let out = replay(&row_root.0, &scratch.0.join("raw"), &original, first, jobs).unwrap();
     compare_published(&out, first, jobs, &committed).unwrap();
     fs::remove_file(out.join(format!("{}.itf.json", word(object(&jobs[1]), "name")))).unwrap();
@@ -668,7 +673,7 @@ fn loss_run(output: &Path) -> String {
 
 #[test]
 fn loss_writer_refuses_an_occupied_output_ahead_of_its_jobs() {
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let old = scratch.0.join("run_host_loss.itf.json");
     let before = b"keep these bytes\n";
     fs::write(&old, before).unwrap();
@@ -685,7 +690,7 @@ fn loss_writer_refuses_an_occupied_output_ahead_of_its_jobs() {
 
 #[test]
 fn loss_writer_publishes_no_trace_when_its_quint_does_not_start() {
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let stderr = loss_run(&scratch.0);
     let start = format!("{TOOL}: run_host_loss: Quint did not start: ");
     assert!(stderr.starts_with(&start), "{stderr}");
@@ -785,7 +790,7 @@ fn loss_writer_replay_distinguishes_argument_boundaries_and_output_absence() {
         .map(object)
         .find(|row| word(row, "id") == "invalid-jobs")
         .unwrap();
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let raw = scratch.0.join("raw");
     let out = replay(&scratch.0, &raw, &original, invalid, jobs).unwrap();
     let calls = scratch.0.join("calls");

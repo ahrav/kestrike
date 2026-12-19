@@ -33,8 +33,8 @@ pub use range::{chain, gained, ranged};
 pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
 use tree::STALL;
 pub use tree::{
-    FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, is_object_id, judged, output,
-    output_within, read, read_within, rows, verdict,
+    Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
+    output, output_of, output_within, read, read_within, rows, verdict,
 };
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
