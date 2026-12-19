@@ -1980,11 +1980,16 @@ fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
     }
 }
 
-/// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to acknowledged fills, at exit 0 and at exit 1: its `completed` lies above its `fills_refused` and `fills_failed` together, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the measure case counts each fill of the refill under `completed` and a refused or a failed one under the other two as well. A span of six fills with five refused or failed stands; one with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the three counts state the most a `u64` holds.
+/// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to fills that were all acknowledged, at exit 0 and at exit 1: a `completed` of 1 or more, a `fills_refused` of 0 and a `fills_failed` of 0, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the refill fills each key below the population once, so a refused or a failed fill leaves a key that no acknowledgment holds. The fixture's entry, one acknowledged fill for each key and no other row, stands, and so does a span of six fills and of one fill with none refused or failed; a span with one fill refused or failed beside acknowledged ones, with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the counts state the most a `u64` holds.
 #[test]
 fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
+    let source = include_str!("judged.rs");
+    let usage = "number, and a seen.refill_time of true beside an entry whose phase is refill and that does not state a\ncompleted of 1 or more, a fills_refused of 0 and a fills_failed of 0, each an unsigned whole number.";
     let dir = holding();
     let state = dir.path();
+    let fixture = &whole()["spans"][4];
+    let counted = ["completed", "fills_refused", "fills_failed"].map(|member| &fixture[member]);
+    assert_eq!(counted, [&json!(8), &json!(0), &json!(0)], "{fixture}");
     let refill = |exit: u64, counts: [Value; 3]| {
         figured(state, &|record| {
             restarted(record, 1);
@@ -2006,7 +2011,17 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     ];
     for (exit, first, time) in stands {
         let read = (0, Some((first, time)));
-        for counts in [[6, 0, 0], [6, 3, 2], [most, 0, most - 1]] {
+        assert_eq!(
+            figured(state, &|record| {
+                if exit != 0 {
+                    record["exit"] = exit.into();
+                    record["undelivered"] = "BrokenPipe".into();
+                }
+            }),
+            read,
+            "exit {exit}: the fixture's entry"
+        );
+        for counts in [[6, 0, 0], [1, 0, 0], [most, 0, 0]] {
             let counts = counts.map(Value::from);
             assert_eq!(
                 refill(exit, counts.clone()),
@@ -2015,6 +2030,10 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
             );
         }
         for counts in [
+            [6, 1, 0],
+            [6, 0, 1],
+            [6, 3, 2],
+            [most, 0, most - 1],
             [0, 0, 0],
             [6, 6, 0],
             [6, 3, 3],
@@ -2054,6 +2073,9 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
         (0, Some((json!(60250), Value::Null))),
         "no refill seen"
     );
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
+    let old = "whose completed is not above";
+    assert_eq!(source.matches(old).count(), 0, "the rule's earlier words");
 }
 
 /// At exit 0, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`; at exit 1 the same record is admitted and both figures are null, as for every record whose exit is not 0. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
