@@ -653,6 +653,8 @@ struct Core {
     events: VecDeque<Event>,
     capture: Capture,
     capture_bound: usize,
+    /// The count of captured events at the device's first loss latch since the capture was last emptied.
+    lost_at: Option<usize>,
     /// Events the ring dropped to make room, over the device's life.
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
@@ -952,6 +954,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
             overflow: false,
             accepted: 0,
         },
+        lost_at: None,
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
@@ -1054,6 +1057,9 @@ impl Drop for Restore {
 
 impl Core {
     fn turn_gone(&mut self) {
+        if !self.gone && self.lost_at.is_none() {
+            self.lost_at = Some(self.capture.events.len());
+        }
         self.gone = true;
         self.loss.latch();
     }
@@ -2102,6 +2108,11 @@ impl SimControl {
         }
     }
 
+    /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
+    pub(crate) fn lost_at(&self) -> Option<usize> {
+        self.0.borrow().lost_at
+    }
+
     /// Lowers the capture's bound, the most events it holds before flagging overflow, to at most its reserved room.
     pub(crate) fn set_capture_bound(&self, bound: usize) {
         self.0.borrow_mut().capture_bound = bound.min(CAPTURE_BOUND);
@@ -2112,6 +2123,7 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
     }
 
     /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock continues.
@@ -2133,6 +2145,7 @@ impl SimControl {
         core.events.clear();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
         core.evicted = 0;
         core.calls = 0;
         core.loss_queries = 0;
@@ -2713,7 +2726,9 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         match core.at_sample.take_if(|(_, picked)| *picked) {
             Some((AtSample::Gone, _)) => core.turn_gone(),
-            Some((AtSample::UnwindLossQuery, _)) => core.unwind = Some(Unwind::LossQuery),
+            Some((AtSample::UnwindLossQuery, _)) => {
+                (core.unwind, core.unwind_skips) = (Some(Unwind::LossQuery), 0);
+            }
             None => {}
         }
     }
