@@ -262,7 +262,8 @@ fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
 impl<'p> Side<'p> {
     /// Opens the side `name` of `form` with a new nonce: creates its record in the inputs' directory, with the
     /// form, nonce, seed, `boot`, both clocks, each pair of `pairs` as key and host identifier, the inputs, the
-    /// budget of writes a trial and the stated limits in its header, and sends its lines to `lines`.
+    /// budget of writes a trial and the stated limits in its header, and sends its lines to `lines`, an output
+    /// with no buffer of its own, as [`Record::create`] asks.
     ///
     /// # Panics
     ///
@@ -463,12 +464,15 @@ pub(super) fn hold<'a, D: Disk>(
 
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting, and none follows a landing, a failure or a line the
-/// record refused. The loop returns no sooner than that behind the last meeting either, on the holder's own
-/// clock. The case's stop, which follows the loop, writes a controller disable, and a reset of the deposed host
-/// inside the fencing side's window would be a second act on the write attempts the fence is to end. The wait
-/// starts at the holder's first refused completion and not at the fencing side's end of its fence, which the
-/// holder does not see: it keeps the stop out of that window only where the fence ended within five seconds of
-/// the meeting. A trial that stopped the run is followed by the stop at once.
+/// record refused. Behind a last trial that read `counted` or `apart`, with no line refused, the loop returns
+/// no sooner than that behind the meeting either, on the holder's own clock. The case's stop, which follows the
+/// loop, writes a controller disable, and a reset of the deposed host inside the fencing side's window would be
+/// a second act on the write attempts the fence is to end. The wait starts at the holder's first refused
+/// completion and not at the fencing side's end of its fence, which the holder does not see: it keeps the stop
+/// out of that window only where the fence ended within five seconds of the meeting. The wait is not kept
+/// everywhere: a trial that read `landing` or `failure`, a trial whose line the record's file or the side's
+/// output refused, whatever its word, and a trial that ended with a command still owed are each followed by
+/// the stop at once, which can then fall inside that window.
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop

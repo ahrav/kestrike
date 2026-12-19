@@ -292,8 +292,10 @@ fn attach_as<'a, 'l>(
 /// diagnostic that standard error refuses or does not take within its bound: an unwind there would end the
 /// process with the controller attached, and a write with no bound would hold this thread, which owns the
 /// controller, for as long as a reader keeps standard error's pipe full. The calling thread blocks the file
-/// size signal ahead of each write and keeps it blocked, so a diagnostic past the file size limit is such a
-/// refusal and no signal, whose default action would end the process the same way. A thread whose mask call
+/// size signal ahead of each write and keeps it blocked. The mask covers this thread's writes alone: a write
+/// of its own past the file size limit returns an error, which is such a refusal, and the signal the kernel
+/// raises for it stays pending on the thread, whose default action would end the process where the thread
+/// unblocked it. A write of another thread past the limit is not covered. A thread whose mask call
 /// fails writes neither diagnostic. The map, the verification and the enabling follow once each diagnostic's
 /// write has returned or its bound has passed: a caller's collector drains standard error, as it drains the
 /// side's output, or loses the diagnostics.
