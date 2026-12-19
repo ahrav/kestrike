@@ -24419,7 +24419,9 @@
         "storage::volume::warm::read_tests::a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_version",
         "storage::recovery::root_tests::a_foreign_root_decides_the_pair_unless_a_valid_root_of_this_version_stands_beside_it",
         "storage::volume::warm::read_tests::a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_what_a_one_buffer_open_does",
-        "storage::volume::warm::read_tests::a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing"
+        "storage::volume::warm::read_tests::a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing",
+        "storage::volume::warm::read_tests::two_suffixes_reading_one_block_end_a_four_buffer_open_as_a_one_buffer_open_does",
+        "storage::checkpoint::tests::a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal"
       ],
       "controls": [
         {
