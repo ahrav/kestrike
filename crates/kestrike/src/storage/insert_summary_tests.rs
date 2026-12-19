@@ -4,8 +4,8 @@
 //!
 //! The test builds one shard of two base buckets and routes every key with a seam that takes the key's second
 //! byte as its tag. It publishes keys of tags 8, 16 and 24 into base bucket zero, removes the key of tag 8,
-//! publishes a key of tag 32 and replaces the key of tag 16. The four tags select four different summary bits
-//! beside the one they share. After each step it reads bucket zero's summary word and looks every key of the
+//! publishes a key of tag 32 and replaces the key of tag 16. Each of the four tags selects two summary bits of
+//! its own beside the two they share. After each step it reads bucket zero's summary word and looks every key of the
 //! test up through a registration. Each step is observed into a value and the tests assert on the values after
 //! the storage is gone.
 //!
@@ -28,6 +28,10 @@ use super::publish_tests::{
 };
 use super::test_platform::TestPlatform;
 use crate::index::{Key, Seam, ShardIndex, excludes, summary_bits};
+
+/// The summary bits every tag of the test selects: bit zero of the second and of the third group, from the
+/// tags' empty bits 7..15.
+const SHARED: u64 = 1 << 16 | 1 << 32;
 
 /// The tags of the test's keys, in the order the keys are first published.
 const TAGS: [u8; 4] = [8, 16, 24, 32];
@@ -111,11 +115,11 @@ fn lookups(present: &[u8]) -> Vec<(u8, Option<LookupError>)> {
 #[test]
 fn the_scenarios_tags_select_different_summary_bits() {
     for (at, tag) in TAGS.iter().enumerate() {
-        let own = summary_bits(u16::from(*tag)) & !1;
+        let own = summary_bits(u16::from(*tag)) & !SHARED;
         assert_eq!(
             own.count_ones(),
-            1,
-            "tag {tag} selects one bit beside bit 0"
+            2,
+            "tag {tag} selects two bits beside the shared two"
         );
         for other in &TAGS[..at] {
             assert!(
