@@ -417,12 +417,12 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             let again = object(get(recorded, "again"));
             assert_eq!(
                 string(get(again, "commit")),
-                "7ab655522c7e7a3160f81f484bc114a6ea113647"
+                "238fcde27c5899b05b180f89d83d75b48062ef71"
             );
             let blobs = object(get(again, "blobs"));
             assert_eq!(
                 string(get(blobs, "quint/tenure.qnt")),
-                "03150927314b8aeb8b6de2b88f12c8c063c784e4"
+                "7339332bab7c50bf4b069e2927175453fed0197a"
             );
             continue;
         }

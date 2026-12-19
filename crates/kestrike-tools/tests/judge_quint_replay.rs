@@ -161,7 +161,7 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "0ef695ee146088465b426f3c664ef86379f616e511cd2db73766231e17cc3091";
+const REGISTRY_SHA256: &str = "a3e7c984446ab385b5a159cf2774a1b8c161417423680f0e97f090e400d0a15f";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
         "quint/tenure_check.py",

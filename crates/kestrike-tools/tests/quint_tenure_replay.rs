@@ -40,7 +40,7 @@ const fn runtime_error(id: &str) -> Refusal<'_> {
 
 #[test]
 fn tenure_replays_every_frozen_case_and_refusal() {
-    check_with("tenure", 485, SOURCES, &REFUSALS, REPLAY);
+    check_with("tenure", 493, SOURCES, &REFUSALS, REPLAY);
 }
 
 fn changed_trace(kind: &str, bytes: &[u8]) -> Option<String> {

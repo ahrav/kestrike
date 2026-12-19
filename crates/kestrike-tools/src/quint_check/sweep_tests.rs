@@ -352,7 +352,7 @@ fn identity(row: &Value) -> (&str, &str) {
 #[test]
 fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
     let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1526);
+    assert_eq!(rows.len(), 1534);
     let ids: BTreeSet<_> = rows.iter().map(identity).collect();
     assert_eq!(ids.len(), rows.len());
     let names = names_tests::rows("names");
