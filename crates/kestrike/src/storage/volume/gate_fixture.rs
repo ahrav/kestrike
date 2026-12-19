@@ -1,29 +1,45 @@
 //! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table, and medium commands reach the simulated device in every reservation state. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
 
+#[cfg(test)]
 use std::cell::{Cell, RefCell};
+#[cfg(test)]
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::rc::Rc;
 
+use super::super::device::ReservationLimits;
+#[cfg(test)]
 use super::super::device::sim::SimDisk;
+#[cfg(test)]
 use super::super::device::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
-    DeviceStatus, Disk, DmaRange, QuiesceStatus, RefusalReason, ReservationCommand,
-    ReservationLimits, SubmitRefusal,
+    DeviceStatus, DmaRange, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
-use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
+#[cfg(test)]
+use super::super::device::{Disk, ReservationCommand};
+use crate::failover::evidence::Pair;
+#[cfg(test)]
+use crate::failover::evidence::RESERVATION_CONFLICT;
+#[cfg(test)]
+use crate::failover::evidence::Registrant;
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+#[cfg(test)]
 use crate::failover::serving::{Event, Outcome, State, Token};
 
 /// A serving clock that advances one microsecond at every read, so a step that never completes reaches its
 /// deadline after as many polls as the deadline holds microseconds. A read past [`TICKS`] panics, so a wait that
 /// never reaches its deadline fails the test.
 #[derive(Default)]
+#[cfg(test)]
 pub(crate) struct Ticking(pub(crate) Cell<u64>);
 
 /// The most readings one [`Ticking`] clock gives.
+#[cfg(test)]
 pub(crate) const TICKS: u64 = 1 << 20;
 
+#[cfg(test)]
 impl crate::storage::ServingClock for Ticking {
+    #[cfg(test)]
     fn now_us(&self) -> Option<u64> {
         let now = self.0.get();
         assert!(now < TICKS, "a step read the clock past its budget");
@@ -41,6 +57,7 @@ pub(crate) fn own() -> Pair {
 }
 
 /// Another host's pair.
+#[cfg(test)]
 pub(crate) fn foreign() -> Pair {
     Pair {
         exhid: Exhid::new([2; 16]).unwrap(),
@@ -49,6 +66,7 @@ pub(crate) fn foreign() -> Pair {
 }
 
 /// The gate's three commands for the fixture authority's own pair: Register with no current key, Acquire under the own key, and the Report at ordinal 3.
+#[cfg(test)]
 pub(crate) fn gate_log() -> [ReservationCommand; 3] {
     let own = own();
     [
@@ -91,6 +109,7 @@ pub(crate) fn bounds_with(
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
 /// the authority carries, the call the attach gate's pass makes, and returns the token the machine then holds.
 /// `None` when there is no value to cross on or the machine refuses the crossing.
+#[cfg(test)]
 pub(crate) fn cross(
     authority: &mut super::ServingAuthority,
     fenced: Option<super::Fenced>,
@@ -109,6 +128,7 @@ pub(crate) fn cross(
 }
 
 /// Steps `authority`'s serving machine with `event`, as a volume's turn delivers it.
+#[cfg(test)]
 pub(crate) fn deliver(authority: &mut super::ServingAuthority, event: Event) -> Outcome {
     authority.machine.step(event)
 }
@@ -123,6 +143,7 @@ pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
 
 /// `fenced_pair` returns `None` when `pending_fence` and the held token name different pairs, because the attach gate
 /// rejects that mismatch as `Unfenced(NotHolder)`.
+#[cfg(test)]
 pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
     let pending = (authority.pending_fence.as_ref()).map(super::fence::Fenced::own);
     match (pending, token_pair(authority)) {
@@ -131,12 +152,14 @@ pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
     let mut authority = super::ServingAuthority::fixture_standby();
     pend(&mut authority, own);
     authority
 }
 
+#[cfg(test)]
 pub(crate) fn pend(authority: &mut super::ServingAuthority, own: Pair) {
     authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
 }
@@ -149,6 +172,7 @@ impl super::super::ServingClock for ZeroClock {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct Latching {
     pub(crate) inner: Box<dyn super::super::ServingClock>,
     pub(crate) control: super::super::device::sim::SimControl,
@@ -156,6 +180,7 @@ pub(crate) struct Latching {
     pub(crate) readings: Rc<Cell<usize>>,
 }
 
+#[cfg(test)]
 impl super::super::ServingClock for Latching {
     fn now_us(&self) -> Option<u64> {
         let read = super::super::device::Operation::Read;
@@ -178,6 +203,7 @@ impl super::super::ServingClock for Latching {
 
 /// How an [`OwnerClock`] reads the true elapsed microseconds `t` of its tenure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Strategy {
     /// `offset_us` plus `t` rounded down to a multiple of `error_us + 1`: within `error_us` of `offset_us + t`,
     /// which keeps the serving clock contract when `error_us` is at most the bounds' `tau`.
@@ -189,10 +215,12 @@ pub(crate) enum Strategy {
     Frozen,
 }
 
+#[cfg(test)]
 impl Strategy {
     /// The reading at `t`, nondecreasing in `t` for every strategy. Panics, as a fixture input error, when the
     /// strategy has no `u64` reading at `t`: a `Slow` divisor of zero, an `Honest` `error_us` of `u64::MAX`, or an
     /// offset whose sum with the elapsed part exceeds `u64::MAX`.
+    #[cfg(test)]
     pub(crate) fn read(self, t: u64) -> u64 {
         let reading = match self {
             Self::Honest {
@@ -212,11 +240,13 @@ impl Strategy {
 
 /// A serving clock that reads a cell of true elapsed microseconds through a [`Strategy`]. Each tenure has its own
 /// cell, which its history only advances.
+#[cfg(test)]
 pub(crate) struct OwnerClock {
     pub(crate) strategy: Strategy,
     pub(crate) now: Rc<Cell<u64>>,
 }
 
+#[cfg(test)]
 impl super::super::ServingClock for OwnerClock {
     fn now_us(&self) -> Option<u64> {
         Some(self.strategy.read(self.now.get()))
@@ -224,6 +254,7 @@ impl super::super::ServingClock for OwnerClock {
 }
 
 /// The extended Report bytes of `entries` under reservation type `rtype`.
+#[cfg(test)]
 pub(crate) fn encode_report(rtype: u8, entries: &[Registrant]) -> Vec<u8> {
     let mut bytes = vec![0; 64 + 64 * entries.len()];
     bytes[4] = rtype;
@@ -240,6 +271,7 @@ pub(crate) fn encode_report(rtype: u8, entries: &[Registrant]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(test)]
 pub(crate) fn ticks<D: Disk>(
     volume: &mut super::Volume<'_, '_, super::super::test_platform::TestPlatform, D>,
     control: &super::super::device::sim::SimControl,
@@ -253,15 +285,19 @@ pub(crate) fn ticks<D: Disk>(
     }
 }
 
+#[cfg(test)]
 pub(crate) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = super::metadata::BOOTSTRAP_COMMAND_BOUND_NS;
 
+#[cfg(test)]
 pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
     volume: &super::Volume<'_, '_, P, D>,
 ) -> bool {
     volume.pick_drained.get()
 }
 
+#[cfg(test)]
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
+    #[cfg(test)]
     use super::super::device::sim::{Captured, Origin};
     control
         .capture()
@@ -273,16 +309,19 @@ pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
         + control.refused(Origin::Script)
 }
 
+#[cfg(test)]
 pub(crate) fn storage() -> super::super::Storage<super::super::test_platform::TestPlatform> {
     super::volume_tests::storage(2)
 }
 
 /// An arena whose pools match `volume_fixture::arena`, plus the two reservation buffers [`limits`] needs.
+#[cfg(test)]
 pub(crate) fn arena() -> super::super::device::BufferArena<super::super::test_platform::TestPlatform>
 {
     arena_with(4, 4)
 }
 
+#[cfg(test)]
 pub(crate) fn arena_with(
     read: u32,
     receive: u32,
@@ -298,6 +337,7 @@ pub(crate) fn arena_with(
 }
 
 /// Attaches `storage`'s volume over a reserving driver on fresh simulated media under `authority`, and returns the volume, the simulated device's control and the registry.
+#[cfg(test)]
 pub(crate) fn attach_reserving<'s, 'a>(
     storage: &'s super::super::Storage<super::super::test_platform::TestPlatform>,
     arena: &'a super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
@@ -325,6 +365,7 @@ pub(crate) fn attach_reserving<'s, 'a>(
     (volume, control, registry)
 }
 
+#[cfg(test)]
 pub(crate) fn read_record(
     volume: &mut super::Volume<'_, '_, super::super::test_platform::TestPlatform, Reserving>,
 ) -> Result<(), super::ReadRefusal> {
@@ -334,6 +375,7 @@ pub(crate) fn read_record(
 
 /// One volume's modeled reservation state and reservation command log, which its host doubles share.
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct Registry {
     /// A [`reserving`] double registers with `cntlid` 10; a [`reserving_as`] double registers with its supplied
     /// `cntlid`.
@@ -395,9 +437,11 @@ pub(crate) struct Registry {
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
+#[cfg(test)]
 pub(crate) type Control = Rc<RefCell<Registry>>;
 
 /// A driver that adds reservation commands to a simulated device.
+#[cfg(test)]
 pub(crate) struct Reserving {
     inner: SimDisk,
     registry: Control,
@@ -414,6 +458,7 @@ pub(crate) struct Reserving {
     drained: bool,
 }
 
+#[cfg(test)]
 thread_local! {
     /// All [`Reserving`] instances on this thread share `SPENT_PICKS`. While the counter is positive, each `pick_completions` call consumes one count and returns with `drained` set to `false` and the sink unchanged.
     pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
@@ -424,28 +469,33 @@ thread_local! {
 
 /// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum PickEvent {
     Pick { limit: usize, raw: usize },
     Drained(bool),
 }
 
+#[cfg(test)]
 pub(crate) fn pick_events() -> Vec<PickEvent> {
     PICK_EVENTS.with_borrow_mut(std::mem::take)
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
+#[cfg(test)]
 pub(crate) fn reserving(inner: SimDisk) -> (Reserving, Control) {
     let registry = registry();
     (reserving_as(inner, &registry, own(), 10), registry)
 }
 
 /// Pass the same handle to [`reserving_as`] for hosts that share a volume.
+#[cfg(test)]
 pub(crate) fn registry() -> Control {
     Rc::new(RefCell::new(Registry::default()))
 }
 
 /// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire and a
 /// preempt that moves the reservation to its issuer each leave type 2.
+#[cfg(test)]
 impl Default for Registry {
     fn default() -> Self {
         Self {
@@ -485,6 +535,7 @@ impl Default for Registry {
 
 /// A host double over `inner` that shares `registry`, the one reservation table of a volume, and issues its
 /// commands as `own` from controller `cntlid`.
+#[cfg(test)]
 pub(crate) fn reserving_as(
     inner: SimDisk,
     registry: &Control,
@@ -503,17 +554,20 @@ pub(crate) fn reserving_as(
     }
 }
 
+#[cfg(test)]
 impl Reserving {
     /// The double checks Reports against the same `limits` it advertises.
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
         Self { limits, ..self }
     }
 
+    #[cfg(test)]
     pub(crate) fn into_disk(self) -> SimDisk {
         self.inner
     }
 }
 
+#[cfg(test)]
 impl Registry {
     /// The Report commands submitted to the driver, answered or still pending.
     pub(crate) fn reports(&self) -> usize {
@@ -645,7 +699,9 @@ impl Registry {
     }
 }
 
+#[cfg(test)]
 impl Reserving {
+    #[cfg(test)]
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -710,6 +766,7 @@ impl Reserving {
 }
 
 // SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
+#[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -776,6 +833,7 @@ unsafe impl Disk for Reserving {
         self.inner.loss_word()
     }
 
+    #[cfg(test)]
     fn check_reservation_report(
         &self,
         bytes: &[u8],
@@ -791,6 +849,7 @@ unsafe impl Disk for Reserving {
         super::super::device::check_report_identity(bytes, self.limits, self.own)
     }
 
+    #[cfg(test)]
     unsafe fn submit_reservation(
         &mut self,
         token: CommandToken,
@@ -841,6 +900,7 @@ unsafe impl Disk for Reserving {
         Ok(())
     }
 
+    #[cfg(test)]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
@@ -851,6 +911,7 @@ unsafe impl Disk for Reserving {
         });
     }
 
+    #[cfg(test)]
     fn drained(&self) -> bool {
         crate::instrument::unmeasured(|| {
             PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));

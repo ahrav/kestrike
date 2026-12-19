@@ -145,7 +145,7 @@ pub(crate) enum UnitRefused {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn checkpoint_run(&self) -> u32 {
         self.checkpoint_run
     }
@@ -398,7 +398,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The result of the last unit command, once it ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_unit(&mut self) -> Option<UnitDone> {
         self.metadata.unit.take()
     }

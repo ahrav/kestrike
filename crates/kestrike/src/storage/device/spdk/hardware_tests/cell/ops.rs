@@ -2,8 +2,8 @@
 
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
@@ -121,6 +121,7 @@ pub(crate) trait Ops {
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
+    #[cfg(test)]
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.poll();
         self.settle(ended);
@@ -135,6 +136,7 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
 }
 
 /// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
+#[cfg(test)]
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
     let bytes = Vec::with_capacity(len.next_multiple_of(8));
     filled(bytes, Pattern::new(seed, key, version), len)
