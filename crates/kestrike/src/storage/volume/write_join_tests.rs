@@ -1697,6 +1697,27 @@ fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_ends_the
             "{ended:?}: the refused segment's set keeps its counts"
         );
         assert_eq!(slot_refs(&storage, &sets[1].0), 0, "{ended:?}");
+        assert_eq!(
+            segment(&mut volume, &arena, sets[1].1, 1, 3),
+            Err(if lost {
+                Refusal::DeviceLost
+            } else {
+                Refusal::Closed
+            }),
+            "{ended:?}: the segment offered again on the same state takes the same refusal"
+        );
+        assert_eq!(
+            accepted_writes(&control),
+            [],
+            "{ended:?}: the second offer sends no command"
+        );
+        assert_eq!(
+            volume.report().writes_refused,
+            u64::from(lost),
+            "{ended:?}: the second offer takes no submit attempt"
+        );
+        assert_eq!(volume.write_outstanding(sets[1].1), Some(0), "{ended:?}");
+        assert_eq!(slot_refs(&storage, &sets[1].0), 0, "{ended:?}");
     }
 }
 
@@ -2580,4 +2601,67 @@ fn a_header_longer_than_the_join_takes_its_tail_s_refusal_while_another_run_wait
     super::super::volume_fixture::settle(&mut volume, &control);
     assert!(volume.write_progress(sets[2].1).expect("live").is_ready());
     held_matches_census(&volume, "the terminal");
+}
+/// A seven-unit set at a two-unit join sends its three-unit tail and its four-unit header as commands of their own. The tail's call flushes the run that waited, so no run waits at the header's call.
+/// The storage closes or withdraws between the two calls: the header takes `Closed` with no submit attempt, and a second offer on the same state takes the same refusal.
+#[test]
+fn a_segment_longer_than_the_join_is_refused_on_storage_closed_behind_its_set_s_earlier_segment() {
+    for close in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 7]);
+        let (reservation, set) = &sets[1];
+        assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+        assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
+        control.clear_capture();
+        assert_eq!(last_unit(&mut volume, &arena, *set, 1, 4), Ok(()));
+        let first = device_byte(&storage, sets[0].0.locator()) as u64;
+        let tail = [(first, UNIT), (first + 5 * u64::from(UNIT), 3 * UNIT)];
+        assert_eq!(
+            accepted_writes(&control),
+            tail,
+            "premise: the tail's call flushed the run and sent the tail, close {close}"
+        );
+        assert_eq!(
+            volume.open_runs.len(),
+            0,
+            "premise: no run waits at the header's call, close {close}"
+        );
+        if close {
+            storage.close();
+        } else {
+            let _ = storage.withdraw();
+        }
+        for offer in ["first", "second"] {
+            assert_eq!(
+                segment(&mut volume, &arena, *set, 1, 4),
+                Err(Refusal::Closed),
+                "close {close}: the {offer} offer of the header"
+            );
+            assert_eq!(
+                accepted_writes(&control),
+                tail,
+                "close {close}: the {offer} offer sends no command"
+            );
+            let report = volume.report();
+            assert_eq!(
+                (report.writes_submitted, report.writes_refused),
+                (2, 0),
+                "close {close}: the {offer} offer takes no submit attempt"
+            );
+            let progress = volume.write_progress(*set).expect("live");
+            assert_eq!(
+                (
+                    progress.outstanding_commands,
+                    progress.outstanding_units,
+                    progress.submitted_units
+                ),
+                (1, 3, 3),
+                "close {close}: the set counts its tail alone behind the {offer} offer"
+            );
+            assert_eq!(slot_refs(&storage, reservation), 1, "close {close}");
+            held_matches_census(&volume, "the refused header");
+        }
+    }
 }

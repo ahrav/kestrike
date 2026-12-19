@@ -325,23 +325,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return self.join_at(set, buffer, offset_units);
         }
-        if !self.open_runs.is_empty() {
-            self.flush_runs();
-            // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
-            if let Some(refusal) =
-                (self.writes.get(set.slot, set.generation)).and_then(|record| record.flush_refusal)
-            {
-                return Err((buffer, refusal));
-            }
+        if self.write_join > 0 {
             if !self.open_runs.is_empty() {
-                return Err((
-                    buffer,
-                    Refusal::TableFull {
-                        abandoned: self.table.report().abandoned,
-                    },
-                ));
+                self.flush_runs();
+                // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
+                if let Some(refusal) = (self.writes.get(set.slot, set.generation))
+                    .and_then(|record| record.flush_refusal)
+                {
+                    return Err((buffer, refusal));
+                }
+                if !self.open_runs.is_empty() {
+                    return Err((
+                        buffer,
+                        Refusal::TableFull {
+                            abandoned: self.table.report().abandoned,
+                        },
+                    ));
+                }
             }
-            // After the flush, the queued segment must still qualify for submission under its own token.
+            // A segment sent as its own command passes the checks the flush gives a run, whether or not a run waited at this call: the volume's loss, the storage's cutoff and readiness, the metadata, and the set's token on a reading taken behind any flush.
             match self.ending_before_submit(token) {
                 Some(Ending::Failed) => return Err((buffer, Refusal::DeviceLost)),
                 Some(_) => return Err((buffer, Refusal::Closed)),
