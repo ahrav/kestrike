@@ -3303,3 +3303,70 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
     drop(lock);
     remove(&state);
 }
+
+/// The fifth directory sync of a first run follows the shard record's publication. Where it fails, the run ends
+/// `Unknown` and the record stands under its name. The next run holds a new store value: its read returns the
+/// record, and its client raises the shard's mark over it. A store directory that then holds the watermark and no
+/// shard record, as the device holds it where the failed sync left the name off it, refuses each later run.
+#[test]
+fn a_run_behind_a_shard_publication_whose_directory_sync_failed_marks_the_record() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let state = state("sync-4-next");
+    let mut lock = lock(&state);
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let script = SCRIPT.take().expect("the script this case set");
+    assert_eq!(
+        script.outcomes,
+        [],
+        "premise: the run reached each scripted sync"
+    );
+    let faulted = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    assert_eq!(
+        script.reached.last_chunk::<3>(),
+        Some(&[
+            (RecordStep::Rename, None),
+            (RecordStep::DirectoryOpen, None),
+            faulted
+        ]),
+        "the faulted sync follows the shard record's rename and is the run's last step"
+    );
+    assert_eq!(refused, Err("soak store: Unknown".to_owned()));
+    let store = state.join(STORE_DIR);
+    let names = |store: &Path| entries(store).into_keys().collect::<Vec<_>>();
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    let shard = Shard::new(SHARD).unwrap();
+    let marked = |store: &Path| {
+        let stood = Watermark::decode(&fs::read(store.join("watermark")).unwrap());
+        let mark = stood.expect("the watermark decodes").shard_mark(shard);
+        mark.map(|(version, _)| version.get())
+    };
+    assert_eq!(marked(&store), None, "the failed run raised no mark");
+
+    let next = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(next.is_ok(), "the next run opens: {next:?}");
+    assert_eq!(
+        marked(&store),
+        Some(2),
+        "the next run's client marks the record and its bump"
+    );
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+
+    fs::remove_file(store.join("shard-1")).unwrap();
+    for run in 0..2 {
+        let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("is absent while the watermark holds its mark"),
+            "run {run}: {refused}"
+        );
+    }
+    drop(lock);
+    remove(&state);
+}
