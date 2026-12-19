@@ -2758,7 +2758,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let built =
         format!("release=\"$({units}cargo test --locked -p kestrike --lib --release --no-run \\");
     let built_tail = "  2>&1 | built)\"";
-    let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+    let cases = if first { "--lib" } else { "--test cell_unit" };
+    let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
     let binder = format!(
         "binder=\"$({units}cargo build --locked --release -p kestrike --bin kestrike-bind \\"
     );
@@ -4425,7 +4426,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
-        .replace(UNITS, "");
+        .replace(UNITS, "")
+        .replacen(" --lib -- storage::", " --test cell_unit -- storage::", 1)
+        .replacen(" --lib --release -- ", " --test cell_unit --release -- ", 1);
     assert_eq!(folded, tail(later).replacen(own, "\n", 1));
     let checks = |block: &str, name: &str, keys: &[&str]| {
         let body = function(block, name).lines();
@@ -9030,7 +9033,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
     let body = function(first, "unarmed");
     assert_eq!(body, function(later, "unarmed"));
     assert_eq!(body.lines().count(), 8);
-    for (block, units) in [(first, UNITS), (later, "")] {
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
         let lines = commands(block);
         let calls: Vec<usize> = (0..lines.len())
             .filter(|&at| lines[at].starts_with("unarmed "))
@@ -9039,7 +9042,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
             panic!("{} calls of unarmed", calls.len());
         };
         let around = |at: usize| (lines[at - 1], lines[at], lines[at + 1]);
-        let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+        let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
         assert_eq!(
             around(*release),
             (
@@ -15857,4 +15860,29 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
         "a path beside the state: {held:?}"
     );
     assert!(bound.state.join("exact").is_file(), "the state path itself");
+}
+
+#[test]
+fn each_block_of_the_recipe_runs_the_cell_s_cases_in_the_target_that_builds_them() {
+    let [first, later] = blocks();
+    let cell = "storage::device::spdk::hardware_tests::cell::";
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
+        let runs: Vec<&str> = commands(block)
+            .into_iter()
+            .filter(|line| line.contains("cargo test ") && line.contains(" -- "))
+            .filter(|line| !line.ends_with(" --list"))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                format!("  cargo test --locked -p kestrike {cases} -- {cell}"),
+                format!("{units}cargo test --locked -p kestrike {cases} --release -- \\"),
+            ]
+        );
+    }
+    let root = include_str!("mod.rs");
+    assert!(
+        root.contains("    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };"),
+        "the tree's unit_test! hands the cases of cell/ to cell_unit"
+    );
 }
