@@ -579,11 +579,11 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
         Some("with no expected text, so no line of its own check rejects it")
     } else if expect.contains(parts) {
         Some(
-            "whose expected text holds a control character or a line separator, which no line of a detail holds",
+            "whose expected text holds a control character or a line separator, which no line of a report holds",
         )
     } else if expect != expect.trim() {
         Some(
-            "whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends",
+            "whose expected text, its mutant.expect, opens or ends with white space, which a report's line does not keep at its ends",
         )
     } else if expect.contains(char::REPLACEMENT_CHARACTER) {
         Some(
