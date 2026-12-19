@@ -467,6 +467,39 @@ need an operator: a configuration or state directory to repair, or a
 withdrawn store client to diagnose. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
+The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
+adds one keeps it above what a run takes:
+
+- Descriptors. A run holds nine between ticks: its three standard streams,
+  two on the state directory, `watermark`, and one connection for each of
+  its three clients. A status publish opens a tenth, and each credential
+  refresh in flight one more. Under a limit of 4 to 9 descriptors, and
+  under 10 while a refresh is in flight, the run exits 4 with
+  `Too many open files (os error 24)` on the state directory's line, and
+  the unit leaves exit 4 to an operator.
+- Tasks. A run starts the loop's thread and, for each of its three
+  clients, one credential refresh thread and one name lookup thread: seven
+  threads. A client starts a second refresh thread while its first is
+  inside a refresh and up to four lookup threads while lookups are in
+  flight, so at most nineteen. Under a bound of 1 each start exits 1 with
+  `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
+  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  Under a bound of 3 to 6 the run goes on, and a listing whose client has
+  no helper thread stays out of `complete=` with no line on standard
+  error.
+- Memory. The resident size grows with the directory's shards and with
+  every volume and instance the zone's listings return, those of other
+  workloads included. A release build on one aarch64 host, run against
+  local stand-ins of the store table and of EC2 for 8 ticks, held 9 MiB at
+  2 shards, 14 MiB at 1,000 shards and 30 MiB at 4,000 shards, and 37 MiB at
+  100 shards in a zone whose listings returned 50,000 other volumes and
+  20,000 other instances. A run that the kernel ends at `MemoryMax=`
+  prints no line of its own; the journal names the kill, and the unit
+  starts the run again after `RestartSec`.
+
+Those figures come from one host and from stand-ins: no run against the
+store service or EC2 stands behind them.
+
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. Keep the configured `table`
 bound to one table for that life: stop the service before you delete,
