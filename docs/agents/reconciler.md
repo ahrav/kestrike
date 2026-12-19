@@ -140,7 +140,24 @@ than `tick_us` is named on standard error with its duration, the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts more than two tick periods after the
 previous one is named on standard error with the time between the two
-starts; its `overran` follows its own duration. No deadline bounds a whole
+starts; its `overran` follows its own duration. A tick whose wall-clock
+reading moved by 1 s or more against the loop's clock since the previous
+tick's start is named on standard error with the movement's size, its
+direction and the new reading, as
+`the wall clock moved 1200000000 us forward against the loop's clock since the previous tick's start and reads 1797714038078606 us since the Unix epoch; the run signs its requests, judges its credentials and stamps its statuses at that reading`.
+A suspend moves both clocks by the same time and prints no such line. The
+store and EC2 clients sign each request at the wall clock and hold the
+instance role's credentials to it. EC2's reference gives `RequestExpired`
+for a request whose date stamp lies more than 15 minutes from the
+service's clock, and the store answers a request signed outside its own
+window with `InvalidSignatureException`: behind such a clock
+the store reads and both listings fail on every tick, `complete=` reads
+`-`, and a start ends by exit 1 with
+`DescribeTable returned "com.amazon.coral.service#InvalidSignatureException"`.
+A wall clock ahead of the credentials' `Expiration` ends each call at the
+credential read, and a start then ends by exit 1 with `stage: Credentials`
+and `kind: InvalidData`. A run reads its sources again at the first tick
+behind the clock's correction. No deadline bounds a whole
 tick, so `TimeoutStopSec` bounds a stop only for a zone whose tick fits
 within it.
 

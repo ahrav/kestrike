@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -42,7 +42,9 @@
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`. Read the last status line and the last
-  `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+  `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)). Read the host's clock
+  beside a clock outside the host: `date -u` on `{reconciler_host}` and on the operator's workstation, and
+  `timedatectl`, whose line `System clock synchronized` reads `yes` once the host's time service has set the clock.
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
   control-plane outage, step 2); the unit is inactive or failed with an exit status (a stopped service, step 3).
 - **Timeout:** none.
@@ -59,7 +61,18 @@
   across a restart makes a verifier refuse the run's statuses,
   [the reconciler guide](../../agents/reconciler.md#status-output)). The reads of `status.sealed`, of its
   collection and of the evaluator's acceptance are `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}`
-  with the journal.
+  with the journal. The two `date -u` readings stand minutes or more apart, `timedatectl` reads
+  `System clock synchronized: no`, or the journal holds a line `the wall clock moved ...`: the service signs each
+  request and holds its credentials' expiry to the host's wall clock
+  ([the reconciler guide](../../agents/reconciler.md#tick-timing)). Behind a wall clock outside the provider's
+  window the store reads and both listings fail on every tick and the journal names no fault: the unit runs and
+  prints a line every tick, no `directory file` line prints, `complete=` reads `-`, and the provider's checks of
+  step 2 pass from the workstation. A start behind such a clock ends by exit 1 with
+  `DescribeTable returned "com.amazon.coral.service#InvalidSignatureException"`, and one behind a clock ahead of
+  the credentials' `Expiration` ends by exit 1 with `stage: Credentials` and `kind: InvalidData`. Step 2 does not
+  apply and step 3's start repairs nothing. The correction of the host's clock is `TBD - BLOCKS EXECUTION`;
+  escalate to `{escalation_owner}` with both readings and the journal's lines. Behind the correction a running
+  service reads its sources again at its next tick, and a stopped unit starts by step 3.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit status and journal.
@@ -345,7 +358,10 @@
     (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 30 s; when it is stopped,
     start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
-    restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines.
+    restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines. Before the start,
+    for an exit 1 whose line reads `DescribeTable returned "com.amazon.coral.service#InvalidSignatureException"`,
+    or `stage: Credentials` with `kind: InvalidData`: read the host's clock as step 1 states, and where it stands
+    apart from the workstation's, take step 1's deviation for it in place of the start.
 - **Expected invariant:** the service reloads the recorded watermark before its first request and prints a line per
   tick.
 - **Timeout:** two tick periods (`tick_us`, default 10 s).

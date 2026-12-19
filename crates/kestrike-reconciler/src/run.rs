@@ -85,6 +85,20 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// The least movement of the wall clock against the loop's clock between two tick starts that the run names on
+/// standard error. A clock discipline that slews at one part in twelve moves the wall clock 833,333 us over a
+/// tick period of 10 s.
+const WALL_STEP_US: u64 = 1_000_000;
+
+/// The microseconds the wall clock moved against the loop's clock between two tick starts, positive where the wall
+/// clock gained, when the movement is at least [`WALL_STEP_US`]. `earlier` and `later` are each start's wall-clock
+/// reading less its reading of the loop's clock. The loop's clock counts a suspend, so a host that slept moved
+/// both readings by the same time and the difference stands.
+fn wall_step(earlier: i128, later: i128) -> Option<i128> {
+    let moved = later - earlier;
+    (moved.unsigned_abs() >= u128::from(WALL_STEP_US)).then_some(moved)
+}
+
 /// Microseconds since the Unix epoch on the wall clock, 0 for a clock before the epoch.
 fn wall_us() -> u64 {
     SystemTime::now()
@@ -173,10 +187,11 @@ where
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
 /// `state` holds open, and reports a tick on standard error if its start follows the previous start by more than
-/// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
-/// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
-/// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
-/// store reads.
+/// `LISTING_GAP_TICKS` tick periods, the wall clock moved by [`WALL_STEP_US`] or more against the loop's clock
+/// since the previous start ([`wall_step`]), its duration exceeds one tick period, or the loop refused its
+/// directory by succession. The loop checks each reread against the directory it last admitted, so a refused file
+/// that stays unchanged fails the same check on every tick. A tick refused by succession ends its observation
+/// before the store reads.
 fn run<X, I, V>(
     service: &Service,
     state: &File,
@@ -209,6 +224,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut wall_lead: Option<i128> = None;
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -228,6 +244,17 @@ where
         }
         previous = Some(now_us);
         let wall_us = wall_us();
+        let lead = i128::from(wall_us) - i128::from(now_us);
+        if let Some(moved) = wall_lead.and_then(|earlier| wall_step(earlier, lead)) {
+            cli::report(format_args!(
+                "the wall clock moved {} us {} against the loop's clock since the previous tick's start and reads \
+                 {wall_us} us since the Unix epoch; the run signs its requests, judges its credentials and stamps \
+                 its statuses at that reading",
+                moved.unsigned_abs(),
+                if moved > 0 { "forward" } else { "back" }
+            ));
+        }
+        wall_lead = Some(lead);
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
@@ -281,3 +308,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
