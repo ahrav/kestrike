@@ -2007,19 +2007,121 @@ fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
     assert_eq!((left.steps, left.starts), (0, 0));
 }
 
-/// A step refused for a bad manifest stops the duties' shard-record writes, as the opening's refusal for the same
-/// cause stops the open. The duties keep the read whose named checkpoint the step refused, and a later step over it
-/// would be refused again: no later step goes out and no capture pass starts under a policy that is due.
+/// A step the storage refuses for its manifest ends the serving tenure (`Done::Step` in `Duties::adopt`). Premise:
+/// the store holds a forged record, the tenure's record with its checkpoint's capture number raised by one and its
+/// unit count at 0, which the store's successor rule admits and no path of the program writes. The case writes it
+/// while the duties hold no read, behind a step whose reply was lost, and
+/// the next view's read of it becomes the duties' read, as any record of the tenure does while no read is held and
+/// no Publish is unsettled. The next step runs on the lane over that read, and the storage refuses it `Manifest`
+/// ahead of its sample, so the completion carries no signal, as every `Manifest` completion of a step does. The
+/// turn that adopts it stops the open, keeps the read and returns `Rerun::Withdrawn`; the serving loop ends on that
+/// exit and its teardown closes the owner. A recorded fill is offered on every turn of the tenure: fills publish
+/// ahead of the adopting turn, none publishes behind it, and the closed storage refuses the begin of the next one.
+/// The exit repairs nothing: the store holds the forged record as it stood. The case makes no claim on a fill the
+/// tenure acknowledged ahead of the adopting turn.
 #[test]
-fn a_step_refused_for_its_manifest_stops_the_steps_and_the_passes() {
-    let left = planted_step_refusal(WriteRefused::Manifest, Some(policy_every(1_000)));
-    assert_eq!(left.refusal, Some(WriteRefused::Manifest));
-    assert_eq!(left.read, Some(left.before), "the read is kept");
-    assert_eq!(
-        (left.open, left.steps, left.starts),
-        (Open::Stopped, 0, 0),
-        "the open stops, and the step periods behind the refusal submit no step and start no pass"
-    );
+fn a_step_refused_for_its_manifest_ends_the_serving_tenure_and_no_fill_publishes_behind_it() {
+    use crate::failover::takeover::tests::rewrite;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&store.armed);
+        let client = Client::open(store, MemLog::default()).unwrap();
+        let mut duties = Duties::new(
+            (
+                &HostGate::qualified(),
+                crate::failover::reconcile::StandbyGate::qualified(),
+            ),
+            Lane::inline(client, stage.storage),
+            records(),
+            None,
+            wide(),
+            super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
+        );
+        let storage = stage.storage;
+        let shared = stage.store.clone();
+        let commits = || shared.0.borrow().commit_count(&Key::Shard(shard()));
+        let mut churn = Churn::new();
+        // Whether the lost reply is armed, the forged record's version, and what the adopting turn left: its time,
+        // the fills published by then, the open, the step's signal and the version of the duties' read.
+        let (mut fired, mut forged, mut adopted) = (false, None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.step_refusal == Some(WriteRefused::Manifest) && adopted.is_none() {
+                    let read = duties.read.as_ref().map(|read| read.version());
+                    adopted = Some((now, churn.published, duties.open, duties.due, read));
+                }
+                // The serving loop ends on the turn's exit, so the case offers no fill behind one.
+                if exit.is_some() || (duties.open != Open::Opened && adopted.is_none()) {
+                    return exit;
+                }
+                churn.step(owner, storage, now);
+                if commits() >= 5 && !fired && now + 8 * ROUND_US < duties.view_at {
+                    fired = true;
+                    armed.set(true);
+                }
+                let lost = duties.step_refusal == Some(WriteRefused::Store(StoreError::Unknown));
+                if lost && forged.is_none() && duties.read.is_none() && duties.viewing.is_none() {
+                    rewrite(&shared, |record| ShardRecord {
+                        checkpoint: (record.checkpoint).map(|named| NamedCheckpoint {
+                            capture: named.capture + 1,
+                            units: 0,
+                            ..named
+                        }),
+                        ..record
+                    });
+                    forged = Some(shard_version(&shared));
+                }
+                // A tenure that the refusal did not end stops four step periods behind its adoption.
+                ended.set(adopted.is_some_and(|(at, ..)| now > at + 4 * STEP_US));
+                exit
+            },
+        );
+        let forged = forged.expect(
+            "premise: the record was forged while the duties held no read and no view was outstanding",
+        );
+        let (_, published, open, due, read) = adopted.unwrap_or_else(|| {
+            panic!(
+                "premise: the step over the forged read was refused for its manifest: the tenure ended {:?} \
+                 with the open {:?} and the step refusal {:?}",
+                served.exit, duties.open, duties.step_refusal
+            )
+        });
+        assert!(
+            published > 0,
+            "premise: the tenure published recorded fills ahead of the refusal"
+        );
+        assert_eq!(
+            served.exit,
+            Exit::Rerun(Rerun::Withdrawn),
+            "the turn that adopts a step's Manifest refusal ends the serving tenure"
+        );
+        assert_eq!(
+            (open, due, read),
+            (Open::Stopped, None, Some(forged)),
+            "the adopting turn stops the open and keeps the read the step refused, and the refused step \
+             sampled no signal"
+        );
+        assert_eq!(
+            churn.published, published,
+            "no recorded fill publishes behind the adopted refusal"
+        );
+        assert!(
+            try_reserve_at(storage, &object_key(61), 4, 40).is_none(),
+            "behind the teardown the storage refuses the begin of a fill"
+        );
+        assert_eq!(
+            shard_version(&shared),
+            forged,
+            "the store holds the forged record as it stood"
+        );
+    });
 }
 
 /// A step refused before any request for its chain keeps the duties' read, so the next step goes out over it with no
