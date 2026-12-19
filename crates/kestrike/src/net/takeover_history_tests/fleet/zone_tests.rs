@@ -1971,6 +1971,15 @@ fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witne
         "{}",
         report.summary()
     );
+    assert_eq!(
+        missing(&report),
+        [
+            hosts::LEFTOVER_DROPS,
+            hosts::LEFTOVER_DETACHES,
+            hosts::FIXPOINT_TICKS
+        ],
+        "the run's host loop stops at RETURN_HORIZON with both pairs held, ahead of any detach of H5's instances and of a fixpoint count over the settle window, and the rewrite follows it; every witness ahead of the pair drops is reached"
+    );
 }
 
 #[test]
@@ -1998,6 +2007,15 @@ fn control_pairs_a_writer_removes_after_a_duties_refused_drop_fail_the_pair_drop
         "{}",
         report.summary()
     );
+    assert_eq!(
+        missing(&report),
+        [
+            hosts::LEFTOVER_DROPS,
+            hosts::LEFTOVER_DETACHES,
+            hosts::FIXPOINT_TICKS
+        ],
+        "the run's host loop stops at RETURN_HORIZON with both pairs held, ahead of any detach of H5's instances and of a fixpoint count over the settle window, and the rewrite follows it; every witness ahead of the pair drops is reached"
+    );
 }
 
 #[test]
@@ -2023,6 +2041,15 @@ fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
         "{}",
         report.summary()
+    );
+    assert_eq!(
+        missing(&report),
+        [
+            hosts::LEFTOVER_DROPS,
+            hosts::LEFTOVER_DETACHES,
+            hosts::FIXPOINT_TICKS
+        ],
+        "the run's host loop stops at RETURN_HORIZON with both pairs held, ahead of any detach of H5's instances and of a fixpoint count over the settle window, and the rewrite follows it; every witness ahead of the pair drops is reached"
     );
 }
 
