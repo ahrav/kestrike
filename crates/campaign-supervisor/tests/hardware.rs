@@ -477,6 +477,8 @@ fn default_file_size_signal(command: &mut Command) {
 ///   case prints. `case` starts an ordinary case in a role's process. A
 ///   role's process that ran further cases would start their
 ///   supervisors, whose lanes start such a process again.
+///   `member-selection` and `member-case` are the same two starts at the
+///   member's role.
 /// - `first-word` starts a lane's text with another first word.
 /// - `stray-marker` is the other side of `case`: under a marker that
 ///   names no role, an ordinary case runs as it does under the harness.
@@ -511,6 +513,16 @@ fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_wor
         ("selection", 101, "a role's start selects its case alone"),
         ("captured", 101, "a role's start selects its case alone"),
         ("case", 101, "a process started at a role makes no case"),
+        (
+            "member-selection",
+            101,
+            "a role's start selects its case alone",
+        ),
+        (
+            "member-case",
+            101,
+            "a process started at a role makes no case",
+        ),
         ("first-word", 97, ""),
         ("stray-marker", 0, ""),
     ] {
@@ -548,6 +560,11 @@ fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_wor
             }
             "captured" => start = role("controller", &["--exact", controller::CONTROLLER, "--"]),
             "case" => start = role("controller", &["--exact", ordinary, "--nocapture", "--"]),
+            "member-selection" => {
+                let reordered = ["--nocapture", "--exact", controller::MEMBER, "--"];
+                start = role("member", &reordered);
+            }
+            "member-case" => start = role("member", &["--exact", ordinary, "--nocapture", "--"]),
             "first-word" => {
                 start = probe("bash");
                 start.arg(&case.lane);
@@ -588,6 +605,69 @@ fn a_role_that_cannot_record_its_sigterm_ends_as_a_failed_case() {
     wait(&run.join("ready"));
     signal(lane.id());
     assert_eq!(reaped(&mut lane).code(), Some(101));
+}
+
+/// The cases on an unsignalled member read `member-signals` as absent,
+/// and one reads `member-exit` behind the controller's `exit-marker`.
+/// The first shows a stop that reached the controller alone only where a
+/// SIGTERM to the controller's process group leaves the file, and the
+/// second holds only where a released controller waits for its member.
+///
+/// A lane's text starts here as the leader of a process group. The group
+/// takes one SIGTERM, and the controller and its member each record it:
+/// the member stands in the controller's group with its handler. The
+/// group is then stopped, the run released and the controller alone
+/// continued: it sees the release and does not end while its member
+/// stands stopped. Once the group is continued, the member ends and the
+/// controller behind it. No assertion stands between the stop and the
+/// group's continue, so a failed one leaves no process stopped. The run
+/// stands under the state's runs, where the case's teardown releases a
+/// role that lingers.
+#[test]
+fn the_member_takes_its_groups_sigterm_and_ends_ahead_of_its_controller() {
+    use std::os::unix::process::CommandExt;
+    let case = Case::new("role-member-group");
+    let run = case.dir(1);
+    fs::create_dir_all(run.parent().unwrap()).unwrap();
+    fs::rename(started_run(&case), &run).unwrap();
+    let mut lane = probe("bash")
+        .arg(&case.lane)
+        .args(["hardware-lane", "sweep", "--artifacts"])
+        .arg(run.join("artifacts"))
+        .env("FAKE_MODE", "linger")
+        .env("FAKE_MEMBER", "1")
+        .env("FAKE_EXIT", "7")
+        .process_group(0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let sent = |signal: &str, target: &str| {
+        let kill = Command::new("/bin/kill")
+            .args([signal, "--", target])
+            .status();
+        kill.unwrap().success()
+    };
+    let (controller, group) = (lane.id().to_string(), format!("-{}", lane.id()));
+    wait(&run.join("ready"));
+    assert!(sent("-TERM", &group));
+    wait(&run.join("signals"));
+    wait(&run.join("member-signals"));
+    let stopped = sent("-STOP", &group);
+    let released = fs::write(run.join("release"), "go");
+    let continued = sent("-CONT", &controller);
+    std::thread::sleep(Duration::from_millis(200));
+    let waits = matches!(lane.try_wait(), Ok(None)) && !run.join("exit-marker").exists();
+    let resumed = sent("-CONT", &group);
+    assert!(stopped && released.is_ok() && continued);
+    assert!(waits, "the controller ends ahead of its stopped member");
+    assert!(resumed);
+    assert_eq!(reaped(&mut lane).code(), Some(7));
+    assert!(run.join("member-exit").exists());
+    assert!(run.join("exit-marker").exists());
+    assert_eq!(fs::read_to_string(run.join("signals")).unwrap(), "15\n");
+    let member = fs::read_to_string(run.join("member-signals")).unwrap();
+    assert_eq!(member, "15\n");
 }
 
 #[test]

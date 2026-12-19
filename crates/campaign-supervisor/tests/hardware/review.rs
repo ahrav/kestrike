@@ -334,6 +334,10 @@ fn missing_custody_is_private_and_changes_to_the_pin_hold_the_run() {
                 .unwrap()
                 .contains("custody_marker=unknown")
         );
+        // A replaced directory stands again under its name, and a removed
+        // one does not.
+        let stands = case.root.join("custody").is_dir();
+        assert_eq!(stands, mode == "replace-custody", "{mode}");
         assert_eq!(case.run("exit", 0).status.code(), Some(4));
         assert!(!case.dir(2).exists());
     }
@@ -355,6 +359,10 @@ fn sticky_custody_leaf_is_refused_at_admission_and_held_at_termination() {
         .output()
         .unwrap();
     assert_eq!(result(&output, 4)["class"], "held");
+    // The hold is the sticky leaf's: the controller left the mode it was
+    // given.
+    let custody = fs::metadata(case.root.join("custody")).unwrap();
+    assert_eq!(custody.mode() & 0o7777, 0o1777);
 }
 
 #[test]
@@ -419,9 +427,18 @@ fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
 #[test]
 fn hardware_state_initialization_and_dispose_raise_small_soft_limits() {
     let case = Case::new("early-file-limit");
+    let small = |command: &mut Command| limit_file_size(command, 1, 65_536);
+    // A start under the hook reads the two limits for itself: a soft
+    // limit that is not small would leave the supervisor nothing to raise.
+    let mut witness = Command::new("grep");
+    witness.args(["Max file size", "/proc/self/limits"]);
+    small(&mut witness);
+    let limits = String::from_utf8(witness.output().unwrap().stdout).unwrap();
+    let limits: Vec<&str> = limits.split_whitespace().skip(3).collect();
+    assert_eq!(limits, ["1", "65536", "bytes"]);
     let mut run = case.command();
     run.env("FAKE_MODE", "marker").env("FAKE_EXIT", "0");
-    limit_file_size(&mut run, 1, 65_536);
+    small(&mut run);
     let row = result(&run.output().unwrap(), 4);
     assert_eq!(row["class"], "held");
     // The hold is the controller's marker: a process below the supervisor
@@ -434,7 +451,7 @@ fn hardware_state_initialization_and_dispose_raise_small_soft_limits() {
         .args(["hardware", "dispose", "--state"])
         .arg(&case.state)
         .args(["--run", "1", "--evidence", "receipt"]);
-    limit_file_size(&mut dispose, 1, 65_536);
+    small(&mut dispose);
     assert_eq!(result(&dispose.output().unwrap(), 0)["recorded"], true);
 }
 
@@ -520,7 +537,11 @@ fn terminal_listing_permission_failure_is_held() {
         .output()
         .unwrap();
     let custody = case.root.join("custody");
+    let left = fs::metadata(&custody).unwrap().mode() & 0o7777;
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).unwrap();
+    // The controller left the directory unlistable, so the hold is the
+    // failed listing's.
+    assert_eq!(left, 0o300);
     let row = result(&output, 4);
     assert_eq!(row["class"], "held");
     assert_eq!(row["exit"], 0);

@@ -59,7 +59,7 @@ pub(super) fn in_role() -> bool {
 pub(super) const CONTROLLER: &str = "controller::a_lane_starts_this_case_as_the_controller";
 
 /// The member's role case, by the name the harness lists it under.
-const MEMBER: &str = "controller::the_controller_starts_this_case_as_its_member";
+pub(super) const MEMBER: &str = "controller::the_controller_starts_this_case_as_its_member";
 
 /// The pause between two looks at a file that a role waits on.
 const PAUSE: Duration = Duration::from_millis(10);
