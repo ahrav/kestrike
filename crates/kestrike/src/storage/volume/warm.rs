@@ -1491,6 +1491,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         range: super::super::device::DeviceRange,
         bytes: Option<&[u8]>,
     ) {
+        self.slot_ended(range, bytes, false);
+    }
+
+    /// Call `slot_lost` when the device reports an unrecovered read error for `range`.
+    pub(super) fn slot_lost(&mut self, range: super::super::device::DeviceRange) {
+        self.slot_ended(range, None, true);
+    }
+
+    fn slot_ended(
+        &mut self,
+        range: super::super::device::DeviceRange,
+        bytes: Option<&[u8]>,
+        lost: bool,
+    ) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
@@ -1498,6 +1512,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let work = match bytes {
             Some(bytes) => reading.reader.completed_copy(range, bytes),
+            None if lost => reading.reader.lost(range),
             None => reading.reader.failed(range),
         };
         match work {

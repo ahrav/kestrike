@@ -1587,6 +1587,20 @@ impl SlotReader {
         self.completed(range, Vec::new())
     }
 
+    /// Call `lost` when the device reports an unrecovered read error for `range`. A slot read's units decode from
+    /// zeroed bytes. A suffix read's blocks count as unread, as [`failed`](Self::failed) counts them.
+    #[must_use]
+    pub fn lost(&mut self, range: DeviceRange) -> Option<Work> {
+        if self.blocks.iter().any(|(issued, _)| *issued == range) {
+            return self.failed(range);
+        }
+        let len = range.byte_len() as usize;
+        let mut zeroed = self.decode.spare();
+        zeroed.reserve_exact(len);
+        zeroed.resize(len, 0);
+        self.completed(range, zeroed)
+    }
+
     /// The decode, whose jobs the caller runs on the recovery helpers.
     pub fn decode(&mut self) -> &mut SlotDecode {
         &mut self.decode

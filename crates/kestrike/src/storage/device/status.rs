@@ -48,6 +48,11 @@ impl DeviceStatus {
         )
     }
 
+    /// Whether an NVMe completion reports an unrecovered read error: status code 0x81 of status code type 2.
+    pub fn unrecovered_read(self) -> bool {
+        matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))
+    }
+
     /// Classifies a completion for a command that requested `requested` bytes.
     /// NVMe succeeds only when status code and status code type are both zero, and has no partial success.
     /// A kernel result succeeds only when it equals `requested`; a smaller non-negative result is `Short`; a negative or larger one is `Failed`.
