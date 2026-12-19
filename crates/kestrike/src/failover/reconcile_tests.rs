@@ -7925,6 +7925,133 @@ fn a_standby_write_across_a_committed_flip_returns_no_witness() {
     }
 }
 
+/// SHARD-BARRIER: after the first shard write-back times out, the binder retry finds the committed attach entry and
+/// writes the shard record back, advancing the shard version past the version the parked loss flip expects, so that
+/// flip's commit fails its version check.
+#[test]
+fn a_binder_retry_behind_a_lost_write_back_moves_the_shard_version_ahead_of_a_parked_flip() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let standby = host(SPARE + 1);
+    let binding = crate::failover::sim::binding(standby);
+    for commit in [false, true] {
+        let (store, _) = spared();
+        edit_volume(&store, active, |held| {
+            held.enroll(
+                host(OWNER),
+                crate::failover::evidence_tests::pair(1, 1, 1),
+                &wide(),
+            )
+            .unwrap()
+            .unwrap()
+        });
+        bump(&store);
+        fence_page(&store, 0, (record().generation.get() << 32) | 2);
+        park(&store, FLIP_WRITE, Arm::Hold);
+        assert_eq!(
+            reconciler(&store).flip(&gate, sid(), Target::of(&stored(&store).1)),
+            Err(ReconcileError::Store(StoreError::Unknown)),
+            "commit {commit}: the flip's shard write is parked"
+        );
+        let inner = store.clone();
+        let lost = hooked(&store, Key::Shard(sid()), Point::BeforeWrite, move || {
+            inner.schedule(Arm::Timeout { commit });
+        });
+        let mut first =
+            Reconciler::new(Client::open(AsReconciler(lost), MemLog::default()).unwrap());
+        assert_eq!(
+            first.record_standby(&gate, sid(), active, standby, 2, &wide(), &binding),
+            Err(ReconcileError::Store(StoreError::Unknown)),
+            "commit {commit}: the first call's write-back gets no reply"
+        );
+        assert!(
+            stored_volume(&store, active).live(standby).is_some(),
+            "commit {commit}: the first call's attach entry committed"
+        );
+        let shard_writes = commits(&store, Key::Shard(sid()));
+        assert_eq!(
+            reconciler(&store)
+                .record_standby(&gate, sid(), active, standby, 2, &wide(), &binding)
+                .map(drop),
+            Ok(()),
+            "commit {commit}: the retry finds its entry recorded"
+        );
+        store.release();
+        assert_eq!(
+            stored(&store).1.active,
+            active,
+            "commit {commit}: the parked flip commit lost its condition, so the witness's volume stays active"
+        );
+        assert_eq!(
+            commits(&store, Key::Shard(sid())),
+            shard_writes + 1,
+            "commit {commit}: the retry's write-back is the one shard commit behind the first call"
+        );
+    }
+}
+
+/// SHARD-BARRIER: after the enrollment's shard write-back times out, the retry writes back only the shard record.
+#[test]
+fn an_enrollment_retry_behind_a_lost_write_back_writes_the_shard_back() {
+    use crate::failover::evidence_tests::pair;
+    use crate::failover::poll::Holder;
+    use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let standby = Holder {
+        volume: active,
+        host: host(SPARE),
+        instance: crate::failover::sim::instance_of_host(host(SPARE)),
+    };
+    let own = pair(2, 1, 2);
+    let local = |_| Ok(standby_record(standby.instance.as_str(), own));
+    for commit in [false, true] {
+        let store = activated();
+        bump(&store);
+        reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                2,
+                &wide(),
+                &crate::failover::sim::binding(host(SPARE)),
+            )
+            .unwrap();
+        let inner = store.clone();
+        let lost = hooked(&store, Key::Shard(sid()), Point::BeforeWrite, move || {
+            inner.schedule(Arm::Timeout { commit });
+        });
+        let mut first = Client::open(AsReconciler(lost), MemLog::default()).unwrap();
+        assert_eq!(
+            enroll_standby(&gate, sid(), &standby, &wide(), &mut first, local),
+            Err(StandbyRefusal::Write(StoreError::Unknown)),
+            "commit {commit}: the enrollment's write-back gets no reply"
+        );
+        assert_eq!(
+            stored_volume(&store, active).enrolled(host(SPARE)),
+            Some(own),
+            "commit {commit}: the enrollment committed"
+        );
+        let shard_writes = commits(&store, Key::Shard(sid()));
+        let pairs = commits(&store, Key::Volume(active));
+        assert_eq!(
+            enroll_standby(&gate, sid(), &standby, &wide(), &mut client(&store), local),
+            Ok(own),
+            "commit {commit}: the retry finds the pair enrolled"
+        );
+        assert_eq!(
+            (
+                commits(&store, Key::Shard(sid())),
+                commits(&store, Key::Volume(active))
+            ),
+            (shard_writes + 1, pairs),
+            "commit {commit}: the retry writes the shard record back and no second enrollment"
+        );
+    }
+}
+
 /// The retirement step a case enters by.
 #[derive(Debug, Clone, Copy)]
 enum Step {

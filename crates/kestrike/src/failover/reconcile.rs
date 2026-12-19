@@ -863,7 +863,7 @@ pub enum StandbyRefusal {
     Records(StoreError),
     /// The shard record does not name the holder's volume active under another owner at `E > 0`, or the volume
     /// record fails `serving`, before the enrollment write or after it commits; or the shard record's version
-    /// moved between the step's read of it and its write-back behind the enrollment write.
+    /// moved between the step's read and write-back of the shard record.
     Tenure,
     /// `persist` failed.
     Persist(AdmissionError),
@@ -892,8 +892,8 @@ pub enum StandbyRefusal {
 /// the step writes the shard record back unchanged at the version its read returned. A write-back that loses its
 /// version condition refuses `Tenure` with the enrollment written, and so does a `serving` check that fails behind
 /// it. The write-back raises the shard record's version, so a loss flip that read the
-/// earlier version loses its commit's condition (SHARD-BARRIER). A retry that finds the pair enrolled writes
-/// nothing. `bounds` carries the owner's `N_reg`.
+/// earlier version fails its commit condition (SHARD-BARRIER). A retry that finds the pair enrolled writes the
+/// shard record back and rechecks `serving` before returning the pair. `bounds` carries the owner's `N_reg`.
 ///
 /// # Errors
 ///
@@ -946,21 +946,22 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         return Err(StandbyRefusal::Binding);
     }
     let pair = record.pair();
-    if let Some(next) = read
-        .value()
+    let enrolled = (read.value())
         .enroll(holder.host, pair, bounds)
-        .map_err(StandbyRefusal::Enrollment)?
-    {
-        let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
-        let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
-            StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
-            error => StandbyRefusal::Write(error),
-        })?;
-        let standing = standing(client, after.value(), written.value(), holder.host)
-            .map_err(StandbyRefusal::Records)?;
-        if standing != Standing::Serving {
-            return Err(StandbyRefusal::Tenure);
-        }
+        .map_err(StandbyRefusal::Enrollment)?;
+    let written = match enrolled {
+        Some(next) => Some(client.replace(&read, next).map_err(StandbyRefusal::Write)?),
+        None => None,
+    };
+    let held = written.as_ref().map_or(read.value(), Read::value);
+    let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
+        StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
+        error => StandbyRefusal::Write(error),
+    })?;
+    let standing =
+        standing(client, after.value(), held, holder.host).map_err(StandbyRefusal::Records)?;
+    if standing != Standing::Serving {
+        return Err(StandbyRefusal::Tenure);
     }
     Ok(pair)
 }
@@ -1352,7 +1353,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// shard's active volume, before the standby's attach request (STANDBY-WRITE-ORDER), and binds in the same write
     /// the instance `binding.unbound` names for each live entry that binds none. A retry that finds the host's live
     /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE, `serving` and
-    /// `bindings_hold`, returns its witness with no write. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
+    /// `bindings_hold`, reuses the recorded entry: `confirm_standby` writes the shard record back and rechecks
+    /// `serving` before the retry returns its witness. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
     /// gone entry that `removable_gone` yields for `host` and whose instance is absent from the complete
     /// `binding.listing`; a gone entry with no instance stays. The write preserves live and ended entries.
     ///
@@ -1378,8 +1380,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// condition conflicts, as does a `serving` check that fails behind it (the owner's pair or page 0's fence), and
     /// a write-back or page 0 read that fails returns its store error; in each case the volume record keeps the entry and the
     /// step returns no witness. The write-back raises the shard record's version, so a loss flip that read the
-    /// earlier version loses its commit's condition (SHARD-BARRIER). That exclusion holds for the call that writes
-    /// the entry: a retry that finds the entry recorded writes nothing. `bounds` carries the owner's `N_reg`.
+    /// earlier version loses its commit's condition (SHARD-BARRIER). A retry that finds the recorded entry advances
+    /// the shard record's version again, and a loss flip that read the version the retry replaced fails its commit
+    /// condition. `bounds` carries the owner's `N_reg`.
     /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
     /// spare that the replacement receipt records as created at the generation after the shard record's
     /// (SPARE-CLOSES-ATTACH).
@@ -1405,12 +1408,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .latest(host)
             .filter(|(_, event)| event.kind == EventKind::Attach)
         {
-            return (latest.era == era
+            let recorded = latest.era == era
                 && latest.instance == Some(binding.instance)
                 && bindings_hold(held)
-                && Attach::of(held, host, bounds) == Attach::Live)
-                .then_some(StandbyRecorded { volume, host })
-                .ok_or(ReconcileError::Conflict);
+                && Attach::of(held, host, bounds) == Attach::Live;
+            if !recorded {
+                return Err(ReconcileError::Conflict);
+            }
+            self.confirm_standby(&tenure, held, host)?;
+            return Ok(StandbyRecorded { volume, host });
         }
         if Attach::of(held, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
@@ -1423,11 +1429,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
-        let after = (self.client.replace(&tenure, *tenure.value())).map_err(written_back)?;
-        if standing(&mut self.client, after.value(), written.value(), host)? != Standing::Serving {
+        self.confirm_standby(&tenure, written.value(), host)?;
+        Ok(StandbyRecorded { volume, host })
+    }
+
+    fn confirm_standby(
+        &mut self,
+        tenure: &Read<ShardRecord>,
+        held: &VolumeRecord,
+        host: Host,
+    ) -> Result<(), ReconcileError> {
+        let after = (self.client.replace(tenure, *tenure.value())).map_err(written_back)?;
+        if standing(&mut self.client, after.value(), held, host)? != Standing::Serving {
             return Err(ReconcileError::Conflict);
         }
-        Ok(StandbyRecorded { volume, host })
+        Ok(())
     }
 
     /// `standby_ready` evaluates standby readiness against `volume`'s record as read at call time.
