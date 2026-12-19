@@ -25,11 +25,14 @@ use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{DeviceStatus, Operation};
 use crate::storage::gate_fixture::Control;
+use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region};
-use crate::storage::{EngineBudget, IO_UNIT, MetadataOutcome, RecoveryReport, Storage, WorkBudget};
+use crate::storage::{
+    CacheVersion, EngineBudget, IO_UNIT, MetadataOutcome, RecoveryReport, Storage, WorkBudget,
+};
 
 type Served = BTreeMap<u8, Option<Vec<u8>>>;
 
@@ -198,6 +201,9 @@ fn damage(media: &Media, unit: u64, rest: Rest) {
     }
 }
 
+/// The key range is `1..=keys`. A step fills while the ledger holds fewer than `fill_to` objects. When `forget` is
+/// set, opening GET misses remove matching ledger entries. Before the tenure's steps, the owner attempts covered
+/// INVALIDATEs for up to `cover` removed keys in miss order, with a limit of 400 turns total.
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     period_us: u64,
@@ -206,6 +212,10 @@ struct Plan {
     spoil: Option<(u64, u8, Rest)>,
     refill: Option<u64>,
     probes: bool,
+    keys: u8,
+    fill_to: u8,
+    forget: bool,
+    cover: u8,
 }
 
 impl Plan {
@@ -217,6 +227,10 @@ impl Plan {
             spoil: None,
             refill: None,
             probes: false,
+            keys: *KEYS.end(),
+            fill_to: 0,
+            forget: false,
+            cover: 0,
         }
     }
 }
@@ -237,6 +251,8 @@ struct Ran {
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
     refilled: Vec<String>,
+    forgotten: Vec<u8>,
+    covered: Vec<(u8, String)>,
 }
 
 struct ShortEnd {
@@ -321,6 +337,7 @@ struct Mutations<'w> {
     removals: u64,
     refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
+    barred: BTreeSet<u8>,
 }
 
 impl<'w> Mutations<'w> {
@@ -332,6 +349,7 @@ impl<'w> Mutations<'w> {
             removals: 0,
             refusals: BTreeMap::new(),
             ever: held.iter().map(|(n, bytes)| (*n, bytes.clone())).collect(),
+            barred: BTreeSet::new(),
         }
     }
 
@@ -366,14 +384,19 @@ impl<'w> Mutations<'w> {
         storage: &'w Storage<TestPlatform>,
         (held, choices): (&mut Held, &mut Choices),
         (serial, probed): (u64, Option<u8>),
+        plan: Plan,
     ) {
-        let keys: Vec<u8> = KEYS.collect();
+        let keys: Vec<u8> = (1..=plan.keys).collect();
+        let barred = &self.barred;
         let (n, payload) = self.target.get_or_insert_with(|| {
             let drawn = choices.next(keys.len() as u64) as usize;
-            let n = match keys[drawn] {
-                n if Some(n) == probed => keys[(drawn + 1) % keys.len()],
-                n => n,
-            };
+            let fills = held.len() < usize::from(plan.fill_to);
+            let n = (0..keys.len())
+                .map(|step| keys[(drawn + step) % keys.len()])
+                .find(|n| {
+                    Some(*n) != probed && !barred.contains(n) && !(fills && held.contains_key(n))
+                })
+                .unwrap_or(keys[drawn]);
             (n, body(n, serial))
         });
         let (n, payload) = (*n, payload.clone());
@@ -426,7 +449,10 @@ fn live<'w>(
     let mut duties = duties_of(&stage, plan, identity, link);
     let storage = stage.storage;
     let media = stage.media.clone();
-    let keys: Vec<u8> = KEYS.collect();
+    let keys: Vec<u8> = (1..=plan.keys).collect();
+    let missed: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    let (mut forgotten, mut covered) = (None::<Vec<u8>>, Vec::<(u8, String)>::new());
+    let mut cover_turns = 0_u64;
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let (mut pending, mut probing): (Asked, Asked) = (None, None);
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
@@ -462,6 +488,9 @@ fn live<'w>(
                     match got(outcome, bytes) {
                         Ok(bytes) => {
                             payloads.borrow_mut().insert(*n, payload_reads(*from));
+                            if bytes.is_none() {
+                                missed.borrow_mut().push(*n);
+                            }
                             served.insert(*n, bytes);
                         }
                         Err(other) => odd.push(format!("object {n}: the GET ended {other}")),
@@ -530,6 +559,36 @@ fn live<'w>(
             if !checks_done.get() || ended.get() || exit.is_some() {
                 return exit;
             }
+            if plan.forget {
+                let gone = forgotten.get_or_insert_with(|| {
+                    let mut gone = missed.borrow().clone();
+                    gone.retain(|n| held.remove(n).is_some());
+                    gone
+                });
+                if let Some(n) = gone.get(covered.len()).copied()
+                    && covered.len() < usize::from(plan.cover)
+                    && cover_turns < 400
+                {
+                    cover_turns += 1;
+                    let interval = Interval::new(CacheVersion(0), CacheVersion(5))
+                        .expect("an ordered interval");
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let asked = owner.invalidate_interval(&object_key(n), interval, 4, &mut budget);
+                    let label = match asked {
+                        Ok(Some(removal)) if removal.removed.is_some() => "removed".to_owned(),
+                        Ok(Some(_)) => "held".to_owned(),
+                        Ok(None) => return exit,
+                        Err(refusal) => format!("{refusal:?}"),
+                    };
+                    mutations.barred.insert(n);
+                    covered.push((n, label));
+                    return exit;
+                }
+                if plan.cover > 0 && owner.held_invalidations() > 0 && cover_turns < 400 {
+                    cover_turns += 1;
+                    return exit;
+                }
+            }
             turn += 1;
             if let Some((at, pick, rest)) = plan.spoil
                 && turn >= at
@@ -573,7 +632,7 @@ fn live<'w>(
                 serial += 1;
                 let before: BTreeSet<u8> = held.keys().copied().collect();
                 let ledger = (&mut *held, &mut *choices);
-                mutations.step(owner, storage, ledger, (serial, probe_key.get()));
+                mutations.step(owner, storage, ledger, (serial, probe_key.get()), plan);
                 here.retain(|n| held.contains_key(n));
                 here.extend(held.keys().copied().filter(|n| !before.contains(n)));
                 payloads
@@ -603,6 +662,8 @@ fn live<'w>(
         warm,
         log: log_end,
         refilled,
+        forgotten: forgotten.unwrap_or_default(),
+        covered,
     }
 }
 
@@ -738,12 +799,12 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
         odd: ran.odd.len(),
         ..Tally::default()
     };
-    for n in KEYS {
-        match (ran.served.get(&n), held.get(&n)) {
-            (None, _) | (Some(None), None) => {}
-            (Some(Some(got)), Some(want)) if got == want => tally.hits += 1,
-            (Some(None), Some(_)) => tally.lost.push(n),
-            (Some(Some(got)), want) => match (ever.contains(&(n, got.clone())), want) {
+    for (&n, got) in &ran.served {
+        match (got, held.get(&n)) {
+            (None, None) => {}
+            (Some(got), Some(want)) if got == want => tally.hits += 1,
+            (None, Some(_)) => tally.lost.push(n),
+            (Some(got), want) => match (ever.contains(&(n, got.clone())), want) {
                 (true, None) => tally.back.push(n),
                 (true, Some(_)) => tally.stale.push(n),
                 (false, _) => tally.wrong.push(n),
@@ -1237,3 +1298,6 @@ fn a_damaged_payload_fails_each_get_until_a_fill_of_its_key_replaces_it() {
 
 #[path = "duties_standing_defect_tests.rs"]
 mod standing_defect;
+
+#[path = "duties_local_loss_tests.rs"]
+mod local_loss;
