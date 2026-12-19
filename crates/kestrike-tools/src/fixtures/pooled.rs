@@ -482,55 +482,79 @@ fn took(permit: std::os::fd::BorrowedFd<'_>) -> bool {
 #[cfg(target_os = "linux")]
 struct Cut<'a> {
     permit: std::os::fd::BorrowedFd<'a>,
-    began: std::time::Instant,
     limit: Duration,
     recorded: &'a dyn Fn() -> Option<i32>,
-    refused: std::cell::Cell<Option<super::quint::Cause>>,
+    clock: &'a dyn Fn() -> std::time::Instant,
+    began: std::cell::OnceCell<std::time::Instant>,
+    cause: std::cell::Cell<Option<super::quint::Cause>>,
+    refused: std::cell::Cell<bool>,
 }
 
 #[cfg(target_os = "linux")]
 impl<'a> Cut<'a> {
+    const AT_LIMIT: i32 = 0;
+
     fn new(
         permit: std::os::fd::BorrowedFd<'a>,
         limit: Duration,
         recorded: &'a dyn Fn() -> Option<i32>,
+        clock: &'a dyn Fn() -> std::time::Instant,
     ) -> Self {
         Self {
             permit,
-            began: std::time::Instant::now(),
             limit,
             recorded,
-            refused: std::cell::Cell::new(None),
+            clock,
+            began: std::cell::OnceCell::new(),
+            cause: std::cell::Cell::new(None),
+            refused: std::cell::Cell::new(false),
         }
     }
 
     fn read(&self) -> Option<i32> {
         use super::quint::Cause;
 
-        let signal = (self.recorded)();
-        let due = signal.is_some() || self.began.elapsed() >= self.limit;
-        if due && self.refused.get().is_none() && took(self.permit) {
-            let cause = signal.map_or(Cause::Start(self.limit), Cause::Signal);
-            self.refused.set(Some(cause));
+        let cause = match ((self.recorded)(), self.cause.get()) {
+            (Some(signal), _) => Cause::Signal(signal),
+            (None, Some(cause)) => cause,
+            (None, None) => {
+                let now = (self.clock)();
+                let began = *self.began.get_or_init(|| now);
+                if now.saturating_duration_since(began) < self.limit {
+                    return None;
+                }
+                Cause::Start(self.limit)
+            }
+        };
+        if self.cause.replace(Some(cause)).is_none() {
+            self.refused.set(took(self.permit));
         }
-        signal
+        Some(match cause {
+            Cause::Signal(signal) => signal,
+            Cause::Start(_) | Cause::Limit(_) => Self::AT_LIMIT,
+        })
     }
 
     fn reported(&self, failure: Failure) -> Failure {
-        let Some(taken) = self.refused.get() else {
+        let Some(cause) = self.cause.get() else {
             return failure;
         };
-        let cause = match &failure {
-            Failure::Start(error) if error.raw_os_error() == Some(libc::ECANCELED) => taken,
-            Failure::Group {
-                cause,
-                end: Err(error),
-            } if error.kind() == io::ErrorKind::TimedOut => *cause,
-            _ => return failure,
+        let refused = self.refused.get();
+        let refusal = || {
+            let text =
+                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
+            Err(io::Error::new(io::ErrorKind::TimedOut, text))
         };
-        let refused =
-            "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
-        let end = Err(io::Error::new(io::ErrorKind::TimedOut, refused));
+        let end = match failure {
+            Failure::Start(error) if refused && error.raw_os_error() == Some(libc::ECANCELED) => {
+                refusal()
+            }
+            Failure::Group {
+                end: Err(error), ..
+            } if refused && error.kind() == io::ErrorKind::TimedOut => refusal(),
+            Failure::Group { end, .. } => end,
+            failure => return failure,
+        };
         Failure::Group { cause, end }
     }
 }
@@ -541,6 +565,17 @@ fn limited(
     set: impl Fn(&mut Command) + Send + 'static,
     limit: Duration,
     recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Failure> {
+    limited_with(program, set, limit, recorded, &std::time::Instant::now)
+}
+
+#[cfg(target_os = "linux")]
+fn limited_with(
+    program: &OsStr,
+    set: impl Fn(&mut Command) + Send + 'static,
+    limit: Duration,
+    recorded: &dyn Fn() -> Option<i32>,
+    clock: &dyn Fn() -> std::time::Instant,
 ) -> Result<(), Failure> {
     use std::os::fd::AsFd;
     use std::os::unix::process::CommandExt;
@@ -563,8 +598,8 @@ fn limited(
         }
         set(command);
     };
-    let cut = Cut::new(permit.as_fd(), limit, recorded);
-    match super::quint::launched(program, permitted, limit, &|| cut.read()) {
+    let cut = Cut::new(permit.as_fd(), limit, recorded, clock);
+    match super::quint::launched(program, permitted, Duration::MAX, &|| cut.read()) {
         Ok(mut job) => {
             super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
         }

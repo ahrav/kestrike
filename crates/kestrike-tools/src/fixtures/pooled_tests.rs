@@ -2188,60 +2188,72 @@ fn the_pool_takes_a_starts_permit_at_a_read_behind_a_signal_or_the_limit_alone()
         Failure::Start(error) => (None, error.kind(), format!("{:?}", error.raw_os_error())),
         failure => panic!("{failure:?}"),
     };
-    let passed = |cut: &Cut<'_>, row: &str| {
+    let passed = |cut: &Cut<'_>, cause: Cause, row: &str| {
         let code = |code: i32| format!("{:?}", Some(code));
-        let stood = (
-            Some(Cause::Signal(libc::SIGTERM)),
-            io::ErrorKind::TimedOut,
-            HELD.to_owned(),
-        );
+        let stood = (Some(cause), io::ErrorKind::TimedOut, HELD.to_owned());
         assert_eq!(shown(cut.reported(stayed())), stood, "{row}");
         let (cause, _, raw) = shown(cut.reported(cancelled()));
         assert_eq!((cause, raw), (None, code(libc::ECANCELED)), "{row}");
     };
-    let hour = Duration::from_secs(3600);
+    let limit = Duration::from_secs(1);
+    let step = Duration::from_nanos(1);
+    let base = std::time::Instant::now();
     let rows = [
-        ("ahead of the limit", hour, None, None),
-        (
-            "behind the limit",
-            Duration::ZERO,
-            None,
-            Some(Cause::Start(Duration::ZERO)),
-        ),
+        ("a step ahead of the limit", limit - step, None, None),
+        ("at the limit", limit, None, Some(Cause::Start(limit))),
         (
             "behind a signal",
-            hour,
+            Duration::ZERO,
             Some(libc::SIGINT),
             Some(Cause::Signal(libc::SIGINT)),
         ),
     ];
-    for (row, limit, signal, cause) in rows {
+    for (row, elapsed, signal, cause) in rows {
         let permit = permit().expect("the permit is made");
-        let recorded = move || signal;
-        let cut = Cut::new(permit.as_fd(), limit, &recorded);
-        assert_eq!((cut.read(), cut.read()), (signal, signal), "{row}");
+        let at = std::cell::Cell::new(base);
+        let later = std::cell::Cell::new(None);
+        let (recorded, clock) = (|| signal.or(later.get()), || at.get());
+        let cut = Cut::new(permit.as_fd(), limit, &recorded, &clock);
+        at.set(base + limit);
+        assert_eq!(cut.read(), signal, "{row}: the first read");
+        at.set(base + limit + elapsed);
+        let number = cause.map(|_| signal.unwrap_or(Cut::AT_LIMIT));
+        assert_eq!((cut.read(), cut.read()), (number, number), "{row}");
         assert_eq!(took(permit.as_fd()), cause.is_none(), "{row}: the permit");
         let Some(cause) = cause else {
-            passed(&cut, row);
+            passed(&cut, Cause::Signal(libc::SIGTERM), row);
             continue;
         };
         let refusal = |cause| (Some(cause), io::ErrorKind::TimedOut, REFUSED.to_owned());
         assert_eq!(shown(cut.reported(cancelled())), refusal(cause), "{row}");
-        let kept = refusal(Cause::Signal(libc::SIGTERM));
-        assert_eq!(shown(cut.reported(stayed())), kept, "{row}");
+        assert_eq!(shown(cut.reported(stayed())), refusal(cause), "{row}");
         let (found, _, raw) = shown(cut.reported(absent()));
         assert_eq!(
             (found, raw),
             (None, format!("{:?}", Some(libc::ENOENT))),
             "{row}"
         );
+        let reaped = Failure::Group {
+            cause: Cause::Signal(Cut::AT_LIMIT),
+            end: Ok(None),
+        };
+        let reaped = cut.reported(reaped);
+        assert!(
+            matches!(&reaped, Failure::Group { cause: found, end: Ok(None) } if *found == cause),
+            "{row}: {reaped:?}"
+        );
+        later.set(Some(libc::SIGHUP));
+        let signal = signal.unwrap_or(libc::SIGHUP);
+        assert_eq!(cut.read(), Some(signal), "{row}: a read behind the cut");
+        let refused = refusal(Cause::Signal(signal));
+        assert_eq!(shown(cut.reported(stayed())), refused, "{row}");
     }
     let permit = permit().expect("the permit is made");
     assert!(took(permit.as_fd()), "the child's read takes the permit");
-    let recorded = || Some(libc::SIGINT);
-    let cut = Cut::new(permit.as_fd(), Duration::ZERO, &recorded);
+    let (recorded, clock) = (|| Some(libc::SIGINT), || base);
+    let cut = Cut::new(permit.as_fd(), Duration::ZERO, &recorded, &clock);
     assert_eq!(cut.read(), Some(libc::SIGINT));
-    passed(&cut, "behind the child's read");
+    passed(&cut, Cause::Signal(libc::SIGINT), "behind the child's read");
 }
 
 /// A start with a limit runs its program from a writer whose descriptor 1 is closed. The
