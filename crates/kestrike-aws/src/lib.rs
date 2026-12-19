@@ -57,6 +57,6 @@ pub mod ec2;
 pub use client::{Call, Client, Fault, Stage};
 pub use clock::{Clock, SystemClock};
 pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
-pub use credentials::{REFRESH_MARGIN, REFRESH_WAIT, Role};
+pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
 pub use dynamo::{OpenError, Table};
 pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire};
