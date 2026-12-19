@@ -1,6 +1,3 @@
-//! Outside `cfg(clippy)`, `cell_unit` compiles the `cell_unit_test!` tests
-//! from `mod.rs`.
-
 #![allow(
     dead_code,
     unused_imports,
@@ -35,24 +32,12 @@ macro_rules! storage_unit_test {
 }
 pub(crate) use storage_unit_test;
 
-#[cfg(not(clippy))]
 macro_rules! cell_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
-}
-
-#[cfg(clippy)]
-macro_rules! cell_unit_test {
-    ($($test:tt)*) => {};
 }
 pub(crate) use cell_unit_test;
 
-#[cfg(not(clippy))]
 macro_rules! command_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
-}
-
-#[cfg(clippy)]
-macro_rules! command_unit_test {
-    ($($test:tt)*) => {};
 }
 pub(crate) use command_unit_test;

@@ -1163,6 +1163,7 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
             (group.as_str(), (root_macro, path_use))
         })
         .collect();
+    let mut keepers: BTreeMap<(&str, bool), Vec<OsString>> = BTreeMap::new();
     for clippy in [false, true] {
         for (group, paths) in &groups {
             let (root_macro, path_use) = &patterns[group.as_str()];
@@ -1210,11 +1211,13 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                     "{name} brings in the attribute behind the include of the module tree"
                 );
             }
-            if group == "command_unit_test" && !clippy {
+            keepers.insert((group.as_str(), clippy), kept.clone());
+            if group == "command_unit_test" {
                 assert_eq!(
                     kept,
                     [OsString::from("cell_unit.rs"), OsString::from("lib.rs")],
-                    "the library's root and cell_unit's keep the commands {paths:?} hand to {group}!"
+                    "the library's root and cell_unit's keep the commands {paths:?} hand to {group}! for \
+                     clippy={clippy}"
                 );
                 continue;
             }
@@ -1225,6 +1228,14 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                  {kept:?}"
             );
         }
+    }
+    for group in groups.keys() {
+        assert_eq!(
+            keepers[&(group.as_str(), true)],
+            keepers[&(group.as_str(), false)],
+            "under Clippy the roots that keep the tests of {group}! are the ones that keep them in the compiler's \
+             build"
+        );
     }
 }
 

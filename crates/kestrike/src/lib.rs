@@ -81,12 +81,8 @@
 // own target's tests as standard tests and drops the others' ahead of type
 // checking. A dropped test's fixtures still compile, so a root that drops
 // tests allows the dead code they leave.
-//
-// Clippy lints the tests and their fixtures together here: under
-// `cfg(clippy)` this target keeps every test, `net_unit` and `failover_unit`
-// keep none, and no allowance for dead code applies to this target.
 #![cfg_attr(
-    all(test, not(clippy)),
+    test,
     allow(
         dead_code,
         unused_imports,
@@ -113,50 +109,30 @@ macro_rules! library_unit_test {
 #[cfg(test)]
 pub(crate) use library_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! net_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! net_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use net_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! failover_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! failover_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use failover_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! storage_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use storage_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! cell_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! cell_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use cell_unit_test;
