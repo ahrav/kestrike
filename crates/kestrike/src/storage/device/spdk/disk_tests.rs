@@ -154,6 +154,7 @@ pub(super) struct Script {
     pub(super) finished: VecDeque<usize>,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
+    /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
     pub(super) requested: bool,
     /// Results for the next disconnects; an empty queue answers 0.
     pub(super) disconnect: VecDeque<i32>,
@@ -294,11 +295,13 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
     usize::try_from(nsid).unwrap() << 32
 }
 
+/// The scripted PCI read returns `SCRIPTED_DEVICE + ctrlr`, so an attached driver's device handle differs from the
+/// `SCRIPTED_DEVICE` the scripted constructors install. The fixture treats the handle as an address token.
 pub(super) fn device_handle(ctrlr: usize) -> usize {
     SCRIPTED_DEVICE + ctrlr
 }
 
-/// Logs `call` with the address of the controller, namespace or qpair handle it named.
+/// Each log entry pairs `call` with the handle address it named: controller, namespace, qpair or PCI device.
 fn record(call: Call, handle: usize) {
     SCRIPT.with_borrow_mut(|script| {
         script.calls.push(call);
@@ -486,7 +489,7 @@ impl Scripted {
 // place until a test replaces it outside a native call or inside the
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
-// controller, namespace and qpair pointers as opaque handles.
+// controller, namespace, qpair and PCI device pointers as opaque handles.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
@@ -624,7 +627,8 @@ unsafe impl Native for Scripted {
         record(Call::Pci, ctrlr.addr());
         let device = NonNull::new(std::ptr::without_provenance_mut(device_handle(
             ctrlr.addr(),
-        )))?;
+        )))
+        .expect("a device handle address is nonzero");
         SCRIPT.with_borrow(|script| script.pci.map(|ids| (device, ids)))
     }
 
@@ -2009,7 +2013,7 @@ fn ready_requires_an_enabled_ready_controller() {
 fn every_controller_event_site_records_the_first_event_and_ends_submission() {
     use crate::storage::ControllerEvent;
     type Drive = fn(&mut SpdkDisk<'_, Scripted>);
-    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 11] = [
+    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 12] = [
         (
             "log-page submit refused as gone",
             |disk| {
@@ -2135,6 +2139,18 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
                 disk.service();
             },
             ControllerEvent::Abort,
+            None,
+        ),
+        (
+            "removal flag read by a pick",
+            |disk| {
+                SCRIPT.with_borrow_mut(|script| script.requested = true);
+                let mut out = Vec::with_capacity(1);
+                for _ in 0..super::disk::PICKS_PER_REMOVAL_READ {
+                    disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+                }
+            },
+            ControllerEvent::DeviceRequest,
             None,
         ),
     ];

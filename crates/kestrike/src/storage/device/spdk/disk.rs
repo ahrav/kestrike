@@ -62,7 +62,12 @@ use crate::native::{
 #[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
+/// A running driver samples its controller's PCI removal flag once per `PICKS_PER_REMOVAL_READ` picks with room in
+/// the sink.
 pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
+
+/// `PICKS_BEFORE_REMOVAL_READ` counts the picks with room between successive removal reads.
+const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 
 /// Controller addresses a driver in this process attached. SPDK hands a
 /// second connect to an attached controller the same controller, so a
@@ -232,7 +237,7 @@ pub(crate) struct StopReport {
     pub(crate) proven: bool,
 }
 
-/// The distinct handle addresses a scripted driver passes for its controller, namespace and qpair; a [`Native`] fixture treats them as opaque.
+/// The scripted constructors install distinct handle addresses for the driver's controller, namespace, qpair and PCI device. A [`Native`] fixture treats these addresses as opaque handles.
 #[cfg(test)]
 pub(crate) const SCRIPTED_CTRLR: usize = 0x1000;
 #[cfg(test)]
@@ -302,6 +307,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     qpair: NonNull<sys::spdk_nvme_qpair>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
+    /// The picks with room in their sink that remain before the next removal-flag read.
     picks_to_removal_read: u32,
     slots: Option<Slots>,
     limits: Limits,
@@ -1056,7 +1062,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             qpair: configured.qpair,
             pci: configured.pci,
-            picks_to_removal_read: PICKS_PER_REMOVAL_READ - 1,
+            picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
             limits: configured.limits,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
@@ -1294,6 +1300,109 @@ impl SpdkDisk<'_> {
     }
 }
 
+#[cfg(test)]
+impl SpdkDisk<'_, super::disk_tests::Scripted> {
+    /// The constructor returns a running driver backed by the scripted fixture. The fixture treats the driver's
+    /// `SCRIPTED_*` controller, namespace, qpair and PCI device pointers as opaque handles.
+    pub(crate) fn scripted(address: &str, limits: Limits) -> Self {
+        Self::scripted_with(address, limits, None, Readiness::verified())
+    }
+
+    /// A scripted driver holding a lease from `registration`.
+    pub(crate) fn scripted_leased(
+        address: &str,
+        limits: Limits,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Self {
+        Self::scripted_with(
+            address,
+            limits,
+            Some(registration.device_attached()),
+            registration.readiness(),
+        )
+    }
+
+    fn scripted_with(
+        address: &str,
+        limits: Limits,
+        lease: Option<DeviceLease>,
+        ready: Readiness,
+    ) -> Self {
+        assert!(
+            attached().insert(address.to_owned()),
+            "{address} is already attached"
+        );
+        let facts = AttachFacts {
+            identity: AttachedIdentity {
+                serial: "vol0".to_owned(),
+                nsid: 1,
+                sector_size: limits.sector_size,
+                capacity: limits.capacity,
+            },
+            identify: IdentifySnapshot::new(
+                IdentifyRaw::from_parts(
+                    1,
+                    Box::new([0; IDENTIFY_LEN]),
+                    Box::new([0; IDENTIFY_LEN]),
+                ),
+                TransferLimits {
+                    namespace_max: limits.transfer,
+                    boundary: 0,
+                    command: limits.transfer,
+                },
+            ),
+            block_write: BlockWrite::Atomic,
+        };
+        let (facts, acceptance) = DeviceAcceptance::form_over(
+            crate::bind::DeviceKind::Ebs,
+            address.to_owned(),
+            String::new(),
+            (0, 0),
+            facts,
+            true,
+        );
+        Self {
+            authority: None,
+            ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
+            ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
+            qpair: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_QPAIR)).unwrap(),
+            pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
+            picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
+            slots: Some(Slots::new(limits.depth)),
+            limits,
+            reservation_limits: None,
+            own: Some(Pair {
+                exhid: Exhid::new([1; 16]).unwrap(),
+                key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+            }),
+            state: State::Running,
+            loss: LossLatch::default(),
+            drained: false,
+            registered: None,
+            medium_withheld: false,
+            reservation_registered: None,
+            registration: lease
+                .as_ref()
+                .map_or(RegistrationId::SCRIPTED, DeviceLease::registration),
+            ready,
+            lease,
+            address: address.to_owned(),
+            nsid: 1,
+            statistics: Arc::default(),
+            log_page: LogPage::None,
+            stop: None,
+            event: None,
+            device: None,
+            facts,
+            acceptance,
+            stall: None,
+            _lock: PhantomData,
+            _owner_thread: PhantomData,
+            _native: PhantomData,
+        }
+    }
+}
+
 impl<N: Native> SpdkDisk<'_, N> {
     fn staging(&mut self) -> &mut Staging {
         let Some(slots) = &mut self.slots else {
@@ -1345,28 +1454,6 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.limits.capacity += bytes;
     }
 
-    /// Callers supply a [`Native`] implementation that treats the
-    /// controller, namespace and qpair pointers as opaque handles.
-    #[cfg(test)]
-    pub(crate) fn scripted(address: &str, limits: Limits) -> Self {
-        Self::scripted_with(address, limits, None, Readiness::verified())
-    }
-
-    /// A scripted driver holding a lease from `registration`.
-    #[cfg(test)]
-    pub(crate) fn scripted_leased(
-        address: &str,
-        limits: Limits,
-        registration: &mut ArenaRegistration<'_>,
-    ) -> Self {
-        Self::scripted_with(
-            address,
-            limits,
-            Some(registration.device_attached()),
-            registration.readiness(),
-        )
-    }
-
     #[cfg(test)]
     pub(crate) fn set_facts(&mut self, facts: AttachFacts) {
         let share_fits = match self.acceptance.ownership().reading() {
@@ -1382,87 +1469,6 @@ impl<N: Native> SpdkDisk<'_, N> {
             facts,
             share_fits,
         );
-    }
-
-    #[cfg(test)]
-    fn scripted_with(
-        address: &str,
-        limits: Limits,
-        lease: Option<DeviceLease>,
-        ready: Readiness,
-    ) -> Self {
-        assert!(
-            attached().insert(address.to_owned()),
-            "{address} is already attached"
-        );
-        let facts = AttachFacts {
-            identity: AttachedIdentity {
-                serial: "vol0".to_owned(),
-                nsid: 1,
-                sector_size: limits.sector_size,
-                capacity: limits.capacity,
-            },
-            identify: IdentifySnapshot::new(
-                IdentifyRaw::from_parts(
-                    1,
-                    Box::new([0; IDENTIFY_LEN]),
-                    Box::new([0; IDENTIFY_LEN]),
-                ),
-                TransferLimits {
-                    namespace_max: limits.transfer,
-                    boundary: 0,
-                    command: limits.transfer,
-                },
-            ),
-            block_write: BlockWrite::Atomic,
-        };
-        let (facts, acceptance) = DeviceAcceptance::form_over(
-            crate::bind::DeviceKind::Ebs,
-            address.to_owned(),
-            String::new(),
-            (0, 0),
-            facts,
-            true,
-        );
-        Self {
-            authority: None,
-            ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
-            ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
-            qpair: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_QPAIR)).unwrap(),
-            pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
-            picks_to_removal_read: PICKS_PER_REMOVAL_READ - 1,
-            slots: Some(Slots::new(limits.depth)),
-            limits,
-            reservation_limits: None,
-            own: Some(Pair {
-                exhid: Exhid::new([1; 16]).unwrap(),
-                key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-            }),
-            state: State::Running,
-            loss: LossLatch::default(),
-            drained: false,
-            registered: None,
-            medium_withheld: false,
-            reservation_registered: None,
-            registration: lease
-                .as_ref()
-                .map_or(RegistrationId::SCRIPTED, DeviceLease::registration),
-            ready,
-            lease,
-            address: address.to_owned(),
-            nsid: 1,
-            statistics: Arc::default(),
-            log_page: LogPage::None,
-            stop: None,
-            event: None,
-            device: None,
-            facts,
-            acceptance,
-            stall: None,
-            _lock: PhantomData,
-            _owner_thread: PhantomData,
-            _native: PhantomData,
-        }
     }
 
     /// Takes `record` as this attach's and closes the medium gate until a gate pass for the own pair.
@@ -1906,7 +1912,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[cold]
     #[inline(never)]
     fn read_removal_flag(&mut self) {
-        self.picks_to_removal_read = PICKS_PER_REMOVAL_READ - 1;
+        self.picks_to_removal_read = PICKS_BEFORE_REMOVAL_READ;
         // SAFETY: While `self.state == State::Running`, the controller remains attached and `self.pci` points to its PCI device.
         if self.state == State::Running && unsafe { N::release_requested(self.pci.as_ptr()) } {
             self.failed(ControllerEvent::DeviceRequest, None);

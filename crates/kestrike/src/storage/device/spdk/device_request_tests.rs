@@ -38,10 +38,6 @@ fn handles_of(named: Call) -> Vec<usize> {
     })
 }
 
-fn handles_of_flag_reads() -> Vec<usize> {
-    handles_of(Call::Requested)
-}
-
 /// When the driver reads the set removal flag, it records `DeviceRequest` as the cause of device loss.
 #[test]
 fn a_device_request_ends_the_driver_by_the_lost_device_end_and_its_stop_releases_the_controller() {
@@ -98,7 +94,7 @@ fn a_device_request_ends_the_driver_by_the_lost_device_end_and_its_stop_releases
     let before = calls().len();
     assert_eq!(table.poll(&mut out).delivered, 0);
     assert_eq!(
-        (calls()[before..].to_vec(), handles_of_flag_reads()),
+        (calls()[before..].to_vec(), handles_of(Call::Requested)),
         (vec![Call::Requested], vec![SCRIPTED_DEVICE]),
         "the pick that reads the set flag makes that one native call, on the device the driver holds"
     );
@@ -200,7 +196,7 @@ fn a_running_driver_reads_the_removal_flag_once_in_every_count_of_picks_with_roo
     assert_eq!(count(Call::Requested), 1, "the next count runs whole");
     assert_eq!(pick_with_room(&mut disk, 1), 0);
     assert_eq!(
-        (calls(), handles_of_flag_reads()),
+        (calls(), handles_of(Call::Requested)),
         (vec![Call::Requested; 2], vec![SCRIPTED_DEVICE; 2]),
         "each read names the device handle the driver holds"
     );
@@ -289,7 +285,7 @@ fn the_scripted_driver_s_word_reads_the_loss_a_device_request_latches_behind_its
 
 #[test]
 fn an_attached_driver_reads_the_flag_of_the_device_its_attach_read() {
-    const BDF: &str = "0000:5e:00.0";
+    const BDF: &str = "0000:5e:15.0";
     SCRIPT.take();
     script(BDF, SERIAL, 9);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -305,7 +301,10 @@ fn an_attached_driver_reads_the_flag_of_the_device_its_attach_read() {
     let attached_calls = calls().len();
     assert_eq!(pick_with_room(&mut disk, PICKS), 0);
     assert_eq!(
-        (calls()[attached_calls..].to_vec(), handles_of_flag_reads()),
+        (
+            calls()[attached_calls..].to_vec(),
+            handles_of(Call::Requested)
+        ),
         (vec![Call::Requested], vec![device_handle(controllers[0])]),
         "the read names the device the attach's PCI read returned"
     );
