@@ -611,7 +611,9 @@ fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
 /// a run of one job that holds them and a join whose shards each hold them are taken, and a
 /// run or a shard that holds none, as a runner that was stopped leaves it, is refused in words
 /// that name no place of the evidence but the shard, so no receipt names a commit for a run
-/// that states no revision. The arm reads nothing of the results.
+/// that states no revision. A join whose `shards` lists no shard holds no results at all and
+/// is refused as well, where a join of one shard with its results is taken: the lane's judge
+/// compares what stands. The arm reads nothing of the results.
 #[test]
 fn a_stored_run_that_states_no_revision_is_refused() {
     let scratch = Scratch::new("row-quint-bound");
@@ -648,6 +650,23 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     assert!(!refused.contains("row-quint-bound"), "{refused}");
     results(&second);
     assert_eq!(bound(&join), Ok(()));
+    let (empty, lone) = (made("empty"), made("lone"));
+    made("empty/shards");
+    let refused = bound(&empty).expect_err("a join with no shard");
+    assert!(
+        refused.starts_with(
+            "the stored lane run states no revision: its shards lists no directory of a shard, "
+        ),
+        "{refused}"
+    );
+    assert!(!refused.contains("row-quint-bound"), "{refused}");
+    results(&empty);
+    assert!(
+        bound(&empty).is_err(),
+        "results beside the shards are none of a join"
+    );
+    results(&made("lone/shards/first"));
+    assert_eq!(bound(&lone), Ok(()), "a join of one shard with its results");
     let directory = made("directory");
     fs::create_dir(directory.join("results.json")).expect("a directory of the results' name");
     assert!(bound(&directory).is_err(), "a directory is no results");

@@ -39,9 +39,13 @@
 //!
 //! A stored run states the commit it was made at in the `results.json` that the lane's runner
 //! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
-//! that file. A run that was stopped ahead of it states no revision, and the judge ends it as
-//! incomplete at any commit whose bound files are the run's, so the arm refuses such a run:
-//! no receipt of a row names a commit for it.
+//! that file: a run of one job by its own, and a join by each one that stands under its
+//! `shards`, ahead of an incomplete ending and of a mismatch. A run that was stopped ahead of
+//! it states no revision, and the judge ends it as incomplete at any commit whose bound files
+//! are the run's, so the arm refuses such a run, a join one of whose shards holds no results
+//! and a join whose `shards` lists no shard among them: no receipt of a row names a commit
+//! for it. A join that lacks the directory of a shard is incomplete by the lane's judge, and
+//! each result it holds states the judged commit.
 //!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
@@ -209,7 +213,8 @@ impl Arm for Quint {
     ///
     /// The evidence, or a shard's directory below its `shards`, holds no regular file
     /// `results.json`: the run was stopped ahead of its results and states no revision. A
-    /// `shards` that cannot be listed is refused as well.
+    /// `shards` that lists no entry is a join with no shard's results, which states none
+    /// either, and a `shards` that cannot be listed is refused as well.
     fn bound(&self, evidence: &Path) -> Result<(), Fault> {
         let shards = evidence.join(SHARDS);
         let runs: Vec<(String, PathBuf)> = match shards.is_dir() {
@@ -229,6 +234,11 @@ impl Arm for Quint {
                 runs
             }
         };
+        if runs.is_empty() {
+            return Err(refusal(format!(
+                "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
+            )));
+        }
         match runs.iter().find(|(_, run)| !run.join(RESULTS).is_file()) {
             None => Ok(()),
             Some((place, _)) => Err(refusal(format!(

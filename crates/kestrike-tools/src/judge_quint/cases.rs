@@ -228,7 +228,7 @@ fn produced(
 /// `standing` returns the object of `results.json` below `evidence`, or `None` where a lookup
 /// that follows links finds no regular file there. It records the read's digest in `reads` once
 /// [`read_json`] returns the object.
-fn standing(evidence: &Path, reads: &mut Reads) -> Result<Option<Object>, Error> {
+pub(super) fn standing(evidence: &Path, reads: &mut Reads) -> Result<Option<Object>, Error> {
     let below = Path::new("results.json");
     if !is_file(&evidence.join(below)).map_err(status)? {
         return Ok(None);
@@ -280,7 +280,7 @@ fn ended(exit: &Integer, failure: Option<&Value>) -> Error {
 /// `unjudged` is the tool failure of a run whose `results.json` states another revision than
 /// `judged`, the judged one, or `None` where the two are equal. An absent `revision` counts as
 /// null.
-fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
+pub(super) fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
     let recorded = results.get("revision").unwrap_or(NULL);
     (!equal(recorded, judged)).then(|| {
         tool_failure(format!(
