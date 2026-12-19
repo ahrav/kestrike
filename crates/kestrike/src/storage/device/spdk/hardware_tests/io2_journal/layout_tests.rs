@@ -4,8 +4,9 @@ use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
-use super::layout::{Planned, arena, blocks, volume_on};
+use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
+use super::volume_form::volume_on;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
@@ -145,6 +146,41 @@ fn the_volume_on_a_cpu_set_is_the_fixtures_volume_on_the_threads_cpus() {
         let fixture = crate::storage::test_volume_with(payload, units, slots);
         assert_eq!(volume_on(permitted, payload, units, slots), fixture);
     }
+}
+
+/// The overlay installs `volume_form.start.rs` as `volume_form.rs` in the start-commit tree, so callers use the same `volume_on` signature in both trees.
+#[test]
+fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
+    fn signatures(source: &str) -> Vec<String> {
+        let (mut rest, mut found) = (source, Vec::new());
+        while let Some(at) = rest.find("\npub(super) fn ") {
+            let item = &rest[at + 1..];
+            let end = item.find(" {\n").expect("a function's body");
+            let words: Vec<&str> = item[..end].split_whitespace().collect();
+            found.push(words.join(" "));
+            rest = &item[end..];
+        }
+        found
+    }
+    let forms = [
+        include_str!("volume_form.rs"),
+        include_str!("volume_form.start.rs"),
+    ];
+    let [head, start] = forms.map(signatures);
+    let signature = "pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig";
+    assert_eq!(head, [signature]);
+    assert_eq!(head, start);
+    for form in forms {
+        assert!(!form.contains("#[cfg") && !form.contains("cfg!("));
+        assert!(!form.contains("CpuSet::current"));
+        let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
+        assert_eq!(items, 0, "each function is the module's own");
+    }
+    let [compiled, start] = forms;
+    let fixture = "\n    crate::storage::test_volume_on(cpus, payload, units, slots)\n";
+    assert!(compiled.contains(fixture) || compiled == start);
+    assert!(start.contains("\n    VolumeConfig {\n"));
+    assert!(!start.contains("write_join") && !start.contains("test_volume"));
 }
 
 /// Installs on the calling thread, for the rest of its life, a filter that answers each read of a thread's affinity with `EINVAL` and admits every other call, and returns the error number that a read behind it gives.
