@@ -505,7 +505,7 @@ const TLA_CHECK_OWN: [&str; 10] = [
 
 /// The TLC tests read these declarations, modules and configurations from the working tree. The
 /// verifier's cases also start the receipt verifier, whose sources [`VERIFIER_PREFIXES`] names.
-const TLA_CHECK_READS: [&str; 18] = [
+const TLA_CHECK_READS: [&str; 15] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -515,9 +515,6 @@ const TLA_CHECK_READS: [&str; 18] = [
     "tla/Lifecycle.cfg",
     "tla/Lifecycle.tla",
     "tla/LifecycleMC.tla",
-    "tla/LossFence.cfg",
-    "tla/LossFence.tla",
-    "tla/LossFenceMC.tla",
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
