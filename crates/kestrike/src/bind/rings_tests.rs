@@ -262,16 +262,18 @@ fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
 /// ring busy at each read lists it where the kernel prints the count
 /// outside the ring's lock, on every release of 6.15 whose text does not
 /// start with `6.15.` and a digit from 1 to 9: one that starts `6.15.0`,
-/// a further digit behind the `0` included, one with no number behind
-/// `6.15.`, and one whose text reaches 6.15 and a later number by another
-/// spelling. It reads so as well where the run of digits behind `6.15.`
-/// does not parse to a number of at most `u32::MAX`, which leaves the
-/// gate no patch level it has read: `6.15.4294967296` refuses where
-/// `6.15.4294967295` does not. The reading refuses under the rings' reads
-/// label, where a whole, empty table would let the in-use check answer
-/// unused for a table it did not read. The same record is a whole, empty
-/// table on a 6.15 whose patch level starts with a digit from 1 to 9,
-/// parses and names no candidate, and on a later minor of patch level 0.
+/// a further digit behind the `0` included, one with no ASCII digit
+/// behind `6.15.`, as where the text ends there or holds `:`, the byte
+/// above `9`, or a fullwidth digit, and one whose text reaches 6.15 and a
+/// later number by another spelling. It reads so as well where the run of
+/// digits behind `6.15.` does not parse to a number of at most
+/// `u32::MAX`, which leaves the gate no patch level it has read:
+/// `6.15.4294967296` refuses where `6.15.4294967295` does not. The
+/// reading refuses under the rings' reads label, where a whole, empty
+/// table would let the in-use check answer unused for a table it did not
+/// read. The same record is a whole, empty table on a 6.15 whose patch
+/// level starts with a digit from 1 to 9, parses and names no candidate,
+/// and on a later minor of patch level 0.
 #[test]
 fn a_count_alone_on_a_6_15_of_patch_level_0_is_a_table_listed_short() {
     assert_count_alone(
@@ -288,6 +290,9 @@ fn a_count_alone_on_a_6_15_of_patch_level_0_is_a_table_listed_short() {
             "6.15-1.2-generic",
             "06.15.1",
             "6.15.x",
+            "6.15.",
+            "6.15.:",
+            "6.15.\u{ff11}",
             "6.15.4294967296",
             "6.15.10000000000-generic",
         ],
@@ -295,6 +300,7 @@ fn a_count_alone_on_a_6_15_of_patch_level_0_is_a_table_listed_short() {
             "6.15.1",
             "6.15.3",
             "6.15.3-1-generic",
+            "6.15.9",
             "6.15.10",
             "6.15.4294967295",
             "6.16.0",
