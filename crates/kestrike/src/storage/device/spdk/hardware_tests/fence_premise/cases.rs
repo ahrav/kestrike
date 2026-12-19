@@ -140,7 +140,36 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     );
 }
 
+/// Fails unless this run selected one test thread, by libtest's `--test-threads` argument or, without one, by
+/// the variable `RUST_TEST_THREADS`. With any other count libtest runs its cases beside a thread of its own,
+/// which writes to descriptor 1 its notice of a case that has run for a minute. Neither the side's latch nor
+/// the signal mask of the case's thread covers that write: where the reader of descriptor 1 is gone, or a
+/// file there stands at its limit, it ends the process with the controller attached. The check reads the
+/// process's arguments and that one variable and nothing else, so a case runs it ahead of every step that
+/// touches the host's binding or the device.
+///
+/// # Panics
+///
+/// Where the run selected no count of test threads, or another count than one.
+fn serial() {
+    let mut arguments = std::env::args();
+    let mut threads = std::env::var("RUST_TEST_THREADS").ok();
+    while let Some(argument) = arguments.next() {
+        if argument == "--test-threads" {
+            threads = arguments.next();
+        } else if let Some(count) = argument.strip_prefix("--test-threads=") {
+            threads = Some(count.to_owned());
+        }
+    }
+    let one = threads.as_deref().map(str::parse::<usize>) == Some(Ok(1));
+    assert!(
+        one,
+        "the case starts with --test-threads=1, and this run selected {threads:?}: nothing is attached"
+    );
+}
+
 pub(super) fn holder() {
+    serial();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),

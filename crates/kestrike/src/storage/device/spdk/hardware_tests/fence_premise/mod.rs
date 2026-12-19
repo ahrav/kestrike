@@ -16,9 +16,12 @@
 //! side's one clock: its end line, written ahead of the stop of the driver, holds `end.clocks.monotonic_ns`,
 //! and the last trial's line holds the meeting as `writes.fence_met.at`.
 //!
-//! The case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
-//! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
-//! the two forms run in separate boots. It reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! The case starts as root, alone in its process, by its exact name and with `--test-threads=1`, in a boot of
+//! its host in which no attach under another host identifier came first: a host keeps the host identifier of its
+//! first attach for a boot, so the two forms run in separate boots. A start that selects no count of test
+//! threads, or another count than one, fails at the case's first check with nothing attached: beside more than
+//! one test thread libtest writes to descriptor 1 from a thread of its own, which no latch of the side covers.
+//! The case reads `KESTRIKE_MAPPINGS` and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES` (1,048,576), the bytes of

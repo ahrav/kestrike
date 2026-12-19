@@ -9,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::hex;
+use super::super::cases::holder;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::record::standard_output;
@@ -583,6 +584,55 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         let closed = closed.expect_err("a closed descriptor 1 has no duplicate");
         assert_eq!(closed.raw_os_error(), Some(libc::EBADF));
     });
+}
+
+/// A start of the holder's case that selects no count of test threads fails at the case's first check, and a
+/// start with `--test-threads=1` passes it. The case runs the holder's case in two children of its own, each
+/// with `KESTRIKE_MAPPINGS` taken out of its environment, so that a child that passes the check ends at the
+/// next line, the read of that variable, with nothing bound and nothing attached. The first child starts as the
+/// child helper starts every child, with `--test-threads=1`: its standard error names the variable and holds
+/// nothing of the check. The second starts through a shell that takes that one argument out of the helper's
+/// command and `RUST_TEST_THREADS` out of its environment, which is a start under libtest's default count: its
+/// standard error holds the check's words with the selection it read, none, and nothing of the variable, so the
+/// check stands ahead of the binding's first step.
+#[test]
+fn a_start_without_one_test_thread_fails_at_the_holders_first_check() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    const ID: &str = "storage::device::spdk::hardware_tests::fence_premise::tests::refusals::\
+                      a_start_without_one_test_thread_fails_at_the_holders_first_check";
+    // Runs the helper's command with its thread count's argument left out.
+    const DEFAULT_COUNT: &str = r#"for word do shift; [ "$word" = --test-threads=1 ] || set -- "$@" "$word"; done
+exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
+    if is_child(ID) {
+        report(&entered(ID));
+        holder();
+        return;
+    }
+    // A child's end: whether its standard error holds the check's words, and whether it names the variable.
+    let ended = |child: std::io::Result<ExactChild>| {
+        let within = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let outcome = child.expect("the child starts").finish(within);
+        let Outcome::Failed { stdout, stderr, .. } = &outcome else {
+            panic!("the holder's case fails with no mappings: {outcome:?}");
+        };
+        let entry = stdout.iter().any(|line| line.ends_with(&entered(ID)));
+        assert!(entry, "the child ran the case's body: {outcome:?}");
+        let refusal = "the case starts with --test-threads=1, and this run selected None: nothing is attached";
+        let held = |words: &str| stderr.iter().any(|line| line.contains(words));
+        (held(refusal), held("KESTRIKE_MAPPINGS"))
+    };
+    let one = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], ID, &[]);
+    assert_eq!(
+        ended(one),
+        (false, true),
+        "one test thread passes the check"
+    );
+    let default = ExactChild::spawn_under("sh", &["-c", DEFAULT_COUNT, "sh"], ID, &[]);
+    assert_eq!(
+        ended(default),
+        (true, false),
+        "the default count fails at it"
+    );
 }
 
 /// A line the record's file refuses leaves the output its `LANDING`. A success that shares its poll with the
