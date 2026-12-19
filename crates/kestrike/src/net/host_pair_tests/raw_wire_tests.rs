@@ -842,8 +842,8 @@ fn a_header_holds_its_exchange_and_leaves_every_other_byte_zero() {
         "the bytes the transport picks a source port by"
     );
     assert_eq!(
-        (HEADER_LEN, [HIT, FILL, REPLY, DATA, ACK]),
-        (192, [1, 2, 3, 4, 5])
+        (HEADER_LEN, [HIT, FILL, REPLY, DATA, ACK, HELD, RECEIPT]),
+        (192, [1, 2, 3, 4, 5, 6, 7])
     );
     let mut longer = header.to_vec();
     longer.extend([7; 100]);
@@ -4178,6 +4178,17 @@ fn a_receipt_of_another_exchange_or_count_moves_nothing() {
         far.answer();
         assert_eq!(stood(&far), (5, 17, 13), "{what}");
     }
+    // A second copy of the held request and an earlier request that nothing holds start no run again: the
+    // slot keeps its count, its run and its hold.
+    hand(HELD, own, (0, 0));
+    hand(HIT, (word, 4, total), (0, 0));
+    far.answer();
+    assert_eq!(
+        stood(&far),
+        (5, 17, 13),
+        "a request no newer than the slot's"
+    );
+    assert!(far.slots[0].held);
     hand(RECEIPT, own, (13, 0));
     far.answer();
     assert_eq!(stood(&far), (13, 9, 21), "the receipt in its form");
