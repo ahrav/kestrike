@@ -32,8 +32,8 @@ block device.
   them for the shell: the hardware lane, the tool `reproduce-test`,
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
-  own recipe (`docs/agents/ci.md`), and use the plain dev profile when
-  debugging needs full symbols.
+  own recipe ([a lane run by hand](docs/agents/ci.md#a-lane-run-by-hand)), and
+  use the plain dev profile when debugging needs full symbols.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or

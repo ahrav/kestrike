@@ -530,6 +530,35 @@ gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
+### A lane run by hand
+
+A lane's recipe is its job in `.github/workflows/agent-checks.yml`, and in
+`.github/workflows/hardware.yml` for `hardware` and `fis`: the workflow's
+`env`, the job's `env`, and the job's steps in their order. For most lanes the
+steps are `bash scripts/rust-lane.sh toolchains`, the lane,
+`bash scripts/rust-lane.sh summary LANE` and the job's credit command.
+
+- Set the workflow's `env` before the first start. `scripts/rust-lane.sh`
+  reads `STABLE` ahead of its usage line, and a lane ends at the first unset
+  variable it reads with Bash's `unbound variable` line, one variable a start.
+- On an aarch64 host `SPDK_PKG_CONFIG_PATH` is `/usr/local/lib/pkgconfig`, as
+  the `isa-aarch64`, `barriers` and `tag-compare-aarch64` jobs set it.
+- A job's step gives some lanes more: `CARGO_BUILD_JOBS=2` for `workspace`,
+  `KESTRIKE_GUEST_INPUTS` for `qemu`, `GH_TOKEN` for `tlc`, and an `EVIDENCE`
+  of their own for `tsan` and `litmus`. The word behind `genmc`, `kani` and
+  `tlc` is `pr` or `scheduled`, and the word behind `loom` is a module that
+  `bash scripts/tool.sh lane-read loom-modules` lists.
+- A lane writes its evidence into `EVIDENCE`. Cargo's target directory of a
+  lane stands under `$HOME/.cache/kestrike-target`, and the `kani` lane's at
+  `kani-target` under `RUNNER_TEMP`, `TMPDIR` or `/tmp`. There `miri` and
+  `sweep` make a `miri-sysroot.XXXXXX` directory at each start, which the
+  lane leaves standing. The `kani`, `genmc`, `verus`, `tlc` and `quint` lanes
+  install their tools under `$HOME/.cache`, in `kestrike-kani`,
+  `kestrike-genmc`, `kestrike-verus`, `kestrike-tlc` and `kestrike-quint`.
+- `summary LANE` appends to the file `GITHUB_STEP_SUMMARY` names, by default
+  `summary.md` in `EVIDENCE`, and prints nothing. A lane that fails through
+  `fail` leaves its reason in `failure.txt` there.
+
 ## Scheduled and manual tier
 
 The daily 06:17 UTC schedule and manual runs add, after the workspace: the
