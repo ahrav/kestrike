@@ -480,6 +480,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
         "kani",
         "-p",
         "kestrike",
+        "--lib",
         "--exact",
         "--harness",
         &harnesses[0],
@@ -814,7 +815,7 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_ev
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "cargo kani list wrote no kani-list.json\n"
+        "cargo kani --lib list wrote no kani-list.json\n"
     );
     assert_eq!(lane.read("evidence/cargo-config.json"), PLANTED_RECORD);
     assert_eq!(holding(&lane.path("evidence"), WORD), Vec::<PathBuf>::new());
@@ -952,7 +953,7 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
         let started = read_file(&calls);
         assert!(started.contains(" config get "), "{config}: {started}");
         assert_eq!(
-            started.contains(" kani list "),
+            started.contains(" kani --lib list "),
             listed,
             "{config}: {started}"
         );
@@ -962,7 +963,7 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
         );
         let failure = lane.read("evidence/failure.txt");
         if listed {
-            assert_eq!(failure, "cargo kani list wrote no kani-list.json\n");
+            assert_eq!(failure, "cargo kani --lib list wrote no kani-list.json\n");
             assert_eq!(lane.read("evidence/config.txt"), "", "{config}");
             continue;
         }
