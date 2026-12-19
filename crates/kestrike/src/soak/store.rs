@@ -508,7 +508,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-#[cfg(test)]
+/// The caller holds the owner lock. `store_dir` acquires the [`Hold`] for a single open of [`STORE_DIR`]. Its
+/// callers are the test fixtures `volume_open` and `gated_client`, the tests in `store_tests.rs`, and
+/// [`Draw::take`], which the `measure` feature also enables.
+#[cfg(any(test, feature = "measure"))]
 fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     held_dir(lock, Hold::take(lock))
 }
@@ -727,7 +730,7 @@ fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
 }
@@ -764,7 +767,7 @@ fn open_typed(
         }
     }
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
@@ -893,24 +896,24 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
     tenancy(lock, crate::storage::gate_fixture::own()).authority
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
@@ -920,7 +923,7 @@ pub(crate) enum Draw {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
@@ -963,7 +966,7 @@ impl Draw {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()

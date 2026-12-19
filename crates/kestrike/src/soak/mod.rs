@@ -60,15 +60,15 @@ pub use acceptance::{
 };
 pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault};
 #[cfg(test)]
-pub(crate) use store::{
-    Draw, Records, RecordsRefused, Tenancy, draw, gated_client, recorded_tenure_authority, tenancy,
-    tenure_authority,
-};
+pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
 pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;

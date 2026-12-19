@@ -19,9 +19,9 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
@@ -297,6 +297,7 @@ impl Shape {
         super::shape::unbudgeted_arena(&validated, platform)
     }
 
+    #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -1182,7 +1183,7 @@ pub(super) fn sourced(
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
-        ..crate::storage::store_tests::record()
+        ..super::binding::planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
 }
@@ -1457,15 +1458,14 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
 }
 
 fn later(session: u64) -> Option<Session> {
-    use crate::storage::recovery::session_at;
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
     if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
-        return Some(session_at(generation, attempt));
+        return Some(super::binding::session_at(generation, attempt));
     }
     (1..last)
         .contains(&generation)
-        .then(|| session_at(generation + 1, 0))
+        .then(|| super::binding::session_at(generation + 1, 0))
 }
 
 pub(super) fn enveloped<'a, R: CellRig<'a>>(
@@ -1530,7 +1530,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         seal,
         &mut possible,
         (checkpoint, &entries),
-        &EngineBudget::unlimited(),
+        &EngineBudget::new(usize::MAX),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let nonce = crate::entropy::nonce_from(draw)
@@ -1892,15 +1892,18 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
 
 type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
 
+#[cfg(test)]
 pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
     remove_store_with(dir, &mount_root)
 }
 
 /// `remove_kept_store` retires the store at the kept name that [`kept_admitted`] admits, then removes the keep marker.
+#[cfg(test)]
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
     remove_kept_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
@@ -1909,6 +1912,7 @@ pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result
     unmarked(dir, KEEPING)
 }
 
+#[cfg(test)]
 pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner).map(drop)
@@ -1959,6 +1963,7 @@ fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     remove_store_owned(dir, mounted, state_owner(dir)?)
 }
@@ -2211,10 +2216,12 @@ fn present(path: &Path) -> Result<bool, Cut> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2284,6 +2291,7 @@ pub(crate) fn redrawn<T>(
 }
 
 /// `condemned` is a read-only check. It returns `Ok(true)` when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state. Before creating a store, admission calls [`condemned_at_draw`], which also removes a marker that names no directory.
+#[cfg(test)]
 pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
@@ -2447,6 +2455,7 @@ pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
     present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
 }
 
+#[cfg(test)]
 pub(crate) fn settle_store(dir: &Path, aside_now: bool) -> Result<(), Cut> {
     match aside_now && present(&dir.join(KEPT))? {
         true => remove_kept_store(dir),

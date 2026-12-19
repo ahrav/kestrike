@@ -1,0 +1,168 @@
+//! Each `kestrike-measure` subcommand shares its command handler with the corresponding ignored cell test, and the
+//! shared handler exits the process with the command's status. A process the binary started launches its owner
+//! units as `<executable> owner` or `<executable> kinds-owner`; a case's process launches them with libtest's words
+//! for the owner case.
+
+use std::ffi::OsString;
+
+use super::{binding, commands, measure, merge, units};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Subcommand {
+    Measure,
+    Merge,
+    Owner,
+    Start,
+    Stop,
+    Fill,
+    Check,
+    KindsMeasure,
+    KindsOwner,
+    KindsStart,
+    KindsStop,
+}
+
+const CELL: &str = "storage::device::spdk::hardware_tests::cell";
+
+impl Subcommand {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Measure,
+        Self::Merge,
+        Self::Owner,
+        Self::Start,
+        Self::Stop,
+        Self::Fill,
+        Self::Check,
+        Self::KindsMeasure,
+        Self::KindsOwner,
+        Self::KindsStart,
+        Self::KindsStop,
+    ];
+
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Measure => "measure",
+            Self::Merge => "merge",
+            Self::Owner => "owner",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Fill => "fill",
+            Self::Check => "check",
+            Self::KindsMeasure => "kinds-measure",
+            Self::KindsOwner => "kinds-owner",
+            Self::KindsStart => "kinds-start",
+            Self::KindsStop => "kinds-stop",
+        }
+    }
+
+    pub(crate) const fn case(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Measure => ("measure", "measure"),
+            Self::Merge => ("merge", "merge"),
+            Self::Owner => ("commands", "owner"),
+            Self::Start => ("commands", "start"),
+            Self::Stop => ("commands", "stop"),
+            Self::Fill => ("commands", "fill"),
+            Self::Check => ("commands", "check"),
+            Self::KindsMeasure => ("binding::kinds", "measure"),
+            Self::KindsOwner => ("binding::kinds", "owner"),
+            Self::KindsStart => ("binding::kinds", "start"),
+            Self::KindsStop => ("binding::kinds", "stop"),
+        }
+    }
+
+    pub(crate) fn case_name(self) -> String {
+        let (module, name) = self.case();
+        format!("{CELL}::{module}::{name}")
+    }
+
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the cases run each command through its own case")
+    )]
+    pub(crate) fn run(self) -> ! {
+        match self {
+            Self::Measure => measure::run(),
+            Self::Merge => merge::run(),
+            Self::Owner => commands::run(commands::owner_command),
+            Self::Start => commands::run(commands::start_command),
+            Self::Stop => commands::run(commands::stop_command),
+            Self::Fill => commands::run(commands::fill_command),
+            Self::Check => commands::run(commands::check_command),
+            Self::KindsMeasure => binding::kinds_subcommand(Kinds::Measure),
+            Self::KindsOwner => binding::kinds_subcommand(Kinds::Owner),
+            Self::KindsStart => binding::kinds_subcommand(Kinds::Start),
+            Self::KindsStop => binding::kinds_subcommand(Kinds::Stop),
+        }
+    }
+}
+
+pub(crate) const LISTED: i32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
+pub(crate) enum Kinds {
+    Measure,
+    Owner,
+    Start,
+    Stop,
+}
+
+pub(crate) fn list() -> String {
+    let words: Vec<&str> = Subcommand::ALL.iter().map(|sub| sub.word()).collect();
+    format!(
+        "kestrike-measure: give one subcommand of {}",
+        words.join(", ")
+    )
+}
+
+pub(crate) fn chosen(words: &[OsString]) -> Result<Subcommand, String> {
+    let [word] = words else {
+        return Err(list());
+    };
+    let named = Subcommand::ALL.into_iter().find(|sub| word == sub.word());
+    named.ok_or_else(list)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    Binary,
+    Case,
+}
+
+pub(crate) const fn started() -> Started {
+    if cfg!(test) {
+        Started::Case
+    } else {
+        Started::Binary
+    }
+}
+
+pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
+    match started {
+        Started::Binary => {
+            let sub = Subcommand::ALL
+                .into_iter()
+                .find(|sub| sub.case_name() == case);
+            vec![sub.map_or_else(|| case.to_owned(), |sub| sub.word().to_owned())]
+        }
+        Started::Case => units::libtest_lane(case),
+    }
+}
+
+#[cfg(not(test))]
+pub fn main() -> ! {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match chosen(&words) {
+        Ok(sub) => sub.run(),
+        Err(list) => {
+            let _ignored = super::tools::limits_as_errors();
+            super::said::entered();
+            super::said::written(&list);
+            std::process::exit(LISTED)
+        }
+    }
+}
