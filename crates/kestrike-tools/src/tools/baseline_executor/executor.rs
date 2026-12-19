@@ -1,5 +1,6 @@
 //! The build of a kind's baseline executor, step for step. [`built`] makes the refusals of its two
-//! paths, of its caller's environment, of the checkout and of the copy's name ahead of any write,
+//! paths, of its caller's environment, of a Git older than its children's settings need, of the
+//! checkout and of the copy's name ahead of any write,
 //! makes the start tree with the kind's overlay, whose own refusals come behind the worktree's making,
 //! builds the library's test target there, and publishes the one executable the build names as the
 //! copy a measured run starts.
@@ -13,7 +14,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::compiled::compiled;
-use super::environment::{children, refused};
+use super::environment::{children, refused, supported};
 use super::kind::Kind;
 use super::overlay::laid;
 use super::published::published;
@@ -50,7 +51,9 @@ fn stands(path: &Path) -> bool {
 /// One refusal, the words behind the tool's name, for the first step that fails, in this order:
 /// `tree and into are not both set`; `tree and into are not both absolute paths`; `TREE stands`;
 /// `INTO is no directory`; `INTO holds a character outside A-Z a-z 0-9 / . _ -`; the refusals of
-/// `environment::refused`; `TOP is no checkout's root`; Git's refusal of a `HEAD` that names no
+/// `environment::refused`; the refusals of `environment::supported`, of a Git older than the
+/// release the children's settings need and of a Git whose version cannot be read; `TOP is no
+/// checkout's root`; Git's refusal of a `HEAD` that names no
 /// commit; `COPY stands`; `the checkout of HEAD is not clean`; and then the refusals of
 /// `overlay::laid`, `compiled::compiled` and `published::published`.
 pub(super) fn built(run: &Run<'_>, said: &mut dyn Write) -> Result<String, String> {
@@ -78,6 +81,7 @@ pub(super) fn built(run: &Run<'_>, said: &mut dyn Write) -> Result<String, Strin
     })?;
     let children = children(run.caller);
     refused(run.caller, &children)?;
+    supported(&children)?;
     let root = text(&children, top, &words(["rev-parse", "--show-toplevel"]));
     let rooted = root.is_ok_and(|root| {
         let named = Path::new(root.strip_suffix('\n').unwrap_or(&root));

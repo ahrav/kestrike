@@ -149,11 +149,12 @@ in this file or beside it.
   attributes file under the
   caller's home would otherwise convert tracked files of the start tree at its checkout, and the tool's
   checks would read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from its release
-  2.32 on and a configuration value of the environment from 2.31 on, and the tool holds its Git to no
-  release. The tool makes the start tree with
-  `-c core.hooksPath=/dev/null` as well, so no hook of a hooks' directory runs at its checkout under
-  any Git, and the second configuration value turns those hooks off for every other Git the tool
-  starts, under a Git that reads a configuration value from its environment: a `diff` or a
+  2.32 on and a configuration value of the environment from 2.31 on. So behind its refusals of the
+  caller's variables and ahead of its first read of the repository the tool reads the release of the Git
+  it starts, by `git version` in the children's environment, and refuses one older than 2.32 and one
+  whose version it cannot read. The tool makes the start tree with
+  `-c core.hooksPath=/dev/null` as well, and the second configuration value turns the hooks of a hooks'
+  directory off for every Git the tool starts: a `diff` or a
   `status` that refreshes an index entry writes the index, and Git would then run the checkout's
   `post-index-change` hook in the start tree, behind the entries that read has collected and ahead of
   the build. With `GIT_OPTIONAL_LOCKS=0` a status read writes no index, in the checkout and in the start
@@ -201,7 +202,9 @@ in this file or beside it.
   names the step, where `tree` or `into` is empty or relative, where `tree` stands or `into` is no
   directory, where `into` holds a character outside the set above, where the environment holds one of the
   build variables the tool names or one of the variables Git lists, or Git's list of its local variables
-  cannot be read, where the launcher's top level is no checkout's root, where `HEAD` names no commit,
+  cannot be read, where the Git it would start is older than 2.32 (`git MAJOR.MINOR is older than 2.32,
+  the first release that reads every setting the tool keeps its Git children apart by`) or prints no
+  version the tool can read (`git's version cannot be read`), where the launcher's top level is no checkout's root, where `HEAD` names no commit,
   where the copy's name stands in `into`, a link included, where the checkout is not clean, where Git
   makes no start tree, where a file of `head`'s module is no regular file, where the start tree stands at
   another commit or holds another change than the overlay, where a file of the module is not `head`'s

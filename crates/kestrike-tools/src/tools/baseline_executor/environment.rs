@@ -4,10 +4,13 @@
 //! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
 //! and `LANG`, `GIT_NO_REPLACE_OBJECTS`, `GIT_OPTIONAL_LOCKS` and the variables of [`GIT_APART`] as
 //! the tool sets them. The build adds [`TICK`]. So no variable of the caller's reaches a build but
-//! those three, whatever [`refused`] names, a Git child reads no configuration and no attributes
-//! file of the system's or under the caller's home, a Git child that reads a configuration value
-//! from its environment runs no hook of a hooks' directory, and a `status` read takes no optional
-//! lock and so writes no index.
+//! those three, whatever [`refused`] names. The tool refuses a Git older than 2.32 ([`supported`]),
+//! the first release that reads each of those settings, ahead of its first read of the repository,
+//! so every Git child it starts reads them: it reads no configuration and no attributes file of the
+//! system's or under the caller's home, it runs no hook of a hooks' directory, and a `status` read
+//! takes no optional lock and so writes no index. The checkout's own configuration, attributes and
+//! filters are read as they stand, so the settings promise no tree equal byte for byte to the
+//! start commit's blobs where the checkout itself converts a file.
 
 use std::ffi::OsString;
 
@@ -23,13 +26,14 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 /// the attributes file under the caller's home, which Git reads by default with no configuration
 /// that names it. Such a file would convert tracked files of the start tree at its checkout, and the
 /// overlay's checks read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from
-/// its release 2.32 on and the three variables of a configuration value from 2.31 on. The
+/// its release 2.32 on and the three variables of a configuration value from 2.31 on, and the tool
+/// refuses an older Git ([`supported`]). The
 /// checkout's own configuration, attributes and exclude rules are read as they stand, a file that
 /// its configuration includes among them, but for the two keys the environment sets, whose values
 /// stand above the checkout's own.
 ///
-/// A second configuration value of the environment sets the hooks' path of every Git child that
-/// reads such a value to `/dev/null`, over a path the checkout's configuration names: a read of
+/// A second configuration value of the environment sets the hooks' path of every Git child
+/// to `/dev/null`, over a path the checkout's configuration names: a read of
 /// the tool that writes an
 /// index, as a `diff` or a `status` that refreshes one does, would otherwise run the checkout's
 /// `post-index-change` hook in the tree it reads, behind the entries it has collected. It turns off
@@ -56,6 +60,16 @@ pub(super) const UNLOCKED: (&str, &str) = ("GIT_OPTIONAL_LOCKS", "0");
 /// The variable and the value that make a test build compile the install tick a shipped build
 /// compiles.
 pub(super) const TICK: (&str, &str) = ("KESTRIKE_MEASURE_INSTALL_RUN", "shipped");
+
+/// The lowest release of Git the tool starts a child of, as its major and its minor number: the
+/// first release that reads every setting the children's environment keeps a Git apart by. Git
+/// reads `GIT_CONFIG_GLOBAL` from 2.32 on, the three variables of a configuration value of the
+/// environment, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, from 2.31 on,
+/// `GIT_OPTIONAL_LOCKS` from 2.15 on and the key `core.hooksPath` from 2.9 on, and each other
+/// setting of [`children`] is older still. A Git that does not know a variable or a key ignores it
+/// with no word, so under an older Git the tool would start children that read the caller's home
+/// configuration, or run the checkout's hooks, with nothing to show it.
+pub(super) const GIT_FLOOR: (u32, u32) = (2, 32);
 
 /// The build variables the tool refuses in its caller's environment by their whole names.
 const BUILD: [&str; 17] = [
@@ -140,4 +154,40 @@ pub(super) fn refused(caller: &Environ, children: &Environ) -> Result<(), String
         Some(name) => Err(held(name)),
         None => Ok(()),
     }
+}
+
+/// `release` reads a Git's release from the text `git version` prints: `git version `, a major
+/// number, a dot and a minor number, each of decimal digits alone, and behind the minor number
+/// nothing or a text that opens with another byte than a digit. `None` for any other text.
+fn release(printed: &str) -> Option<(u32, u32)> {
+    let version = printed.strip_prefix("git version ")?;
+    let (major, rest) = version.split_once('.')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = |text: &str| match text.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => text.parse::<u32>().ok(),
+        false => None,
+    };
+    Some((whole(major)?, whole(&rest[..digits])?))
+}
+
+/// `supported` reads the release of the Git that the tool's children start, by `git version` in
+/// `children`, and refuses one below [`GIT_FLOOR`]. It reads no repository and writes nothing, and
+/// the tool calls it behind [`refused`] and ahead of its first read of the repository.
+///
+/// # Errors
+///
+/// `git's version cannot be read` where Git does not start, fails, or prints another text than
+/// `git version` with a release's two numbers, and `git MAJOR.MINOR is older than 2.32, the first
+/// release that reads every setting the tool keeps its Git children apart by` for an older release.
+pub(super) fn supported(children: &Environ) -> Result<(), String> {
+    let unread = || "git's version cannot be read".to_owned();
+    let printed = git(children, &["version"]).map_err(|_| unread())?;
+    let (major, minor) = release(&printed).ok_or_else(unread)?;
+    if (major, minor) >= GIT_FLOOR {
+        return Ok(());
+    }
+    let (least, least_minor) = GIT_FLOOR;
+    Err(format!(
+        "git {major}.{minor} is older than {least}.{least_minor}, the first release that reads every setting the tool keeps its Git children apart by"
+    ))
 }

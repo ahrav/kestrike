@@ -585,6 +585,85 @@ fn a_build_variable_or_a_variable_git_lists_as_local_is_refused_ahead_of_any_wri
     );
 }
 
+/// `git_printing` installs a stand-in for Git ahead of the host's on the children's `PATH`: it
+/// records the arguments of each start beside itself, runs the shell text `version` for
+/// `git version`, and hands every other command to the host's Git, the listing of Git's local
+/// variables among them.
+fn git_printing(fixture: &Fixture, version: &str) {
+    let host = host_git();
+    let host = host.display();
+    let text = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$0.starts\"\n\
+         case \"$1\" in\n\
+         version) {version} ;;\n\
+         *) exec '{host}' \"$@\" ;;\n\
+         esac\n"
+    );
+    installed(&fixture.root.join("bin/git"), &text);
+}
+
+/// The tool reads the release of the Git its children start, behind its refusals of the caller's
+/// variables and ahead of its first read of the repository, and refuses a Git older than 2.32, the
+/// first release that reads every setting of the children's environment, and a Git whose version it
+/// cannot read. Under a stand-in that prints 2.31 the run is refused with no start tree made and
+/// nothing received, and the stand-in was started for the listing of Git's local variables and for
+/// its version alone. The bound itself passes: under a stand-in that prints 2.32 the run reads the
+/// checkout's root next and ends as a pass.
+#[test]
+fn a_git_older_than_2_32_or_of_no_version_the_tool_can_read_is_refused_ahead_of_the_root_read() {
+    let older = |release: &str| {
+        format!(
+            "git {release} is older than 2.32, the first release that reads every setting the tool keeps its Git children apart by"
+        )
+    };
+    let unread = "git's version cannot be read".to_owned();
+    let fixture = Fixture::new();
+    let starts = fixture.root.join("bin/git.starts");
+    for (version, refusal) in [
+        ("echo 'git version 2.31.8'", older("2.31")),
+        ("echo 'git version 2.31'", older("2.31")),
+        ("echo 'git version 2.9.0'", older("2.9")),
+        ("echo 'git version 1.99.0 (a vendor build)'", older("1.99")),
+        ("echo 'git version two'", unread.clone()),
+        ("echo 'git version 2'", unread.clone()),
+        ("echo 'git version 2.x'", unread.clone()),
+        ("echo 'git version .32'", unread.clone()),
+        ("echo 'git version -2.40'", unread.clone()),
+        ("echo 'version 2.40.0'", unread.clone()),
+        ("echo '2.40.0'", unread.clone()),
+        ("true", unread.clone()),
+        ("echo 'git version 2.40.0'; exit 1", unread.clone()),
+    ] {
+        git_printing(&fixture, version);
+        let _ = fs::remove_file(&starts);
+        fixture.unwritten(&refusal);
+        let started = fs::read_to_string(&starts).expect("the stand-in recorded its starts");
+        assert_eq!(
+            started, "rev-parse --local-env-vars\nversion\n",
+            "{version}: no read of the repository"
+        );
+    }
+    for version in [
+        "echo 'git version 2.32.0'",
+        "echo 'git version 2.32'",
+        "echo 'git version 2.33.1.windows.1'",
+        "echo 'git version 2.47.1 (a vendor build)'",
+        "echo 'git version 3.0.0'",
+    ] {
+        let fixture = Fixture::new();
+        git_printing(&fixture, version);
+        let (result, _) = fixture.run();
+        assert!(result.is_ok(), "{version}: {result:?}");
+        let started = fs::read_to_string(fixture.root.join("bin/git.starts")).unwrap();
+        let root = format!(
+            "rev-parse --local-env-vars\nversion\n-C {} rev-parse --show-toplevel\n",
+            fixture.top.display()
+        );
+        assert!(started.starts_with(&root), "{version}: {started}");
+    }
+}
+
 /// The four checks of the overlay, each over a start tree that the tool laid and the case then
 /// changed by hand.
 #[test]
