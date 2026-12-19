@@ -1070,6 +1070,8 @@ fn a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them() {
         assert_eq!(slot_refs(&storage, &sets[index].0), 0, "set {index}");
     }
     held_matches_census(&volume, "the loss behind the taken terminal");
+    poll(&mut volume, &mut out);
+    written_behind_the_loss(&storage, &volume, &sets[0], "the terminal behind the loss");
 }
 
 /// When the table has recorded a loss and output has zero capacity, `poll_terminals` fails every open run in the same call. The taken terminal stays in `scratch`.
@@ -1123,6 +1125,36 @@ fn a_lost_volume_fails_its_open_runs_behind_a_taken_terminal() {
         Some(1),
         "the first run's member waits for its taken terminal"
     );
+    poll(&mut volume, &mut out);
+    written_behind_the_loss(&storage, &volume, &sets[0], "the terminal behind the loss");
+}
+
+/// What a member reads once its joined command's `Written` terminal applied behind the recorded loss. The terminal completes the member's units, releases its count and its set's right and records no device failure, as a single command's `Written` terminal does on a lost volume; publication's loss check keeps the ready fill unpublished.
+fn written_behind_the_loss(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    (reservation, set): &(ExtentReservation<'_, TestPlatform>, WriteSet),
+    step: &str,
+) {
+    assert!(
+        volume.lost && volume.scratch.is_empty(),
+        "{step}: premise: the lost volume applied its taken terminal"
+    );
+    let progress = volume.write_progress(*set).expect("live");
+    assert_eq!(
+        (
+            progress.completed_units,
+            progress.outstanding_commands,
+            progress.outstanding_units,
+            progress.failed
+        ),
+        (1, 0, 0, false),
+        "{step}: {progress:?}"
+    );
+    assert_eq!(volume.write_terminal_failed(*set), Some(false), "{step}");
+    assert_eq!(slot_refs(storage, reservation), 0, "{step}");
+    assert_eq!(volume.report().writes_done, 1, "{step}");
+    held_matches_census(volume, step);
 }
 
 /// A segment longer than `write_join` triggers a flush that submits open runs before the segment.

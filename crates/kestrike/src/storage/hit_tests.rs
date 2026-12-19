@@ -1942,3 +1942,84 @@ fn a_lost_foreign_volume_refuses_publication_as_foreign() {
     assert!(candidates(&storage, &key(2)).is_empty());
     conserved_after_service(&storage, slot, FREE);
 }
+
+/// A joined command is at the device when a later poll's flush records the device's loss behind a refused submit, and the same poll takes the command's `Written` terminal. The terminal completes the member's units, as a single command's does on a lost volume, so the fill reads ready. Publication's loss check refuses it: the shard's sequence and visible count stand, the key has no candidate, and a lookup of the key misses.
+#[test]
+fn a_written_terminal_taken_behind_a_flush_that_recorded_the_loss_leaves_the_fill_unpublished() {
+    let storage = super::owner_fixture::storage_joining(2 * IO_UNIT as u32);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(
+        dev.volume.waiting_runs(),
+        1,
+        "premise: the fill's one segment waits in a run"
+    );
+    let mut out = Vec::with_capacity(8);
+    dev.volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            dev.volume.waiting_runs(),
+            dev.volume.report().writes_submitted
+        ),
+        (0, 1),
+        "premise: the joined command is at the device"
+    );
+    // Reserved before the loss, which withdraws readiness for later reservations.
+    let mut other = reserve(&storage, &key(3), 0, 100).unwrap();
+    assert_eq!(
+        other.receive(&mut dev.volume, &bytes(100, 3), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(dev.volume.waiting_runs(), 1, "premise: a second run waits");
+    dev.control.tick(64);
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
+    out.clear();
+    dev.volume.poll_storage(0, &mut out);
+    let polled = dev.volume.report();
+    assert_eq!(
+        (
+            polled.writes_refused,
+            polled.writes_done,
+            polled.writes_failed
+        ),
+        (1, 1, 0),
+        "premise: one poll refused the second run's submit and applied the joined command's Written terminal"
+    );
+    assert!(
+        dev.volume.is_lost(),
+        "premise: the refused submit recorded the loss"
+    );
+    assert!(
+        fill.is_ready(&dev.volume),
+        "the terminal completed the member's units"
+    );
+    let before = report(&storage, 0);
+    assert_eq!(
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .err(),
+        Some(FillPublishError::Lost)
+    );
+    let after = report(&storage, 0);
+    assert_eq!(
+        (after.sequence, after.visible),
+        (before.sequence, 0),
+        "the refusal leaves the shard as it was"
+    );
+    assert!(candidates(&storage, &key(2)).is_empty());
+    let mut reader = storage.register().unwrap();
+    assert_eq!(
+        lookup(&mut reader, &key(2), RETRIES).err(),
+        Some(LookupError::Missing),
+        "a lookup of the key finds no object to serve"
+    );
+    drop(reader);
+    other.abort();
+}
