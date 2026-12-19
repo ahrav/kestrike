@@ -10,8 +10,6 @@ The cited places were read at commit `399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`,
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above, except that a row which names the commit it was read at resolves at the commit it names.
-The passages on the unit bound of a tenure that inherits and on ONE-UNIT-CAPACITY came with the change that adds
-that bound, and their places resolve in the tree of that change.
 
 A guarantee names the assumptions it rests on by their names in `docs/storage-assumptions.md`. It carries no
 class: a class belongs to the claim that a later change holds against it. Two premises that a guarantee can
@@ -183,11 +181,15 @@ So does ONE-UNIT-CAPACITY beside the list of every cell whose recovery loads ent
   volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
   that the repository does not establish, and the converted deadline is bounded only until the host's first
   suspend.
-- A cell whose recovery loads entries rests on ONE-UNIT-CAPACITY as well, which no cell's list names: a load
-  refuses a set whose units pass its own pool's unit capacity, and the unit bound of a tenure that inherits holds
-  a recorded fill to that tenure's capacity (`crates/kestrike/src/storage/recovery/suffix.rs`, ONE-UNIT-CAPACITY:
-  "tenure that can write or read a volume's retained history runs one unit capacity, the payload units of its pool"
-  "less its reserve. No code enforces it.").
+- A cell whose recovery loads entries rests on ONE-UNIT-CAPACITY as well, which no cell's list names: before
+  conversion the slot reader's final unit rule, when reached, refuses `Units` on a surviving total above its
+  pool's unit capacity. When a recorded fill of a tenure that inherits reaches the unit check with the log open
+  and the charge for its conversion omissions positive, the check refuses the fill if the projected membership
+  unit count (an upper bound for sequences) and the outstanding charge together pass that capacity or overflow
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK). This code passage came after the cited
+  commit, so it is named without quotation. ONE-UNIT-CAPACITY of `docs/storage-assumptions.md` requires that every
+  "tenure that can write or read a volume's retained history runs one unit capacity: the payload units of its pool"
+  "less its reserve." No code enforces it.
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
   cell rests on SAME-VOLUME. A cell whose recovery loads a published checkpoint, alone or under a suffix chain,
