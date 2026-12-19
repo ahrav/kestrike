@@ -220,7 +220,7 @@ fn a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 2 * SETTLE_US,
+        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -292,7 +292,7 @@ fn a_second_loop_s_parked_flip_commit_meets_the_relisting_s_barrier() {
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 2 * SETTLE_US,
+        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -800,17 +800,37 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
         "a full displaced record with no gone entry takes no unmarked flip"
     );
     assert_eq!(commits(&cell), before, "flip_to writes nothing");
-    let mut alarmed = false;
+    let from = cell
+        .zone
+        .fence_from(shard(1))
+        .expect("the fence holds its start");
+    let deadline = from + 3 * SETTLE_US;
+    let mut alarmed = None;
     for _ in 0..400 {
         filled(&cell, lost.active, &mut third);
         let held = turn(&mut cell);
         assert!(!flipped(&cell, &lost), "the full record holds the flip");
         if verdict(&held) == Some(Verdict::Alarm(Reason::Fence)) {
-            alarmed = true;
+            alarmed = Some(held.at);
             break;
         }
+        assert!(
+            matches!(verdict(&held), Some(Verdict::Wait(_))),
+            "{}: {:?}",
+            held.at,
+            verdict(&held)
+        );
+        assert!(
+            held.at < deadline,
+            "{} waits past the bound {deadline}",
+            held.at
+        );
     }
-    assert!(alarmed, "the held flip raises Fence past the fence's bound");
+    let alarmed = alarmed.expect("the held flip raises Fence past the fence's bound");
+    assert!(
+        (deadline..deadline + 10 * S).contains(&alarmed),
+        "Fence at {alarmed}, the bound at {deadline}"
+    );
 }
 
 #[test]
