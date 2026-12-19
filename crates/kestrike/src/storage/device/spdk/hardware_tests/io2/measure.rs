@@ -93,9 +93,11 @@ Under its guard and ahead of every lock, a run compares each input in the same w
 bind.lock in the state directory, the owner lock's file: an input that is that entry or is reached through it
 is refused by its variable with exit 2, with no lock taken and the entry's mode as it stood. In a candidate's
 executor the lock's acquisition sets that file's mode to 0600; in the baseline's executor, over the start form
-of the cell, it sets no mode on a lock file that stands. The run takes that lock through the guarded
-directory, so the lock file is the entry the inputs were compared with, and a state path that by then leads
-to another directory, or to none, refuses the run with that other directory as it stood.
+of the cell, it sets no mode on a lock file that stands. The run's admission takes that lock through the
+guarded directory, so the admission's lock file is the entry the inputs were compared with, and a state path
+that by then leads to another directory, or to none, refuses the run with that other directory as it stood;
+the tenure behind the admission takes its owner lock by the path the admission's lock resolved, so a
+directory put at that path between the two is not caught ahead of that lock, and the tenure is then refused.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
