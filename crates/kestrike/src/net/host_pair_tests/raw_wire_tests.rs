@@ -4659,8 +4659,8 @@ fn a_rate_part_s_turn_sends_one_batch_ahead_of_a_hit_s_requests_and_behind_a_fil
 
 /// One mechanism for both rate parts of a hit: a part at one exchange in flight requests each hit as a held
 /// exchange. Over a clean link each hit of the 30-datagram object sends a receipt for each of its first three
-/// windows, which name 8, 16 and 24, and none at the receive that ends it; the slot's next hit starts with its
-/// window whole, so its first receipt names eight again.
+/// windows, which name 8, 16 and 24, and none at the receive that ends it. That a slot's next request starts
+/// its count at nothing is held by `a_held_exchange_whose_receipt_is_lost_ends_lost_a_second_behind_its_send`.
 #[test]
 fn a_part_at_one_exchange_in_flight_holds_its_hits_and_a_hit_that_ends_sends_no_receipt() {
     let ((mut near, far), probes) = ends();

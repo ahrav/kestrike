@@ -49,14 +49,16 @@
 //! holds back. The third stands behind the sender's back: what a sender offers above it is queued or dropped
 //! on the way, and a dropped datagram that its exchange needs ends the exchange as a row `lost`: a request, a
 //! DATA datagram, a reply or an acknowledgment, and a receipt only where no later one covers it. A row `lost`
-//! counts an exchange that did not end whole and no dropped datagram. So a rate part of a hit, where the
+//! counts an exchange that was not complete within the second behind its send, whether a datagram was dropped
+//! or its last one arrived late, and counts no dropped datagram. So a rate part of a hit, where the
 //! responder sends and the pinger's host receives, runs held exchanges, as the rules EXCHANGE and WINDOW state
 //! them: the responder sends an exchange's DATA datagrams only as far ahead of what the pinger reports
 //! received as the window allows, and the part measures what the receiving side admits. The hold is a limit
-//! of its own: a rate part of hits at `d` exchanges in flight moves at most `8 * d` DATA datagrams for each
-//! round trip of a receipt, so an object of `n` DATA datagrams takes `ceil(n / 8) - 1` such round trips
-//! inside its row at the least: a receipt that names fewer than a window's datagrams, and one that a later
-//! one has to cover, add to them in a row that still ends whole. A rate part of a fill is not held: there
+//! of its own, a count and no rate: a rate part of hits at `d` exchanges in flight has at most `8 * d` DATA
+//! datagrams sent and not heard received, and a complete hit of `n` DATA datagrams takes `ceil(n / 8) - 1`
+//! receipts that open a window at the least. A receipt that names fewer than a window's datagrams, and a
+//! lost one that a later one covers, can add to them or delay a row that still ends whole. A rate part of a
+//! fill is not held: there
 //! the pinger sends, its own host's allowance stands
 //! at the sender, and no window holds the DATA datagrams it has on the way to the responder, each exchange's
 //! whole run, `d * n` at the most. A transport
@@ -129,7 +131,8 @@
 //!   receipt inside that exchange would add a round trip to the latency it gives.
 //! - WINDOW: a held exchange keeps at most [`WINDOW`] DATA datagrams sent and not heard received, 8 of them,
 //!   as many as one call of the transport moves. The bound this gives a rate part of hits at `d` exchanges in
-//!   flight rests on the turns and on a port's ring. One call of the transport moves at most [`BATCH`]
+//!   flight, on the `d` slots it uses, rests on the turns and on a port's ring. One call of the transport
+//!   moves at most [`BATCH`]
 //!   datagrams. A responder's turn makes one receive and one send, and a pinger's turn one receive, one send
 //!   of a batch and one send for each request it starts. A port's receive ring on the pair surely holds 448
 //!   datagrams: the hardware cases start their port with 1,024 receive buffers, which give a ring of 512
@@ -145,9 +148,10 @@
 //!   ring holds each request and receipt, and above 56 exchanges in flight, `8 * 56 = 448`, that the pinger's
 //!   holds each DATA datagram. Both are the last depths the counts cover and no depths at which a pair is
 //!   shown to drop; where a ring drops such a datagram,
-//!   the row of the exchange that needed it ends `lost`. The counts are of the exchanges in flight and
-//!   of distinct datagrams. The bound
-//!   takes five things as
+//!   the row of the exchange that needed it ends `lost`. The counts are by slot and of distinct datagrams:
+//!   the receipts that trail a slot's ended hit, 7 at the most, stand against that slot until the responder
+//!   reads the slot's next request, which follows them on a path that keeps a slot's order. The bound
+//!   takes six things as
 //!   given and checks none of them: the ring's count and the driver's refill, of which the port's startup
 //!   report prints the first and the pinned driver sets the second, `ENA_REFILL_THRESH_DIVIDER`, 8, in its
 //!   `drivers/net/ena/ena_ethdev.h`, for a port that names no threshold of its own;
@@ -155,11 +159,13 @@
 //!   datagrams in the order they were sent and none of them twice, since a receipt that arrives behind a
 //!   later one stands in the responder's ring beside the receipts of the window the later one opened, and a
 //!   second copy of a datagram beside the first; how much the receiving host's allowance
-//!   queues before it drops, for which the host's provider names no depth; and that no datagram of an
+//!   queues before it drops, for which the host's provider names no depth; that no datagram of an
 //!   exchange stands on the way, to either end, once the exchange ended `lost`, since a request that
 //!   replaces a held run starts the run's count at nothing: such DATA datagrams would stand beside the next
 //!   run's, 8 a slot at the most of a held run, and such a request and its receipts beside the slot's next
-//!   request. A part
+//!   request; and that a ring holds nothing else: the two inequalities count the part's own datagrams, and
+//!   a frame of no exchange that reaches the port takes a receive buffer until its end's next receive drops
+//!   it, so the number of such frames comes off the 448 first. A part
 //!   rests nothing on the fifth where neither it nor a part before it holds a row `lost`.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run, a receipt among them, one of the end's [`BATCH`] batch headers, a copy of its
@@ -206,13 +212,16 @@
 //! The parts `open`, `hit-1`, `hit`, `fill-1` and `fill` follow the header, each opened by
 //! `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
-//! tape's order, a key of the population as a hit and a key above it as a fill. A rate part holds its depth in
-//! flight for `saturation_s`, hits over the saturation section's keys, each a held exchange, and fills over the
+//! tape's order, a key of the population as a hit and a key above it as a fill. A rate part starts exchanges
+//! toward its depth for `saturation_s`, the most it has in flight, hits over the saturation section's keys,
+//! each a held exchange, and fills over the
 //! load section's, and
 //! holds its rows in the order they started, each intended at its start. It starts an exchange only on a turn
 //! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
-//! that turn, and its `end_us` is read behind the end of the last exchange in flight, a lost one included, so
-//! the depth holds over the first `saturation_s` of the part alone.
+//! that turn, and a part of hits on no turn on which a receipt still waits for the transport behind the
+//! turn's batch, so receipts that wait lower what such a part has in flight on that turn. A part's `end_us`
+//! is read behind the end of the last exchange in flight, a lost one included, so
+//! a part starts toward its depth over its first `saturation_s` alone.
 //!
 //! One storage holds a part's rows: the rows of `saturation_s` at [`ROWS_PER_SECOND`] or the open part's rows,
 //! whichever are more, and [`PART_ROWS`] rows at most, the most rows the tool `measure-raw-pair` reads of a
@@ -1375,10 +1384,12 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         Ok((begin_us, clock()))
     }
 
-    /// Runs a rate part: `depth` exchanges stay in flight for `duration_us`, each started as one before it ends,
+    /// Runs a rate part: for `duration_us` it starts exchanges toward `depth`, the most it has in flight, each
+    /// started as one before it ends,
     /// over the keys of `section` in order and from its first key again behind its last, a hit as a held
     /// exchange. A held hit moves only behind its receipt, so a part of hits hands the transport its queued
-    /// receipts ahead of the turn's requests and starts no exchange while one of them still waits: no request
+    /// receipts ahead of the turn's requests and starts no exchange while one of them still waits, which
+    /// lowers what it has in flight on that turn: no request
     /// takes the place of the transport a receipt needs, and none follows a batch the transport took in part.
     /// Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
