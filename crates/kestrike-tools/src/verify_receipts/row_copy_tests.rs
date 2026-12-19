@@ -1,15 +1,18 @@
 //! The scratch copy's unit cases: the one-line change of a mutant, the end of a run behind its
-//! copy's removal, a Git directory as Git names it, and the judgment of a link's target against
-//! the commit's entries; and the guard of a temporary
+//! copy's removal, a Git directory as Git names it, the judgment of a link's target against
+//! the commit's entries, and the check of the one temporary directory under which a run makes
+//! its own files; and the guard of a temporary
 //! directory that a case of the row command makes for itself.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::row_copy::{closing, git_path, mutated, outside};
+use super::row_copy::{closing, git_path, mutated, outside, temporary};
 use super::row_receipt::refusal;
+use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{environ, output};
 use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
 
 /// A directory that a case of the row command made with `make_temp_dir` at a place of its own
 /// choosing, the directory beside the test executable among them, as the temporary directory
@@ -152,5 +155,112 @@ fn a_link_s_target_is_taken_only_as_a_file_or_a_directory_of_the_commit() {
         ("a/l", "l", unheld),
     ] {
         assert_eq!(judged(link, target), how, "{link} to {target}");
+    }
+}
+
+/// The receipt is the one write: a run's own files stand under one temporary directory, which
+/// the command checks ahead of its first file. The directory is the one that the command's
+/// environment and its process both name, by its resolved path; two that differ are refused,
+/// whichever of them stands inside a place that the command keeps closed. A directory inside
+/// such a place is refused where both name it. A directory that its group or others can
+/// write with no sticky bit is refused, and so is a directory of the caller's alone in one:
+/// its own mode protects its files and not its name. With the sticky bit, under which an
+/// entry is renamed by its owner alone, both pass. A scratch copy takes the directory by the
+/// name it resolved to and no other.
+///
+/// The directories stand beside the test executable, in the build's own directory. Where a
+/// directory above that one is itself one whose entries another user can rename, the first
+/// check is refused by that directory's name, and the case holds that refusal alone.
+#[test]
+fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_replace() {
+    use std::os::unix::fs::PermissionsExt;
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let base = make_temp_dir("row-root-", beside).expect("a directory beside it");
+    let base = Temporary(base);
+    let made = |name: &str, mode: u32| {
+        let directory = base.0.join(name);
+        fs::create_dir(&directory).expect("a directory is made");
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(&directory, mode).expect("its mode is set");
+        directory
+    };
+    let named = |root: &Path| {
+        let mut environ = Environ::new();
+        crate::environ::set(&mut environ, "TMPDIR", root.into());
+        environ
+    };
+    let checked = |environ: &Environ, process: &Path, closed: &[PathBuf]| {
+        temporary(environ, process, closed).map_err(|fault| fault.reason().to_string())
+    };
+    let private = made("private", 0o700);
+    let own = checked(&named(&private), &private, &[]);
+    if let Err(reason) = &own {
+        let above = beside.ancestors().any(|directory| {
+            reason.contains(&format!("stands at or under {}: ", directory.display()))
+        });
+        assert!(above, "{reason}");
+        return;
+    }
+    assert_eq!(own, Ok(private.clone()));
+    // A link to the directory names it: the directory returned is the resolved one, and a
+    // scratch copy refuses the link's own name.
+    let link = base.0.join("link");
+    std::os::unix::fs::symlink(&private, &link).expect("the link is made");
+    assert_eq!(checked(&named(&link), &private, &[]), Ok(private.clone()));
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let copied = super::row_copy::Scratch::within(&base.0, &named(&link), commit, |_| Ok(()));
+    let reason = copied.expect_err("no copy under a link's name");
+    let reason = reason.reason().to_string();
+    assert!(
+        reason.starts_with("no scratch copy: the temporary directory ")
+            && reason.contains(" is not the directory it resolves to, "),
+        "{reason}"
+    );
+    // Two directories, and an environment that names none beside a process that names one.
+    let differ = "the command's environment names the temporary directory ";
+    let other = made("other", 0o700);
+    let closed = made("closed", 0o700);
+    let inside = closed.join("tmp");
+    fs::create_dir(&inside).expect("a directory inside the closed place");
+    let places = [closed.clone()];
+    for (supplied, process) in [(&private, &other), (&inside, &private), (&private, &inside)] {
+        let refused = checked(&named(supplied), process, &places).expect_err("two directories");
+        assert!(refused.starts_with(differ), "{refused}");
+    }
+    let refused = checked(&Environ::new(), &private, &[]).expect_err("two directories");
+    assert!(refused.starts_with(differ), "{refused}");
+    let refused = checked(&named(&inside), &inside, &places).expect_err("a closed place");
+    let within = format!(
+        "the temporary directory {} stands inside {}: ",
+        inside.display(),
+        closed.display()
+    );
+    assert!(refused.starts_with(&within), "{refused}");
+    assert_eq!(checked(&named(&inside), &inside, &[]), Ok(inside));
+    // A directory that every user can write, and one of the caller's alone inside it.
+    let open = made("open", 0o777);
+    let below = open.join("tmp");
+    fs::create_dir(&below).expect("a directory inside the open one");
+    for (mode, passes) in [
+        (0o777, false),
+        (0o720, false),
+        (0o702, false),
+        (0o1777, true),
+    ] {
+        fs::set_permissions(&open, fs::Permissions::from_mode(mode)).expect("its mode is set");
+        for root in [&open, &below] {
+            let found = checked(&named(root), root, &[]);
+            let replaceable = format!(
+                "the temporary directory {} stands at or under {}: group or others can write it and it has no sticky bit",
+                root.display(),
+                open.display()
+            );
+            match (passes, found) {
+                (true, found) => assert_eq!(found.as_ref(), Ok(root), "mode {mode:o}"),
+                (false, Err(reason)) => assert!(reason.starts_with(&replaceable), "{reason}"),
+                (false, Ok(root)) => panic!("mode {mode:o}: {} passed", root.display()),
+            }
+        }
     }
 }

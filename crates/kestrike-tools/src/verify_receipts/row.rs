@@ -45,7 +45,7 @@ use super::pointer_links::{
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
-use super::row_copy::{Scratch, git, git_path, mutated, tethered};
+use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
@@ -55,7 +55,6 @@ use crate::chaos_judges::core::receipt::stamp_now;
 use crate::environ::{self, Environ};
 use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::paths::realpath;
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
@@ -789,7 +788,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
-/// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
+/// run's one temporary directory, by [`temporary`], the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
@@ -828,8 +827,10 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// the commit lacks as a regular file; an entry among the sources of a package that Git does
 /// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
 /// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
-/// on a stored lane run and at the copy's making for every other; a temporary directory of the process that stands inside
-/// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
+/// on a stored lane run and at the copy's making for every other; a temporary directory that the
+/// command's environment and its process name differently, that stands inside
+/// the tree, one of its Git directories or the stored evidence, or whose name another user
+/// can replace, by [`temporary`],
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
@@ -943,25 +944,19 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if stored.is_some() {
         tethered(top, environ, &commit)?;
     }
-    // The admission's census makes a directory of its own under the process's temporary
-    // directory and writes two files there, on every run, a stored one among them. The
-    // directory is read here as the census reads it, so that the check and the write name one
-    // place: where it stands inside the tree, one of its Git directories or the stored
-    // evidence, the run ends ahead of the census, with nothing made there.
-    let temporary = std::env::temp_dir();
-    let resolved = realpath(&temporary).map_err(|error| Fault::system(&temporary, &error))?;
-    for inside in &closed {
-        let inside = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
-        if resolved.starts_with(&inside) {
-            return Err(refusal(format!(
-                "the temporary directory {} stands inside {}: the command makes its own files outside the tree, its Git directories and the lane's evidence; set TMPDIR to a directory outside them",
-                temporary.display(),
-                inside.display()
-            )));
-        }
-    }
+    // The run makes its own files under one temporary directory: the admission's census
+    // stages two files there on every run, a run on a stored lane run among them, and a
+    // scratch copy stands there. The directory is resolved and checked once, here, ahead of
+    // the census: the command's environment and its process name one directory, it stands
+    // outside the tree, its Git directories and the stored evidence, and no other user can
+    // replace its name. From here the run's environment names that directory as resolved,
+    // and the census is given it, so neither writer takes another directory.
+    let root = temporary(environ, &std::env::temp_dir(), &closed)?;
+    let mut rooted = environ.clone();
+    environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
+    let environ = &rooted;
     let checkout = Checkout::read(top)?;
-    if let Some(refused) = admission_refusals(&checkout)?.first() {
+    if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
         return Err(refusal(format!(
             "the admission refuses the catalog: {code}: {reason}"

@@ -79,9 +79,15 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// one with a commit of its own, and under `git-stores` that repository's directory as the
 /// common directory and its object store; under `tmp-in-evidence` a temporary directory that
 /// stands inside the stored evidence directory, which the fixture makes there; under
+/// `open-above-tmp` and `sticky-above-tmp` a temporary directory of the caller's alone in a
+/// directory `open` of the work directory that every user can write, with no sticky bit and
+/// with one; under `library-tmp-in-evidence` and `library-tmp-in-git` a temporary directory
+/// inside the stored evidence directory and inside the repository's Git directory, in an
+/// environment that the command is given through the library, in this process, whose own
+/// temporary directory is another; under
 /// `git-trace` and `git-events` a trace variable of Git's that names a file in the receipts'
 /// directory, and under `git-trace-stderr` one that sends the trace to standard error.
-const CALLER: [(&str, &str, &str); 19] = [
+const CALLER: [(&str, &str, &str); 23] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -106,6 +112,10 @@ const CALLER: [(&str, &str, &str); 19] = [
         "{work}/other/.git/objects",
     ),
     ("tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
+    ("open-above-tmp", "TMPDIR", "{work}/open/tmp"),
+    ("sticky-above-tmp", "TMPDIR", "{work}/open/tmp"),
+    ("library-tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
+    ("library-tmp-in-git", "TMPDIR", "{git}/tmp"),
     ("git-trace", "GIT_TRACE", "{out}/trace.txt"),
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
@@ -697,7 +707,7 @@ struct Case {
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
     /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Six
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
-    /// temporary directory, `shared-receipts` the receipts' directory, `shared-link` lets
+    /// temporary directory, and `sticky-tmp` does so with the sticky bit set, `shared-receipts` the receipts' directory, `shared-link` lets
     /// every user write the receipts' directory and puts there a link to a directory of the
     /// caller's alone that holds a file of the receipt's name, `move-receipts` makes the
     /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
@@ -962,6 +972,25 @@ fn masked(
     )
 }
 
+/// `served` runs the verifier's command in this process, through the library's `serve`, with
+/// `environ` as the command's environment, the last variable of a name as a child's
+/// environment takes it. The process's own temporary directory is then the test's, and none
+/// that `environ` names.
+fn served(
+    top: &Path,
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+) -> (u8, Vec<u8>, Vec<u8>) {
+    let mut given = kestrike_tools::environ::Environ::new();
+    for (name, value) in environ {
+        let name = name.to_str().expect("a variable's name is UTF-8");
+        kestrike_tools::environ::set(&mut given, name, value.clone());
+    }
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = kestrike_tools::verify_receipts::serve(top, args, &given, &mut stdout, &mut stderr);
+    (code, stdout, stderr)
+}
+
 /// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
 /// directory and a temporary directory of the case's own, a step summary named in the work
@@ -1000,6 +1029,26 @@ fn ran(case: &Case) -> Ran {
         if case.standin == standin {
             let shared = std::os::unix::fs::PermissionsExt::from_mode(0o777);
             fs::set_permissions(directory, shared).expect("the directory is shared");
+        }
+    }
+    // A temporary directory that every user can write and in which an entry is renamed by its
+    // owner alone, as in a plain `/tmp`; and a directory `open` of the work directory that
+    // every user can write, without that bit and with it, which holds a temporary directory
+    // of the caller's alone.
+    let moded = |directory: &Path, mode: u32| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(directory, mode).expect("a directory's mode is set");
+    };
+    if case.standin == "sticky-tmp" {
+        moded(&tmp, 0o1777);
+    }
+    for (standin, mode) in [("open-above-tmp", 0o777), ("sticky-above-tmp", 0o1777)] {
+        if case.standin == standin {
+            let open = work.join("open");
+            for (directory, mode) in [(open.clone(), mode), (open.join("tmp"), 0o700)] {
+                fs::create_dir(&directory).expect("a directory is made");
+                moded(&directory, mode);
+            }
         }
     }
     if case.standin == "shared-link" {
@@ -1153,9 +1202,13 @@ fn ran(case: &Case) -> Ran {
         }
         // A temporary directory of the caller's alone inside the stored evidence directory,
         // made behind the lane's receipt step: the comparison of the evidence behind the run
-        // shows what a run left in it.
-        "tmp-in-evidence" => {
-            let inside = work.join("e/tmp");
+        // shows what a run left in it. One inside the repository's Git directory is read
+        // behind the run by itself.
+        "tmp-in-evidence" | "library-tmp-in-evidence" | "library-tmp-in-git" => {
+            let inside = match case.standin {
+                "library-tmp-in-git" => git_directory.join("tmp"),
+                _ => work.join("e/tmp"),
+            };
             fs::create_dir(&inside).expect("the temporary directory is made");
             let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
             fs::set_permissions(&inside, private).expect("it is made private");
@@ -1229,8 +1282,14 @@ fn ran(case: &Case) -> Ran {
     let before = stands();
     let (code, stdout, stderr) = match case.standin {
         "group-mask" => masked(&top, &args, &environ),
+        "library-tmp-in-evidence" | "library-tmp-in-git" => served(&top, &args, &environ),
         _ => CommandLine.run(&top, &args, &environ),
     };
+    if case.standin == "library-tmp-in-git" {
+        let held = fs::read_dir(git_directory.join("tmp")).expect("the directory lists");
+        let held = held.count();
+        assert_eq!(held, 0, "{}: the run left an entry there", case.name);
+    }
     // The lane of `move-receipts-inside` moved the receipts' directory into a new directory of
     // the checkout and left a link to it at its old name. Both are taken back ahead of the
     // comparisons, which then read the directory that the run checked at its start: a receipt
@@ -1595,6 +1654,24 @@ const CASES: &[Case] = &[
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "the receipt is the one write: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
+    Case { name: "a library caller whose environment names a temporary directory inside the stored evidence",
+        shows: "the receipt is the one write: a file of the run's own inside the stored evidence: the tool's executable takes the command's environment from its process, and a caller of the library gives the command an environment of its own, whose TMPDIR a scratch copy stands under while the admission's census stages under the process's; the command resolves both ahead of the census and refuses two that differ, so that one check holds every file of the run's own; exit 2 with no receipt and nothing made in the evidence",
+        standin: "library-tmp-in-evidence", said: "the command's environment names the temporary directory", ..REFUSED },
+    Case { name: "a library caller whose environment names a temporary directory inside the Git directory",
+        shows: "the receipt is the one write: the same for a temporary directory inside the repository's Git directory, which the making of a scratch copy does not refuse by itself; exit 2 with no receipt and nothing made there",
+        standin: "library-tmp-in-git", said: "the command's environment names the temporary directory", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory that every user can write",
+        shows: "the receipt is the one write: files of the run's own under a name that another user can replace: the admission's census makes its directory under the temporary directory on every run, a run on a stored lane run that judges a record and makes no scratch copy among them; a temporary directory that its group or others can write, with no sticky bit, is refused ahead of the census; exit 2 with no receipt",
+        standin: "shared-tmp", said: "group or others can write it and it has no sticky bit", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory in a directory that every user can write",
+        shows: "the receipt is the one write: the same for a temporary directory of the caller's alone whose parent every user can write, with no sticky bit: the directory's own mode protects the files in it and not its name, which a writer of the parent can give to another directory; exit 2 with no receipt",
+        standin: "open-above-tmp", said: "group or others can write it and it has no sticky bit", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory in a sticky directory that every user can write",
+        shows: "the twin of the row above: in a directory with the sticky bit an entry is renamed by its owner alone, so a temporary directory of the caller's there keeps its name, as one under a plain /tmp does; exit 0 as before",
+        standin: "sticky-above-tmp", said: CREDITED, ..GOOD },
+    Case { name: "a stored record's run under a sticky temporary directory that every user can write",
+        shows: "the twin of the rows above: a temporary directory with the sticky bit keeps the name of the census's own directory in it, so a run that makes no scratch copy is judged as before; exit 0. A run that makes a scratch copy there is refused by the copy's stronger rule, in the table's last row",
+        standin: "sticky-tmp", said: CREDITED, ..GOOD },
     Case { name: "a caller whose Git appends its trace to a file",
         shows: "the receipt is the one write: a file that the command did not ask for: each Git child of a run would append its trace to the file that the caller's GIT_TRACE names, ahead of and behind the reading of the receipt's place; exit 2 ahead of any Git call, with nothing written and the earlier receipt as it stood",
         standin: "git-trace", said: "GIT_TRACE names a file", ..REFUSED },
@@ -1865,8 +1942,8 @@ const CASES: &[Case] = &[
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: DASHED, standin: "dashed-target",
         said: "replay replay-it: workspace credited at {head}; it::binds ... ok", ..GOOD },
     Case { name: "exact tests of a stored lane run under a temporary directory that another user can write",
-        shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names",
-        row: UNITS, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+        shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names. The directory holds the sticky bit, under which the rule of every run's temporary directory admits it and the copy's own rule does not",
+        row: UNITS, standin: "sticky-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
 ];
 
 /// The table of the runs in a scratch copy: the lane's own recipe from a clean tree, and the
@@ -2064,8 +2141,11 @@ const SCRATCH: &[Case] = &[
         shows: "one full commit: the copy's head is held to the judged commit behind a rerun, with its files as the mutant left them; exit 2",
         mutant: [OLD, "fetch_add(12, Ordering::Relaxed)"], said: "the scratch copy's HEAD names", ..UNJUDGED },
     Case { name: "a temporary directory that another user can write",
-        shows: "the receipt is the one write: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration and the removal goes by a name that user can replace; exit 2 ahead of the copy",
-        stored: false, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+        shows: "the receipt is the one write: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration; exit 2 ahead of the copy. The directory holds the sticky bit, under which the rule of every run's temporary directory admits it and the copy's own rule does not",
+        stored: false, standin: "sticky-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+    Case { name: "a clean-tree run under a temporary directory that every user can write, with no sticky bit",
+        shows: "the receipt is the one write: a run from a clean tree is held to the rule of every run's temporary directory ahead of its census, as a run on a stored lane run is; exit 2 ahead of the census and of any copy",
+        stored: false, standin: "shared-tmp", said: "group or others can write it and it has no sticky bit", ..REFUSED },
     Case { name: "a signal while the lane's copy is removed, with no mutant asked",
         shows: "an interrupted run: a signal recorded by the end of the judgment ends the run as incomplete, not as the verdict it interrupted; exit 3",
         stored: false, standin: "interrupt-removal", exit: 3,
