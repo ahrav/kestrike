@@ -107,6 +107,7 @@ struct Book {
     serial: u64,
     acks: u64,
     saturated_at: Vec<(u64, usize)>,
+    barred: BTreeMap<u8, u64>,
 }
 
 fn span(spans: &mut Vec<(u64, u64)>, (low, high): (u64, u64)) {
@@ -191,6 +192,7 @@ struct Counts {
     gaps: u64,
     collateral: [u64; 2],
     shadowed: u64,
+    barred_hits: u64,
     saturated: [usize; 2],
     publications: u64,
     refusals: BTreeMap<String, u64>,
@@ -294,6 +296,7 @@ fn ask(
         Ok(Some(_)) => {
             span(asked.entry(n).or_default(), (low, high));
             book.held.remove(&n);
+            book.barred.remove(&n);
             counts.asks += 1;
         }
         Ok(None) => bump(&mut counts.refusals, "invalidate joined"),
@@ -427,6 +430,7 @@ fn serve<'w>(
     let mut asking: Asked = None;
     let mut first = BTreeMap::new();
     let (mut gets, mut odd, mut read_marks) = (0_u64, BTreeMap::new(), Vec::new());
+    let mut barred_hits = 0_u64;
     let mut probe = 0_usize;
     let (mut counts, mut marks) = (Counts::default(), Vec::new());
     let (mut entries, mut cut) = (Vec::new(), None);
@@ -457,6 +461,8 @@ fn serve<'w>(
                     }
                 };
                 gets += u64::from(version.is_some());
+                let barred = version.flatten().is_some_and(|version| book.borrow().barred.get(n) == Some(&version));
+                barred_hits += u64::from(barred);
                 if answered.get() < keys.len() {
                     first.extend(version.map(|version| (*n, version)));
                     answered.set(answered.get() + 1);
@@ -514,6 +520,9 @@ fn serve<'w>(
                     let reached = (book.acks, book.covered.len());
                     book.saturated_at.push(reached);
                 }
+                if !fenced {
+                    book.barred.clear();
+                }
                 let barred: Vec<(u8, u64)> = (book.held.iter())
                     .filter(|(n, version)| !fencing.admits(&object_key(**n), CacheVersion(**version)))
                     .map(|(n, version)| (*n, *version))
@@ -522,6 +531,7 @@ fn serve<'w>(
                     book.held.remove(&n);
                     if fenced {
                         counts.shadowed += 1;
+                        book.barred.insert(n, version);
                     } else {
                         marks.push(format!(
                             "LAID {label}: the fenced coverage excludes object {n} at version {version}, which the ledger held at the tenure's opening"
@@ -624,6 +634,7 @@ fn serve<'w>(
         },
     );
     counts.gets = gets;
+    counts.barred_hits = barred_hits;
     counts.odd = odd;
     counts.publications = (duties.capture.as_ref()).map_or(0, |capture| capture.published);
     marks.extend(read_marks);
@@ -816,6 +827,7 @@ impl Stats {
                 sum.stale += counts.stale;
                 sum.gaps += counts.gaps;
                 sum.shadowed += counts.shadowed;
+                sum.barred_hits += counts.barred_hits;
                 for at in [0, 1] {
                     sum.collateral[at] += counts.collateral[at];
                     sum.saturated[at] = sum.saturated[at].max(counts.saturated[at]);

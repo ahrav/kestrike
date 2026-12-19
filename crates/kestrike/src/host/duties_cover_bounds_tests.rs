@@ -185,6 +185,7 @@ fn a_shard_whose_pages_saturate_admits_no_fill_on_either_host_and_its_row_fires_
     for seed in SEEDS {
         let mut site = paged(seed, Some(PAGES as u16), 8, None);
         let (mut quiet, mut left_out, mut known) = (0, 0, 0);
+        let mut still = 0;
         let mut owed = 0;
         for tenure in 0..30 {
             let at = format!("seed {seed}, tenure {tenure}");
@@ -196,6 +197,7 @@ fn a_shard_whose_pages_saturate_admits_no_fill_on_either_host_and_its_row_fires_
                 left_out += 1;
             }
             owed = counts.shadowed;
+            still += counts.barred_hits;
             known = counts.saturated[0];
             if (1..PAGES / 2).contains(&known) {
                 assert!(!fires(&lived), "{at}: {:?}", lived.rows);
@@ -217,8 +219,8 @@ fn a_shard_whose_pages_saturate_admits_no_fill_on_either_host_and_its_row_fires_
         let (acks, keys) = site.book.saturated_at[0];
         assert!(acks >= 9 && keys >= 3, "seed {seed}: {acks} {keys}");
         assert!(
-            quiet > 0 && left_out > 0,
-            "seed {seed}: FILLs refused on a saturated page with no row, and its objects left out by the next load: {quiet} {left_out}"
+            quiet > 0 && left_out > 0 && still > 0,
+            "seed {seed}: FILLs refused on a saturated page with no row, its objects served to the tenure's end and left out by the next load: {quiet} {left_out} {still}"
         );
     }
 }
