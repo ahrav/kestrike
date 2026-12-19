@@ -1642,16 +1642,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// entry writes nothing.
     ///
     /// ATTACH-OUTSIDE-DESIRED-STATE: each of the two listings holds only instances that an attach or ended entry
-    /// of the volume record binds ([`admits`]). An entry binds the instance its own field names. An attach or
-    /// ended entry that binds none is its host's newest entry of those kinds
-    /// (`VolumeRecord::bound_by_lookup`) and binds the instance `peers`, the caller's instance lookup, names
-    /// for its host, as the owner's judges read such an entry; with no row of `peers` for its host it binds
-    /// none. A listed instance that no such entry binds is an attachment the record's events never recorded,
-    /// and the listing is the only evidence of it: the step refuses [`ReconcileError::Conflict`] and writes no
-    /// mark while a listing shows one, as the loss flip's fence alarms on a listed instance outside its
-    /// witness's bindings. A gone entry binds no instance for this rule, so the mark waits for the detach of an
-    /// instance that a listing shows again behind its gone entry. A row that [`InstanceId::new`] refuses may
-    /// name any instance and refuses the mark as well.
+    /// of the volume record binds ([`admits`]). An entry binds the instance its own field names. A host whose
+    /// newest attach, ended or gone entry is an attach or ended entry that binds none
+    /// (`VolumeRecord::bound_by_lookup`) binds the instance that `peers`, the caller's instance lookup, names
+    /// for it, as the owner's judges read such an entry; with no row of `peers` for the host, or with rows
+    /// that name different instances, it binds none. A listed instance that no such entry binds is an
+    /// attachment the record's events never recorded, and the listing is the only evidence of it: the step
+    /// refuses [`ReconcileError::Conflict`] and writes no mark while a listing shows one, as the loss flip's
+    /// fence alarms on a listed instance outside its witness's bindings. A gone entry binds no instance for
+    /// this rule, so the mark waits for the detach of an instance that a listing shows again behind its gone
+    /// entry. A row that [`InstanceId::new`] refuses may name any instance and refuses the mark as well.
     pub fn mark_deposed(
         &mut self,
         _gate: &StandbyGate,
