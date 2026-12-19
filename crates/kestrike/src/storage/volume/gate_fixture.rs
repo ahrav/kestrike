@@ -355,6 +355,7 @@ pub(crate) fn attach_reserving<'s, 'a>(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn attach_reserving_ticked<'s, 'a>(
     storage: &'s super::super::Storage<super::super::test_platform::TestPlatform>,
     arena: &'a super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
