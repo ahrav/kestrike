@@ -331,6 +331,7 @@ fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_atta
         .unwrap_or_else(|error| panic!("the install: {error:?}"));
     assert_eq!(pair, own, "the pair is the record's in every field");
     assert_eq!(disk.authority_pair(), Some(own));
+    assert_eq!((disk.pair(), disk.own()), (Some(own), own));
     assert_eq!(
         SCRIPT.with_borrow(|script| (script.set_host_ids.clone(), script.feature_host_id)),
         (vec![own.exhid.bytes()], own.exhid.bytes()),
@@ -580,6 +581,54 @@ fn an_install_refuses_a_registration_the_check_did_not_record_or_that_is_not_the
     );
 }
 
+/// A namespace that changes behind the install is seen where the running driver polls its admin queue: a
+/// notice that a statistics poll serves, and behind which SPDK reads the namespace again with another sector
+/// size, turns the driver gone though the poll succeeded and the failure flag reads clear. The driver sizes its
+/// commands from the geometry its attach accepted, so the next read and the next write are refused ahead of
+/// the native layer.
+#[test]
+fn a_namespace_notice_at_a_statistics_poll_turns_an_installed_driver_gone_ahead_of_its_next_read_and_write()
+ {
+    use crate::storage::device::ControllerEvent;
+    let rig = rig("0000:b8:10.0");
+    let record = rig.local();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let pending = rig.checked(&mut registration);
+    let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
+    disk.admit_medium(&Fenced::assumed_for(own));
+    assert!(!disk.medium_withheld(), "premise: the medium is open");
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    let handle = disk.statistics();
+    handle.request();
+    disk.service();
+    assert!(
+        calls().contains(&Call::LogPage) && !disk.lost(),
+        "premise: the statistics command is outstanding on a running driver"
+    );
+    super::disk_tests::notice_at_next_admin_poll(|script| {
+        script.facts.as_mut().unwrap().sector_size = 4096;
+    });
+    disk.service();
+    assert!(
+        SCRIPT.with_borrow(|script| script.failed.is_empty()),
+        "premise: the failure flag read clear"
+    );
+    assert!(disk.lost(), "the changed namespace ends the incarnation");
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    let logged = calls().len();
+    assert_eq!(
+        (read(&mut disk, reading), write(&mut disk, writing)),
+        (
+            Err(RefusalReason::DeviceGone),
+            Err(RefusalReason::DeviceGone)
+        )
+    );
+    assert_eq!(calls().len(), logged, "no refusal makes a native call");
+    released(Handed::Driver(disk), registration);
+}
+
 #[test]
 fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command() {
     let rig = rig("0000:b7:12.0");
@@ -666,33 +715,57 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
 }
 
 /// The limits the attach derived do not hold every fact they were derived from: a namespace whose largest
-/// transfer changes above the driver's largest command derives the same limits. The install holds the transfer
-/// facts the attach kept to the ones it reads, and refuses the change ahead of the identifier.
+/// transfer changes above the driver's largest command, or whose boundary moves within one command's split,
+/// derives the same limits. The install holds the transfer facts the attach kept to the ones it reads: it
+/// refuses a change that stands before the install ahead of the identifier, and one that a notice of its own
+/// admin polls brings at its second read.
 #[test]
 fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() {
     use crate::storage::IdentityPart;
-    let rig = rig("0000:b8:0c.0");
-    let record = rig.local();
-    let own = record.pair();
-    SCRIPT.with_borrow_mut(|script| script.facts.as_mut().unwrap().max_transfer = 512 << 10);
-    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let pending = rig.checked(&mut registration);
-    SCRIPT.with_borrow_mut(|script| {
-        let facts = script.facts.as_mut().unwrap();
-        let limits = facts.limits(CONFIG.queue_depth);
-        facts.max_transfer = 1024 << 10;
+    type Change = fn(&mut super::disk_tests::Script);
+    let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
+    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 513;
+    let rows: [(&str, Change, bool); 4] = [
+        ("0000:b8:0c.0", larger, false),
+        ("0000:b8:11.0", moved, false),
+        ("0000:b8:12.0", larger, true),
+        ("0000:b8:13.0", moved, true),
+    ];
+    for (bdf, change, noticed) in rows {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let own = record.pair();
+        SCRIPT.with_borrow_mut(|script| {
+            let facts = script.facts.as_mut().unwrap();
+            (facts.max_transfer, facts.boundary) = (512 << 10, 512);
+        });
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let mut changed = super::disk_tests::Script::default();
+        changed.facts = SCRIPT.with_borrow(|script| script.facts);
+        let attached = changed.facts.unwrap().limits(CONFIG.queue_depth);
+        change(&mut changed);
         assert_eq!(
-            facts.limits(CONFIG.queue_depth),
-            limits,
-            "premise: both transfers stand above the largest command and derive the same limits"
+            changed.facts.unwrap().limits(CONFIG.queue_depth),
+            attached,
+            "{bdf}: premise: the changed fact derives the limits the attach derived"
         );
-    });
-    let refused = pending
-        .install_restart(&registration, record)
-        .expect_err("the namespace's largest transfer changed behind the attach");
-    assert!(!calls().contains(&Call::SetFeature));
-    let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
-    assert_eq!(error, SpdkAttachError::Identity(IdentityPart::Namespace));
+        if noticed {
+            super::disk_tests::notice_at_next_admin_poll(change);
+        } else {
+            SCRIPT.with_borrow_mut(change);
+        }
+        let refused = pending
+            .install_restart(&registration, record)
+            .expect_err("a transfer fact of the namespace changed behind the attach");
+        assert_eq!(calls().contains(&Call::SetFeature), noticed, "{bdf}");
+        let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
+        assert_eq!(
+            error,
+            SpdkAttachError::Identity(IdentityPart::Namespace),
+            "{bdf}"
+        );
+    }
 }
 
 #[test]
@@ -1370,7 +1443,14 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
         unproven.cause.to_string(),
         "the controller's stop stayed unproven"
     );
-    assert!(matches!(unproven.held, Handed::Driver(_)));
+    let Handed::Driver(held) = &unproven.held else {
+        panic!("an unproven stop of a pending handle hands its driver back");
+    };
+    assert_eq!(
+        held.pair(),
+        None,
+        "the driver of a handle that was never installed holds no pair"
+    );
     assert!(attached().contains("0000:b7:1e.0"));
     assert_eq!(registration.devices(), 1, "the lease stays counted");
     let watchdog = super::connect::teardown_watchdog().unwrap();
@@ -1451,23 +1531,39 @@ fn the_driver_resets_a_controller_at_its_stop_alone() {
     }
 }
 
-/// The hardware case holds its controller attached while it reports what the controller answered: each of its
-/// three observations is written through a write whose failure the case drops, and no macro that panics on a
-/// failed write stands between its attach and its stop.
+/// The hardware case holds its controller attached while it reads what the controller answered: it keeps its
+/// three observations and writes none of them between its attach and its stop, where a failed write would
+/// unwind past the stop and a blocked one would hold the controller attached. The keeper writes them when it
+/// drops, through a write whose failure it drops.
 #[test]
 fn the_hardware_case_s_observations_cannot_unwind_ahead_of_its_stop() {
     let text = source("hardware_tests.rs");
     let case =
         "fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() {\n";
-    let held = text
+    let (ahead, held) = text
         .split_once(case)
         .and_then(|(_, body)| body.split_once("    stop(&mut disk);\n"))
-        .map(|(held, _)| held)
-        .expect("the hardware case, up to its stop");
-    assert_eq!(held.matches("let _ = writeln!(").count(), 3);
+        .and_then(|(body, _)| body.split_once("SpdkDisk::<Spdk>::inspect("))
+        .expect("the hardware case, cut at its attach and at its stop");
+    assert_eq!(
+        ahead
+            .matches("let _ = writeln!(std::io::stderr(), \"{line}\");")
+            .count(),
+        1,
+        "the keeper's drop writes each line and drops a failed write"
+    );
+    assert!(ahead.contains("let mut observed = Observed(Vec::new());"));
+    assert_eq!(held.matches("observed.0.push(answer);").count(), 3);
     assert_eq!(held.matches("\"observe: host-id ").count(), 3);
-    for unwinds in ["eprintln!", "println!", "eprint!", "print!(", "dbg!"] {
-        assert!(!held.contains(unwinds), "{unwinds}");
+    for writes in [
+        "writeln!",
+        "eprintln!",
+        "println!",
+        "eprint!",
+        "print!(",
+        "dbg!",
+    ] {
+        assert!(!held.contains(writes), "{writes}");
     }
 }
 

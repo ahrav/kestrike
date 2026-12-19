@@ -1816,7 +1816,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Advances the statistics request of a running driver: while the log-page command is outstanding, polls the admin queue once and publishes the reading once the command's callback ran; otherwise submits the command when a handle asked for one.
-    /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone.
+    /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
@@ -1829,6 +1829,9 @@ impl<N: Native> SpdkDisk<'_, N> {
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
             if rc < 0 {
                 self.failed(ControllerEvent::Reset, Some(-rc));
+            }
+            if self.state == State::Running && !self.namespace_accepted() {
+                self.failed(ControllerEvent::Reset, None);
             }
             if self.state != State::Running {
                 self.abandon_statistics();
@@ -1967,6 +1970,37 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.device = None;
         self.state = State::Detached;
         Ok(())
+    }
+
+    /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
+    /// list, its Identify capture, its sector size and capacity, and its largest transfer and boundary. An admin
+    /// poll can serve a Namespace Attribute Changed notice, behind which SPDK reads the namespace again in
+    /// place; the driver's commands are sized from the geometry the attach accepted, so a driver whose
+    /// namespace changed must submit nothing more. Every read is of SPDK's cache and issues no device command,
+    /// and the driver's limits and advertised geometry stay as the attach formed them.
+    fn namespace_accepted(&self) -> bool {
+        let (ctrlr, nsid) = (self.ctrlr, self.nsid);
+        // SAFETY: the running driver's controller is attached and polled only on this thread, and no native call
+        // in this block polls a queue, so its Identify data and its namespace stay live and unwritten for these
+        // reads. Walks and lookups of the controller run on this thread alone.
+        let read = unsafe {
+            let Some(identity) = N::controller_data(ctrlr.as_ptr()).as_ref() else {
+                return false;
+            };
+            let Some(ns) = active_namespace_handle::<N>(ctrlr, nsid) else {
+                return false;
+            };
+            let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), nsid);
+            if raw.as_ref() != Some(self.facts.identify.raw()) {
+                return false;
+            }
+            let mut opts = sys::spdk_nvme_io_qpair_opts::default();
+            N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts)
+        };
+        let (accepted, kept) = (&self.facts.identity, self.facts.identify.transfer());
+        read.sector_size == accepted.sector_size
+            && read.sectors.checked_mul(u64::from(read.sector_size)) == Some(accepted.capacity)
+            && (read.max_transfer, read.boundary) == (kept.namespace_max, kept.boundary)
     }
 
     /// Runs one native call that may invoke callbacks outside a completion

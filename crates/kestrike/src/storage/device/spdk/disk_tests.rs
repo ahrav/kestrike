@@ -1105,6 +1105,18 @@ fn within_the_cap(limit: u32, rc: i32) {
     );
 }
 
+/// Scripts the namespace a driver from `SpdkDisk::scripted` accepted, so the read of SPDK's cache behind a
+/// statistics admin poll finds it as the attach left it: zeroed Identify pages, namespace 1 alone on the active
+/// list, and the geometry and the transfer of [`facts`].
+pub(super) fn script_accepted() {
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_data = Some(Box::default());
+        (script.active, script.namespace_count) = (vec![1], 1);
+        script.facts = Some(facts());
+    });
+}
+
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
     NamespaceFacts {
@@ -1156,6 +1168,7 @@ fn picks_poll_only_the_io_qpair() {
 #[test]
 fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics", limits(2));
+    script_accepted();
     let expected = statistics_tests::page(3, &[(0, 512, 9)]);
     SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(expected)));
     let handle = disk.statistics();
@@ -1186,6 +1199,7 @@ fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading()
 #[test]
 fn a_request_during_an_outstanding_command_gets_the_next_command() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-again", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     handle.request();
     disk.service();
@@ -1224,6 +1238,7 @@ fn a_request_from_another_thread_is_served_by_the_owner_thread() {
 #[test]
 fn a_refused_or_failed_log_page_command_publishes_its_failure() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-fail", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
     handle.request();
@@ -2168,6 +2183,7 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
     let ready = ready_masks();
     for (name, drive, event, code) in rows {
         SCRIPT.take();
+        script_accepted();
         let mut disk = SpdkDisk::<Scripted>::scripted(&format!("scripted:site-{name}"), limits(4));
         assert!(!disk.lost(), "{name}: a running driver reads no loss");
         let word = (disk.loss_word()).expect("a driver hands out its loss handle");

@@ -3,6 +3,11 @@
 //! installs the authority on that one attachment ([`Pending::install_restart`], [`Pending::install_fresh`]); and
 //! every end hands the controller back for one stop ([`Handed`]).
 //!
+//! The form is a ruling made in the project owner's place by a panel of three judges: the owner's stage attaches
+//! the storage controller with the medium withheld and with no authority, the ownership sequence's connect
+//! installs the authority on that attachment, once, through the admission the standing attach runs, and the
+//! stop takes its proof ahead of any park.
+//!
 //! The module compiles for tests and under the lab cfg alone, and [`lab_withheld_attach`], under the lab cfg
 //! alone, is the one way a binary reaches it. The attaches under an authority (`SpdkDisk::attach`,
 //! `attach_mapped`, `attach_restart` and their single-reach forms), which these texts call the standing attaches,

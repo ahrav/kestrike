@@ -1,7 +1,8 @@
 //! Tests that a pick polls only the I/O qpair while statistics work is pending, and that
 //! `Disk::service` does the statistics work, one step per call.
 //!
-//! `driven` builds one `SpdkDisk<Scripted>` and, when `request` is set, asks for a reading through
+//! `driven` builds one `SpdkDisk<Scripted>` over the namespace the fixture scripts as the one it accepted and,
+//! when `request` is set, asks for a reading through
 //! `StatisticsHandle::request`. It then runs `PICKS` picks, each after an accepted read, in three phases:
 //! with the request pending and no log-page command submitted, with the command outstanding, and after the
 //! reading is published. A `Disk::service` call follows the first phase, a second one the second phase, and
@@ -20,7 +21,19 @@ use std::ptr::NonNull;
 use super::super::disk::{CommandToken, CompletionSink, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
 use super::disk::SpdkDisk;
-use super::disk_tests::{Call, Scripted, calls, limits};
+use super::disk_tests::{Call, Scripted, calls, limits, script_accepted};
+
+/// The native calls of a service call that polls an outstanding log-page command: the admin poll, the failure
+/// flag behind it, and the read of SPDK's cached namespace that holds it to the one the attach accepted.
+const POLLED: [Call; 7] = [
+    Call::Admin,
+    Call::Failed,
+    Call::ControllerData,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
+];
 
 /// The picks of each phase, each after one accepted read.
 const PICKS: u64 = 4;
@@ -67,6 +80,7 @@ fn cut(from: usize) -> (Vec<Call>, usize) {
 /// set.
 fn driven(address: &str, request: bool) -> Seen {
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(8));
+    script_accepted();
     let handle = disk.statistics();
     if request {
         handle.request();
@@ -152,8 +166,7 @@ fn a_pick_polls_only_the_io_qpair_while_statistics_work_is_pending() {
         "premise: the request was pending through the first phase; the first service call submits it"
     );
     assert_eq!(
-        seen.second.calls,
-        [Call::Admin, Call::Failed],
+        seen.second.calls, POLLED,
         "premise: the command was outstanding through the second phase; the second service call polls it"
     );
 
@@ -193,8 +206,8 @@ fn service_submits_the_log_page_command_then_polls_the_admin_queue_once_per_call
     );
     assert_eq!(
         (seen.second.calls.as_slice(), seen.second.reading),
-        ([Call::Admin, Call::Failed].as_slice(), Some(1)),
-        "the next service call polls the admin queue once and publishes reading 1"
+        (POLLED.as_slice(), Some(1)),
+        "the next service call polls the admin queue once, reads the cached namespace and publishes reading 1"
     );
     assert_eq!(
         (seen.third.calls.as_slice(), seen.third.reading),

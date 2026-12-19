@@ -37,7 +37,11 @@
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
 //!   Requested or SQ Deletion status turns the driver gone, records the first
 //!   such event for `controller_event`, and holds later terminals until a
-//!   proven stop.
+//!   proven stop. A statistics admin poll can serve a namespace notice,
+//!   behind which SPDK reads the namespace again in place: the driver reads
+//!   SPDK's cache behind each such poll and turns gone where the namespace
+//!   is no longer the one the attach accepted, since its commands are sized
+//!   from that geometry.
 //! - Quiesce refuses new work, starts the controller disable, and returns
 //!   `Stopped` only after valid register reads show CC.EN = 0 and
 //!   CSTS.RDY = 0; only then does it free the qpair and discard every staged
