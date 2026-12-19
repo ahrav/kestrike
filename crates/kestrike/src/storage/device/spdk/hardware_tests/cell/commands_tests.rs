@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::binding::{Check, OwnerLock, Record, Recorded};
 use super::binding_tests::{
-    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, renew,
-    stated,
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
+    on_driver, planted, renew, stated,
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
@@ -1261,15 +1261,27 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         ),
         ("an end already passed", Some(1), false, Ended::Failed, 0),
         ("a zero end", Some(0), false, Ended::Failed, 0),
+        (
+            "a zero end behind the release's own bind",
+            Some(0),
+            false,
+            Ended::Failed,
+            0,
+        ),
         ("an unread end", None, false, Ended::Failed, 0),
     ];
     for (row, until, expires_on_open, ended, reads) in rows {
+        let own_bind = row == "a zero end behind the release's own bind";
         let bound = Bound::on("nvme");
         let (base, binding) = parting_on(&bound);
         let state = bound.state.as_path();
         let (_, boot) = bound.mappings.pair();
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        if own_bind {
+            let pci = binder.host().sys().join("bus/pci/devices");
+            std::fs::remove_file(pci.join(binding.bdf()).join("driver")).unwrap();
+        }
         let rdev = planted_ebs_block(&binder, &binding);
         let (now, reads_started) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(0)));
         let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, ahead: Ahead<'_>| {
@@ -1302,10 +1314,22 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             stop_asked: &|| false,
             pause: &|_, _| {},
         };
-        let exit = owned(&base, 1, |lock| {
-            taken(state, 1, boot, false).unwrap();
-            hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
-        });
+        let parted = || {
+            owned(&base, 1, |lock| {
+                taken(state, 1, boot, false).unwrap();
+                hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
+            })
+        };
+        let (exit, bind) = match own_bind {
+            true => beside_a_kernel_bind(&bound, parted),
+            false => (parted(), None),
+        };
+        let own = own_bind.then_some(binding.bdf());
+        assert_eq!(bind.as_deref(), own, "{row}: the release's own bind");
+        if own_bind {
+            let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+            assert_eq!(bound.overrides(), restored, "{row}: the saved override");
+        }
         assert_eq!(exit, i32::from(ended == Ended::Failed), "{row}");
         let end = state::read(state, &record_name("end", 1)).unwrap();
         assert_eq!(

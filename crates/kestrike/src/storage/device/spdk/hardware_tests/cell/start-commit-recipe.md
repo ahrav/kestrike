@@ -72,11 +72,17 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
-single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
-module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
+`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
+single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
+module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
+and two items of the binding cases (`cell/binding_tests.rs`). The first is the five block-device methods of the
+case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
+the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
+`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver (`cell/cap.rs`) names
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs` and two in `cell/binding_tests.rs`, and none in any other
+`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
