@@ -3504,7 +3504,14 @@ fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_en
             .next()
     };
     let end = first_at(0, Step::End { shard, host: h0 }).expect("the loop ends H0's attach");
-    let gone = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    let marked = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the fence's mark");
+    let gone =
+        first_at(marked + 1, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    assert!(
+        end < marked && marked < gone,
+        "the fence's End of H0's attach at round {end} opens the hold, the fence's mark at round {marked} lets \
+         H1's takeover commit, and the second ReleaseAttach of H0 at round {gone} marks its ended entry gone"
+    );
     let of_s0 = |row: &&reconcile::Stepped| {
         standby_step(&row.step).is_some_and(|(of, _)| of == shard.get())
     };
