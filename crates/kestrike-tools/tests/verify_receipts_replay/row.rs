@@ -409,7 +409,9 @@ exec "$git" "$@"
 "#;
 
 /// The stand-in Cargo: its version, the one package of the working directory's tree with its
-/// three targets (a library with its doctests off, a binary and an integration test), and a
+/// three targets (a library with its doctests off, a binary and an integration test), which
+/// it lists under the toolchain that the fixture's workflow states as `STABLE` and under no
+/// other, and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
 /// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
 /// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
@@ -473,6 +475,7 @@ case "$1" in
       printf '{"build": {"jobs": 2}}\n'
     fi ;;
   metadata)
+    [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     case "${ROW_STANDIN-}" in
       binary-alone) targets='{"kind": ["bin"], "name": "replay"}' ;;
@@ -1978,6 +1981,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
         shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
         standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "exact tests of a caller whose environment names another toolchain",
+        shows: "the selection: the reading of the package's targets asks Cargo under the stable toolchain that the judged commit's workflow states, as a rerun builds under it, whatever the caller's environment holds under that name: the stand-in Cargo lists the package's targets under that toolchain alone, and exits 9 under another or under none",
+        row: UNITS, standin: "caller-build", said: REJECTION, ..REJECTED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
