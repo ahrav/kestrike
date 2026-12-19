@@ -918,3 +918,59 @@ fn a_judge_s_target_is_the_judged_commit_s_by_its_kind_and_its_literal_name() {
         );
     }
 }
+
+/// A row's exact test is credited only by a run of its own package's target, and a run
+/// names an executable with no package. So a judge's target is refused where a tested
+/// target of another package of the listing bears its executable's name, with both packages
+/// and the name: an integration test of the name, the judge's own built under a feature
+/// alone or under none; a binary whose name holds a `_` for the judge's `-`; and a library
+/// beside an integration test, from either side. A target of the name that the other
+/// package states as not tested runs no executable and refuses nothing, and neither do
+/// targets of other names.
+#[test]
+fn a_judge_s_target_bears_an_executable_s_name_that_no_other_package_of_the_listing_bears() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay"},
+                {"kind": ["test"], "name": "smoke", "required-features": ["slow"]},
+                {"kind": ["test"], "name": "dashed-it"},
+                {"kind": ["test"], "name": "quiet_it"},
+                {"kind": ["test"], "name": "guest_core"},
+                {"kind": ["test"], "name": "replay_it"}]},
+            {"name": "guest", "targets": [
+                {"kind": ["lib"], "name": "guest_core"},
+                {"kind": ["test"], "name": "smoke"},
+                {"kind": ["bin"], "name": "dashed_it"},
+                {"kind": ["test"], "name": "quiet_it", "test": false},
+                {"kind": ["test"], "name": "guest_it"}]},
+            {"name": "third", "targets": [{"kind": ["test"], "name": "smoke"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    for (package, target, own) in [
+        ("replay", "lib", "replay"),
+        ("replay", "quiet_it", "quiet_it"),
+        ("replay", "replay_it", "replay_it"),
+        ("guest", "guest_it", "guest_it"),
+    ] {
+        let named = borne(&listing, package, target);
+        let named = named.map_err(|refused| refused.reason().to_string());
+        assert_eq!(named.as_deref(), Ok(own), "{package} {target}");
+    }
+    for (package, target, other, own) in [
+        ("replay", "smoke", "guest", "smoke"),
+        ("guest", "smoke", "replay", "smoke"),
+        ("third", "smoke", "replay", "smoke"),
+        ("replay", "dashed-it", "guest", "dashed_it"),
+        ("guest", "dashed_it", "replay", "dashed_it"),
+        ("replay", "guest_core", "guest", "guest_core"),
+        ("guest", "lib", "replay", "guest_core"),
+    ] {
+        let refused = borne(&listing, package, target).expect_err("a name of two packages");
+        let reason = refused.reason().to_string();
+        let names = format!(
+            "the lane's run names no one target for the judge's {package} {target}: the packages {package} and {other} each hold a tested target whose executable bears the name {own}, "
+        );
+        assert!(reason.starts_with(&names), "{reason}");
+    }
+}

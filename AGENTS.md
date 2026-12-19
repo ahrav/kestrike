@@ -183,7 +183,8 @@ block device.
   other word the package's target of that literal name. A name that passed
   in another target credits no row, and a target that the judged commit's
   package does not hold, or whose test executable's name a second tested
-  target of the package bears, or that `scripts/test-inventory.json` does
+  target of the package bears, or a tested target of another package of the
+  judged commit's workspace, or that `scripts/test-inventory.json` does
   not list for the package, or lists for another as well, is exit 2. A run
   of exact tests, stored or live, reads those targets in a scratch copy of
   `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run

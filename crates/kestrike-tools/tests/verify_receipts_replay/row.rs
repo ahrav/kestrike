@@ -301,7 +301,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// another directory in the place of its temporary directory, and the lane's next step then
 /// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
-/// lane did not run, and so it does under `home-lock`, `ancestor-lock` and `unread-config`,
+/// lane did not run, and so it does under `second-member`, and under `home-lock`, `ancestor-lock` and `unread-config`,
 /// the three under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
 /// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
@@ -313,7 +313,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// whose receipt binds the registries, so the case of the copy's tracked files edits the script.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
-  workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
+  workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config)
     : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
@@ -426,7 +426,9 @@ exec "$git" "$@"
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
 /// Under `second-member` the workspace holds a second package, `replay-guest`, whose library
 /// Cargo does not test and whose integration test bears the name of the first package's,
-/// which the first package builds under a feature alone.
+/// which the first package builds under a feature alone; under `second-member-apart` the
+/// second package's integration test bears a name of its own, `guest_it`, and the first
+/// package builds its own under no feature.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, or with one of the five
 /// variables by which a caller points Git at another repository, it leaves a file in the
@@ -481,6 +483,7 @@ case "$1" in
     fi ;;
   metadata)
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
+    guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
     member=
     case "${ROW_STANDIN-}" in
       binary-alone) targets='{"kind": ["bin"], "name": "replay"}' ;;
@@ -488,7 +491,10 @@ case "$1" in
       dashed-target) targets="$library, "'{"kind": ["test"], "name": "replay-it"}' ;;
       second-member)
         targets="$library, "'{"kind": ["test"], "name": "replay_it", "required-features": ["slow"]}'
-        member='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}, {"kind": ["test"], "name": "replay_it"}' ;;
+        member="$guest, "'{"kind": ["test"], "name": "replay_it"}' ;;
+      second-member-apart)
+        targets="$library, "'{"kind": ["test"], "name": "replay_it"}'
+        member="$guest, "'{"kind": ["test"], "name": "guest_it"}' ;;
       *) targets="$library, "'{"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}' ;;
     esac
     [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$member")
@@ -1412,6 +1418,38 @@ const SECOND_RAN: &[Edit] = &[
 /// by a path below its package, so the header of the second package's executable names no
 /// package, and the run reads as [`SECOND_RAN`] does.
 const MEMBER_RAN: &[Edit] = SECOND_RAN;
+/// The inventory with the first package's integration test among its targets and with the
+/// second package, whose one target is its integration test of another name; and the lane's
+/// listings and run with both integration tests behind the library, each with one test of
+/// its own.
+const APART_TARGETS: &[Edit] = &[
+    SECOND_TARGET[0],
+    (
+        "scripts/test-inventory.json",
+        "\"ordinary\": {\n    \"replay\": {",
+        "\"ordinary\": {\n    \"replay-guest\": {\n      \"targets\": [\n        \"guest_it\"\n      ]\n    },\n    \"replay\": {",
+    ),
+];
+const APART_RAN: &[Edit] = &[
+    SECOND_RAN[0],
+    SECOND_RAN[1],
+    SECOND_RAN[2],
+    (
+        "e/list.txt",
+        "it::binds: test\n\n1 test, 0 benchmarks\n",
+        "it::binds: test\n\n1 test, 0 benchmarks\n\n     Running tests/guest_it.rs (target/debug/deps/guest_it-2b3c4d5e6f7a8b9c)\nit::guests: test\n\n1 test, 0 benchmarks\n",
+    ),
+    (
+        "e/ignored.txt",
+        "\n\n0 tests, 0 benchmarks\n",
+        "\n\n0 tests, 0 benchmarks\n\n     Running tests/guest_it.rs (target/debug/deps/guest_it-2b3c4d5e6f7a8b9c)\n\n0 tests, 0 benchmarks\n",
+    ),
+    (
+        "e/run.txt",
+        "finished in 0.02s\n",
+        "finished in 0.02s\n\n     Running tests/guest_it.rs (target/debug/deps/guest_it-2b3c4d5e6f7a8b9c)\n\nrunning 1 test\ntest it::guests ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n",
+    ),
+];
 /// The workflow without its pin of DPDK's commit, with its pin of the nightly toolchain
 /// behind a quote that nothing closes, and with its pin of SPDK's version bare in a form that
 /// YAML reads as a number.
@@ -1720,8 +1758,12 @@ const CASES: &[Case] = &[
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: DASHED, standin: "dashed-target",
         said: "replay replay-it: workspace credited at {head}; it::binds ... ok", ..GOOD },
     Case { name: "an exact test that the target of its name in a second package alone passes",
-        shows: "no credit without a judgment, which this run does not hold: exit 0 on a test that ran in another package: two packages of the workspace hold an integration test replay_it, the judge's package builds its own under a feature that the lane does not turn on, the inventory lists the name for the judge's package alone, which the lane's judge of its listing passes, and the lane's run reports the second package's executable under the name with no package; the row is credited by a test that its own package's target did not run",
+        shows: "no credit without a judgment: exit 0 on a test that ran in another package: two packages of the workspace hold an integration test replay_it, the judge's package builds its own under a feature that the lane does not turn on, the inventory lists the name for the judge's package alone, which the lane's judge of its listing passes, and the lane's run reports the second package's executable under the name with no package; the executable's name is counted over every package that Cargo's metadata of the judged commit lists, and a name that a tested target of a second package bears is refused; exit 2 and no receipt",
         committed: SECOND_TARGET, evidence: MEMBER_RAN, judged: true, row: OF_MEMBER, standin: "second-member",
+        said: "the lane's run names no one target for the judge's replay replay_it: the packages replay and replay-guest each hold a tested target whose executable bears the name replay_it", ..REFUSED },
+    Case { name: "an exact test of a target beside a second package's target of another name",
+        shows: "the selection: a second package whose tested targets bear other names than the judge's refuses no row: the lane's run reports the two packages' integration tests under two names, and the row is credited by its own package's target; exit 0",
+        committed: APART_TARGETS, evidence: APART_RAN, judged: true, row: OF_MEMBER, standin: "second-member-apart",
         said: "replay replay_it: workspace credited at {head}; it::binds ... ok", ..GOOD },
     Case { name: "exact tests of a stored lane run under a temporary directory that another user can write",
         shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names",
@@ -1965,6 +2007,10 @@ const SCRATCH: &[Case] = &[
         shows: "the selection: the judge's target is read of the judged commit ahead of the lane's run, which takes the lane's whole time from a clean tree and would leave its trace; exit 2 with no receipt",
         row: DASHED, stored: false, standin: "trace",
         said: "the package holds no such target at the judged commit", ..REFUSED },
+    Case { name: "a target whose executable's name a second package bears, with no stored lane run",
+        shows: "the selection: the executable's name is counted over the judged commit's packages ahead of the lane's run, which would leave its trace; exit 2 with no receipt",
+        committed: SECOND_TARGET, row: OF_MEMBER, stored: false, standin: "second-member",
+        said: "the packages replay and replay-guest each hold a tested target whose executable bears the name replay_it", ..REFUSED },
     Case { name: "a lane script that the judged commit holds as a link",
         shows: "one full commit: the lane's script is a regular file of the judged commit, and a link there is followed by no run; exit 2 ahead of the lane's start",
         stored: false, standin: "linked-lane",

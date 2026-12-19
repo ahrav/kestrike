@@ -744,11 +744,14 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
     parsed.map(Ok).map_err(|error| unlisted(&error))
 }
 
-/// `targets` is each target of `package` that Cargo tests, by `listing`, Cargo's metadata of
-/// the judged commit's packages, as its name and its kinds, and `None` for a package the
-/// metadata lacks. A target that the metadata states with `test` as `false` has no test
-/// executable, so a lane's run reports nothing of it, and it is left out.
-fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>> {
+/// The targets of one package that Cargo tests, each as its name and its kinds.
+type Tested = Vec<(String, Vec<String>)>;
+
+/// `members` is each package of `listing`, Cargo's metadata of the judged commit's packages,
+/// by its name, with each target of it that Cargo tests, as the target's name and its kinds.
+/// A target that the metadata states with `test` as `false` has no test executable, so a
+/// lane's run reports nothing of it, and it is left out.
+fn members(listing: &Value) -> Vec<(String, Tested)> {
     let held = |value: &Value, name: &str| match value {
         Value::Object(members) => members.get(name).cloned(),
         _ => None,
@@ -761,21 +764,27 @@ fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>>
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
-    let packages = listed(held(listing, "packages"));
-    let own = |listed: &&Value| named(listed).as_deref() == Some(package);
     let kinds = |target: &Value| {
         let kinds = held(target, "kind");
         let kinds = texts(kinds.as_ref()).unwrap_or_default();
         kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
-    let targets = listed(held(packages.iter().find(own)?, "targets"));
     let tested = |target: &&Value| held(target, "test") != Some(Value::Bool(false));
-    let targets = targets.iter().filter(tested);
-    Some(
-        targets
-            .filter_map(|target| Some((named(target)?, kinds(target))))
-            .collect(),
-    )
+    let target = |target: &Value| Some((named(target)?, kinds(target)));
+    let targets = |package: &Value| {
+        let targets = listed(held(package, "targets"));
+        targets.iter().filter(tested).filter_map(target).collect()
+    };
+    let packages = listed(held(listing, "packages"));
+    let member = |package: &Value| Some((named(package)?, targets(package)));
+    packages.iter().filter_map(member).collect()
+}
+
+/// `targets` is each target of `package` that Cargo tests, by [`members`] of `listing`, and
+/// `None` for a package the metadata lacks.
+fn targets(listing: &Value, package: &str) -> Option<Tested> {
+    let own = |(name, _): &(String, _)| name == package;
+    members(listing).into_iter().find(own).map(|(_, held)| held)
 }
 
 /// `borne` is the name under which a lane's run reports the outcomes of the judge's `target`
@@ -793,14 +802,18 @@ fn targets(listing: &Value, package: &str) -> Option<Vec<(String, Vec<String>)>>
 /// judge names is one of two or more tested targets of the package whose executables bear
 /// one name, a library beside a binary or an integration test of its name among them: the
 /// run holds their outcomes as one target's, so a name that passed in one would credit a
-/// row of the other.
+/// row of the other; or a tested target of another package of the listing, a member of the
+/// judged commit's workspace, bears the executable's name as well: a run names an executable
+/// with no package, so a name that passed in that package's target, where the judge's own is
+/// not built, would credit the row.
 fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
     let unborne = |why: String| {
         refusal(format!(
             "the lane's run names no one target for the judge's {package} {target}: {why}"
         ))
     };
-    let Some(targets) = targets(listing, package) else {
+    let members = members(listing);
+    let Some((_, targets)) = members.iter().find(|(name, _)| name == package) else {
         let why = format!("cargo metadata lists no package {package} of the judged commit");
         return Err(unborne(why));
     };
@@ -830,6 +843,16 @@ fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> 
     if let Some(own) = found.as_ref().filter(|own| bears(own)) {
         return Err(unborne(format!(
             "the package holds more than one tested target whose executable bears the name {own}, and a run holds their outcomes as one target's; a target that the manifest states with test = false runs no executable and is not counted"
+        )));
+    }
+    let elsewhere = |own: &String| {
+        let bears = |(name, _): &(String, Vec<String>)| name.replace('-', "_") == *own;
+        let other = |(name, held): &&(String, Tested)| name != package && held.iter().any(bears);
+        members.iter().find(other).map(|(name, _)| name)
+    };
+    if let Some((own, other)) = found.as_ref().and_then(|own| Some((own, elsewhere(own)?))) {
+        return Err(unborne(format!(
+            "the packages {package} and {other} each hold a tested target whose executable bears the name {own}, and a run names an executable with no package, so a name that passed in one package's target would credit a row of the other's; a target that the manifest states with test = false runs no executable and is not counted"
         )));
     }
     found.ok_or_else(|| {
