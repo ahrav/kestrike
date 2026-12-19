@@ -327,6 +327,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if !self.open_runs.is_empty() {
             self.flush_runs();
+            // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
+            if let Some(refusal) =
+                (self.writes.get(set.slot, set.generation)).and_then(|record| record.flush_refusal)
+            {
+                return Err((buffer, refusal));
+            }
             if !self.open_runs.is_empty() {
                 return Err((
                     buffer,
@@ -341,11 +347,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Some(_) => return Err((buffer, Refusal::Closed)),
                 None => {}
             }
-        }
-        if let Some(refusal) =
-            (self.writes.get(set.slot, set.generation)).and_then(|record| record.flush_refusal)
-        {
-            return Err((buffer, refusal));
         }
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {

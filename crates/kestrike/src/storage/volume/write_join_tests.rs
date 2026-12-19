@@ -2510,3 +2510,74 @@ fn a_member_of_a_refused_set_between_two_live_members_stays_in_their_command_and
     assert_eq!(slot_refs(&storage, &sets[0].0), 0);
     held_matches_census(&volume, "the terminal");
 }
+
+/// One flush refuses the run of a set's tail for its range and gets a full queue for the next run on a live device, which stays open. The set's header, longer than `write_join`, takes the saved refusal ahead of the `TableFull` of the run that waits.
+#[test]
+fn a_header_longer_than_the_join_takes_its_tail_s_refusal_while_another_run_waits_behind_a_full_queue()
+ {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[5, 1, 1]);
+    let (reservation, set) = &sets[0];
+    assert_eq!(last_unit(&mut volume, &arena, *set, 0, 4), Ok(()));
+    assert_eq!(segment(&mut volume, &arena, sets[2].1, 2, 1), Ok(()));
+    assert_eq!(
+        volume.open_runs.len(),
+        2,
+        "premise: the tail's run and a run past a gap wait"
+    );
+    control.clear_capture();
+    let refusal = SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    };
+    control.refuse_next(refusal);
+    control.refuse_next(super::volume_tests::queue_full());
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "the header takes its tail's refusal"
+    );
+    assert!(
+        !control.gone() && !volume.is_lost(),
+        "premise: the device is live"
+    );
+    assert_eq!(
+        (volume.open_runs.len(), volume.report().writes_refused),
+        (1, 2),
+        "premise: the flush refused the tail's run and kept the run behind it"
+    );
+    assert_eq!(accepted_writes(&control), []);
+    let progress = volume.write_progress(*set).expect("live");
+    assert!(
+        progress.failed && progress.outstanding_commands == 0 && progress.outstanding_units == 0,
+        "{progress:?}"
+    );
+    assert_eq!(slot_refs(&storage, reservation), 0);
+    held_matches_census(&volume, "the refused header");
+    control.refuse_next(super::volume_tests::queue_full());
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "a header offered again takes the saved refusal ahead of a flush"
+    );
+    assert_eq!(
+        volume.report().writes_refused,
+        2,
+        "the refused set's segment starts no flush"
+    );
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(
+        volume.report().writes_refused,
+        3,
+        "premise: the poll's flush takes the scripted full queue"
+    );
+    poll(&mut volume, &mut out);
+    let waiting = device_byte(&storage, sets[2].0.locator()) as u64;
+    assert_eq!(accepted_writes(&control), [(waiting, UNIT)]);
+    super::super::volume_fixture::settle(&mut volume, &control);
+    assert!(volume.write_progress(sets[2].1).expect("live").is_ready());
+    held_matches_census(&volume, "the terminal");
+}
