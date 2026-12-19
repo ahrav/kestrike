@@ -476,8 +476,13 @@
   Which write committed is recorded apart from the other three records of this step (Evidence). Where no
   evidence of the transfer write's own outcome stands, this step's record reads "write not attributable". A
   target that owns the shard is no such evidence. Neither is the kind `lineage`, nor the gate's release of the
-  action, which rests on that reading (condition 6): two writes give it at `E + 2` (Action). For what an exit
-  that read `exited` under this handoff's operation id shows, read the sentence above on how the owner left.
+  action, which rests on that reading (condition 6): two writes give it at `E + 2` (Action). For this record an
+  exit that read `exited` under this handoff's operation id is by itself no evidence of the transfer write's
+  own outcome: the owner reports that status behind an acknowledged transfer write, behind a transfer write
+  that was refused or whose outcome was unknown, once it read a record of the shard at a later `(g, E)`,
+  whatever host that record names (`Planned::withdrawn`, `Planned::status` and `ExitTracker::observe_handoff`),
+  and behind no transfer write at all, where its authority withdrew for another cause than the plan while the
+  request was received or draining and it then read the later record (`ExitTracker::observe_with`).
   One reading of this step does name the write: where the Deviation below reads a takeover from the target's
   entry, service at `E + 1` or the kind `takeover` at the record's tenure, this step's record names the
   takeover's write, as the gate's grade reads that entry (`took_over` in `failover/rollout/grade.rs`).
