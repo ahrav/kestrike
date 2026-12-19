@@ -1299,8 +1299,16 @@ fn the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state()
             behind.len()
         );
     };
+    // The checkout's file may gate the module by an attribute line of its own: the lines between the two, if any, are one `#[cfg(test)]` and nothing else.
+    let between: Vec<&str> = (lines[behind + 1..].iter().copied())
+        .take_while(|line| line.trim_start().starts_with("#["))
+        .collect();
+    assert!(
+        matches!(between[..], [] | ["#[cfg(test)]"]),
+        "the lines between the two are one `#[cfg(test)]` at most: {between:?}"
+    );
     assert_eq!(
-        lines.get(behind + 1),
+        lines.get(behind + 1 + between.len()),
         Some(&IO2.added),
         "the module's line stands directly behind"
     );
