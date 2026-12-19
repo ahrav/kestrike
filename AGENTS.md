@@ -145,7 +145,13 @@ block device.
   `credited` row keeps each record its `assumptions` name as the base has
   it. A row whose judge holds an absolute path among its words, as the id
   of a record or of a row that opens with `/` or holds a `/` behind a `:`,
-  is refused by name: the command `row` gives no verdict on it. The
+  is refused by name, and so is a row of exact tests of a `lib` for whose
+  package `scripts/test-inventory.json` lists no target of its own:
+  the command `row` gives no verdict on either. The rule holds no row to
+  that command's checks of its statement and its mutant: a row with no
+  statement path, or whose mutant lacks a member, holds an old or a new text
+  of two lines or states its expected text as no text, passes the
+  admission, and `row` ends on it at exit 2 with no receipt. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the
