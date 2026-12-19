@@ -497,7 +497,7 @@ What the read does not see:
   from Linux 6.14, by the kernel's source, it prints `/` for what stands at the root of a detached mount,
   which can be a device's node. So a registration that has nothing to do with the volume refuses too,
   whichever volume the bind names, and step 2 prints no line for such a slot: each bind that reads the slot
-  refuses until the ring's table no longer holds it.
+  refuses until the ring's table no longer holds the file or the slot prints a name the tool reads.
   Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
