@@ -492,11 +492,11 @@ What the read does not see:
   that shows the tool no name to tell the volume's node by: a registered file whose last path component is
   above 4,096 bytes as the kernel prints it, which a FUSE mount allows, and a slot the kernel prints as `/`
   or as `/\040(deleted)` and no more. Through Linux 6.13 the kernel prints `/` for a file system's root
-  directory and for a file with no name of its own, a pidfd and a namespace's file among them; from Linux
-  6.14, by the kernel's source, it prints `/` for what stands at the root of a detached mount, which can be
-  a device's node. So a registration that has nothing to do with the volume refuses too, whichever volume
-  the bind names, and step 2 prints no line for such a slot: each bind that reads the slot refuses until
-  the ring's table no longer holds it.
+  directory and for a file with no name of its own, a pidfd from Linux 6.9 and a namespace's file among them;
+  from Linux 6.14, by the kernel's source, it prints `/` for what stands at the root of a detached mount,
+  which can be a device's node. So a registration that has nothing to do with the volume refuses too,
+  whichever volume the bind names, and step 2 prints no line for such a slot: each bind that reads the slot
+  refuses until the ring's table no longer holds it.
   Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
