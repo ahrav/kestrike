@@ -1003,6 +1003,16 @@ fn a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_dev
                 "{reason:?}: set {index}"
             );
         }
+        let refused = if reason == RefusalReason::QueueFull {
+            Refusal::DeviceLost
+        } else {
+            Refusal::Device(SubmitRefusal { reason, code: None })
+        };
+        assert_eq!(
+            [0, 2].map(|index| volume.write_refusal(sets[index].1)),
+            [Some(refused), Some(Refusal::DeviceLost)],
+            "{reason:?}: the refused run saves its cause, a full queue behind the loss as the loss, and the run behind it the loss"
+        );
         assert_eq!(
             (volume.open_runs.len(), volume.write_held),
             (0, 0),
@@ -2738,10 +2748,7 @@ fn a_refused_run_saves_its_refusal_on_the_sets_its_members_name_and_passes_a_sta
         let mut out = Vec::with_capacity(8);
         poll(&mut volume, &mut out);
         assert_eq!(accepted_writes(&control), [], "{plant}");
-        let saved = |volume: &TestVolume<'_, '_>, set: WriteSet| {
-            let record = volume.writes.get(set.slot, set.generation).expect("live");
-            record.flush_refusal
-        };
+        let saved = |volume: &TestVolume<'_, '_>, set: WriteSet| volume.write_refusal(set);
         assert_eq!(
             saved(&volume, regenerated),
             None,
@@ -2799,9 +2806,8 @@ fn a_refused_run_of_two_sets_saves_its_refusal_on_each_and_refuses_each_set_s_la
     every_member_failed(&storage, &volume, &sets[..2], "the refused run");
     for index in [0, 1] {
         let set = sets[index].1;
-        let record = volume.writes.get(set.slot, set.generation).expect("live");
         assert_eq!(
-            record.flush_refusal,
+            volume.write_refusal(set),
             Some(Refusal::Device(refusal)),
             "set {index} holds the run's refusal"
         );
@@ -2891,4 +2897,56 @@ fn short_buffer_offer<'a>(
         .expect_err("the short buffer is refused");
     assert_eq!(back.kind(), PoolKind::Maintenance, "the buffer comes back");
     refusal
+}
+
+/// The one-byte code of a saved refusal reads back every refusal a flush can save. A refusal without data and a driver's reason read back as themselves, a driver's own code reads back absent, and a full table or device queue, which the flush saves only behind a loss it read, reads back `DeviceLost`.
+#[test]
+fn a_saved_refusal_s_code_reads_back_its_refusal_and_a_full_queue_as_the_loss() {
+    use super::write::SavedRefusal;
+    let device = |reason, code| Refusal::Device(SubmitRefusal { reason, code });
+    assert_eq!(size_of::<SavedRefusal>(), 1);
+    assert_eq!(SavedRefusal::None.refusal(), None);
+    for refusal in [
+        Refusal::Closed,
+        Refusal::DeviceLost,
+        Refusal::Stopped,
+        Refusal::ForeignArena,
+        Refusal::OutOfCapacity,
+        Refusal::TooLong,
+        Refusal::SpanTooLong,
+        Refusal::Unaligned,
+        Refusal::ReservationBuffer,
+        Refusal::NotBefore,
+        Refusal::TickQuota,
+    ] {
+        assert_eq!(
+            SavedRefusal::of(refusal).refusal(),
+            Some(refusal),
+            "{refusal:?}"
+        );
+    }
+    for reason in [
+        RefusalReason::InvalidRange,
+        RefusalReason::DeviceGone,
+        RefusalReason::NotVerified,
+        RefusalReason::Unsupported,
+    ] {
+        for code in [None, Some(-22)] {
+            assert_eq!(
+                SavedRefusal::of(device(reason, code)).refusal(),
+                Some(device(reason, None)),
+                "{reason:?} with the driver's code {code:?}"
+            );
+        }
+    }
+    for full in [
+        Refusal::TableFull { abandoned: 3 },
+        device(RefusalReason::QueueFull, Some(-11)),
+    ] {
+        assert_eq!(
+            SavedRefusal::of(full).refusal(),
+            Some(Refusal::DeviceLost),
+            "{full:?}"
+        );
+    }
 }

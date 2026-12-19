@@ -20,7 +20,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
-use super::super::device::{Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, Refusal, Rejected};
+use super::super::device::{
+    Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, Refusal, RefusalReason, Rejected, SubmitRefusal,
+};
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
 use super::super::lease::release_right;
@@ -69,13 +71,87 @@ pub(super) struct WriteRecord<'s> {
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
-    /// The set retains its first flush refusal so a later `write_at` call can return the same refusal.
-    pub(super) flush_refusal: Option<Refusal>,
+    /// The set retains its first flush refusal, as a one-byte code in the padding behind `device_failed`, so a later `write_at` call can return that refusal.
+    pub(super) flush_refusal: SavedRefusal,
     /// The slot whose count holds the set's right while a command is outstanding.
     pub(super) id: AllocationId,
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
     pub(super) attempt: &'s AtomicU64,
     pub(super) serial: FillSerial,
+}
+
+// The saved refusal's code lies in room the record already has, so the record keeps the size it has without it and the write-set array charges the same bytes an entry at every `write_join`.
+const _: () = assert!(size_of::<WriteRecord<'static>>() == 120);
+
+/// The refusal a flush saved on a set when it ended a run of the set unwritten, as one byte.
+/// [`of`](Self::of) gives a refusal's code and [`refusal`](Self::refusal) the refusal a later segment of the set takes.
+/// The flush saves a full table or device queue only behind a loss it read, so `of` saves both as `DeviceLost`. A driver's refusal keeps its reason. The driver's own code and a full table's abandoned count stay with the refused submit, which `writes_refused` counts: the later segment's caller classifies its refusal by the reason alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum SavedRefusal {
+    None,
+    Closed,
+    DeviceLost,
+    Stopped,
+    ForeignArena,
+    OutOfCapacity,
+    TooLong,
+    SpanTooLong,
+    Unaligned,
+    ReservationBuffer,
+    NotBefore,
+    TickQuota,
+    InvalidRange,
+    DeviceGone,
+    NotVerified,
+    Unsupported,
+}
+
+impl SavedRefusal {
+    pub(super) fn of(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Closed => Self::Closed,
+            Refusal::DeviceLost | Refusal::TableFull { .. } => Self::DeviceLost,
+            Refusal::Stopped => Self::Stopped,
+            Refusal::ForeignArena => Self::ForeignArena,
+            Refusal::OutOfCapacity => Self::OutOfCapacity,
+            Refusal::TooLong => Self::TooLong,
+            Refusal::SpanTooLong => Self::SpanTooLong,
+            Refusal::Unaligned => Self::Unaligned,
+            Refusal::ReservationBuffer => Self::ReservationBuffer,
+            Refusal::NotBefore => Self::NotBefore,
+            Refusal::TickQuota => Self::TickQuota,
+            Refusal::Device(SubmitRefusal { reason, .. }) => match reason {
+                RefusalReason::QueueFull => Self::DeviceLost,
+                RefusalReason::InvalidRange => Self::InvalidRange,
+                RefusalReason::DeviceGone => Self::DeviceGone,
+                RefusalReason::NotVerified => Self::NotVerified,
+                RefusalReason::Unsupported => Self::Unsupported,
+            },
+        }
+    }
+
+    pub(super) fn refusal(self) -> Option<Refusal> {
+        let device = |reason| Refusal::Device(SubmitRefusal { reason, code: None });
+        Some(match self {
+            Self::None => return None,
+            Self::Closed => Refusal::Closed,
+            Self::DeviceLost => Refusal::DeviceLost,
+            Self::Stopped => Refusal::Stopped,
+            Self::ForeignArena => Refusal::ForeignArena,
+            Self::OutOfCapacity => Refusal::OutOfCapacity,
+            Self::TooLong => Refusal::TooLong,
+            Self::SpanTooLong => Refusal::SpanTooLong,
+            Self::Unaligned => Refusal::Unaligned,
+            Self::ReservationBuffer => Refusal::ReservationBuffer,
+            Self::NotBefore => Refusal::NotBefore,
+            Self::TickQuota => Refusal::TickQuota,
+            Self::InvalidRange => device(RefusalReason::InvalidRange),
+            Self::DeviceGone => device(RefusalReason::DeviceGone),
+            Self::NotVerified => device(RefusalReason::NotVerified),
+            Self::Unsupported => device(RefusalReason::Unsupported),
+        })
+    }
 }
 
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
@@ -250,7 +326,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 ..WriteProgress::default()
             },
             device_failed: false,
-            flush_refusal: None,
+            flush_refusal: SavedRefusal::None,
             id,
             attempt,
             serial,
@@ -295,7 +371,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         let (token, refused) = match self.writes.get(set.slot, set.generation) {
-            Some(record) => (record.authority, record.flush_refusal),
+            Some(record) => (record.authority, record.flush_refusal.refusal()),
             None => (None, None),
         };
         if self.closed
@@ -330,7 +406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.flush_runs();
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
                 if let Some(refusal) = (self.writes.get(set.slot, set.generation))
-                    .and_then(|record| record.flush_refusal)
+                    .and_then(|record| record.flush_refusal.refusal())
                 {
                     return Err((buffer, refusal));
                 }
@@ -671,7 +747,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let writes = &self.writes;
         let refused = |member: &Member| {
             (writes.get(member.set.slot, member.set.generation)).is_some_and(|record| {
-                record.id.incarnation() == member.incarnation && record.flush_refusal.is_some()
+                record.id.incarnation() == member.incarnation
+                    && record.flush_refusal != SavedRefusal::None
             })
         };
         let run = &self.runs[index as usize];
@@ -732,8 +809,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         for member in &self.runs[index as usize].members {
             if let Some(record) = self.writes.get_mut(member.set.slot, member.set.generation)
                 && record.id.incarnation() == member.incarnation
+                && record.flush_refusal == SavedRefusal::None
             {
-                record.flush_refusal.get_or_insert(refusal);
+                record.flush_refusal = SavedRefusal::of(refusal);
             }
         }
     }
@@ -863,7 +941,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn write_refusal(&self, set: WriteSet) -> Option<Refusal> {
         self.writes
             .get(set.slot, set.generation)
-            .and_then(|record| record.flush_refusal)
+            .and_then(|record| record.flush_refusal.refusal())
     }
 
     /// Write commands of a live set that await terminal outcomes.

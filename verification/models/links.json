@@ -231,7 +231,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SBegin",
       "anchors": [
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "7ffa6286e14bbeb087d1418703fa9194955ddcb243abaf6509e40d000f41a0fe"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "be5cac22aa9943d7d91dca03fd3847733b70e0963070064a3a86cedb81a83ec4"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f4dc8eb7355817d1ca01b90c1dfdd79148d9685a80bb7faa65be2bbe403f110"},
@@ -572,7 +572,7 @@
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "7b5c5b0261bb1eec9d66ff8a15cd2648773213cf8011dbf58da08f9ed11e9506"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "990bac0f2d2176e9d76748cec6d898dc24faed2f3f527158d9c91925fa2a8e96"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "7d2f7408357e5f3aac9af88a94f81d0b4642adf5dbd91753e6851ceab1fe145f"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f4dc8eb7355817d1ca01b90c1dfdd79148d9685a80bb7faa65be2bbe403f110"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "6ec26049d7307201d08505f00e608991c6e633dcd03ac7d2caa149e3c3f13475"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn ending_before_submit(", "digest": "67711265815690f96288c6f15b39bd6135ce3f9970cc037165c60dbdf0d987fa"}

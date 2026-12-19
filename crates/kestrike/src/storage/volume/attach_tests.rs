@@ -1783,3 +1783,23 @@ fn a_grant_for_a_command_ahead_submits_nothing_once_the_authority_refuses() {
         volume.close();
     }
 }
+
+/// A write record takes 120 bytes, the size it has on `main`, so the write-set array charges 132 bytes an entry and an attach at `write_join` 0 charges the total `main`'s attach states for the fixture's storage, pools, depth and tick, 418,728 bytes.
+#[test]
+fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
+    use super::super::write::WriteRecord;
+    let storage = super::super::gate_fixture::storage();
+    assert_eq!(
+        storage.write_join, 0,
+        "premise: the fixture's storage joins no write"
+    );
+    assert_eq!(
+        (
+            size_of::<WriteRecord<'static>>(),
+            crate::records::Records::<WriteRecord<'static>>::entry_bytes()
+        ),
+        (120, 132),
+        "the write record and its entry of the write-set array"
+    );
+    assert_eq!(charge_without_limits(), 418_728);
+}
