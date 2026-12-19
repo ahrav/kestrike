@@ -4,7 +4,7 @@ This record holds each storage assumption that a claim about recovery or about a
 one row a name. After the rows stand the forms of a preempt with the open items on END, the supplies S1 to S4
 and the deployment assumption. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make. The cited places were read at commit
-`a73f6c1373601927902bfb386286198f2488ef09`, for the device kind `ebs`. One change adds this record,
+`3c1774ac8f34390f6a4ad5779ec6c8efc2546691`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
