@@ -529,15 +529,55 @@ target_dir() {
 # the command is `deadline`, the limit it ran under. A deadline holds a multiple of its step's measured run on the
 # runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
 # fails states its seconds ahead of the last lines of its file.
+#
+# `step` calls shell functions other than `deadline` in the lane shell, with stdout and stderr redirected to the
+# step log. If the function exits the lane, its diagnostics go to the step log. When STEP_STREAM is empty and the
+# EXIT trap is unset, `step` installs `ended_in_step` after it successfully saves the lane's standard output in
+# STEP_STREAM. On return, only the `step` call that installed the EXIT trap clears it and closes the saved output
+# descriptor.
 step() {
-  local name=$1 code=0 began=$SECONDS limit= log=
+  local name=$1 code=0 began=$SECONDS limit= log= held= outer=${STEP_FILE-}
   shift
   if [ "$1" = deadline ]; then
     limit=$2
     [ "$limit" != --drain ] || limit=$3
   fi
   if { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null; then
-    "$@" >&"$log" 2>&1 {log}>&- || code=$?
+    if [ "$1" != deadline ] && declare -F -- "$1" > /dev/null; then
+      STEP_FILE=$name
+      if [ -z "${STEP_STREAM-}" ] && [ -z "$(trap -p EXIT)" ] && { exec {STEP_STREAM}>&1; } 2> /dev/null; then
+        held=1
+        # When the function exits the lane under `step`'s redirection, descriptor 1 still identifies the open
+        # step log. `ended_in_step` uses the descriptor to read the same file that received the function's
+        # diagnostics.
+        ended_in_step() {
+          local code=$? first lines=()
+          [ "$code" -eq 1 ] && [ -n "${STEP_STREAM-}" ] || return 0
+          if [ -L "$EVIDENCE/$STEP_FILE.txt" ] || [ ! -f "/proc/$$/fd/1" ] \
+            || [ ! "/proc/$$/fd/1" -ef "$EVIDENCE/$STEP_FILE.txt" ]; then
+            echo "$STEP_FILE: $STEP_FILE.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines" >&"$STEP_STREAM" || :
+          elif mapfile -t lines < "/proc/$$/fd/1"; then
+            first=$((${#lines[@]} > 40 ? ${#lines[@]} - 40 : 0))
+            [ "${#lines[@]}" -eq 0 ] || printf '%s\n' "${lines[@]:first}" >&"$STEP_STREAM" || :
+          else
+            echo "$STEP_FILE: the lane could not read the log it opened" >&"$STEP_STREAM" || :
+          fi
+          echo "$STEP_FILE: the lane ended inside this step; see $STEP_FILE.txt in the evidence" >&"$STEP_STREAM" || :
+        }
+        trap ended_in_step EXIT
+      fi
+      "$@" >&"$log" 2>&1 {log}>&- || code=$?
+      STEP_FILE=$outer
+      if [ -n "$held" ]; then
+        trap - EXIT
+        exec {STEP_STREAM}>&-
+        STEP_STREAM=''
+      fi
+    elif [ -n "${STEP_STREAM-}" ]; then
+      "$@" >&"$log" 2>&1 {log}>&- {STEP_STREAM}>&- || code=$?
+    else
+      "$@" >&"$log" 2>&1 {log}>&- || code=$?
+    fi
   else
     log='' code=1
   fi

@@ -231,6 +231,91 @@ fn wrong_or_unusable_herdtools_fails_without_installing() {
 
 const DECLARATION: &str = "verification/tlc/expected.json";
 
+/// `ended` is the line a lane writes to its standard output when it exits with status 1 inside
+/// the `name` step function.
+fn ended(name: &str) -> String {
+    format!("{name}: the lane ended inside this step; see {name}.txt in the evidence\n")
+}
+
+#[test]
+fn a_refusal_inside_the_herdtools_step_reaches_standard_output() {
+    let lane = Lane::new();
+    let step = checker_prerequisite(&lane, None, 0, "herdtools");
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
+    let reason = "herd7 is missing from PATH; provision herdtools7 7.58 on the runner";
+    assert_eq!(
+        step.stdout,
+        format!("::error::{reason}\n{}", ended("herdtools")),
+        "{}",
+        shown(&lane, &step)
+    );
+    assert_eq!(
+        lane.read("evidence/herdtools.txt"),
+        format!("::error::{reason}\n")
+    );
+    assert_eq!(lane.read("evidence/failure.txt"), format!("{reason}\n"));
+
+    let control = Lane::new();
+    let step = checker_prerequisite(&control, Some("7.58, Rev: provisioned"), 0, "herdtools");
+    assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
+    let lines: Vec<&str> = step.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", shown(&control, &step));
+    assert!(
+        lines[0].starts_with("herdtools took "),
+        "{}",
+        shown(&control, &step)
+    );
+}
+
+/// Under `set -u`, reading an unset `HERDTOOLS7` terminates `herdtools`.
+#[test]
+fn an_unset_pin_inside_the_herdtools_step_reaches_standard_output() {
+    let lane = Lane::new();
+    let stub = checker_bin(&lane, Some("7.58, Rev: provisioned"), 0);
+    let mut command = checker(&lane, &stub.join("bash"));
+    command.args([SCRIPT, "herdtools"]).env_remove("HERDTOOLS7");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
+    let lines: Vec<&str> = step.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", shown(&lane, &step));
+    assert!(
+        lines[0].ends_with(": HERDTOOLS7: unbound variable"),
+        "{}",
+        shown(&lane, &step)
+    );
+    assert_eq!(
+        format!("{}\n", lines[1]),
+        ended("herdtools"),
+        "{}",
+        shown(&lane, &step)
+    );
+    assert_eq!(
+        lane.read("evidence/herdtools.txt"),
+        format!("{}\n", lines[0])
+    );
+    assert!(absent(&lane.path("evidence/failure.txt")));
+}
+
+#[test]
+fn a_step_file_that_is_a_link_keeps_its_lines_off_standard_output() {
+    let lane = Lane::new();
+    directory(&lane.path("evidence"), 0o700);
+    let elsewhere = lane.path("elsewhere.txt");
+    created(&elsewhere, "");
+    symlink(&elsewhere, lane.path("evidence/herdtools.txt")).expect("the link is made");
+    let step = checker_prerequisite(&lane, None, 0, "herdtools");
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
+    let refusal = "herdtools: herdtools.txt in the evidence is a link or a file this step did not \
+                   create; the lane prints none of its lines\n";
+    assert_eq!(
+        step.stdout,
+        format!("{refusal}{}", ended("herdtools")),
+        "{}",
+        shown(&lane, &step)
+    );
+    assert!(read(&elsewhere).starts_with("::error::herd7 is missing"));
+}
+
 const TOKEN: &str = "lane-token";
 
 /// `TAR` writes each start's argument count ahead of its arguments, one a line, so two starts
@@ -538,6 +623,21 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert_eq!(calls.len(), 2);
     assert!(kind(&entry).is_dir());
+}
+
+#[test]
+fn a_tlc_install_without_a_token_prints_its_refusal() {
+    let lane = Lane::new();
+    let Install { step, .. } = tlc_install(&lane, JavaDigest::Whole, None);
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
+    let failure = lane.read("evidence/failure.txt");
+    assert!(failure.contains("GH_TOKEN"), "{failure}");
+    assert_eq!(
+        step.stdout,
+        format!("::error::{failure}{}", ended("tlctools")),
+        "{}",
+        shown(&lane, &step)
+    );
 }
 
 /// The install stops before extraction and leaves `<entry>.partial` in place. The control arm runs
