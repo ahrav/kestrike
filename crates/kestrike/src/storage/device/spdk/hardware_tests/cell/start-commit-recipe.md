@@ -76,10 +76,12 @@ tree expands to nothing.
 
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
 (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
-plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), and the bodies of
-the cases of a nonzero `write_join`: two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs`,
-`cell/merge_tests.rs` and `cell/measure_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
-join at the plan; the start form declares each such case with an empty body. The case
+plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), the bodies of
+the cases of a nonzero `write_join`, two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and
+`cell/merge_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
+join at the plan, and the joined part of the case in `cell/measure_tests.rs`. The start form declares each of the
+first four cases with an empty body, and runs the measure case's load at a `write_join` of 0, with its check of
+one member a command, which stand outside the macro. The case
 `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds those uses, one in
 `cell/binding_tests.rs`, and none in any other file of this directory. The capped driver's
 forwards of the single-reach statement, the latched loss and the loss word (`cell/cap.rs`) name

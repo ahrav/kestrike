@@ -88,6 +88,7 @@ pub(super) struct Member {
 /// Only `Open` runs accept new members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunState {
+    /// The record is available for a new run.
     Idle,
     Open,
     Sealed,

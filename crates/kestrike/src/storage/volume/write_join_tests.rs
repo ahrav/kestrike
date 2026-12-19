@@ -231,6 +231,32 @@ fn a_member_past_the_join_s_bytes_and_members_opens_a_second_run() {
     bounded_at_two_units(|_| {});
 }
 
+/// A segment whose bytes would carry a run below `write_join` past it opens its own run, even where the run's buffer holds both.
+#[test]
+fn a_segment_that_would_carry_a_run_below_the_join_past_it_opens_its_own_run() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 2]);
+    control.clear_capture();
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 2), Ok(()));
+    assert_eq!(volume.open_runs.len(), 2, "the second segment opens a run");
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    assert_eq!(
+        accepted_writes(&control),
+        [(first, UNIT), (first + u64::from(UNIT), 2 * UNIT)]
+    );
+    super::super::volume_fixture::settle(&mut volume, &control);
+    for (index, (_, set)) in sets.iter().enumerate() {
+        let progress = volume.write_progress(*set).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    held_matches_census(&volume, "the terminals");
+}
+
 #[test]
 #[should_panic(expected = "two members fill the join and the third opens a second run")]
 fn negative_control_a_bound_past_the_join_lets_a_third_member_join_and_fails_the_bound_check() {
@@ -474,6 +500,49 @@ fn a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed() {
     );
     assert_eq!(slot_refs(&storage, &reservation), 0);
     assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
+}
+
+/// At a nonzero `write_join`, `write_at` returns the table's refusal for a device-held buffer of another arena or of the `Reservation` kind before the device-hold assertion. A refusal returns the buffer and leaves write progress, slot references, `open_runs`, and `write_held` unchanged.
+#[test]
+fn a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_assertion() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let other = super::super::volume_fixture::pools_maintained(
+        TestPlatform::heap(4096),
+        (4, super::volume_tests::BUFFER),
+        (8, super::volume_tests::BUFFER),
+        (1, 4096),
+        1,
+    );
+    let (mut volume, _control) = attach(&storage, &arena, TICK);
+    let (reservation, set) = write_set(&storage, &mut volume, 1);
+    for (kind, refusal) in [
+        (PoolKind::ReceiveWrite, Refusal::ForeignArena),
+        (PoolKind::Reservation, Refusal::ReservationBuffer),
+    ] {
+        let buffer = other.acquire(kind).expect("a free buffer");
+        let hold =
+            (buffer.source(0..IO_UNIT).expect("in range").hold()).expect("a device reference");
+        assert!(
+            buffer.device_held(),
+            "premise: the {kind:?} buffer is device-held"
+        );
+        let (back, refused) = volume
+            .write_at(set, buffer, 0)
+            .expect_err("the table's refusal");
+        assert_eq!(refused, refusal, "{kind:?}");
+        assert_eq!(back.kind(), kind, "the buffer comes back");
+        drop(back);
+        drop(hold);
+        let progress = volume.write_progress(set).expect("live");
+        assert_eq!(
+            (progress.outstanding_commands, progress.submitted_units),
+            (0, 0),
+            "{kind:?}"
+        );
+        assert_eq!(slot_refs(&storage, &reservation), 0, "{kind:?}");
+        assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
+    }
 }
 
 /// At a nonzero `write_join` the write-set array holds the live fills' sets and a set for each member the run records hold.
@@ -937,6 +1006,7 @@ fn joined_pair<'s, 'a>(
     let sets = adjacent(storage, &mut volume, &[1, 1]);
     for (index, (_, set)) in sets.iter().enumerate() {
         assert_eq!(segment(&mut volume, arena, *set, index, 1), Ok(()));
+        held_matches_census(&volume, "a joined segment");
     }
     assert_eq!(volume.open_runs.len(), 1, "premise: the two members join");
     control.clear_capture();
@@ -972,9 +1042,11 @@ fn a_failed_terminal_fails_every_member_of_its_command() {
     let (mut volume, control, sets) = joined_pair(&storage, &arena);
     let mut out = Vec::with_capacity(8);
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the submit");
     let token = super::volume_tests::last_submitted(&control);
     control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
     super::super::volume_fixture::settle(&mut volume, &control);
+    held_matches_census(&volume, "the failed terminal");
     every_member_failed(&storage, &volume, &sets, "the failed terminal");
     let report = volume.report();
     assert_eq!(
@@ -1011,15 +1083,19 @@ fn an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slo
     }
     control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
     let mut progress = volume.close();
+    held_matches_census(&volume, "the close");
     for _ in 0..4 {
         poll(&mut volume, &mut out);
+        held_matches_census(&volume, "a poll behind the close");
         progress = volume.close();
+        held_matches_census(&volume, "a later close");
     }
     assert!(
         matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
         "{progress:?}"
     );
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the proven stop");
     every_member_failed(&storage, &volume, &sets, "the proven stop");
     for (_, set) in &sets {
         assert_eq!(volume.write_terminal_failed(*set), Some(true));
@@ -1033,6 +1109,7 @@ fn close_fails_every_open_run_before_the_quiesce_with_nothing_written() {
     let (mut volume, control, sets) = joined_pair(&storage, &arena);
     let free = arena.report(PoolKind::ReceiveWrite).free;
     let _ = volume.close();
+    held_matches_census(&volume, "the close");
     assert_eq!(volume.open_runs.len(), 0);
     every_member_failed(&storage, &volume, &sets, "the close");
     assert_eq!(
@@ -1042,6 +1119,7 @@ fn close_fails_every_open_run_before_the_quiesce_with_nothing_written() {
     );
     let mut out = Vec::with_capacity(8);
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the poll behind the close");
     assert_eq!(
         accepted_writes(&control),
         [],
@@ -1058,7 +1136,9 @@ fn a_lost_device_fails_every_open_run_and_refuses_a_later_segment_lost() {
     control.set_gone();
     let mut out = Vec::with_capacity(8);
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the poll that meets the loss");
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the poll behind the loss");
     assert!(volume.is_lost(), "premise: the volume saw the loss");
     every_member_failed(&storage, &volume, &sets, "the loss");
     assert_eq!(accepted_writes(&control), []);
@@ -1066,6 +1146,7 @@ fn a_lost_device_fails_every_open_run_and_refuses_a_later_segment_lost() {
         segment(&mut volume, &arena, later, 2, 1),
         Err(Refusal::DeviceLost)
     ));
+    held_matches_census(&volume, "the refused segment");
     assert_eq!(volume.write_outstanding(later), Some(0));
 }
 
@@ -1156,53 +1237,79 @@ fn a_member_whose_token_is_refused_at_the_terminal_fails_its_own_set_alone() {
 /// On a generation mismatch, the volume increments `stale` once. The regenerated record retains its progress and slot reference. Only the matching member contributes to `write_ends`; the bystander retains its progress.
 #[test]
 fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set() {
-    let storage = joined_storage(JOIN);
-    let arena = arena_with(4, 8);
-    let (mut volume, control, sets) = joined_pair(&storage, &arena);
-    let (_bystander_reservation, bystander) = write_set(&storage, &mut volume, 1);
-    let mut out = Vec::with_capacity(8);
-    poll(&mut volume, &mut out);
-    assert_eq!(
-        accepted_writes(&control).len(),
-        1,
-        "premise: one joined command"
-    );
-    let planted = sets[0].1;
-    let record = (volume.writes)
-        .take(planted.slot, planted.generation)
-        .expect("live");
-    let Ok((slot, generation)) = volume.writes.insert(record) else {
-        panic!("the freed slot takes the record back")
-    };
-    assert_eq!(
-        slot, planted.slot,
-        "premise: the record returns to its slot"
-    );
-    assert_ne!(
-        generation, planted.generation,
-        "premise: under a new generation"
-    );
-    let regenerated = WriteSet { slot, generation };
-    let held = volume.write_progress(regenerated).expect("live");
-    let untouched = volume.write_progress(bystander).expect("live");
-    let (stale, ends) = (volume.report().stale, volume.write_ends());
-    super::super::volume_fixture::settle(&mut volume, &control);
-    assert_eq!(volume.report().stale, stale + 1, "the regenerated member");
-    assert_eq!(volume.write_ends(), ends + 1, "the other member alone ends");
-    assert_eq!(
-        volume.write_progress(regenerated),
-        Some(held),
-        "the regenerated record keeps its counts"
-    );
-    assert_eq!(slot_refs(&storage, &sets[0].0), 1, "and its right");
-    let other = volume.write_progress(sets[1].1).expect("live");
-    assert!(other.is_ready(), "{other:?}");
-    assert_eq!(slot_refs(&storage, &sets[1].0), 0);
-    assert_eq!(volume.write_progress(bystander), Some(untouched));
-    let report = volume.report();
-    assert_eq!((report.writes_done, report.writes_failed), (0, 1));
-    assert_eq!(volume.write_held, 0, "the run's slot is released");
-    assert_eq!(volume.idle_runs.len(), volume.runs.len());
+    for plant in ["generation", "incarnation"] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control, sets) = joined_pair(&storage, &arena);
+        let (_bystander_reservation, bystander) = write_set(&storage, &mut volume, 1);
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        held_matches_census(&volume, "the submit");
+        assert_eq!(
+            accepted_writes(&control).len(),
+            1,
+            "premise: one joined command"
+        );
+        let planted = sets[0].1;
+        let regenerated = if plant == "generation" {
+            let record = (volume.writes)
+                .take(planted.slot, planted.generation)
+                .expect("live");
+            let Ok((slot, generation)) = volume.writes.insert(record) else {
+                panic!("the freed slot takes the record back")
+            };
+            assert_eq!(
+                slot, planted.slot,
+                "premise: the record returns to its slot"
+            );
+            assert_ne!(
+                generation, planted.generation,
+                "premise: under a new generation"
+            );
+            WriteSet { slot, generation }
+        } else {
+            let member = (volume.runs.iter_mut())
+                .filter(|run| run.state == super::write::RunState::Mapped)
+                .flat_map(|run| run.members.iter_mut())
+                .find(|member| member.set == planted)
+                .expect("premise: the planted set is a member of the mapped run");
+            member.incarnation = member.incarnation.wrapping_add(1);
+            planted
+        };
+        let held = volume.write_progress(regenerated).expect("live");
+        let untouched = volume.write_progress(bystander).expect("live");
+        let (stale, ends) = (volume.report().stale, volume.write_ends());
+        super::super::volume_fixture::settle(&mut volume, &control);
+        held_matches_census(&volume, "the terminal");
+        assert_eq!(
+            volume.report().stale,
+            stale + 1,
+            "{plant}: the stale member"
+        );
+        assert_eq!(
+            volume.write_ends(),
+            ends + 1,
+            "{plant}: the other member alone ends"
+        );
+        assert_eq!(
+            volume.write_progress(regenerated),
+            Some(held),
+            "{plant}: the planted record keeps its counts"
+        );
+        assert_eq!(slot_refs(&storage, &sets[0].0), 1, "{plant}: and its right");
+        let other = volume.write_progress(sets[1].1).expect("live");
+        assert!(other.is_ready(), "{plant}: {other:?}");
+        assert_eq!(slot_refs(&storage, &sets[1].0), 0, "{plant}");
+        assert_eq!(volume.write_progress(bystander), Some(untouched), "{plant}");
+        let report = volume.report();
+        assert_eq!(
+            (report.writes_done, report.writes_failed),
+            (0, 1),
+            "{plant}"
+        );
+        assert_eq!(volume.write_held, 0, "{plant}: the run's slot is released");
+        assert_eq!(volume.idle_runs.len(), volume.runs.len(), "{plant}");
+    }
 }
 
 #[test]
@@ -1245,7 +1352,7 @@ fn a_run_of_one_member_is_the_command_a_join_size_of_zero_issues() {
 fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_or_refused() {
     use super::volume_tests::{SESSION, record_at};
 
-    let (mut whole, mut refused) = (0, 0);
+    let (mut whole, mut refused, mut mixed) = (0, 0, 0);
     for seed in 0..24 {
         let storage = joined_storage(JOIN);
         let arena = arena_with(4, 8);
@@ -1274,10 +1381,11 @@ fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_
         control.clear_capture();
         let mut out = Vec::with_capacity(8);
         poll(&mut volume, &mut out);
+        let start = device_byte(&storage, sets[0].0.locator()) as u64;
         assert_eq!(
-            accepted_writes(&control).len(),
-            1,
-            "premise: one joined command waits"
+            accepted_writes(&control),
+            [(start, 3 * UNIT)],
+            "premise: one joined command over the three members waits"
         );
         let cut = control.cut(seed);
         for (_, set) in &sets {
@@ -1293,6 +1401,7 @@ fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_
         let (mut reader, after) = attach(&restarted, &buffers, TICK);
         assert_eq!(device_byte(&restarted, sets[0].0.locator()), first);
         after.write_device(first, &media);
+        let (whole_before, refused_before) = (whole, refused);
         for (index, record) in records.iter().enumerate() {
             let op = reader.read_raw(&record.read, u64::MAX).expect("admitted");
             let delivered = super::super::volume_fixture::drive(&mut reader, &after, op);
@@ -1317,6 +1426,11 @@ fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_
                 ),
             }
         }
+        mixed += u32::from(whole > whole_before && refused > refused_before);
     }
     assert!(whole > 0 && refused > 0, "whole {whole}, refused {refused}");
+    assert!(
+        mixed > 0,
+        "no seed tore the joined command between its members"
+    );
 }
