@@ -8079,9 +8079,12 @@ time: a held exact-version write is a write whose reconciler went on to
 other operations, so two reconcilers and one held write run three
 operations at once. `attachEnds` stands for the attach request and its
 answer together: it answers any live attach event, one whose write
-returned unknown or landed late included, so it also stands for the
-caller's confirming retry of `record_standby` and its `StandbyRecorded`
-witness, which the model omits. It admits more histories than a caller
+returned unknown or landed late included. The caller's confirming retry of
+`record_standby` is a `record` of a host whose attach a record wrote: it
+reads the volume record and the shard record and goes on to the shard
+write-back with no volume write, and its `StandbyRecorded` witness is that
+write-back's commit; an `enroll` of such a host with its pair enrolled
+retries the same way. `attachEnds` admits more histories than a caller
 that requests the attach only after that witness.
 
 The instance is a set of constants: the shards, hosts and `CAP`; each
