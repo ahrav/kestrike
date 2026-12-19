@@ -24,8 +24,11 @@
 //!
 //! In the other keys' form further lines stand between two trials' lines and behind the last. An issuer's
 //! record holds a
-//! `handoff` line behind the line of each trial that read `counted` or `apart`: the word it saved for the
-//! holder as a file beside the record, or why it withheld one, with both clocks read behind the save. A
+//! `handoff` line behind the line of each trial that read `counted` or `apart`: the word it hands the holder as
+//! a file beside the record, or why it withheld one, with both clocks read behind the file's staging and ahead
+//! of its name. The file takes the word's name only behind that line, so a word that stands is one the record
+//! holds. Where the file could not be given its name an `unpublished` line follows, with why, and the trial
+//! reads `failure`; where the file stands and its directory's sync failed an `unsynced` line follows. A
 //! holder's record holds, ahead of the line of each trial behind its first, an `admitted` line with the
 //! issuer's word whole, the name of the file it stood in and both clocks, and behind its last trial's line a
 //! `word_ahead_of_stop` line of the same members, which names that last trial and admits none; or, where no
@@ -71,6 +74,20 @@ pub(super) struct Record {
     unsaid: Option<String>,
     /// Whether the side wrote an `unadmitted` line: it then ends at a status other than 0.
     unadmitted: bool,
+}
+
+/// How an issuer's hand-off of a trial ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handed {
+    /// The word stands under its name, where the holder's side finds it, and the record holds its `handoff`
+    /// line.
+    Stands,
+    /// No word stands and the trial keeps its word: the side withheld one, its file was not staged, or something
+    /// stood at its name. The `handoff` line says why.
+    Withheld,
+    /// No word stands and the trial reads `failure`: the record's file refused the `handoff` line, or the word
+    /// was not put under its name behind that line.
+    Failed,
 }
 
 /// The record's file and its digest as one sink: the digest takes each run of bytes once the file took it.
@@ -274,47 +291,97 @@ impl Record {
         }
     }
 
-    /// The issuer's hand-off of `trial`: saves the word, where `word` holds one, with its newline as the file
-    /// `<stem>.word-<trial>` beside the record, writes the record's `handoff` line, synced, with `clocks` read
-    /// behind the save, and says the word on the side's output. The file appears whole or not at all: its
-    /// bytes are written and synced under a name of their own and then given the word's name, where nothing
-    /// stands. A word that was not saved, and one the side withheld, leave the line with why and say nothing.
+    /// The issuer's hand-off of `trial`. Where `word` holds one, its bytes and a newline are written and synced
+    /// under a name of their own beside the record; the record then takes its `handoff` line, synced, with the
+    /// word, the name of its file and `clocks`; and only behind that line is the file given the word's name,
+    /// `<stem>.word-<trial>`, by a rename that replaces nothing. So the file appears whole or not at all, and a
+    /// word that the holder's side can find is one this record holds. The word is then said on the side's
+    /// output, where neither sink has refused a line.
+    ///
+    /// A word the side withheld, one whose file was not staged, and one at whose name something already stands
+    /// leave the `handoff` line with why: nothing is put under the word's name and nothing is said. The look at
+    /// the name ahead of the staging is a shortcut, and what replaces nothing is the rename. Behind the line, a
+    /// rename that fails leaves no word under the name: the record takes an `unpublished` line with why, the
+    /// trial reads `failure` from there on, and nothing is said. A `handoff` line that the record's file refused
+    /// ends the hand-off the same way, with no rename. A directory sync that fails behind the rename leaves the
+    /// word standing with its durability not confirmed: the record takes an `unsynced` line with why, and the
+    /// word is said. No file is removed: a staged file whose rename failed stays under its own name.
     pub(super) fn handoff(
         &mut self,
         trial: u32,
         word: Result<String, String>,
-        clocks: impl FnOnce() -> Value,
-    ) {
-        let handed = word.and_then(|word| {
+        clocks: impl Fn() -> Value,
+    ) -> Handed {
+        let staged = word.and_then(|word| {
             let mut path = self.stem.clone().into_os_string();
             path.push(format!(".word-{trial}"));
             let mut part = path.clone();
             part.push(".part");
             let (path, part) = (PathBuf::from(path), PathBuf::from(part));
-            let save = || {
-                if std::fs::symlink_metadata(&path).is_ok() {
-                    return Err(std::io::ErrorKind::AlreadyExists.into());
+            let stage = || {
+                match std::fs::symlink_metadata(&path) {
+                    Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    Err(_) => {}
                 }
                 let mut file = File::create_new(&part)?;
                 writeln!(file, "{word}")?;
-                file.sync_all()?;
-                std::fs::rename(&part, &path)?;
-                crate::bind::Mappings::sync_directory_of(&path)
+                file.sync_all()
             };
-            let saved = save().map_err(|error: std::io::Error| {
+            let staged = stage().map_err(|error: std::io::Error| {
                 format!("the word's file was not saved: {:?}", error.kind())
             });
-            let name = path.file_name().unwrap_or(path.as_os_str());
-            saved.map(|()| (word, name.to_string_lossy().into_owned()))
+            staged.map(|()| (word, path, part))
         });
-        let (word, file, withheld) = match &handed {
-            Ok((word, file)) => (Some(word), Some(file), None),
+        let named = |path: &Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            name.to_string_lossy().into_owned()
+        };
+        let (word, file, withheld) = match &staged {
+            Ok((word, path, _)) => (Some(word), Some(named(path)), None),
             Err(why) => (None, None, Some(why)),
         };
         let line = json!({"clocks": clocks(), "file": file, "trial": trial, "withheld": withheld, "word": word});
         self.append(&json!({"handoff": line}));
-        if let Ok((word, _)) = &handed {
-            self.say(word);
+        let Ok((word, path, part)) = staged else {
+            return Handed::Withheld;
+        };
+        if self.unwritten.is_some() {
+            self.failed(trial);
+            return Handed::Failed;
+        }
+        if let Err(error) = super::super::cell::state::aside(&part, &path) {
+            self.failed(trial);
+            let why = format!(
+                "the word's file was not put under its name: {:?}",
+                error.kind()
+            );
+            let line = json!({"clocks": clocks(), "file": named(&path), "trial": trial, "why": why, "word": Word::Failure.name()});
+            self.append(&json!({"unpublished": line}));
+            return Handed::Failed;
+        }
+        if let Err(error) = crate::bind::Mappings::sync_directory_of(&path) {
+            let why = format!(
+                "the word's file stands and its directory's sync failed: {:?}",
+                error.kind()
+            );
+            let line =
+                json!({"clocks": clocks(), "file": named(&path), "trial": trial, "why": why});
+            self.append(&json!({"unsynced": line}));
+        }
+        if self.refused().is_none() {
+            self.say(&word);
+        }
+        Handed::Stands
+    }
+
+    /// The recorded trial `trial` reads `failure` from here on, in the record's end and in the side's status.
+    fn failed(&mut self, trial: u32) {
+        let recorded = self.words.iter_mut().find(|(number, _)| *number == trial);
+        if let Some((_, word)) = recorded {
+            *word = Word::Failure;
         }
     }
 

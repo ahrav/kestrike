@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::handoff::Handoff;
 use super::reading::{Trial, Word};
+use super::record::Handed;
 use super::scan::{Scans, View};
 use super::session::{Inputs, Side, clocks, realtime};
 use crate::failover::evidence::{Holding, Pair};
@@ -236,7 +237,10 @@ pub(super) unsafe fn watch<D: Disk>(
 /// from the image's file as the closing scan reads it, so it names the holder's run by what the issuer read
 /// from the region. A trial that read a landing or a failure, and a record that refused a line, hand no word
 /// and write no line of a hand-off. A trial whose last image holds no stamp of the trial, or does not read
-/// back, is recorded with the word withheld and why. Returns the trial's word.
+/// back, is recorded with the word withheld and why. The word's file takes its name, where the holder's side
+/// looks for it, only behind the record's synced `handoff` line; a hand-off that fails at that line or behind
+/// it, with no word under the name, fails the trial. Returns the trial's word as it stands behind the
+/// hand-off.
 pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
     let word = side.record.trial(trial);
     if word.stops() || side.record.refused().is_some() {
@@ -257,9 +261,13 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
         said.line()
     });
     let pace = side.steps.pace;
-    side.record
+    let handed = side
+        .record
         .handoff(trial.number, said, || clocks(pace, realtime()));
-    word
+    match handed {
+        Handed::Failed => Word::Failure,
+        Handed::Stands | Handed::Withheld => word,
+    }
 }
 
 /// The issuer's trials over `disk`, one behind the other, and then its closing scans. Each trial is fenced,

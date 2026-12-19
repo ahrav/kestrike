@@ -8,15 +8,16 @@
 //! abort status, as the fence would. The two sides' record directory is one, so the issuer's word file stands
 //! where the holder looks for it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use super::super::handoff::Handoff;
+use super::super::handoff::{Handoff, look};
 use super::super::issue::{fence, recorded};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
+use super::super::record::Handed;
 use super::super::reserve::Steps;
 use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp};
@@ -25,6 +26,7 @@ use super::{MS, PLAN, Rig, Stepped, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::gate_fixture::Reserving;
 
 /// The holder's clock in a run of both sides: each turn lets the issuer play and then turns the rig's clock, so
 /// the issuer finds the writes the holder's last round handed the device before the device runs them.
@@ -721,6 +723,159 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     );
     assert_eq!(words(&rig), [(standing, b"another file\n".to_vec())]);
     assert!(!rig.said().contains("WORD"), "{}", rig.said());
+}
+
+/// An issuer's trial 0 that reads `counted` over a region that holds one block stamped for the trial by the
+/// holder's run, with its line in the issuer's record and no hand-off made: the rig, the holder's side and the
+/// issuer's, and the word the hand-off is to hand.
+fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> (Side<'_>, Side<'_>, Handoff) {
+    let (mut writing, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    let mut table = rig.table(holder, 1);
+    take(&mut writing, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let device = &rig.pace.devices[0];
+    device.write_device(5 * BLOCK, &stamped(writing.nonce, 0, 5));
+    let (_, trial) = fenced(rig, &mut issuing, issuer, 0);
+    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    let word = Handoff {
+        trial: 0,
+        seed: 7,
+        holders: vec![writing.nonce],
+        issuer: issuing.nonce,
+        read: Word::Counted,
+    };
+    (writing, issuing, word)
+}
+
+/// Whether the holder's look finds a word that admits it behind trial 0.
+fn found(rig: &Rig, writing: &Side<'_>) -> bool {
+    let own = (writing.inputs.seed, writing.nonce);
+    look(&rig.dir, own, 0).word.is_some()
+}
+
+/// A word stands under its name only behind its `handoff` line. The record's file refuses that line, as the
+/// hand-off of a trial that read `counted` writes it: the word's file is staged under a name of its own and
+/// never given the word's, so the holder's look finds no word. Nothing is said, the hand-off fails the trial,
+/// and the side ends at a status other than 0 with the file's refusal.
+#[test]
+fn a_word_whose_handoff_line_the_record_refused_stands_nowhere_and_is_not_said() {
+    let (rig, doubles) = Rig::new();
+    let (writing, mut issuing, word) = counted(&rig, doubles);
+    issuing.record.file = std::fs::File::open("/dev/null").unwrap();
+    let clocks = || json!({"monotonic_ns": 0});
+    let handed = issuing.record.handoff(0, Ok(word.line()), clocks);
+    assert_eq!(handed, Handed::Failed);
+    let refused = issuing.record.refused().expect("the file's refusal");
+    let file = refused.starts_with("the record's file refused a line of ");
+    assert!(file, "{refused}");
+    let staged = format!("{}.part", Handoff::file_name(issuing.nonce, 0));
+    assert_eq!(words(&rig), [(staged, filed(&word).1)]);
+    assert!(
+        !found(&rig, &writing),
+        "the holder finds a word the issuer's record does not hold"
+    );
+    assert!(!rig.said().contains("WORD"), "{}", rig.said());
+    assert!(!issuing.end(), "a refused line ends the side unclean");
+}
+
+/// What stands at the word's name when the word is to take it is not replaced. A file, and then a link, comes
+/// to stand at the name behind the hand-off's look at it and its staging, where the hand-off reads its clocks.
+/// The rename that replaces nothing leaves it as it is: the record takes an `unpublished` line behind its
+/// `handoff` line, with why, the trial reads `failure`, nothing is said, the holder's look finds no word, and
+/// the side ends at a status other than 0.
+#[test]
+fn what_stands_at_the_words_name_when_the_word_takes_it_is_not_replaced() {
+    for linked in [false, true] {
+        let (rig, doubles) = Rig::new();
+        let (writing, mut issuing, word) = counted(&rig, doubles);
+        let standing = rig.dir.join(Handoff::file_name(issuing.nonce, 0));
+        let planted = Cell::new(false);
+        let clocks = || {
+            if !planted.replace(true) {
+                if linked {
+                    std::os::unix::fs::symlink("elsewhere", &standing).unwrap();
+                } else {
+                    std::fs::write(&standing, "another file\n").unwrap();
+                }
+            }
+            json!({"monotonic_ns": 0})
+        };
+        let handed = issuing.record.handoff(0, Ok(word.line()), clocks);
+        assert_eq!(handed, Handed::Failed, "linked: {linked}");
+        if linked {
+            let target = std::fs::read_link(&standing).unwrap();
+            assert_eq!(target, std::path::Path::new("elsewhere"));
+        } else {
+            assert_eq!(std::fs::read(&standing).unwrap(), b"another file\n");
+        }
+        let (_, lines) = rig.record("issuer");
+        let [_, _, handoff, unpublished] = lines.as_slice() else {
+            panic!("a header, a trial, its handoff line and an unpublished line: {lines:?}");
+        };
+        assert_eq!(handoff["handoff"]["word"], json!(word.line()));
+        let line = &unpublished["unpublished"];
+        let why = "the word's file was not put under its name: AlreadyExists";
+        assert_eq!(
+            (&line["trial"], &line["why"], &line["word"]),
+            (&json!(0), &json!(why), &json!("failure"))
+        );
+        assert!(!found(&rig, &writing), "linked: {linked}");
+        assert!(!rig.said().contains("WORD"), "{}", rig.said());
+        assert!(!issuing.end(), "a failed hand-off ends the side unclean");
+        let end = rig.record("issuer").1.pop().expect("the end line");
+        let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+        assert_eq!(end["counts"], counts, "linked: {linked}");
+    }
+}
+
+/// A word that stands behind a failed directory sync is recorded as standing. The record directory loses its
+/// read permission behind the word's staging, so the rename into it succeeds and the open for its sync is
+/// refused: the record takes an `unsynced` line behind the `handoff` line that holds the word, the word's file
+/// stands whole under its name, the word is said, the holder's look finds it, and the side ends at status 0.
+/// Under credentials that read a directory of that mode the case makes no such failure and says so.
+#[test]
+fn a_word_that_stands_behind_a_failed_directory_sync_is_recorded_as_standing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (rig, doubles) = Rig::new();
+    let (writing, mut issuing, word) = counted(&rig, doubles);
+    let mode = |bits: u32| {
+        std::fs::set_permissions(&rig.dir, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o300);
+    let read = std::fs::read_dir(&rig.dir).is_ok();
+    mode(0o700);
+    if read {
+        eprintln!("not run: these credentials read a directory of mode 0300");
+        return;
+    }
+    let clocks = || {
+        mode(0o300);
+        json!({"monotonic_ns": 0})
+    };
+    let handed = issuing.record.handoff(0, Ok(word.line()), clocks);
+    mode(0o700);
+    assert_eq!(handed, Handed::Stands);
+    let (_, lines) = rig.record("issuer");
+    let [_, _, handoff, unsynced] = lines.as_slice() else {
+        panic!("a header, a trial, its handoff line and an unsynced line: {lines:?}");
+    };
+    let (handoff, line) = (&handoff["handoff"], &unsynced["unsynced"]);
+    let file = filed(&word).0;
+    assert_eq!(
+        (&handoff["word"], &handoff["file"], &handoff["withheld"]),
+        (&json!(word.line()), &json!(file), &json!(null))
+    );
+    let why = "the word's file stands and its directory's sync failed: PermissionDenied";
+    assert_eq!(
+        (&line["trial"], &line["file"], &line["why"]),
+        (&json!(0), &json!(file), &json!(why))
+    );
+    assert_eq!(words(&rig), [filed(&word)]);
+    assert!(found(&rig, &writing), "the holder finds the word");
+    assert!(rig.said().ends_with(&format!("{}\n", word.line())));
+    assert!(
+        issuing.end(),
+        "a word that stands ends the side at status 0"
+    );
 }
 
 /// An issuer whose record refused a line hands no word: it starts no further trial itself, so it admits the

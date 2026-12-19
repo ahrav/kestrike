@@ -93,7 +93,9 @@
 //! `WORD other-keys <trial> seed=<hex> holder=<hex>[,<hex>] issuer=<hex> read=<counted|apart>`, each hex number
 //! sixteen digits behind `0x`. `holder=` lists the nonces of the stamps of that trial in the issuer's last
 //! image of the trial's region, at most sixteen: the issuer names the holder's run by what it read from the
-//! volume. The file appears under its name whole. Neither side sends it: the cell carries it into the holder's
+//! volume. The file appears under its name whole, by a rename that replaces nothing, and only behind the
+//! `handoff` line of the issuer's record that holds the word: a word the holder can find is one the issuer's
+//! record holds. Neither side sends it: the cell carries it into the holder's
 //! record directory under the same name, and puts it there whole. The holder looks for it there once its wait
 //! of the window and five seconds has passed, every 10 ms until the window and `KESTRIKE_FENCE_WORD_MS` behind
 //! its meeting, and at least once. It admits the next trial only on a word that names the trial just ended,
