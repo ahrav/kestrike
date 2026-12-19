@@ -4090,7 +4090,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by, start_by};
     use super::owner::{Shape, Storages, clean_stop, open, stop};
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -8844,8 +8844,13 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let launch = (&[][..], &[][..]);
-        let words =
-            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
+        let words = super::units::cased_words(
+            "unit",
+            1,
+            launch,
+            executable.to_str().unwrap(),
+            (case, super::subcommands::Started::Case),
+        );
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -11248,7 +11253,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11323,7 +11328,7 @@ fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -12073,7 +12078,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
@@ -18477,7 +18482,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
@@ -19256,7 +19261,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             pause: &|delay, _| std::thread::sleep(delay),
         };
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();

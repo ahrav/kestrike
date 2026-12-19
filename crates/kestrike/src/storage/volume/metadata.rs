@@ -1339,7 +1339,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Whether the journal cell holds no command; true when the volume is not open. The cell holds only suffix block
     /// writes and checkpoint-unit commands.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn journal_settled(&self) -> bool {
         !self.metadata.is_open() || self.metadata.commands[JOURNAL].is_none()
     }
