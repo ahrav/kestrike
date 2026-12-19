@@ -137,9 +137,9 @@ impl Desk {
         self.0.0.join(name)
     }
 
-    pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
+    pub(crate) fn put(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(name);
-        fs::write(&path, text).expect("the fixture file is written");
+        fs::write(&path, bytes).expect("the fixture file is written");
         path
     }
 
@@ -149,9 +149,15 @@ impl Desk {
         self.file(&text(samples), more)
     }
 
-    /// The tool's ending on a samples file of the bytes `samples`, with `more` as the words
+    /// The tool's ending on a samples file of the text `samples`, with `more` as the words
     /// behind the two files'.
     pub(crate) fn file(&self, samples: &str, more: &[&str]) -> Ended {
+        self.bytes(samples.as_bytes(), more)
+    }
+
+    /// The tool's ending on a samples file of the bytes `samples`, which need be no UTF-8, with
+    /// `more` as the words behind the two files'.
+    pub(crate) fn bytes(&self, samples: &[u8], more: &[&str]) -> Ended {
         let samples = self.put("samples.jsonl", samples);
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
         args.extend([

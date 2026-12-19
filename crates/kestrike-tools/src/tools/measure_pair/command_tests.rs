@@ -50,13 +50,15 @@ fn kind_rows(rows: &[&str]) -> Vec<String> {
 }
 
 /// The command's ending on the samples file `lines` with `--record` at the name `name` of
-/// `desk`, which is exit 0, and the record it wrote there, one JSON object.
+/// `desk`, which is exit 0, and the record it wrote there, one JSON object that holds no key
+/// twice.
 fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
     let path = desk.path(name);
     let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     let record = fs::read_to_string(&path).expect("the record stands");
-    (ended, json::parse(&record).expect("the record is JSON"))
+    let record = json::parse_unique(&record).expect("the record is JSON with no key twice");
+    (ended, record)
 }
 
 /// The large row is held to its own requests. The driver's fixture with two hits of the large
@@ -984,10 +986,10 @@ fn the_hit_gate_s_record_gives_its_start_in_exact_microseconds() {
     assert!(text.contains(zero), "{text}");
 }
 
-/// The SHA-256 of `text`'s bytes as 64 lowercase hexadecimal digits, from the measuring
-/// programs' own implementation of the digest, which the command does not take its digest from.
-fn sha256(text: &str) -> String {
-    crate::measure::sha256::hex(text.as_bytes())
+/// The SHA-256 of `bytes` as 64 lowercase hexadecimal digits, from the measuring programs' own
+/// implementation of the digest, which the command does not take its digest from.
+fn sha256(bytes: impl AsRef<[u8]>) -> String {
+    crate::measure::sha256::hex(bytes.as_ref())
 }
 
 /// The words in which the command refuses, behind its path, a samples file whose bytes have
@@ -1038,10 +1040,13 @@ fn the_record_names_the_sha_256_of_the_samples_file_s_bytes_for_both_forms() {
 }
 
 /// The hit gate's record names no run and no members, with a `--member` word as without one:
-/// its header names no run, and a `--member` word names a member of the lines alone.
+/// its header names no run, and a `--member` word names a member of the lines alone. Either
+/// record names the digest of the file's bytes and holds no key twice, and the lines under
+/// `--record` are those of the same words without it, each with the members the words name.
 #[test]
 fn the_hit_gate_s_record_names_no_run_and_no_members() {
     let desk = Desk::new();
+    let digest = format!("\"{}\"", sha256(text(&gate())));
     for (name, words) in [
         ("bare.json", &[][..]),
         ("membered.json", &["--member", "warm=1"]),
@@ -1055,9 +1060,14 @@ fn the_hit_gate_s_record_names_no_run_and_no_members() {
             !words.is_empty(),
             "{name}"
         );
+        assert_eq!(ended, desk.lines(&gate(), words), "{name}");
         let record = fs::read_to_string(&path).expect("the record stands");
-        let Ok(Value::Object(record)) = json::parse(&record) else {
-            panic!("{record} is no JSON object");
+        let Ok(record) = json::parse_unique(&record) else {
+            panic!("{record} is no JSON object of keys that each stand once");
+        };
+        assert_eq!(held(&record, &["samples_sha256"]), digest, "{name}");
+        let Value::Object(record) = record else {
+            panic!("{name}: the record is no object");
         };
         let stated = ["run", "members"].map(|member| record.get(member).is_some());
         assert_eq!(stated, [false, false], "{name}");
@@ -1065,16 +1075,22 @@ fn the_hit_gate_s_record_names_no_run_and_no_members() {
 }
 
 /// The digest of the bytes read, given as `--samples-sha256`, changes nothing: for each form's
-/// fixture the exit status, the lines and the notes are those without the word, and the record
-/// under the word holds the bytes of the record without it. A file that the command refuses
-/// for its content is refused in the same words under its own digest.
+/// fixture the exit status, the lines and the notes are those without the word, under the word
+/// alone and beside `--record`, and the record under the word holds the bytes of the record
+/// without it. A file that the command refuses for its content is refused in the same words
+/// under its own digest, whichever check refuses it: the choice of the form, the schedule of a
+/// driver's file, whose first two load rows change places, and the seeded draw of the hit
+/// gate's file, one of whose requests names the next record.
 #[test]
 fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
     let desk = Desk::new();
     for (form, lines) in [("driver", driver()), ("gate", gate())] {
-        let stated = sha256(&text(&lines));
+        let stated = sha256(text(&lines));
         let plain = desk.lines(&lines, &[]);
         assert_eq!(plain.code, 0, "{form}: {:?}", plain.err);
+        assert!(plain.out.starts_with("MEASURE "), "{form}: {}", plain.out);
+        let alone = desk.lines(&lines, &["--samples-sha256", &stated]);
+        assert_eq!(alone, plain, "{form}: under the digest alone");
         let (bare, under) = (desk.path(form), desk.path(&format!("{form}-stated")));
         let record = ["--record", bare.to_str().expect("UTF-8")];
         assert_eq!(desk.lines(&lines, &record), plain, "{form}");
@@ -1084,15 +1100,34 @@ fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
         let read = |path| fs::read_to_string(path).expect("the record stands");
         assert_eq!(read(&under), read(&bare), "{form}");
     }
-    let mut unformed = driver();
+    let (driver, mut drawn) = (driver(), gate());
+    let mut unformed = driver.clone();
     unformed[0] = unformed[0].replace("\"form\":2", "\"form\":1");
-    let refused = desk.lines(&unformed, &[]);
-    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
-    let stated = sha256(&text(&unformed));
-    assert_eq!(
-        desk.lines(&unformed, &["--samples-sha256", &stated]),
-        refused
-    );
+    let load = rows(&driver, "load").start;
+    let mut turned = driver.clone();
+    for place in [4, 5, 7] {
+        turned[load] = with(&turned[load], place, member(&driver[load + 1], place));
+        turned[load + 1] = with(&turned[load + 1], place, member(&driver[load], place));
+    }
+    drawn[9] = with(&drawn[9], 4, (number(&drawn[9], 4) + 1) % 4);
+    for (lines, content) in [
+        (unformed, "line 1 is no header of a samples form".to_owned()),
+        (
+            turned,
+            format!("line {}: is not the tape's load row", load + 1),
+        ),
+        (
+            drawn,
+            "sample 8: names another record than the seeded draw".to_owned(),
+        ),
+    ] {
+        let refused = desk.lines(&lines, &[]);
+        assert_eq!((refused.code, refused.out.as_str()), (1, ""), "{content}");
+        assert!(refused.err[0].ends_with(&content), "{:?}", refused.err);
+        let stated = sha256(text(&lines));
+        let under = desk.lines(&lines, &["--samples-sha256", &stated]);
+        assert_eq!(under, refused, "{content}");
+    }
 }
 
 /// Under `--samples-sha256` a samples file of other bytes than the digest's is refused at exit
@@ -1100,18 +1135,23 @@ fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
 /// no record. Two driver's files differ from the fixture in the header's run alone, which no
 /// line reads, one in one byte and one in two bytes exchanged: without the word each ends as
 /// the fixture does, so the digest alone refuses it. The hit gate's file with one digit of its
-/// last line's end changed, which reads without the word, is refused the same way.
+/// last line's end changed, which reads without the word, is refused the same way. The digest
+/// in the refusal is of the file's bytes as they stand: a driver's file whose first byte is
+/// 0xff, no UTF-8, is refused under the fixture's digest with the digest of those bytes. The
+/// fixture itself is refused under a digest one digit off its own, with no record asked.
 #[test]
 fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_and_no_record() {
     let desk = Desk::new();
     let (samples, record) = (desk.path("samples.jsonl"), desk.path("refused.json"));
-    let refused = |other: &str, stated: &str| {
+    let refusal = |read: &str, stated: &str| {
+        let words = other_bytes(read, stated);
+        [format!("measure-pair: {samples:?}: {words}")]
+    };
+    let refused = |other: &[u8], stated: &str| {
         let record = record.to_str().expect("UTF-8");
-        let ended = desk.file(other, &["--samples-sha256", stated, "--record", record]);
-        let words = other_bytes(&sha256(other), stated);
-        let refusal = format!("measure-pair: {samples:?}: {words}");
+        let ended = desk.bytes(other, &["--samples-sha256", stated, "--record", record]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-        assert_eq!(ended.err, [refusal]);
+        assert_eq!(ended.err, refusal(&sha256(other), stated));
         let entry = fs::symlink_metadata(record).expect_err("a refused input creates no record");
         assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
     };
@@ -1123,8 +1163,23 @@ fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_
         let other = driver.replacen("\"run\":\"fixture\"", &format!("\"run\":\"{run}\""), 1);
         assert_eq!(other.len(), driver.len(), "{run}");
         assert_eq!(desk.file(&other, &[]), read, "{run} reads without the word");
-        refused(&other, &sha256(&driver));
+        refused(other.as_bytes(), &sha256(&driver));
     }
+
+    let mut raw = driver.clone().into_bytes();
+    raw[0] = 0xff;
+    let unread = desk.bytes(&raw, &[]);
+    assert_eq!((unread.code, unread.out.as_str()), (1, ""));
+    let content = "line 1 is no JSON object";
+    assert!(unread.err[0].ends_with(content), "{:?}", unread.err);
+    refused(&raw, &sha256(&driver));
+
+    let own = sha256(&driver);
+    let digit = if own.ends_with('0') { '1' } else { '0' };
+    let off = format!("{}{digit}", &own[..63]);
+    let ended = desk.file(&driver, &["--samples-sha256", &off]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    assert_eq!(ended.err, refusal(&own, &off));
 
     let gate = gate();
     let mut later = gate.clone();
@@ -1135,20 +1190,21 @@ fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_
     later[last] = with(&later[last], 3, moved);
     let read = desk.lines(&later, &[]);
     assert_eq!(read.code, 0, "{:?}", read.err);
-    refused(&text(&later), &sha256(&text(&gate)));
+    refused(text(&later).as_bytes(), &sha256(text(&gate)));
 }
 
-/// The refusal of other bytes stands ahead of every refusal of the file's content, whichever
-/// form's reader refuses it. A first line longer than its bound, a first line that is no JSON
-/// object, a header of neither form, a driver's file with no closing line and a hit gate's
-/// file one line short of its header's plan are each refused for that content without the
-/// word, and under the digest of the driver's fixture for their bytes, in the words that name
-/// both digests.
+/// The refusal of other bytes stands directly behind the read of the file, ahead of every
+/// refusal of the file's content, whichever form's reader refuses it. A first line longer than
+/// its bound, a first line that is no JSON object, a header of neither form, a driver's file
+/// with no closing line and a hit gate's file one line short of its header's plan are each
+/// refused for that content without the word and under the digest of their own bytes, and
+/// under the digest of the driver's fixture for their bytes, in the words that name both
+/// digests.
 #[test]
 fn the_refusal_of_other_bytes_stands_ahead_of_every_refusal_of_the_file_s_content() {
     let desk = Desk::new();
     let driver = driver();
-    let stated = sha256(&text(&driver));
+    let stated = sha256(text(&driver));
     let headed = |first: String| {
         let mut lines = driver.clone();
         lines[0] = first;
@@ -1173,12 +1229,15 @@ fn the_refusal_of_other_bytes_stands_ahead_of_every_refusal_of_the_file_s_conten
             "the file holds 3199 samples where its header plans 3200",
         ),
     ] {
-        let ended = desk.lines(&lines, &[]);
-        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{content}");
-        assert!(ended.err[0].ends_with(content), "{:?}", ended.err);
+        let unread = desk.lines(&lines, &[]);
+        assert_eq!((unread.code, unread.out.as_str()), (1, ""), "{content}");
+        assert!(unread.err[0].ends_with(content), "{:?}", unread.err);
+        let own = sha256(text(&lines));
+        let under = desk.lines(&lines, &["--samples-sha256", &own]);
+        assert_eq!(under, unread, "{content}: under its own digest");
         let ended = desk.lines(&lines, &["--samples-sha256", &stated]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{content}");
-        let refusal = other_bytes(&sha256(&text(&lines)), &stated);
+        let refusal = other_bytes(&own, &stated);
         assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
     }
 }
@@ -1187,7 +1246,8 @@ fn the_refusal_of_other_bytes_stands_ahead_of_every_refusal_of_the_file_s_conten
 /// print the same lines and notes and give records that differ. Each record names its own
 /// file's run, a name with a quote and a backslash as the header states it, its own file's
 /// start, one microsecond behind the fixture's read back exactly, and the digest of its own
-/// file's bytes. Each names the header's members in the header's order.
+/// file's bytes. Each names the header's members in the header's order, once, and each file's
+/// lines under `--record` are its lines without it, every one with the header's members.
 #[test]
 fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_differ() {
     let desk = Desk::new();
@@ -1206,6 +1266,8 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
     ] {
         let (again, other) = recorded(&desk, lines, name);
         assert_eq!(again, ended, "{name}: no line and no note reads the member");
+        let unrecorded = desk.lines(lines, &[]);
+        assert_eq!(again, unrecorded, "{name}: the record changes no line");
         assert_eq!(other == record, *lines == first, "{name}");
         assert_eq!(held(&other, &["run"]), run, "{name}");
         assert_eq!(held(&other, &["zero_unix_us"]), start, "{name}");
@@ -1213,6 +1275,9 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
         assert_eq!(held(&other, &["samples_sha256"]), digest, "{name}");
         let members = r#"{"warm": 1, "depth": 8}"#;
         assert_eq!(held(&other, &["members"]), members, "{name}");
+        let membered = format!(", \"members\": {members}}}");
+        let carried = again.out.lines().all(|line| line.ends_with(&membered));
+        assert!(carried && !again.out.is_empty(), "{name}: {}", again.out);
     }
 }
 
