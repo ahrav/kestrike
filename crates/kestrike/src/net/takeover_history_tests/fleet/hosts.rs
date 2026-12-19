@@ -6046,10 +6046,13 @@ impl<'c> Fleet<'c> {
             self.swept = 0;
             let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
             let mut unanswered = false;
+            // `Recovered::sweep` holds the counts of a sweep over every object; a fence leaves the counts partial.
+            let mut cut = false;
             let from = self.round - self.host_start;
             for n in objects {
                 let cell = &self.cells[at];
                 if cell.fenced_tenure(tenure, &cell.record_read()) {
+                    cut = true;
                     break;
                 }
                 let cell = &self.cells[at];
@@ -6077,7 +6080,7 @@ impl<'c> Fleet<'c> {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }
-            (!unanswered).then_some((eligible, self.swept))
+            (!unanswered && !cut).then_some((eligible, self.swept))
         };
         self.planted |= share.owners != self.divisor(member);
         let host = self.topology.members[member].host;
