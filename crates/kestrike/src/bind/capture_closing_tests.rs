@@ -180,7 +180,9 @@ impl Bound {
     /// bind's reads reached each of the history's `steps`, `sighted`,
     /// taken inside the second capture, shows the record published and
     /// the device lock held, and after the bind the record is gone, both
-    /// locks are free and no driver file was written.
+    /// locks are free, no driver file was written and no device call was
+    /// made, so the refusal came ahead of the count of the namespace's open
+    /// files.
     fn rolled_back_at_the_second_capture(
         &self,
         fixture: &Fixture,
@@ -206,6 +208,11 @@ impl Bound {
             untouched(&self.binder),
             "{:?}",
             self.binder.kernel.writes.borrow()
+        );
+        assert_eq!(
+            *self.binder.kernel.disk.calls.borrow(),
+            Vec::<String>::new(),
+            "the refused bind made no device call"
         );
         assert_eq!(observed(fixture, BDF), (Some("nvme".into()), None));
     }
@@ -268,12 +275,14 @@ fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_bac
 /// so a bind whose second capture meets such a ring refuses under the
 /// rings' unread label and moves no driver. [`HOLDER`] takes the ring
 /// behind the early check, at the second capture's first count of entered
-/// tasks, so the first closing pass of that capture's first ring reading
-/// reads it, with the bind's record published and its device lock held.
-/// The bind rolls back: the record is gone, both locks are free and no
-/// driver file was written. Control: in the same history a ring over
-/// another file leaves the bind to publish its record and write the
-/// driver's files.
+/// tasks, and closes it at that capture's second count, so the first
+/// closing pass of the capture's first ring reading reads it and no later
+/// pass or reading does. The refused bind never takes that second count:
+/// it refuses in that pass, with its record published and its device lock
+/// held, and rolls back: the record is gone, both locks are free, no
+/// driver file was written and no device call was made. Control: in the
+/// same history a ring over another file leaves the bind to take the
+/// second count, publish its record and write the driver's files.
 #[test]
 fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_unread() {
     let ringed = |slot: &str| {
@@ -281,10 +290,13 @@ fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_u
         fixture.process(HOLDER);
         let sighted = Mutex::new(None);
         let count = fixture.host.proc.join("stat");
-        let steps = vec![Step::at(&count, "processes 1\n", || {
-            sight(&fixture, &sighted);
-            hold_ring(&fixture, &HOLDER.to_string(), RING, &ring_info(&[slot]));
-        })];
+        let steps = vec![
+            Step::at(&count, "processes 1\n", || {
+                sight(&fixture, &sighted);
+                hold_ring(&fixture, &HOLDER.to_string(), RING, &ring_info(&[slot]));
+            }),
+            Step::at(&count, "processes 1\n", || close_ring(&fixture)),
+        ];
         let bound = bound(&fixture, steps);
         (fixture, sighted, bound)
     };
@@ -307,12 +319,17 @@ fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_u
     );
     assert_eq!(
         (bound.made, *sighted.lock().unwrap()),
-        (1, Some((true, Err(io::ErrorKind::WouldBlock)))),
-        "control: the ring stood from the second capture's first count, record published"
+        (2, Some((true, Err(io::ErrorKind::WouldBlock)))),
+        "control: the ring stood from the second capture's first count to its second, record \
+         published"
     );
     assert!(
         mappings_path(&fixture.state_dir()).exists() && !untouched(&bound.binder),
         "control: the bind kept its record and wrote the driver's files"
+    );
+    assert!(
+        !bound.binder.kernel.disk.calls.borrow().is_empty(),
+        "control: the bind counted the namespace's open files"
     );
 }
 

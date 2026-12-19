@@ -13,23 +13,36 @@
 //! what it holds for one record stays under [`SCRATCH`] bytes whatever the
 //! table another process registered.
 //!
-//! procfs names a registered file by the last component of the path it was
-//! opened through, and through Linux 6.13 by nothing else; later kernels
-//! print the whole path. The pass matches that last component on every
-//! kernel, so it reports names, not nodes: a device registered through a
-//! node under another name is not reported, and a file elsewhere whose name
-//! is a device's is.
+//! Through Linux 6.13 procfs names a registered file by the name of the
+//! file's own directory entry and by nothing else. From Linux 6.14, by the
+//! kernel's source, it prints the file's path as the reader's root shows
+//! it. The pass matches the last component of that text on every kernel,
+//! so it reports names, not nodes: a device registered through a node
+//! under another name is not reported, and a file elsewhere whose name is
+//! a device's is. A device's node bound over a file of another name and
+//! opened there prints the node's name through Linux 6.13 and is reported.
+//! A kernel that prints paths prints that file's path while the mount
+//! stays attached, and the pass does not report the node. Beside the pass,
+//! the count of the namespace's open files
+//! ([`recount`](super::count::recount)) stands behind its block node, and
+//! no count stands behind its two character nodes.
 //!
-//! A slot whose text is `/` and no more shows no last component, and so
-//! does one whose text is `/` and the kernel's mark of a file with no link
-//! left. Through Linux 6.13 the kernel prints the root directory of a file
-//! system as `/`. A kernel that prints paths prints so the reader's own
-//! root directory and what stands at the root of a detached mount, which a
-//! file bound over a node and opened there does once its mount is
-//! detached, whatever the node's name. The pass reads no name from such a
-//! slot and cannot tell a device's node from a directory there, so it
-//! refuses the slot's table as unread: it neither reports the slot's file
-//! nor answers without it.
+//! A slot whose text is `/` and no more shows no last component, and
+//! neither does `/\040(deleted)`, as a kernel that prints paths prints a
+//! root whose opened name is gone and a file named ` (deleted)` under a
+//! root. Through Linux 6.13 the kernel prints `/` for the root directory
+//! of a file system and for a file whose directory entry has no name, as a
+//! pidfd from Linux 6.9 and a namespace's file have. By the kernel's
+//! source a file opened by handle has such an entry while no path connects
+//! it, and that file can be a device's node; and a kernel that prints
+//! paths prints `/` for the reader's own root directory and for what
+//! stands at the root of a mount with no parent, as a device's node bound
+//! over a file and opened there does once that mount is detached, whatever
+//! the file's name. The pass reads no name from such a slot and cannot
+//! tell a device's node from another file there, so it refuses the slot's
+//! table as unread: it neither reports the slot's file nor answers without
+//! it, whichever device it reads for. The refusal covers the detached form
+//! alone: the attached one stays the limit stated above.
 //!
 //! The pass finds a ring through a descriptor open on it, so it reports
 //! the files of rings some task holds as a descriptor. A ring whose every
@@ -807,7 +820,7 @@ impl Kernel {
 }
 
 /// What a kernel that prints a registered file's path appends to the path
-/// of a file with no link left, its space escaped.
+/// of a file whose opened name is gone, its space escaped.
 const DELETED: &str = "\\040(deleted)";
 /// What the line of a ring's `fdinfo` that counts its registered-file
 /// table starts with.
@@ -887,10 +900,10 @@ pub(super) enum Table {
     Short,
     /// The record cannot be read as a table: its count does not parse or
     /// passes [`COUNTED`] bytes, the last path component of a slot's text
-    /// passes [`CARRY`] bytes, a slot's text is a root alone, `/` with or
-    /// without the [`DELETED`] suffix, which shows no last component, or
-    /// the record ends inside a line behind the count, where a slot's name
-    /// may be cut. No later read is owed.
+    /// passes [`CARRY`] bytes, a slot's text is `/` or `/\040(deleted)` and
+    /// no more, which shows no last component, or the record ends inside a
+    /// line behind the count, where a slot's name may be cut. No later
+    /// read is owed.
     Unread,
 }
 
@@ -941,9 +954,12 @@ enum At {
 /// scan hands over a slot's last component whole or not at all.
 ///
 /// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
-/// alone, is a root. It shows no last component, and its file can be any,
-/// a claimed device's node among them, as the module documentation states.
-/// The scan hands over the empty name it reads behind that `/` and keeps,
+/// and no more, shows no last component, and its file can be any, a
+/// claimed device's node among them, as the module documentation states.
+/// The scan calls such a slot a root, though its text proves none. It
+/// tells a root by the bytes as the kernel printed them, ahead of the
+/// strips a name takes, so a name that is a carriage return alone is a
+/// name. It hands over the empty name it reads behind the `/` and keeps,
 /// to the end of the record, that it read a root: the record then reads as
 /// [`Table::Unread`], whatever else it lists.
 ///
@@ -971,8 +987,8 @@ struct Scan<'c> {
     empty: Option<bool>,
     /// Whether a slot-shaped line followed the count.
     listed: bool,
-    /// Whether a slot's text was a root alone, `/` with or without the
-    /// [`DELETED`] suffix, which shows no name.
+    /// Whether a slot's text was `/` and no more, or `/` and [`DELETED`]
+    /// and no more, which shows no name.
     rooted: bool,
     carry: &'c mut Vec<u8>,
 }
@@ -994,7 +1010,8 @@ impl<'c> Scan<'c> {
 
     /// Reads the next `piece` of the record and hands `keep` the name of
     /// each slot-shaped line that ends in it. Breaks where the record reads
-    /// as [`Table::Unread`] whatever follows.
+    /// as [`Table::Unread`] whatever follows, a root's line aside: the scan
+    /// reads on behind it, and [`end`](Self::end) answers for it.
     fn feed(&mut self, piece: &[u8], mut keep: impl FnMut(&[u8])) -> ControlFlow<()> {
         for &byte in piece {
             let ends = byte == b'\n';
@@ -1026,15 +1043,16 @@ impl<'c> Scan<'c> {
                 At::Colon if byte == b' ' => At::Text,
                 At::Text if byte == b'/' => At::Root,
                 At::Text | At::Root | At::Name if ends => {
-                    let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
-                    // A text of `/` alone, or of `/` and the mark of a file
-                    // with no link left, is a root: the name behind its
-                    // `/` is empty and names no file.
+                    // A root is told by the bytes as printed, ahead of
+                    // the strips below: `/` and no more, or `/` and the
+                    // mark and no more. The name behind its `/` is empty
+                    // and names no file.
                     if matches!(self.at, At::Root)
-                        && (name.is_empty() || name == DELETED.as_bytes())
+                        && (self.carry.is_empty() || self.carry.as_slice() == DELETED.as_bytes())
                     {
                         self.rooted = true;
                     }
+                    let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
                     keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
                     self.carry.clear();
                     self.listed = true;

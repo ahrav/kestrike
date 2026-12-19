@@ -1,6 +1,6 @@
 //! A ring reading's read of one ring's `fdinfo`: what a reader holds for a
 //! record of any length, and which records read as no table. Each case
-//! reads files of a fixture through the reader a bind runs, and two also
+//! reads files of a fixture through the reader a bind runs, and three also
 //! feed a scan a record in two pieces, cut at each of its bytes. The byte
 //! counts are those of the test allocator on the reading thread, taken
 //! from before the read, so the fixture's own text stands outside them.
@@ -466,10 +466,11 @@ fn each_closing_pass_reads_a_long_record_under_the_same_ceiling() {
     }
 }
 
-/// What Linux 6.12 prints for a ring whose table holds one file, in its
-/// last slot, whose text is `/`: every slot ahead of it is empty, and the
-/// table has as many slots as put the end of the reader's first piece
-/// between that `/` and its line end.
+/// A record made for its place of one byte: its last slot's text is `/`,
+/// every slot ahead of it is empty and printed as Linux 6.12 prints one,
+/// and the count of those slots and the width of the inode number in its
+/// short header put the `/` at the end of the reader's first piece and
+/// its line end at the start of the second.
 fn a_root_across_pieces() -> String {
     let ahead = |inode: usize, slots: usize| {
         let inode = "1".repeat(inode);
@@ -481,10 +482,14 @@ fn a_root_across_pieces() -> String {
         write!(record, "{:5}: /", slots - 1).unwrap();
         record
     };
-    // One more empty slot moves the `/` by a slot's line, and one more
-    // digit of the inode number moves it by a byte.
-    let slots = 1 + (CHUNK - ahead(1, 1).len()) / "    0: <none>\n".len();
-    let inode = 1 + CHUNK.saturating_sub(ahead(1, slots).len());
+    // The most slots whose lines fit the piece where the count takes one
+    // digit, then as many fewer as the count's own digits take; the inode
+    // number's digits fill what is left, a byte each.
+    let mut slots = 1 + (CHUNK - ahead(1, 1).len()) / "    0: <none>\n".len();
+    while ahead(1, slots).len() > CHUNK {
+        slots -= 1;
+    }
+    let inode = 1 + CHUNK - ahead(1, slots).len();
     let record = ahead(inode, slots) + "\nUserBufs:\t0\nPollList:\n";
     assert_eq!(
         record.find(": /\n").map(|slot| slot + 3),
@@ -494,60 +499,81 @@ fn a_root_across_pieces() -> String {
     record
 }
 
+/// What Linux 6.12.120 printed for a ring that held seven files
+/// registered, its descriptors on them closed: the directory `/dev`,
+/// `/dev/null`, a pipe's read end, a pidfd, a network namespace's file, a
+/// UNIX socket and the directory `/proc`. The two root directories, the
+/// pidfd and the namespace's file each print as `/`, and the pipe as no
+/// text.
+const PRINTED: &str = "pos:\t0\nflags:\t02000002\nmnt_id:\t17\nino:\t6535860\nSqMask:\t0x3\nSqHead:\t0\nSqTail:\t0\nCachedSqHead:\t0\nCqMask:\t0x7\nCqHead:\t0\nCqTail:\t0\nCachedCqTail:\t0\nSQEs:\t0\nCQEs:\t0\nSqThread:\t-1\nSqThreadCpu:\t-1\nSqTotalTime:\t0\nSqWorkTime:\t0\nUserFiles:\t7\n    0: /\n    1: null\n    2: \n    3: /\n    4: /\n    5: UNIX-STREAM\n    6: /\nUserBufs:\t0\nPollList:\nCqOverflowList:\nNAPI:\tdisabled\n";
+
 /// Records of a ring whose table holds a slot whose text is `/` and no
-/// more, each with what sets it apart: the slot alone, as a kernel that
-/// prints paths lists a table's one file; the slot behind empty ones,
-/// with the end of a piece of the read between its `/` and its line end;
-/// the slot ahead of one that names the namespace; and the slot with the
-/// kernel's mark of a file with no link left.
-fn roots() -> [(String, &'static str); 4] {
+/// more, or `/\040(deleted)` and no more, each with what sets it apart:
+/// the slot `/` alone, as a kernel that prints paths lists a table's one
+/// file; that slot behind empty ones, with the end of a piece of the read
+/// between its `/` and its line end; that slot ahead of one that names the
+/// namespace; the slot `/\040(deleted)` alone; and [`PRINTED`].
+fn roots() -> [(String, &'static str); 5] {
     let filled = |slots: &[&str]| ring_info_listing(Slots::Filled, slots);
     [
         (filled(&["/"]), "the table's one slot"),
         (
             a_root_across_pieces(),
-            "a root across two pieces of the read",
+            "the slot across two pieces of the read",
         ),
         (
             filled(&["/", "/dev/nvme1n1"]),
-            "a root ahead of the namespace's slot",
+            "the slot ahead of the namespace's",
         ),
-        (filled(&["/\\040(deleted)"]), "a root with no link left"),
+        (
+            filled(&["/\\040(deleted)"]),
+            "the slot with the kernel's mark",
+        ),
+        (PRINTED.to_owned(), "what Linux 6.12.120 printed"),
     ]
 }
+
+/// The kernel releases the cases read a record under: the fixture's own,
+/// which prints a table's count outside the ring's lock, and one that
+/// prints it under the lock.
+const RELEASES: [&str; 2] = [RELEASE, "6.15.0"];
 
 /// What one read of a ring's record through [`Reader::table`] answers for
 /// a reader that accepts the name `nvme1n1` alone, with the names it kept,
 /// on a host whose kernel release reads `release`.
-fn table(record: &str, release: &str) -> (Option<Table>, Vec<String>) {
+fn table(record: &str, release: &str) -> (Table, Vec<String>) {
     let fixture = Fixture::new(4096);
     fixture.file("proc/sys/kernel/osrelease", &format!("{release}\n"));
     hold_ring(&fixture, "4242", 5, record);
     let info = fixture.host.proc.join("4242/fdinfo/5");
     let matches = |name: &str| name == "nvme1n1";
     let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
-    let read = reader.table(&info).ok();
+    let read = reader.table(&info);
+    let read = read.expect("premise: the fixture's record is read to its end");
     (read, reader.names.into_iter().collect())
 }
 
-/// A slot whose text is `/` and no more names the root of a mount and
-/// shows no last component to match. A file bound over a node, opened
-/// there and registered prints so on a kernel that prints paths, once its
-/// mount is detached and whatever the node's name, and a directory
-/// registered at a mount's root prints the same text. A table with such a
-/// slot may hold the namespace's node, so one read of its record answers
-/// unread and never a whole table that lacks the name: with the slot
-/// alone, with the end of a piece of the read between its `/` and its
-/// line end, with a slot that names the namespace behind it, and with the
-/// kernel's mark of a file with no link left. The record cut into two
-/// pieces at each of its bytes reads as unread each time, and the scan
-/// hands over the empty name it read behind the `/` and no other.
+/// A slot whose text is `/` and no more shows no last component to match,
+/// and neither does `/\040(deleted)`. Through Linux 6.13 the kernel prints
+/// `/` for a file system's root directory and for a file whose directory
+/// entry has no name, as [`PRINTED`] holds; a kernel that prints paths
+/// prints it for what stands at the root of a mount with no parent, as a
+/// device's node bound over a file and opened there does once that mount
+/// is detached. A table with such a slot may hold the namespace's node, so
+/// one read of its record answers unread, and never a whole table that
+/// lacks the name or a short one a later read is owed: for each record of
+/// [`roots`], where the kernel counts under the ring's lock and where it
+/// does not. The record of the slot alone, cut into two pieces at each of
+/// its bytes, reads as unread each time, and the scan hands over the empty
+/// name it read behind the `/` and no other.
 #[test]
 fn one_read_of_a_record_whose_slot_is_a_root_alone_answers_unread() {
     for (record, shape) in roots() {
-        let (read, names) = table(&record, RELEASE);
-        println!("{shape}: one read of the record answered {read:?} and kept {names:?}");
-        assert_eq!(read, Some(Table::Unread), "{shape}");
+        for release in RELEASES {
+            let (read, names) = table(&record, release);
+            println!("{shape}, release {release}: one read answered {read:?} and kept {names:?}");
+            assert_eq!(read, Table::Unread, "{shape}, release {release}");
+        }
         assert_eq!(registered_files(&record, true), None, "{shape}");
     }
     let [(record, _), ..] = roots();
@@ -563,35 +589,53 @@ fn one_read_of_a_record_whose_slot_is_a_root_alone_answers_unread() {
 }
 
 /// A reading of the rings that meets a table with a slot whose text is
-/// `/` and no more has no answer: it refuses as unread, with no name,
-/// where the namespace's own slot follows the root's too, and the check
-/// prints the rings' unread label for it.
+/// `/` or `/\040(deleted)` and no more has no answer: it refuses as
+/// unread, with no name, where the namespace's own slot follows such a
+/// slot too, and the check prints the rings' unread label for it, not the
+/// label of a table listed short, on either kind of kernel.
 #[test]
 fn a_ring_reading_refuses_a_table_whose_slot_is_a_root_alone_as_unread() {
     for (record, shape) in roots() {
-        let fixture = Fixture::new(4096);
-        hold_ring(&fixture, "4242", 5, &record);
-        let reading = (fixture.host).registered_through(|name| name == "nvme1n1", false);
-        println!("{shape}: the reading of the rings answered {reading:?}");
-        assert_eq!(reading, Err(Unanswered::Unread), "{shape}");
-        assert_eq!(
-            reading.map_err(|cause| printed(ring_label(cause))),
-            Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned()),
-            "{shape}"
-        );
+        for release in RELEASES {
+            let fixture = Fixture::new(4096);
+            fixture.file("proc/sys/kernel/osrelease", &format!("{release}\n"));
+            hold_ring(&fixture, "4242", 5, &record);
+            let reading = (fixture.host).registered_through(|name| name == "nvme1n1", false);
+            println!("{shape}, release {release}: the reading answered {reading:?}");
+            assert_eq!(
+                reading,
+                Err(Unanswered::Unread),
+                "{shape}, release {release}"
+            );
+            assert_eq!(
+                reading.map_err(|cause| printed(ring_label(cause))),
+                Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned()),
+                "{shape}, release {release}"
+            );
+        }
     }
 }
 
-/// Controls of the root's refusal: a table with no such slot reads as it
-/// did. A slot under a directory hands over its last component, kept
-/// where it is the namespace's and passed where it is not, a slot of one
-/// component under a root among them; a node with no link left hands
-/// over its name without the kernel's mark; a name alone, as Linux 6.12
-/// prints a slot, is judged as it stands, and a slot with no text, as
-/// that kernel prints a registered pipe, names no device; and a slot
-/// behind another is judged as any other. A table of empty slots alone,
-/// which shows its count and no slot line, reads whole where the kernel
-/// counts under the ring's lock and short where it does not.
+/// Controls of the refusal: a table with no slot of those two texts reads
+/// as it did, where one read of its record answers whole and the reading
+/// answers with the names kept. A slot under a directory hands over its
+/// last component, kept where it is the namespace's and passed where it
+/// is not, under a root as well; a slot `/tmp/x` names no device, as a
+/// node bound over a file of another name prints on a kernel that prints
+/// paths while its mount stays attached, which the reading does not
+/// report; a node whose name is gone hands over its name without the
+/// kernel's mark; and a name alone, as Linux 6.12 prints a slot, is judged
+/// as it stands. A text that only begins as a root's is a name's: the
+/// mark as a file's whole name under a directory, the mark with a byte
+/// behind it under a root, and a carriage return behind the `/` or behind
+/// the mark, which the scan strips from a name and not from the text it
+/// tells a root by. A slot with no text, as Linux 6.12 prints a
+/// registered pipe, names no device, and a name on the line behind it is
+/// that line's. The two records with a carriage return, cut into two
+/// pieces at each of their bytes, read whole each time with the one empty
+/// name. A table of empty slots alone, which shows its count and no slot
+/// line, reads whole where the kernel counts under the ring's lock and
+/// short where it does not.
 #[test]
 fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
     let kept = vec!["nvme1n1".to_owned()];
@@ -600,17 +644,24 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
         (&["/dev/null"][..], &Vec::new()),
         (&["/nvme1n1"][..], &kept),
         (&["/null"][..], &Vec::new()),
+        (&["/tmp/x"][..], &Vec::new()),
         (&["/dev/nvme1n1\\040(deleted)"][..], &kept),
         (&["/nvme1n1\\040(deleted)"][..], &kept),
         (&["nvme1n1"][..], &kept),
         (&["null"][..], &Vec::new()),
+        (&["/dir/\\040(deleted)"][..], &Vec::new()),
+        (&["/\\040(deleted)x"][..], &Vec::new()),
+        (&["/\r"][..], &Vec::new()),
+        (&["/\\040(deleted)\r"][..], &Vec::new()),
         (&[""][..], &Vec::new()),
+        (&["", "nvme1n1"][..], &kept),
+        (&["", "/dev/nvme1n1"][..], &kept),
         (&["/srv/a", "/dev/nvme1n1"][..], &kept),
     ] {
         let record = ring_info_listing(Slots::Filled, slots);
         assert_eq!(
             table(&record, RELEASE),
-            (Some(Table::Whole), names.clone()),
+            (Table::Whole, names.clone()),
             "{slots:?}"
         );
         let fixture = Fixture::new(4096);
@@ -618,15 +669,70 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
         let reading = (fixture.host).registered_through(|name| name == "nvme1n1", false);
         assert_eq!(reading.as_ref(), Ok(names), "{slots:?}");
     }
+    for slot in ["/\r", "/\\040(deleted)\r"] {
+        let record = ring_info_listing(Slots::Filled, &[slot]);
+        assert!(
+            record.contains(&format!(": {slot}\n")) && slot.ends_with('\r'),
+            "premise: the carriage return stands directly ahead of the line end"
+        );
+        let record = record.as_bytes();
+        for cut in 0..=record.len() {
+            let (read, names) = scanned([&record[..cut], &record[cut..]]);
+            assert_eq!(
+                (read, names),
+                (Table::Whole, vec![String::new()]),
+                "{slot:?} cut into two pieces at byte {cut}"
+            );
+        }
+    }
     let empty = ring_info_listing(Slots::Filled, &["<none>"]);
     assert_eq!(
         table(&empty, "6.15.0"),
-        (Some(Table::Whole), Vec::new()),
+        (Table::Whole, Vec::new()),
         "a table of empty slots where the kernel counts under the ring's lock"
     );
     assert_eq!(
         table(&empty, RELEASE),
-        (Some(Table::Short), Vec::new()),
+        (Table::Short, Vec::new()),
         "a table of empty slots where it does not"
+    );
+}
+
+/// A record that ends in the first bytes of a slot's text, with no line
+/// end, shows a slot that may be cut, so it reads as unread on either
+/// kind of kernel and as no root: behind the space that follows a slot's
+/// colon, behind a `/` that begins its text, and inside the kernel's mark
+/// behind that `/`. The scan hands over the name of the whole slot ahead
+/// of the cut one and no other. A slot of one component under a root is
+/// held to the carry as any last component is: one of [`CARRY`] bytes
+/// reads whole, and one a byte longer reads as unread.
+#[test]
+fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
+    for cut in ["    1: ", "    1: /", "    1: /\\040(del"] {
+        let record = format!("UserFiles:\t2\n    0: a\n{cut}");
+        for release in RELEASES {
+            assert_eq!(
+                table(&record, release),
+                (Table::Unread, Vec::new()),
+                "{record:?}, release {release}"
+            );
+        }
+        assert_eq!(
+            scanned([record.as_bytes()]),
+            (Table::Unread, vec!["a".to_owned()]),
+            "{record:?}"
+        );
+    }
+    let under_a_root = |name: usize| format!("UserFiles:\t1\n    0: /{}\n", "n".repeat(name));
+    assert_eq!(
+        table(&under_a_root(CARRY), RELEASE),
+        (Table::Whole, Vec::new()),
+        "a component of {CARRY} bytes under a root"
+    );
+    assert_eq!(
+        table(&under_a_root(CARRY + 1), RELEASE),
+        (Table::Unread, Vec::new()),
+        "a component of {} bytes under a root",
+        CARRY + 1
     );
 }

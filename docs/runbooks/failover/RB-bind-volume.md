@@ -488,12 +488,15 @@ What the read does not see:
   take the required access, which step 2 tests, and run step 2 and this step again. These two lines also
   stand for a wait between two passes that the host refused the tool, as a system call policy over it can,
   and for a wait that eight interrupts in a row each left no shorter, as a policy that interrupts the
-  tool's sleep and runs none can. The rings' line of the two also stands for a ring's registered file
-  whose last path component is above 4,096 bytes as the kernel prints it, which a FUSE mount allows:
-  while that ring lives, each bind that meets it refuses. That line stands as well for a ring that holds
-  registered a file or a directory whose path the kernel prints as `/` and no more, as it prints a root,
-  or as `/` with its mark of a file with no link left: such a path shows the tool no name to tell the
-  volume's node by, so while that ring lives, each bind that meets it refuses.
+  tool's sleep and runs none can. The rings' line of the two also stands for a slot of a ring's table
+  that shows the tool no name to tell the volume's node by: a registered file whose last path component is
+  above 4,096 bytes as the kernel prints it, which a FUSE mount allows, and a slot the kernel prints as `/`
+  or as `/\040(deleted)` and no more. Through Linux 6.13 the kernel prints `/` for a file system's root
+  directory and for a file with no name of its own, a pidfd and a namespace's file among them; from Linux
+  6.14, by the kernel's source, it prints `/` for what stands at the root of a detached mount, which can be
+  a device's node. So a registration that has nothing to do with the volume refuses too, whichever volume
+  the bind names, and step 2 prints no line for such a slot: each bind that reads the slot refuses until
+  the ring's table no longer holds it.
   Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
