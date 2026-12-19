@@ -14,14 +14,14 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Unlocated, Untenured, command, located_by,
-    marked, unlisted,
+    Ahead, Left, NO_END, Reads, Steps, Unlocated, Untenured, command, located_by, marked, unlisted,
 };
 use super::super::owner::{Cpus, Refused};
+use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
-    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
-    handed, handoff_cleared, held_state, state_held,
+    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
+    discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
 };
 #[cfg(test)]
 use super::{Handing, handing};
@@ -303,6 +303,7 @@ impl Local {
     fn sighted(&self, record: &Recorded, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
         let located = || {
             let read = self.located(record.serial());
+            #[cfg(test)]
             tests::after_resolution();
             read
         };
@@ -587,6 +588,7 @@ impl Local {
     }
 
     /// `released_through` runs the release under `lock` with `kernel` as the seam that carries the product's writes and waits, and `left` as the time its caller has left for the wait behind the release's own bind.
+    #[cfg(test)]
     fn released_through(
         &self,
         lock: OwnerLock,
@@ -767,65 +769,27 @@ const ENDED_BOUND: &str = "the caller's end has passed or is unread behind the r
 const LATE_SHOWN: &str =
     "the read that showed the recorded device returned at or past the window's end";
 
-fn past((within, waited): (Duration, Duration), last: &str) -> String {
-    let (ms, spent) = (within.as_millis(), waited.as_millis());
-    format!(
-        "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
-    )
-}
-
 impl<K: Kernel> Restoring<'_, K> {
-    /// Where `self` found the function on `KERNEL_DRIVER`, `shown` reads once. After its own bind, `shown` retries while `sighted` reports that the driver is still listing the controller or namespace. Between attempts, `shown` waits for the shorter of `NODE_POLL` and the remaining window. Success requires `sighted` to match the serial to the recorded address, namespace, and geometry, followed by a driver-link read showing `KERNEL_DRIVER`. `shown` starts a retry only where the clock reads strictly before the window's end, and a retry's match counts only where the clock behind it reads before that end.
-    ///
-    /// # Errors
-    ///
-    /// The refusal's words: `UNLINKED` where the link left the kernel driver, else `UNSHOWN` with the last read's answer, and with the window's length where it passed.
     fn shown(&self) -> Result<(), String> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        let mut retry = false;
-        loop {
-            let first = Cell::new(true);
-            let ahead = || {
-                self.ahead()
-                    && (first.replace(false) && !retry || !self.bound.get() || {
-                        let (within, waited) = self.spent();
-                        waited < within
-                    })
-            };
-            let sighted = self.local.sighted(self.record, &ahead);
-            self.unended()?;
-            if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
-                return Err(UNLINKED.to_owned());
+        let linked = || host.0.driver_link(bdf).flatten().as_deref() == Some(KERNEL_DRIVER);
+        let read = shown_by(
+            &self.kernel,
+            self.bound.get(),
+            &|| self.ahead(),
+            || self.spent(),
+            |ahead| self.local.sighted(self.record, ahead),
+            linked,
+        );
+        read.map_err(|unshown| match unshown {
+            Unshown::Ended => self.ended(),
+            Unshown::Unlinked => UNLINKED.to_owned(),
+            Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
+            Unshown::Past(span, answer) => {
+                past(UNSHOWN, span, &format!("the last read answered {answer}"))
             }
-            let (answer, listing) = match sighted {
-                Ok(()) if !retry => return Ok(()),
-                Ok(()) => {
-                    let (within, waited) = self.spent();
-                    return match waited < within {
-                        true => Ok(()),
-                        false => Err(past((within, waited), LATE_SHOWN)),
-                    };
-                }
-                Err(unsighted) => unsighted,
-            };
-            let last = format!("the last read answered {answer}");
-            if !(self.bound.get() && listing) {
-                let late = retry.then(|| self.spent());
-                return match late.filter(|(within, waited)| waited >= within) {
-                    Some(late) => Err(past(late, &last)),
-                    None => Err(format!("{UNSHOWN}: the read answered {answer}")),
-                };
-            }
-            let (within, waited) = self.spent();
-            if waited < within {
-                self.kernel.settle((within - waited).min(NODE_POLL));
-            }
-            let (within, waited) = self.spent();
-            if waited >= within {
-                return Err(past((within, waited), &last));
-            }
-            retry = true;
-        }
+            Unshown::Late(span) => past(UNSHOWN, span, LATE_SHOWN),
+        })
     }
 
     /// `restored` forwards one of the guard's own writes behind a refused override, and names the write where the kernel refuses it.
@@ -836,15 +800,21 @@ impl<K: Kernel> Restoring<'_, K> {
     }
 
     fn unended(&self) -> Result<(), String> {
-        if self.ahead() {
-            Ok(())
-        } else if self.bound.get() {
-            Err(ENDED_BOUND.to_owned())
-        } else if self.unbound.get() {
-            Err(ENDED_UNBOUND.to_owned())
-        } else {
-            Err(ENDED.to_owned())
+        match self.ahead() {
+            true => Ok(()),
+            false => Err(self.ended()),
         }
+    }
+
+    fn ended(&self) -> String {
+        let ended = if self.bound.get() {
+            ENDED_BOUND
+        } else if self.unbound.get() {
+            ENDED_UNBOUND
+        } else {
+            ENDED
+        };
+        ended.to_owned()
     }
 
     /// `unfit` runs the admitted record's restore behind a refused override and returns the refusal's words. When `self` bound the function and the link shows the kernel driver, it writes the saved override once `shown` returns `Ok`. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, it writes `KERNEL_DRIVER` as the override and the recorded address to `bind`, and the saved override once a fresh read of the link shows the kernel driver and `shown` returns `Ok`. In every other state it writes nothing. The words name the first step of the restore that did not hold, and that the saved override stays unwritten.
@@ -926,7 +896,11 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             self.unended()
                 .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         }
-        match tests::control_write(path, value) {
+        #[cfg(test)]
+        let scripted = tests::control_write(path, value);
+        #[cfg(not(test))]
+        let scripted = None::<io::Result<()>>;
+        match scripted {
             Some(result) => result?,
             None => self.kernel.write(path, value)?,
         }
@@ -1101,9 +1075,26 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     std::process::exit(noted(status, case))
 }
 
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
+pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
+    match kinds {
+        Kinds::Measure => measured(),
+        Kinds::Owner => run("owner", owner_command),
+        Kinds::Start => run("start", start_command),
+        Kinds::Stop => run("stop", stop_command),
+    }
+}
+
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
+    measured();
+}
+
+fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));

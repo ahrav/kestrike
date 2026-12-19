@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::*;
+use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
@@ -701,24 +702,6 @@ const SLEEPER: &str =
 fn pids(directory: &Path) -> Vec<u32> {
     let read = fs::read_to_string(directory.join("pids")).unwrap();
     read.lines().map(|line| line.parse().unwrap()).collect()
-}
-
-fn gone(pid: u32) -> bool {
-    let limit = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < limit {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => return true,
-            Ok(stat)
-                if stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, rest)| rest.starts_with('Z')) =>
-            {
-                return true;
-            }
-            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-    false
 }
 
 #[test]
