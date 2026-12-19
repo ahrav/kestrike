@@ -320,10 +320,21 @@ fn runs(report: &Report, shard: u32) -> Vec<(Blocker, u64, Option<u64>)> {
         .collect()
 }
 
+/// The round of the takeover fence's mark of `host` on `shard`: the first `ReleaseAttach` of that host that advanced.
+fn marked(report: &Report, shard: u32, host: u64) -> Option<u64> {
+    use crate::failover::zone_loop::actuate::Verdict as Stepped;
+    (report.recon.outcomes.iter())
+        .find(|outcome| {
+            outcome.verdict == Stepped::Advance
+                && matches!(outcome.step, Step::ReleaseAttach { shard: of, host: by }
+                    if of.get() == shard && by.get() == host)
+        })
+        .map(|outcome| outcome.round)
+}
+
 /// The faulted shard's two holds as the hosts report them: each of H3, the first owner, and H0, its successor, begins
 /// to carry s3's entry in phase `Held` (the harness's `volumes::Held`) once, H3 in a report sealed no later than H0's.
-/// Both first appear in the reports of one seal, since H0's takeover holds within the report period of H3's hold, so
-/// the order is read from the sealing rounds and not from the log's order within a round. Returns those two rounds.
+/// Returns the sealing rounds of H3's and H0's first `Held` reports.
 fn held_by_both(report: &Report) -> (u64, u64) {
     let held: Vec<_> = (report.hosts.held.iter())
         .filter(|(.., shard)| *shard == S3)
@@ -338,9 +349,6 @@ fn held_by_both(report: &Report) -> (u64, u64) {
     (first, successor)
 }
 
-/// A stall the control plane reports healthy: H3 holds, H0 takes s3 over once and holds at its own device step, each
-/// host reports s3's entry in phase `Held` while it holds, the status names `DeviceFailureHold` in one continuous run
-/// from the first host's hold to the successor's recovery with no standby enrolled for H0, and nothing is provisioned.
 /// After the stall clears, H0's restart finds H3's recorded registration still holding and recovers the shard through
 /// its lineage arm: the shard ends served with a standby enrolled again and carries no blocker.
 #[test]
@@ -356,7 +364,13 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     // The declared hold: H3's Held status makes its agent declare itself unhealthy, so s3 alone is exempt.
     assert_eq!(report.hosts.exempt, BTreeSet::from([S3]));
     assert_eq!(report.volumes.retained, 0);
-    assert_eq!(moves(&report, S3), 1);
+    assert_eq!(
+        moves(&report, S3),
+        1,
+        "a stall the control plane reports healthy: H3 holds, H0 takes s3 over once behind the takeover fence's \
+         mark of H3 and holds at its own device step, each host reports s3's entry Held while it holds, and no \
+         standby is enrolled for H0 while it holds"
+    );
     let (first, held) = held_by_both(&report);
     let hold = Blocker::DeviceFailureHold;
     assert_eq!(entered(&report, S3), [hold]);
@@ -377,8 +391,26 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (first..=first_row_by(first)).contains(&from) && from < recovered && to == freed),
-        "{runs:?} after {first}"
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (held..=first_row_by(held)).contains(&from) && from < recovered && to == freed),
+        "the status names DeviceFailureHold in one run from the successor's hold to its recovery: the takeover \
+         fence ends H3's attach at H0's nomination, and H0's takeover commits and holds behind the fence's mark: \
+         {runs:?} after H3's hold at {first} and H0's at {held}"
+    );
+    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
+    assert!(
+        first < mark && mark < held,
+        "the fence's mark of H3 at {mark} stands between H3's hold at {first} and H0's at {held}"
+    );
+    let volume = report.shards[FAULTED].placement.volume;
+    let versions = oracles::versions_of(&report.evidence.volume_histories, volume);
+    let (_, last) = versions.last().expect("s3's volume record");
+    let ended = (last.latest_entry(crate::failover::sim::host(H3)))
+        .is_some_and(|(_, event)| event.kind == crate::failover::records::EventKind::Ended);
+    let pinned = (last.ended_pairs()).any(|recorded| recorded.host.get() == H3);
+    assert!(
+        !ended && !pinned,
+        "the run ends once the reclaim of H3's ended entry completed: H0 served after its restart, dropped H3's \
+         pair, and the settle phase waited for that reclaim"
     );
     let settled = &report.evidence.settled[FAULTED];
     assert!(settled.served && settled.blocker.is_none(), "{settled:?}");
@@ -404,17 +436,17 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     );
 }
 
-/// Control: a reconciler that keeps the `Standby` need of the held successor enrolls H3, the former owner, as s3's
-/// standby; H0 then reports itself unhealthy and H3 takes the shard back, which fails the at-most-once rule. The
-/// unplanted sibling moves the shard once.
 #[test]
-fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice() {
+fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice()
+{
     let rule = "a shard on a stalled volume changed hands more than once";
-    control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(1, rule);
+    control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice_on(
+        1, rule,
+    );
 }
 
 /// The checks of the test above on one root; the scheduled case runs root 2.
-fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(
+fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice_on(
     root: u64,
     rule: &'static str,
 ) {
@@ -422,8 +454,27 @@ fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twic
     let config = Config::stall(root).hostile(Plant::EnrollBack, FAULTED as u32);
     let report = run(&config).expect("a run inside the limits");
     assert!(report.planted);
-    let back = (report.recon.designations.iter()).any(|d| d.shard == S3 && d.host == H3);
-    assert!(back, "{:?}", report.recon.designations);
+    let named: Vec<_> = (report.recon.designations.iter())
+        .filter(|d| d.shard == S3)
+        .map(|d| (d.host, d.round))
+        .collect();
+    assert!(
+        named.iter().all(|&(host, _)| host != H3),
+        "the takeover fence's designation hold keeps the deposed H3 out of designation while its entry stays \
+         ended: {named:?}"
+    );
+    let held = (report.hosts.held.iter()).filter(|(.., shard)| *shard == S3);
+    let successor = held
+        .map(|&(round, host, _)| (round, host))
+        .find(|&(_, host)| host == H0)
+        .map(|(round, _)| round);
+    let successor = successor.expect("H0's hold of s3");
+    assert!(
+        named.first().is_some_and(|&(_, round)| round > successor),
+        "control: a reconciler that keeps the Standby need of the held successor enrolls a standby for H0 \
+         while it holds, H0's host reads unhealthy on its hold, and the shard moves again: {named:?} after H0's \
+         hold at {successor}"
+    );
     assert!(moves(&report, S3) >= 2);
     assert_eq!(hosts::expected(&report).rule(), Some(rule));
     assert_eq!(report.evidence.volumes.flips, 0);
@@ -454,16 +505,36 @@ fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_s
     assert_eq!(report.volumes.stalled, [S0]);
     assert_eq!(report.volumes.retained, 0);
     assert_eq!(report.hosts.exempt, BTreeSet::from([S0, S0 + 1, S0 + 2]));
-    let attempts: Vec<_> = (report.hosts.takeovers.iter())
+    let (waits, attempts): (Vec<_>, Vec<_>) = (report.hosts.takeovers.iter())
+        .partition(|attempt| attempt.refused.as_deref() == Some("Stopped"));
+    let tried: Vec<_> = (attempts.iter())
         .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
         .collect();
     assert_eq!(
-        attempts,
+        tried,
         [
             (S0, H3, Some("FirstReport")),
             (S0 + 1, H3, None),
             (S0 + 2, H5, None)
         ]
+    );
+    for attempt in &attempts {
+        let (shard, round) = (attempt.shard, attempt.round);
+        let mark = marked(&report, shard, H0).expect("the fence's mark of H0");
+        let stopped = waits.iter().filter(|wait| wait.shard == shard);
+        assert!(
+            mark < round
+                && stopped
+                    .clone()
+                    .all(|wait| wait.host == attempt.host && wait.round < round),
+            "shard {shard}: the standby's periods that end Stopped while the takeover fence waits for its mark of \
+             H0, at {mark}, end ahead of the takeover at {round}"
+        );
+    }
+    assert_eq!(
+        waits.len(),
+        (waits.iter()).filter(|wait| wait.shard <= S0 + 2).count(),
+        "every Stopped period is a standby's of one of H0's three shards"
     );
     // The restart over the stalled device and the successor's takeover each refuse at their first Report.
     let faulted = &report.shards[hosts::SHARED];
@@ -1654,7 +1725,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(2)
         }),
         ("control enroll-back root 2", &|| {
-            control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(
+            control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice_on(
                 2, moved,
             )
         }),

@@ -3269,7 +3269,7 @@
             "net::takeover_history_tests::fleet::volume_tests::an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_successor_s_restart",
             "net::takeover_history_tests::fleet::volume_tests::an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover",
             "net::takeover_history_tests::fleet::volume_tests::control_a_host_loss_reported_as_volume_loss_fails_host_loss_keeps_volume",
-            "net::takeover_history_tests::fleet::volume_tests::control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice",
+            "net::takeover_history_tests::fleet::volume_tests::control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice",
             "net::takeover_history_tests::fleet::volume_tests::control_a_store_whose_flip_left_the_displaced_volume_active_fails_the_stranded_rule",
             "net::takeover_history_tests::fleet::volume_tests::control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_the_untouched_rule",
             "net::takeover_history_tests::fleet::volume_tests::one_crash_cell_of_each_boundary_at_the_attach_record_the_spare_and_the_flip_is_reached_and_converges",

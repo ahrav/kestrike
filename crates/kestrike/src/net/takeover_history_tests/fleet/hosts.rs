@@ -5348,9 +5348,27 @@ impl<'c> Fleet<'c> {
     /// (`plan::reclaimable`). Between a replacement's flip and its first activation the record reads `E = 0` and
     /// the cell still runs the displaced volume: no reclaim is due there by the entries of either volume's record.
     /// A flip follows the write of its replacement's attach record, so the active volume's record is stored.
+    ///
+    /// For an `Ended` entry, `unwinding` defers the reclaim check while `VolumeRecord::ended_pairs` contains
+    /// `(event.host, event.seq)` and `Cell::held` contains the member corresponding to `record.owner`.
     pub(super) fn unwinding(&self) -> bool {
         use crate::failover::records::EventKind;
-        self.leftover(|_, event| event.kind == EventKind::Ended)
+        self.leftover(|at, record, volume, _, event| {
+            event.kind == EventKind::Ended && !self.held_owner_drops(at, record, volume, event)
+        })
+    }
+
+    fn held_owner_drops(
+        &self,
+        at: usize,
+        record: &ShardRecord,
+        volume: &records::VolumeRecord,
+        event: &crate::failover::records::AttachmentEvent,
+    ) -> bool {
+        let pinned = (volume.ended_pairs())
+            .any(|recorded| recorded.host == event.host && recorded.attach == event.seq);
+        let held = |member: usize| (self.cells[at].held.iter()).any(|(of, _)| *of == member);
+        pinned && self.member_of(record.owner).is_some_and(held)
     }
 
     /// Whether the record of a shard's active volume holds, at `E > 0`, a live attach of a down host outside the
@@ -5378,14 +5396,20 @@ impl<'c> Fleet<'c> {
                 host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
             })
         };
-        self.leftover(|host, event| event.kind == EventKind::Attach && down(host))
+        self.leftover(|_, _, _, host, event| event.kind == EventKind::Attach && down(host))
     }
 
     /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner
-    /// and standby roles whose latest entry `reads` true.
+    /// and standby roles whose latest entry satisfies `reads`.
     fn leftover(
         &self,
-        reads: impl Fn(Host, &crate::failover::records::AttachmentEvent) -> bool,
+        reads: impl Fn(
+            usize,
+            &ShardRecord,
+            &records::VolumeRecord,
+            Host,
+            &crate::failover::records::AttachmentEvent,
+        ) -> bool,
     ) -> bool {
         (0..self.cells.len()).any(|at| {
             let record = self.record_now(at);
@@ -5399,7 +5423,7 @@ impl<'c> Fleet<'c> {
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
                     .latest_entry(host)
-                    .is_some_and(|(_, event)| reads(host, event))
+                    .is_some_and(|(_, event)| reads(at, &record, &volume, host, event))
             })
         })
     }
