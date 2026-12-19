@@ -2565,9 +2565,6 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     }
 }
 
-/// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
-/// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
-/// carries an activated low word, and admits no standby.
 /// SPARE-CLOSES-ATTACH: a named spare closes the active volume to a standby's attach entry only while the receipt
 /// that records it as created names the generation after the shard record's. A receipt at the shard's own
 /// generation, as an earlier replacement leaves it once another volume's flip took that generation, closes
@@ -2633,6 +2630,9 @@ fn a_named_spare_closes_a_standby_entry_only_under_a_receipt_of_the_next_generat
     }
 }
 
+/// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
+/// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
+/// carries an activated low word. The fence blocks standby admission.
 #[test]
 fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     let gate = StandbyGate::qualified();
