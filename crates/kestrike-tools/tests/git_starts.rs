@@ -116,7 +116,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/measure_judge.rs", "launch"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
-    ("src/tools/measure_trace/linux/trace.rs", "run"),
+    ("src/tools/measure_trace/linux/trace.rs", "traced"),
     ("src/verify_receipts/starts.rs", "run"),
 ];
 
