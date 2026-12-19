@@ -169,14 +169,27 @@ block device.
   an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
-  another user owns or can write is exit 2. `--mutant` first judges the same
+  another user owns or can write is exit 2, and so is a receipt whose
+  directory, at the run's end, no longer stands where the run checked it: a
+  directory that was moved, with a link left at its old name, takes no
+  receipt. `--mutant` first judges the same
   evidence live, then applies the row's
   one-line mutant in a scratch copy and reruns the selection's tests through
   `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
   with the row's expected text, and exit 0 a surviving mutant. The head, the
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
-  are read as that commit holds them. An exact test is held to an `ok`
+  are read as that commit holds them. The judged commit holds the root
+  manifest, the lock file, the census's declaration and the lane's declared
+  inputs as regular files. The admission runs on the checkout and reads the
+  sources of each package there, so a checkout that holds an entry Git does
+  not track, an ignored one among them, under `crates/<name>/src`, or at
+  that directory's name, at the package's or at `crates`, is exit 2: commit
+  the entry or take it out of the checkout. An untracked entry elsewhere
+  refuses nothing. A judged commit that lists a link whose target is
+  absolute, passes above the top or names no regular file or directory of
+  that commit is exit 2 as well: a copy holds a link by its text and not by
+  what it leads to. An exact test is held to an `ok`
   outcome in the lane's receipt and under the judge's own target in the
   lane's run, which the command reads of the judged commit from Cargo's
   metadata: `lib` is the package's library, whatever its name, and every
