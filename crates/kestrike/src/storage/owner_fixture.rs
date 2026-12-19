@@ -781,6 +781,51 @@ pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storag
     storage
 }
 
+/// The largest supported object body spans `extents` extents.
+pub(crate) fn sequence_storage_serving(
+    extents: usize,
+    objects: usize,
+    read_ahead: u8,
+    read_ops: u32,
+    read_commands: u32,
+) -> Storage<TestPlatform> {
+    let units = 256 * extents * objects;
+    let slots = objects + 4;
+    let (fill_records, shards) = ([PUTS as usize], [slots]);
+    let index = IndexConfig {
+        fills: &fill_records,
+        batch_max: super::publish_tests::BATCH_MAX,
+        ..index_config(&shards, (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(units * super::IO_UNIT, slots);
+    volume.alloc_search_words = super::extent::work_bound(units as u64, slots, 64);
+    volume.block_roots = objects;
+    volume.read_ops = read_ops;
+    volume.read_ahead = read_ahead;
+    volume.read_commands = read_commands;
+    volume.record = super::record::RecordConfig {
+        chunk_len: CHUNK_LEN,
+    };
+    let mut config = StorageConfig {
+        engine_budget: 1 << 28,
+        body_cap: (extents - 1) * super::geometry::EXTENT_PAYLOAD as usize + SEQUENCE_LAST,
+        metadata_cap: Some(40),
+        lease_limit: 8,
+        object_rights: 8,
+        volume,
+        ..storage_config(slots)
+    };
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
+    let storage = storage_from(
+        &config,
+        &index,
+        TestPlatform::heap(super::publish_tests::PAGE),
+    );
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
 /// A device of `capacity` bytes over `storage` whose command table holds
 /// `depth` commands and whose read commands each span `span` bytes.
 pub(crate) fn device_shaped<'s, 'a>(

@@ -39,6 +39,12 @@ use super::session::Admitted;
 /// Retained chunks one request may hold: the [`BUFFERS_PER_READ`] backing buffers one fragment may span, and one more for each of up to [`MAX_READ_AHEAD`] commands ahead.
 const HELD_CHUNKS: usize = BUFFERS_PER_READ as usize + MAX_READ_AHEAD as usize;
 
+#[cfg(test)]
+thread_local! {
+    /// When `commanded == 0`, [`ServeCore::wants_grant`] requires at least `min(GRANT_ROUND, buffers)` free buffers.
+    pub(crate) static GRANT_ROUND: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The shortest guard between two hole rounds of one request, in microseconds: the guard before the first round since the request's receipt base advanced. A receipt mask that still shows the holes within the guard of the last round changes nothing, so a burst of gap ACKs resends each hole once, while a lost resend is repeated on the next mask after the guard. Each round the base stands through doubles the guard before the next, up to [`HOLE_GUARD_DOUBLINGS`] times.
 pub const HOLE_GUARD_US: u64 = 500;
 
@@ -1363,6 +1369,10 @@ impl ServeCore {
         let commanded = u32::from(serve.commanded);
         let held = u32::from(serve.held);
         let buffers = BUFFERS_PER_READ + u32::from(self.commands) - 1;
+        #[cfg(test)]
+        if commanded == 0 && buffers - held.min(buffers) < GRANT_ROUND.get().min(buffers) {
+            return false;
+        }
         !serve.ended
             && !serve.read_complete
             && commanded < u32::from(self.commands)
