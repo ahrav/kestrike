@@ -453,7 +453,7 @@ impl SuffixLog {
     }
 
     /// Whether admission is open: an append is recorded or refused, never left unrecorded.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

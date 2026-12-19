@@ -61,6 +61,8 @@
 {"enum":"net::driver::config::DriverError","variant":"Entries","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Slots","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Batch","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},
+{"enum":"net::driver::config::DriverError","variant":"BackoffCeiling","sites":[["net/driver/policy.rs","Bounds::new","eager"]],"state":"unmeasured"},
+{"enum":"net::driver::config::DriverError","variant":"SilenceFloor","sites":[["net/driver/policy.rs","Bounds::new","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Budget","sites":[["net/driver/mod.rs","Driver::new","value"],["net/driver/mod.rs","Driver::new","value"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Client","sites":[["net/driver/mod.rs","Driver::new","value"]],"state":"unmeasured"},
 {"enum":"net::driver::operation::Refusal","variant":"Busy","sites":[["net/driver/mod.rs","Driver::submit","path"],["net/driver/table.rs","Table::lend","path"]],"state":"unmeasured"},

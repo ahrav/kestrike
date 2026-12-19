@@ -2,7 +2,9 @@
 //! commit holds under the same id when a `contract-change` row new to the register names the
 //! record. [`base_contract`] reads the base from the checkout's own repository: each Git child runs
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
-//! environment, and without the variables that set Git's pathspec mode, so those modes change no
+//! environment, with `GIT_NO_REPLACE_OBJECTS=1`, so that a `refs/replace` entry of the repository
+//! stands in for no object of a commit, and without the variables that set Git's pathspec mode, so
+//! those modes change no
 //! judgment and end no admission. Both hold each record to the catalog's shape rule through
 //! [`malformed`] before
 //! they read a member of it, so an `id` and an `invariant` that are compared are texts of a record
@@ -161,9 +163,12 @@ pub struct Base {
     pub rows: HashSet<Text>,
 }
 
-/// `git_ended` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
+/// `git_ended` starts `git -C <top> <args>` through [`git::git_spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
-/// input, waits for it once and returns its end: its exit status and both streams.
+/// input, waits for it once and returns its end: its exit status and both streams. That starter
+/// sets `GIT_NO_REPLACE_OBJECTS=1`, so the child reads each object as the repository stores it:
+/// the admission and the pointer rule compare a head with the base's own project files, entries
+/// and blobs, whatever `refs/replace` entry the caller's repository holds.
 ///
 /// # Errors
 ///
@@ -174,7 +179,7 @@ pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Resul
     for name in GIT_PLACES {
         remove(&mut given, name);
     }
-    let started = git::spawned(&given, "git", |git| {
+    let started = git::git_spawned(&given, |git| {
         git.arg("-C")
             .arg(top)
             .args(args)
