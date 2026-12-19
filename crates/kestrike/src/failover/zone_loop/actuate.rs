@@ -332,7 +332,7 @@ pub enum Reason {
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
-    /// The fence reached its deadline, which uses `detach_settle_us.saturating_mul(FENCE_PERIODS)`.
+    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
     Fence,
 }
 

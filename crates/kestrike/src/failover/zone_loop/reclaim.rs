@@ -43,7 +43,6 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
-use crate::failover::zone_loop::config::FENCE_PERIODS;
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::pending;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
@@ -126,10 +125,11 @@ impl Fencing {
         }
     }
 
-    fn overdue(&self, floor: u64, settle_us: u64, at: u64) -> bool {
-        let bound = settle_us.saturating_mul(FENCE_PERIODS);
+    /// Whether `fence_us` (`ZoneBounds::fence_us`) has elapsed at `at` since the fence's start, which is no earlier
+    /// than `floor`.
+    fn overdue(&self, floor: u64, fence_us: u64, at: u64) -> bool {
         let from = self.from_us.map(|from| from.max(floor));
-        from.is_some_and(|from| at >= from.saturating_add(bound))
+        from.is_some_and(|from| at.saturating_sub(from) >= fence_us)
     }
 
     pub(super) fn stamp(&mut self, now_us: u64) {
@@ -474,8 +474,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
     /// `Unlisted` preserves `fencing.kept`. A clean listing taken `detach_settle_us` after the last request's return
     /// becomes the first kept listing, and one taken `detach_settle_us` after that returns `Settled`.
-    /// When `from_us` is set, the overdue deadline is `from_us.max(floor).saturating_add(bound)`, with `bound` the
-    /// saturating product `settle_us.saturating_mul(FENCE_PERIODS)`. At or after that deadline, the `Unlisted` path
+    /// When `from_us` is set, the fence is overdue once `ZoneBounds::fence_us`, `FENCE_PERIODS × detach_settle_us`,
+    /// has elapsed since `from_us.max(floor)`. From then on, the `Unlisted` path
     /// alarms `Fence` and `Listed` sets `overdue` to `true`.
     pub(super) fn fence(
         &mut self,
@@ -486,6 +486,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (shard, volume) = (witness.shard(), witness.volume());
         let config = self.bounds.config();
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
+        let fence_us = self.bounds.fence_us();
         let floor = tick.started_us.saturating_add(tick_us);
         let at = tick.surveyed_us;
         let fencing = self
@@ -495,7 +496,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !fencing.fences(witness) {
             *fencing = fencing.renewed(witness);
         }
-        let overdue = fencing.overdue(floor, settle_us, at);
+        let overdue = fencing.overdue(floor, fence_us, at);
         let reached = at.max(floor);
         let stopped = |fencing: &mut Fencing, reason| {
             fencing.reach(reached);
@@ -647,9 +648,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .fences
             .get(&shard)
             .filter(|fencing| fencing.stands(held));
-        fencing.is_some_and(|fencing| {
-            fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us)
-        })
+        fencing
+            .is_some_and(|fencing| fencing.overdue(floor, self.bounds.fence_us(), tick.surveyed_us))
     }
 }
 
