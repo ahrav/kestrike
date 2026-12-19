@@ -491,19 +491,42 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
     assert_eq!(named, Vec::<String>::new());
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let (head, start) = (
+        uncommented(include_str!("binding.rs")),
+        uncommented(include_str!("binding_start.rs")),
+    );
+    let forward = "volume.write_join = join;";
+    let control = uncommented(&format!("// {forward}\n/* {forward}\n/* */ */\nkept();\n"));
+    assert_eq!(control.trim(), "kept();", "a forward in a comment");
     for item in [
-        "volume.write_join = join;",
+        forward,
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
     ] {
-        assert_eq!(
-            include_str!("binding.rs").contains(item),
-            head_form,
-            "{item}"
-        );
-        assert!(!include_str!("binding_start.rs").contains(item), "{item}");
+        assert_eq!(head.contains(item), head_form, "{item}");
+        assert!(!start.contains(item), "{item}");
     }
+}
+
+/// `uncommented` strips line comments and nested block comments. It recognizes `//` and `/*` as comment openers even inside string literals.
+fn uncommented(source: &str) -> String {
+    let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
+    while let Some(next) = rest.chars().next() {
+        if rest.starts_with("/*") {
+            (depth, rest) = (depth + 1, &rest[2..]);
+        } else if depth > 0 && rest.starts_with("*/") {
+            (depth, rest) = (depth - 1, &rest[2..]);
+        } else if depth == 0 && rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else {
+            if depth == 0 {
+                code.push(next);
+            }
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    code
 }
 
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
