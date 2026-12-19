@@ -55,7 +55,9 @@
 //! received as the window allows, and the part measures what the receiving side admits. The hold is a limit
 //! of its own: a rate part of hits at `d` exchanges in flight moves at most `8 * d` DATA datagrams for each
 //! round trip of a receipt, so an object of `n` DATA datagrams takes `ceil(n / 8) - 1` such round trips
-//! inside its row. A rate part of a fill is not held: there the pinger sends, its own host's allowance stands
+//! inside its row at the least: a receipt that names fewer than a window's datagrams, and one that a later
+//! one has to cover, add to them in a row that still ends whole. A rate part of a fill is not held: there
+//! the pinger sends, its own host's allowance stands
 //! at the sender, and no window holds the DATA datagrams it has on the way to the responder, each exchange's
 //! whole run, `d * n` at the most. A transport
 //! that
