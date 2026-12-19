@@ -1,6 +1,6 @@
 //! The tests exercise takeover-fence refusals directly through `Reconciler` steps.
 
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::reconcile::{
     Deposition, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
@@ -88,8 +88,19 @@ fn mark(
     rows: [(u64, &[String]); 2],
     timing: Settle,
 ) -> Result<(), ReconcileError> {
+    mark_with(steps, witness, &[], rows, timing)
+}
+
+/// [`mark`] with `peers`, the instance the caller's directory lists for each host it names.
+fn mark_with(
+    steps: &mut Steps,
+    witness: &Deposition,
+    peers: &[Peer],
+    rows: [(u64, &[String]); 2],
+    timing: Settle,
+) -> Result<(), ReconcileError> {
     let listings = rows.map(|(at, instances)| Listing { at, instances });
-    steps.mark_deposed(&StandbyGate::qualified(), witness, &listings, timing)
+    steps.mark_deposed(&StandbyGate::qualified(), witness, peers, &listings, timing)
 }
 
 fn marked(store: &Shared) -> bool {
@@ -174,24 +185,78 @@ fn a_listing_that_shows_the_instance_of_a_gone_entry_writes_no_mark() {
     );
 }
 
-/// An attach entry that binds no instance covers no listed row: the record names no instance for C, so a listing
-/// that shows C's instance shows one no entry binds.
+/// C's attach entry binds no instance by its own field, and a listing shows C's instance. The entry binds the
+/// instance the caller's lookup names for C, as the owner's judges read it: the mark is written under a lookup
+/// that names the listed instance, and refused with no row for C or with a row that names another instance.
 #[test]
-fn a_listing_that_shows_the_instance_of_an_entry_that_binds_none_writes_no_mark() {
-    let (store, mut steps, witness) = ended();
-    rewrite_volume(&store, |volume| {
-        let standby = volume
-            .events
-            .iter_mut()
-            .find(|event| event.host == c_host());
-        standby.unwrap().instance = None;
-    });
-    let listed = [instance_of(c_host()).as_str().to_owned()];
-    let wrote = mark(&mut steps, &witness, [(15, &listed), (20, &listed)], SETTLE);
-    assert_eq!(
-        (wrote, marked(&store)),
-        (Err(ReconcileError::Conflict), false)
-    );
+fn an_entry_that_binds_no_instance_binds_the_listed_instance_its_hosts_lookup_names() {
+    let peer = |instance| Peer {
+        host: c_host(),
+        instance,
+    };
+    let listed = instance_of(c_host());
+    let lookups = [
+        (vec![peer(listed)], Ok(())),
+        (Vec::new(), Err(ReconcileError::Conflict)),
+        (
+            vec![peer(instance_of(d_host()))],
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            vec![peer(listed), peer(instance_of(d_host()))],
+            Err(ReconcileError::Conflict),
+        ),
+    ];
+    for (peers, expected) in lookups {
+        let (store, mut steps, witness) = ended();
+        rewrite_volume(&store, |volume| {
+            let standby = volume
+                .events
+                .iter_mut()
+                .find(|event| event.host == c_host());
+            standby.unwrap().instance = None;
+        });
+        let rows = [listed.as_str().to_owned()];
+        let wrote = mark_with(
+            &mut steps,
+            &witness,
+            &peers,
+            [(15, &rows), (20, &rows)],
+            SETTLE,
+        );
+        assert_eq!(
+            (wrote, marked(&store)),
+            (expected, expected.is_ok()),
+            "{peers:?}"
+        );
+    }
+}
+
+/// A lookup binds an instance only through an entry of the record: D has no entry on the volume, so a row of the
+/// lookup for D admits no listed instance, and neither does a row for C, whose entry binds its own.
+#[test]
+fn a_lookup_for_a_host_with_no_unbound_entry_admits_no_listed_instance() {
+    let unrecorded = instance_of(d_host());
+    for host in [d_host(), c_host()] {
+        let (store, mut steps, witness) = ended();
+        let peers = [Peer {
+            host,
+            instance: unrecorded,
+        }];
+        let rows = [unrecorded.as_str().to_owned()];
+        let wrote = mark_with(
+            &mut steps,
+            &witness,
+            &peers,
+            [(15, &rows), (20, &[])],
+            SETTLE,
+        );
+        assert_eq!(
+            (wrote, marked(&store)),
+            (Err(ReconcileError::Conflict), false),
+            "{host:?}"
+        );
+    }
 }
 
 #[test]
@@ -526,7 +591,7 @@ fn three_listings_write_no_mark() {
     let (store, mut steps, witness) = ended();
     let gate = StandbyGate::qualified();
     let listings = [15, 20, 25].map(|at| Listing { at, instances: &[] });
-    let wrote = steps.mark_deposed(&gate, &witness, &listings, SETTLE);
+    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE);
     assert_eq!(
         (wrote, marked(&store)),
         (Err(ReconcileError::Conflict), false)
