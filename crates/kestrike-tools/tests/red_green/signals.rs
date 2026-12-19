@@ -85,7 +85,15 @@ fn interrupt(fx: &Fixture, point: &Point<'_>) {
     } else {
         wait_for(ready);
         if ready.ends_with("grandchild.pid") {
-            assert_alive(pid_in(ready));
+            let worker = pid_in(ready);
+            assert_alive(worker);
+            let holder = pid_in(&ready.with_file_name("supervised.pid"));
+            let named = Stat::read(worker).expect("the worker's record reads");
+            assert_eq!(
+                named.map(|stat| stat.parent),
+                Some(holder),
+                "the worker {worker} is a child of the stand-in that holds the leg"
+            );
         }
         before();
         running.signal(signal);
