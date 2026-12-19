@@ -1722,35 +1722,45 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
 
 /// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
 /// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
-/// a listing that repeats a row in one form, and a listing that names a volume in two forms by its state, its
-/// status, its attachments, its capacity or its layout tag, that composition gives the tick's
-/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
+/// a listing that repeats a row in one form, its attachment entries in the same order or in another, and a
+/// listing that names a volume in two forms by its state, its status, its attachments, its capacity or its layout
+/// tag, that composition gives the tick's `complete.volumes`, and [`one_form`] alone tells the second row's form
+/// from the first's.
 #[test]
 fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
-    type Change = fn(&mut ListedVolume);
-    let cases: [(&str, bool, Option<Change>); 7] = [
+    type Change = fn(&mut ListedVolume, &mut ListedVolume);
+    let cases: [(&str, bool, Option<Change>); 8] = [
         ("a failed listing", false, None),
-        ("a row repeated in one form", true, Some(|_| {})),
+        ("a row repeated in one form", true, Some(|_, _| {})),
+        (
+            "a row repeated with its attachment entries in another order",
+            true,
+            Some(|first, second| {
+                let [one, other] = [1, 2].map(|number| instance(number).as_str().to_owned());
+                first.attachments = vec![one.clone(), other.clone()];
+                second.attachments = vec![other, one];
+            }),
+        ),
         (
             "the state",
             false,
-            Some(|row| row.condition.state = ListedVolumeState::Error),
+            Some(|_, row| row.condition.state = ListedVolumeState::Error),
         ),
         (
             "the status",
             false,
-            Some(|row| row.condition.status = VolumeStatus::Impaired),
+            Some(|_, row| row.condition.status = VolumeStatus::Impaired),
         ),
         (
             "the attachments",
             false,
-            Some(|row| row.attachments.push(instance(2).as_str().to_owned())),
+            Some(|_, row| row.attachments.push(instance(2).as_str().to_owned())),
         ),
-        ("the capacity", false, Some(|row| row.units += 1)),
+        ("the capacity", false, Some(|_, row| row.units += 1)),
         (
             "the layout tag",
             false,
-            Some(|row| row.layout = Some(layout())),
+            Some(|_, row| row.layout = Some(layout())),
         ),
     ];
     for (case, expected, change) in cases {
@@ -1758,7 +1768,7 @@ fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
         match change {
             Some(change) => {
                 let mut second = fixture.world.volumes[0].clone();
-                change(&mut second);
+                change(&mut fixture.world.volumes[0], &mut second);
                 fixture.world.volumes.push(second);
             }
             None => fixture.world.faults.volumes = true,

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
@@ -389,6 +390,50 @@ fn the_module_names_neither_the_state_directory_the_store_client_nor_the_table()
     }
 }
 
+/// No write: the module reaches nothing beside what [`report`] is handed. Its `use` lines are these nine. In its
+/// code, the lines outside them and outside its comments, the lower-case names that stand ahead of `::` are `cli`
+/// and `io` alone, `cli` names an exit code each time, and no line names a standard stream, a print macro or the
+/// one path the zone's bounds hold, the directory file's. A file, a lock, a process or a second sink therefore
+/// needs another import or another path, and either changes this case.
+#[test]
+fn the_module_reaches_nothing_beside_what_its_run_is_handed() {
+    let source = include_str!("verdict.rs");
+    let (imports, code): (Vec<&str>, Vec<&str>) = (source.lines())
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .partition(|line| line.starts_with("use "));
+    let handed = [
+        "use std::collections::BTreeMap;",
+        "use std::io::{self, Write};",
+        "use kestrike::failover::loss::Health;",
+        "use kestrike::failover::records::VolumeId;",
+        "use kestrike::failover::zone_loop::config::ZoneBounds;",
+        "use kestrike::failover::zone_loop::evidence::{VolumeCondition, VolumeMemory, loss_run};",
+        "use kestrike::failover::zone_loop::observe::one_form;",
+        "use kestrike::failover::zone_loop::sources::VolumeSource;",
+        "use crate::cli;",
+    ];
+    assert_eq!(imports, handed);
+    let mut opened = BTreeSet::new();
+    for line in &code {
+        for (at, _) in line.match_indices("::") {
+            let name = line[..at]
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .unwrap();
+            if name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                opened.insert(name);
+            }
+        }
+    }
+    assert_eq!(opened, BTreeSet::from(["cli", "io"]));
+    let code = code.join("\n");
+    let codes = code.matches("cli::EXIT_").count();
+    assert_eq!(code.matches("cli::").count(), codes);
+    for name in ["stdout", "stderr", "print", "directory"] {
+        assert!(!code.contains(name), "{name}");
+    }
+}
+
 #[test]
 fn the_command_line_takes_the_word_with_its_configuration() {
     let words = [
@@ -406,9 +451,11 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 /// No write: no case may run the binary's `verdict` over a configuration that loads, since it would call the
 /// provider, so this case reads the binary's text. `fn main` ends in the dispatch that hands the word to
 /// `fn verdict`, calls each command's function there alone, and names neither the state directory, the table nor
-/// the service's run. `fn verdict` is held whole: it hands `verdict::report` the zone's bounds, the volume
+/// the service's run. Ahead of the dispatch `fn main` is held whole: it parses the command line and loads the
+/// configuration, and it returns early for a refused one alone, so no statement there ends the word's run or
+/// writes ahead of it. `fn verdict` is held whole: it hands `verdict::report` the zone's bounds, the volume
 /// listing, the boot clock and standard output, names a failed clock on standard error and returns the run's own
-/// exit code. An edit of `fn verdict` therefore changes this case with it.
+/// exit code. An edit of `fn main` or of `fn verdict` therefore changes this case with it.
 #[test]
 fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and_returns_its_code()
 {
@@ -430,6 +477,36 @@ fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and
     for name in ["State", ".state", "aws::", "run::"] {
         assert!(!entry.contains(name), "fn main: {name}");
     }
+    let ahead = [
+        "    let args: Result<Vec<String>, _> = std::env::args_os()",
+        "        .skip(1)",
+        "        .map(std::ffi::OsString::into_string)",
+        "        .collect();",
+        "    let parsed = args",
+        "        .map_err(|arg| format!(\"argument {arg:?} is not valid UTF-8\"))",
+        "        .and_then(|args| cli::parse(&args));",
+        "    let command = match parsed {",
+        "        Ok(command) => command,",
+        "        Err(error) => {",
+        "            cli::report(format_args!(\"{error}\\n{}\", cli::USAGE.trim_end()));",
+        "            return ExitCode::from(cli::EXIT_CONFIG);",
+        "        }",
+        "    };",
+        "    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =",
+        "        &command;",
+        "    let service = match config::load(config) {",
+        "        Ok(service) => service,",
+        "        Err(error) => {",
+        "            cli::report(format_args!(\"{}: {error}\", config.display()));",
+        "            return ExitCode::from(cli::EXIT_CONFIG);",
+        "        }",
+        "    };",
+        "",
+    ];
+    assert_eq!(
+        entry.strip_suffix(&dispatch.join("\n")),
+        Some(ahead.join("\n").as_str())
+    );
     let command = [
         "    let (_, mut volumes) =",
         "        aws::listings(service).expect(\"config::load accepted the zone's listings\");",

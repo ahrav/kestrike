@@ -22,7 +22,8 @@
 //!   `VolumeSource::volumes` alone, one call, and its one sink is the writer it is handed. Of the configuration it
 //!   takes the zone's bounds alone, which hold neither the state directory's path nor the store table's name, so
 //!   it opens neither; it takes no lock, reads no watermark and publishes no status. A case of this crate holds
-//!   this file's text free of the names that reach them.
+//!   this file's text free of the names that reach them, and a second holds its `use` lines whole and `io` and
+//!   the exit codes of `cli` as the only modules its code names.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
