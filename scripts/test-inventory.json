@@ -95,6 +95,21 @@
         "storage::volume::helpers_model::the_current_attempt_adopts_its_terminal_once"
       ]
     },
+    "hosted_model": {
+      "target": "kestrike",
+      "tests": [
+        "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
+        "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
+        "native::hosted::lock::hosted_model::a_stop_answers_every_waiter_and_refuses_every_later_submit",
+        "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
+        "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
+        "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
+        "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
+        "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+        "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
+        "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline"
+      ]
+    },
     "kept_model": {
       "target": "kept_threads",
       "tests": [
@@ -2347,6 +2362,8 @@
             "net::coverage_tests::removing_a_sole_covering_row_fails_coverage_and_names_its_pairs",
             "net::coverage_tests::the_model_declares_the_factor_table_and_its_one_constraint",
             "net::coverage_tests::the_rows_cover_every_satisfiable_pair_over_the_whole_product",
+            "net::driver::table_sequences_tests::every_sequence_of_six_calls_keeps_the_table_bounded_and_each_ticket_to_its_own_request",
+            "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",

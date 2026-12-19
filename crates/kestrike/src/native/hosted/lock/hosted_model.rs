@@ -1,0 +1,692 @@
+//! Loom model of the handle's lock: callers and a polling actor run the production [`Shared`] over Loom's mutex and conditions and the model's own [`Timer`], and each kernel is checked over every schedule, or over every schedule within its preemption bound.
+//!
+//! The timer. Loom's timed wait returns at a signal alone, so whether a deadline comes is the model's choice, one [`Mode`] for each history. Under `Expiring` a wait with a deadline returns at once, the lock held throughout, with the clock at that deadline. Under `Signalled` no deadline comes and a wait returns at a signal alone. A wait with no deadline, the polling side's idle, blocks for a signal under both modes. The clock and the marks a history leaves for its checks are plain words, so a read or a write of one is no scheduling point: Loom 0.7.2 switches threads at a lock's acquisition, at a condition's wait and notify and at a thread's join and end, so a mark stored behind a call that ends with its section is stored in the same step as that section, and the marks read behind a refused submit, which signals no condition, are read in the step of the section that refused it.
+//!
+//! The polling actor is a thread on the production polling side. Each turn it drains the work into storage with room for twice the table's entries, answers each started request `Complete` followed by its retirement, and publishes; it idles with no deadline between turns and ends with the turn that finds admission closed.
+//!
+//! Every request is a get marked by its `intended_us`, with a deadline `WAIT_US` behind the clock read at its submit. A reader checks each terminal it takes: the mark is its own request's, the instants stand in order, a completion was published ahead of the deadline, and an expiry is stamped at `max(deadline_us, clock_us)`, where `clock_us` records the clock after `submit` succeeds. It then returns the terminal and reads the ticket again, which is gone.
+//!
+//! Kernels, over a table of one entry unless stated:
+//!
+//! - Callers: two callers of two requests each, a submit refused `Busy` counted and not repeated. With a polling actor under `Signalled` every request is read `Complete`; with none under `Expiring` every request is read `Expired`; with one under `Expiring` each request is read as one of the two, and the late results counted are exactly the completions published behind an expiry. At the end no entry is in use and the `Busy` count is the model's.
+//! - Readers: one request and two waiters of its ticket. Its terminal is published by a polling actor beside the waiters, or by one polling turn ahead of them with the clock then moved to the deadline or past it, or written by a take of the model's thread at the deadline beside them. Exactly one reader takes the terminal and every other reads `Gone`.
+//! - Stop: a table of two entries, two callers of one request each and a polling actor that starts requests and publishes nothing, under `Signalled`. The model's thread closes admission and stops. Every caller whose submit was taken reads `Stopped`, every other submit is refused `Stopped`, and so is one behind the stop. Two entries are the least that hold two waiters apart: the waiters of one ticket wake each other, since the one that takes the terminal signals its entry.
+//! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
+//!
+//! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), and a wait that gives its timer no deadline (callers with no polling actor).
+//!
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
+//!
+//! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex as Plain};
+
+use loom::sync::{Condvar, MutexGuard};
+use loom::thread;
+
+use super::{Report, Shared, Submitted, Timer};
+use crate::net::driver::table::{Done, Table, Taken, Ticket, Work};
+use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
+
+const PREEMPTION_BOUND: usize = 3;
+
+/// The callers of the callers kernel and the requests of each.
+const CALLERS: u64 = 2;
+const REQUESTS: u64 = 2;
+
+/// How far behind the clock read at its submit a request's deadline stands.
+const WAIT_US: u64 = 10;
+
+const KEY: [u8; 32] = [0; 32];
+
+/// Whether a deadline comes in a history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Every wait with a deadline returns at once with the clock at that deadline.
+    Expiring,
+    /// No deadline comes: a wait returns at a signal alone.
+    Signalled,
+}
+
+/// The model's timer, with the marks a history leaves for its checks. Every field is a plain word.
+struct Clock {
+    mode: Mode,
+    now_us: AtomicU64,
+    /// The waits with a deadline that stand in a condition: the callers', since the polling side idles with none.
+    blocked: AtomicUsize,
+    /// The reuse kernel's first request: its terminal's return has returned.
+    returned: AtomicBool,
+    /// The reuse kernel's first request: the section that reported its retirement has returned.
+    retired: AtomicBool,
+}
+
+impl Timer for Clock {
+    fn now_us(&self) -> u64 {
+        self.now_us.load(Relaxed)
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        if until_us == u64::MAX {
+            return wake.wait(table).unwrap();
+        }
+        if self.mode == Mode::Expiring {
+            self.now_us.fetch_max(until_us, Relaxed);
+            return table;
+        }
+        self.blocked.fetch_add(1, Relaxed);
+        let table = wake.wait(table).unwrap();
+        self.blocked.fetch_sub(1, Relaxed);
+        table
+    }
+}
+
+/// Each required witness must appear in at least one explored schedule.
+#[derive(Default)]
+struct Witnesses(Plain<Vec<&'static str>>);
+
+impl Witnesses {
+    fn note(&self, witness: &'static str, shown: bool) {
+        let mut noted = self.0.lock().unwrap();
+        if shown && !noted.contains(&witness) {
+            noted.push(witness);
+        }
+    }
+
+    fn require(&self, witnesses: &[&str]) {
+        let noted = self.0.lock().unwrap();
+        for witness in witnesses {
+            assert!(noted.contains(witness), "no schedule showed {witness}");
+        }
+    }
+}
+
+fn explore_bounded(kernel: impl Fn(&Witnesses) + Sync + Send + 'static) -> Arc<Witnesses> {
+    let witnesses = Arc::new(Witnesses::default());
+    let noted = Arc::clone(&witnesses);
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(PREEMPTION_BOUND);
+    builder.check(move || kernel(&noted));
+    witnesses
+}
+
+fn explore(kernel: impl Fn(&Witnesses) + Sync + Send + 'static) -> Arc<Witnesses> {
+    let witnesses = Arc::new(Witnesses::default());
+    let noted = Arc::clone(&witnesses);
+    loom::model(move || kernel(&noted));
+    witnesses
+}
+
+fn shared(entries: u32, mode: Mode) -> Arc<Shared<Clock>> {
+    let limits = Limits {
+        metadata_cap: 1,
+        body_cap: 1,
+    };
+    let clock = Clock {
+        mode,
+        now_us: AtomicU64::new(0),
+        blocked: AtomicUsize::new(0),
+        returned: AtomicBool::new(false),
+        retired: AtomicBool::new(false),
+    };
+    Arc::new(Shared::new(Table::new(entries, limits), clock))
+}
+
+/// The model uses `intended_us` as a request's mark, so a terminal names the request it ends.
+#[derive(Clone, Copy)]
+struct Asked {
+    mark: u64,
+    deadline_us: u64,
+    /// `clock_us` records the clock after `submit` succeeds. The model expects an expiry at the later of `deadline_us` and `clock_us`.
+    clock_us: u64,
+    submitted: Submitted,
+}
+
+/// `ask` measures the `WAIT_US` deadline interval from the caller's clock read before `submit`.
+fn ask(shared: &Shared<Clock>, mark: u64) -> Result<Asked, Refusal> {
+    let deadline_us = shared.now_us() + WAIT_US;
+    match shared.submit(KEY, Request::Get, mark, deadline_us) {
+        Ok(submitted) => Ok(Asked {
+            mark,
+            deadline_us,
+            clock_us: shared.now_us(),
+            submitted,
+        }),
+        Err(refused) => Err(refused.cause),
+    }
+}
+
+fn own(asked: &Asked, done: &Done) -> Outcome {
+    let (terminal, end_us) = (done.terminal(), done.end_us());
+    assert_eq!(
+        terminal.intended_us, asked.mark,
+        "a caller read another request's terminal"
+    );
+    assert!(
+        terminal.attempted_us <= terminal.decided_us && terminal.decided_us <= end_us,
+        "a terminal's instants stand out of order"
+    );
+    let due_us = asked.deadline_us.max(asked.clock_us);
+    match terminal.outcome {
+        Outcome::Complete => assert!(
+            end_us < asked.deadline_us,
+            "a completion published at or after its deadline"
+        ),
+        Outcome::Expired => assert_eq!(
+            (terminal.decided_us, end_us),
+            (due_us, due_us),
+            "an expiry stamped away from its deadline"
+        ),
+        Outcome::Stopped => {}
+        outcome => panic!("no actor of the model ends a request {outcome:?}"),
+    }
+    terminal.outcome
+}
+
+/// A ticket's terminal leaves the table once: behind its release, a second take reads `Gone`.
+fn settle(shared: &Shared<Clock>, asked: &Asked, taken: Taken) -> Outcome {
+    let Taken::Done(done) = taken else {
+        panic!("the reader of a request found no terminal: {taken:?}");
+    };
+    let outcome = own(asked, &done);
+    shared.release(done);
+    let again = shared.take(asked.submitted.ticket);
+    assert!(
+        matches!(again, Taken::Gone),
+        "a completion left the table twice"
+    );
+    outcome
+}
+
+fn found(shared: &Shared<Clock>, asked: &Asked, taken: Taken) -> Option<Outcome> {
+    match taken {
+        Taken::Gone => None,
+        taken => Some(settle(shared, asked, taken)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Polling {
+    /// Pairs each terminal with its retirement in one `publish` call.
+    Production,
+    /// Publishes a turn's terminals in one `publish` call and its retirements in the next.
+    RetiresApart,
+    /// Keeps each started request in `held` for the actor's lifetime.
+    Silent,
+    /// The control publishes each terminal with waiter signaling disabled.
+    WithoutWake,
+}
+
+struct Actor {
+    polling: Polling,
+    work: Vec<Work>,
+    reports: Vec<Report>,
+    retirements: Vec<Report>,
+    held: Vec<Work>,
+    /// The marks of the requests the actor answered.
+    answered: Vec<u64>,
+}
+
+impl Actor {
+    fn new(shared: &Shared<Clock>, polling: Polling) -> Self {
+        let room = 2 * shared.waiters.len();
+        Self {
+            polling,
+            work: Vec::with_capacity(room),
+            reports: Vec::with_capacity(room),
+            retirements: Vec::with_capacity(room),
+            held: Vec::new(),
+            answered: Vec::new(),
+        }
+    }
+
+    /// Returns whether the turn found admission closed.
+    fn turn(&mut self, shared: &Shared<Clock>) -> bool {
+        let (now_us, closed) = shared.drain(&mut self.work);
+        if self.polling == Polling::Silent {
+            self.held.append(&mut self.work);
+            return closed;
+        }
+        for next in self.work.drain(..) {
+            let Work::Start { started, submit } = next else {
+                panic!("the model cancels no request, yet a turn's work held {next:?}");
+            };
+            self.answered.push(submit.intended_us);
+            let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+            self.reports.push(Report::Ended { started, terminal });
+            let after = match self.polling {
+                Polling::RetiresApart => &mut self.retirements,
+                _ => &mut self.reports,
+            };
+            after.push(Report::Retired { started });
+        }
+        // The table takes each report of a polling actor that answers each start once.
+        let refused = match self.polling {
+            Polling::WithoutWake => publish_without_wake(shared, &mut self.reports),
+            _ => shared.publish(&mut self.reports),
+        };
+        assert_eq!(refused, 0, "the table refused a terminal of the turn");
+        if !self.retirements.is_empty() {
+            let refused = shared.publish(&mut self.retirements);
+            assert_eq!(refused, 0, "the table refused a retirement of the turn");
+            shared.timer.retired.store(true, Relaxed);
+        }
+        closed
+    }
+
+    fn run(mut self, shared: &Shared<Clock>) -> Vec<u64> {
+        while !self.turn(shared) {
+            shared.idle(u64::MAX);
+        }
+        self.answered
+    }
+}
+
+/// The [`Shared::publish`] control applies reports with waiter signaling disabled. It differs from the production call in the signal alone: it returns the count of the reports the table refused, so the turn's check that the table took each report holds this path too, and the control's deadlock is a missed wake and no request left without its terminal.
+fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> usize {
+    let mut table = shared.lock();
+    let end_us = shared.timer.now_us();
+    let mut refused = 0;
+    for report in reports.drain(..) {
+        match report {
+            Report::Admitted {
+                started,
+                admitted_us,
+            } => table.admitted(started, admitted_us),
+            Report::Ended { started, terminal } => {
+                refused += usize::from(table.publish(started, terminal, end_us).is_err());
+            }
+            Report::Retired { started } => refused += usize::from(!table.retired(started)),
+        }
+    }
+    refused
+}
+
+/// The [`Shared::wait`] control uses `u64::MAX` as the deadline for each timer wait.
+fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
+    let mut table = shared.lock();
+    loop {
+        match table.take(ticket, shared.timer.now_us()) {
+            Taken::Pending { .. } => {
+                let waiter = &shared.waiters[ticket.entry as usize];
+                table = shared.timer.wait(table, waiter, u64::MAX);
+            }
+            taken => {
+                drop(table);
+                return shared.taken(ticket, taken);
+            }
+        }
+    }
+}
+
+/// The [`Shared::stop`] control wakes the waiters of entry 0 alone.
+fn stop_waking_one_entry(shared: &Shared<Clock>) {
+    let mut table = shared.lock();
+    table.stop(shared.timer.now_us());
+    drop(table);
+    shared.waiters[0].notify_all();
+    shared.polling.notify_one();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Production,
+    WithoutDeadline,
+}
+
+fn callers(mode: Mode, polling: Option<Polling>, wait: Wait, witnesses: &Witnesses) {
+    let shared = shared(1, mode);
+    let actor = polling.map(|polling| {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || Actor::new(&shared, polling).run(&shared))
+    });
+    let callers: Vec<_> = (0..CALLERS)
+        .map(|caller| {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let mut read = Vec::new();
+                for request in 0..REQUESTS {
+                    let asked = match ask(&shared, 1 + caller * REQUESTS + request) {
+                        Ok(asked) => asked,
+                        Err(cause) => {
+                            assert_eq!(cause, Refusal::Busy, "an open table refused a get");
+                            continue;
+                        }
+                    };
+                    let ticket = asked.submitted.ticket;
+                    let taken = match wait {
+                        Wait::Production => shared.wait(ticket),
+                        Wait::WithoutDeadline => wait_without_deadline(&shared, ticket),
+                    };
+                    read.push((asked, settle(&shared, &asked, taken)));
+                }
+                read
+            })
+        })
+        .collect();
+    let read: Vec<(Asked, Outcome)> = callers
+        .into_iter()
+        .flat_map(|caller| caller.join().unwrap())
+        .collect();
+    shared.close();
+    let answered = actor.map_or_else(Vec::new, |actor| actor.join().unwrap());
+    let ended = |outcome| read.iter().filter(move |(_, ending)| *ending == outcome);
+    // The polling actor supplies completions; expiry requires `Mode::Expiring`.
+    assert!(
+        ended(Outcome::Complete).count() == 0 || polling.is_some(),
+        "a request completed with no polling side"
+    );
+    assert!(
+        ended(Outcome::Expired).count() == 0 || mode == Mode::Expiring,
+        "a request expired though no deadline came"
+    );
+    assert_eq!(
+        ended(Outcome::Complete).count() + ended(Outcome::Expired).count(),
+        read.len(),
+        "a request ended as no actor of this history ends one"
+    );
+    let late = ended(Outcome::Expired).filter(|(asked, _)| answered.contains(&asked.mark));
+    let late = late.count() as u64;
+    let mut slept = ended(Outcome::Expired).filter(|(asked, _)| asked.clock_us < asked.deadline_us);
+    let refused = CALLERS * REQUESTS - read.len() as u64;
+    let counters = shared.counters();
+    assert_eq!(
+        counters.late_results, late,
+        "the late results counted are not the completions published after an expiry"
+    );
+    assert_eq!(
+        (counters.entries_in_use, counters.busy),
+        (0, refused),
+        "an entry stayed in use, or the refusals counted are not the callers'"
+    );
+    witnesses.note("a submit refused at a full table", refused > 0);
+    witnesses.note("every request taken", refused == 0);
+    witnesses.note("a completion read", ended(Outcome::Complete).count() > 0);
+    witnesses.note("an expiry at its deadline", slept.next().is_some());
+    witnesses.note("a late result", late > 0);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// A polling actor races the waiters to publish the completion.
+    Published,
+    /// One polling turn publishes the completion, then the clock moves `behind_us` past the deadline, all before the waiters start.
+    PublishedAhead { behind_us: u64 },
+    /// The model's thread moves the clock to the deadline and races the waiters with a take.
+    TakenAtTheDeadline,
+}
+
+fn readers(ending: Ending, witnesses: &Witnesses) {
+    let mode = match ending {
+        Ending::PublishedAhead { .. } => Mode::Expiring,
+        Ending::Published | Ending::TakenAtTheDeadline => Mode::Signalled,
+    };
+    let shared = shared(1, mode);
+    let asked = ask(&shared, 1).expect("a free entry takes a get");
+    let ticket = asked.submitted.ticket;
+    let mut actor = None;
+    match ending {
+        Ending::Published => {
+            let shared = Arc::clone(&shared);
+            actor = Some(thread::spawn(move || {
+                Actor::new(&shared, Polling::Production).run(&shared)
+            }));
+        }
+        Ending::PublishedAhead { behind_us } => {
+            Actor::new(&shared, Polling::Production).turn(&shared);
+            let now_us = asked.deadline_us + behind_us;
+            shared.timer.now_us.store(now_us, Relaxed);
+        }
+        Ending::TakenAtTheDeadline => {}
+    }
+    let waiters: Vec<_> = (0..2)
+        .map(|_| {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || found(&shared, &asked, shared.wait(ticket)))
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    if ending == Ending::TakenAtTheDeadline {
+        let early = shared.take(ticket);
+        assert!(
+            matches!(early, Taken::Pending { .. }),
+            "a take before the deadline read {early:?}"
+        );
+        shared.timer.now_us.store(asked.deadline_us, Relaxed);
+        let taken = shared.take(ticket);
+        let blocked = shared.timer.blocked.load(Relaxed);
+        witnesses.note(
+            "a take at the deadline with both waiters blocked",
+            matches!(taken, Taken::Done(_)) && blocked == 2,
+        );
+        outcomes.extend(found(&shared, &asked, taken));
+    }
+    for waiter in waiters {
+        outcomes.extend(waiter.join().unwrap());
+    }
+    let expected = match ending {
+        Ending::TakenAtTheDeadline => Outcome::Expired,
+        Ending::Published | Ending::PublishedAhead { .. } => Outcome::Complete,
+    };
+    assert_eq!(
+        outcomes,
+        [expected],
+        "the readers of one ticket took other than its one terminal"
+    );
+    shared.close();
+    if let Some(actor) = actor {
+        actor.join().unwrap();
+    }
+    let in_use = shared.counters().entries_in_use;
+    assert_eq!(in_use, 0, "the entry stayed in use");
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Production,
+    WakingOneEntry,
+}
+
+fn stopping(stop: Stop, witnesses: &Witnesses) {
+    let shared = shared(2, Mode::Signalled);
+    let actor = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || Actor::new(&shared, Polling::Silent).run(&shared))
+    };
+    let callers: Vec<_> = (1..=2)
+        .map(|mark| {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || match ask(&shared, mark) {
+                Ok(asked) => {
+                    let taken = shared.wait(asked.submitted.ticket);
+                    Some(settle(&shared, &asked, taken))
+                }
+                Err(cause) => {
+                    assert_eq!(cause, Refusal::Stopped, "a table of two refused a get");
+                    None
+                }
+            })
+        })
+        .collect();
+    shared.close();
+    // With `Mode::Signalled` and `Polling::Silent`, each waiter counted by `blocked` remains blocked until the stop signals its entry.
+    let blocked = shared.timer.blocked.load(Relaxed);
+    match stop {
+        Stop::Production => shared.stop(),
+        Stop::WakingOneEntry => stop_waking_one_entry(&shared),
+    }
+    let answers: Vec<Option<Outcome>> = callers
+        .into_iter()
+        .map(|caller| caller.join().unwrap())
+        .collect();
+    assert!(
+        answers
+            .iter()
+            .flatten()
+            .all(|outcome| *outcome == Outcome::Stopped),
+        "a stop answered a waiter other than `Stopped`: {answers:?}"
+    );
+    actor.join().unwrap();
+    let later = ask(&shared, 3).err();
+    assert_eq!(later, Some(Refusal::Stopped), "a stopped table took a get");
+    witnesses.note("a stop with both waiters blocked", blocked == 2);
+    witnesses.note("a submit refused after the close", answers.contains(&None));
+}
+
+fn reuse(witnesses: &Witnesses) {
+    let shared = shared(1, Mode::Signalled);
+    let first = ask(&shared, 1).expect("a free entry takes a get");
+    let actor = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || Actor::new(&shared, Polling::RetiresApart).run(&shared))
+    };
+    let second = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || {
+            let marks = || {
+                let clock = &shared.timer;
+                (clock.returned.load(Relaxed), clock.retired.load(Relaxed))
+            };
+            let mut seen = [false; 3];
+            for _ in 0..2 {
+                let before = marks();
+                let asked = match ask(&shared, 2) {
+                    Ok(asked) => asked,
+                    Err(cause) => {
+                        assert_eq!(cause, Refusal::Busy, "an open table refused a get");
+                        let after = marks();
+                        assert_ne!(
+                            after,
+                            (true, true),
+                            "a returned and retired entry refused a get"
+                        );
+                        seen[1] |= before.0 && !after.1;
+                        seen[2] |= before.1 && !after.0;
+                        continue;
+                    }
+                };
+                assert_eq!(
+                    marks(),
+                    (true, true),
+                    "an entry took a request before its last one was returned and retired"
+                );
+                let next = Ticket {
+                    entry: first.submitted.ticket.entry,
+                    generation: first.submitted.ticket.generation + 1,
+                };
+                assert_eq!(
+                    asked.submitted.ticket, next,
+                    "the entry's next request skipped a generation"
+                );
+                seen[0] = true;
+                break;
+            }
+            seen
+        })
+    };
+    let Taken::Done(done) = shared.wait(first.submitted.ticket) else {
+        panic!("the waiter of the first request found no terminal");
+    };
+    assert_eq!(own(&first, &done), Outcome::Complete);
+    shared.release(done);
+    shared.timer.returned.store(true, Relaxed);
+    let seen = second.join().unwrap();
+    shared.close();
+    actor.join().unwrap();
+    // If the second submission succeeds, its unread result keeps the entry in use.
+    let in_use = shared.counters().entries_in_use;
+    assert_eq!(
+        in_use,
+        u32::from(seen[0]),
+        "the entries in use are not the second request's"
+    );
+    witnesses.note("a second request in the entry", seen[0]);
+    witnesses.note("a refusal between the return and the retirement", seen[1]);
+    witnesses.note("a refusal between the retirement and the return", seen[2]);
+}
+
+#[test]
+fn a_completion_leaves_the_table_at_most_once_for_its_own_caller() {
+    let polling = Some(Polling::Production);
+    explore_bounded(move |witnesses| {
+        callers(Mode::Signalled, polling, Wait::Production, witnesses)
+    })
+    .require(&["a submit refused at a full table", "every request taken"]);
+}
+
+#[test]
+fn one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone() {
+    explore(|witnesses| readers(Ending::Published, witnesses));
+    explore(|witnesses| readers(Ending::TakenAtTheDeadline, witnesses))
+        .require(&["a take at the deadline with both waiters blocked"]);
+}
+
+#[test]
+fn a_stop_answers_every_waiter_and_refuses_every_later_submit() {
+    explore_bounded(|witnesses| stopping(Stop::Production, witnesses)).require(&[
+        "a stop with both waiters blocked",
+        "a submit refused after the close",
+    ]);
+}
+
+#[test]
+fn with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline() {
+    explore(|witnesses| callers(Mode::Expiring, None, Wait::Production, witnesses)).require(&[
+        "a submit refused at a full table",
+        "every request taken",
+        "an expiry at its deadline",
+    ]);
+}
+
+#[test]
+fn a_terminal_published_before_the_deadline_is_what_a_later_wait_reads() {
+    for behind_us in [0, 1] {
+        explore(move |witnesses| readers(Ending::PublishedAhead { behind_us }, witnesses));
+    }
+}
+
+#[test]
+fn a_late_result_is_dropped_and_counted() {
+    let polling = Some(Polling::Production);
+    explore_bounded(move |witnesses| callers(Mode::Expiring, polling, Wait::Production, witnesses))
+        .require(&[
+            "a late result",
+            "a completion read",
+            "an expiry at its deadline",
+        ]);
+}
+
+#[test]
+fn an_entry_is_used_again_only_once_returned_and_retired() {
+    explore(reuse).require(&[
+        "a second request in the entry",
+        "a refusal between the return and the retirement",
+        "a refusal between the retirement and the return",
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked() {
+    let polling = Some(Polling::WithoutWake);
+    explore_bounded(move |witnesses| {
+        callers(Mode::Signalled, polling, Wait::Production, witnesses)
+    });
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked() {
+    explore_bounded(|witnesses| stopping(Stop::WakingOneEntry, witnesses));
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side() {
+    explore(|witnesses| callers(Mode::Expiring, None, Wait::WithoutDeadline, witnesses));
+}
