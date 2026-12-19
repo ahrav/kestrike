@@ -348,6 +348,8 @@ fn failed(test: &str, outcome: &str) -> String {
 /// SIGSEGV; an outcome that ends in `-receipt` blocks the run's receipt as [`plant`] does and passes;
 /// `other-test` fails another test with the expected text; `stderr-text` puts the expected text on
 /// standard error alone. A passing attempt exits 0 and a failing one prints [`failed`] and exits 101.
+/// An `attempt` that holds as [`truthy`] reads it and is no string fails the role behind the attempt's
+/// first line: taken for none, it would run the default outcome of a plan that names another.
 #[test]
 fn test_executable() {
     if started_by_shell(STANDIN_STARTS).is_none() {
@@ -373,12 +375,14 @@ fn test_executable() {
         say(io::stdout(), &line);
         std::process::exit(0);
     }
-    let mut outcome = match leg.plan.get("attempt") {
-        Some(Value::String(named)) if !named.is_empty() => named.to_string(),
-        _ if leg.tree.join("fix.marker").exists() => "pass".to_owned(),
-        _ => "fail".to_owned(),
-    };
+    let planned = leg.plan.get("attempt").filter(|named| truthy(named));
     say(io::stdout(), "running 1 test\n");
+    let mut outcome = match planned {
+        Some(Value::String(named)) => named.to_string(),
+        Some(other) => panic!("the plan's attempt is no string: {other:?}"),
+        None if leg.tree.join("fix.marker").exists() => "pass".to_owned(),
+        None => "fail".to_owned(),
+    };
     if outcome == "hang" || outcome == "stubborn" {
         if outcome == "stubborn" {
             // SAFETY: `signal` takes an integer and the ignoring disposition, which SIGTERM takes.
@@ -487,7 +491,8 @@ fn artifact(state: &Path, words: &[String]) -> Value {
 /// [`artifact`]. The plan can first have it replace the run's temporary directory by a link to
 /// `link_temp`, unlock its standard input and record in `unlocked-held` whether the build lock is
 /// still held (`unlock`), hold the build as [`hung`] does (`build_hang`), or fail with the exit code
-/// `build_exit`.
+/// `build_exit`. A `link_temp` that holds as [`truthy`] reads it and is no path fails the build ahead
+/// of any move of the temporary directory.
 #[test]
 fn cargo() {
     if started_by_shell(STANDIN_STARTS).is_none() {
@@ -517,12 +522,15 @@ fn cargo() {
     let target = PathBuf::from(target);
     let line = json::line(&build(&leg, &words, lock_held(&target)));
     append(&state.join("builds.txt"), format!("{line}\n").as_bytes());
-    if let Some(Value::String(aim)) = leg.plan.get("link_temp").filter(|aim| truthy(aim)) {
+    if let Some(aim) = leg.plan.get("link_temp").filter(|aim| truthy(aim)) {
+        let Value::String(aim) = aim else {
+            panic!("the plan's link_temp is no string: {aim:?}");
+        };
+        let aim = aim.to_os().expect("the link's aim is a path");
         let temp = leg.tree.parent().expect("a leg tree lies in a directory");
         let mut moved = temp.as_os_str().to_os_string();
         moved.push(".moved");
         fs::rename(temp, &moved).expect("the temporary directory moves aside");
-        let aim = aim.to_os().expect("the link's aim is a path");
         std::os::unix::fs::symlink(aim, temp).expect("the link takes its place");
     }
     if leg.sets("unlock") {
@@ -627,6 +635,40 @@ fn a_role_that_fails_an_expectation_of_its_own_exits_1_and_prints_no_result_line
     assert_eq!(code, Some(1), "{shown}");
     assert_eq!(stdout, "", "{shown}");
     assert!(stderr.contains("the plan is no JSON object"), "{shown}");
+}
+
+/// A plan's `attempt` or `link_temp` that holds and is no string fails its role with exit 1: the
+/// attempt behind its first line and with no summary, the build with the fixture's root where it
+/// stood. A role that took such a value for none would run the default outcome and build, and the run
+/// of a plan that names another outcome would read as proven.
+#[test]
+fn a_plan_value_that_holds_and_is_no_string_fails_its_role() {
+    let mut fx = Fixture::new();
+    fx.plan(r#"{"repo": {"attempt": true, "link_temp": 1}}"#);
+    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+    let shown = format!("exit {code:?}\n{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{shown}");
+    assert_eq!(stdout, "running 1 test\n", "{shown}");
+    assert!(
+        stderr.contains("the plan's attempt is no string"),
+        "{shown}"
+    );
+    let build_directory = fx.root.clone().into_os_string();
+    fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
+    let (code, stdout, stderr) = direct(&fx, "cargo", &["test", "--no-run"], Stdio::null());
+    let shown = format!("exit {code:?}\n{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{shown}");
+    assert_eq!(stdout, "", "{shown}");
+    assert!(
+        stderr.contains("the plan's link_temp is no string"),
+        "{shown}"
+    );
+    let mut moved = fx.root.clone().into_os_string();
+    moved.push(".moved");
+    assert!(
+        fx.repo.is_dir() && !Path::new(&moved).exists(),
+        "the fixture's root stands where it stood: {shown}"
+    );
 }
 
 /// A build whose standard input cannot be read fails with exit 1 and adds no line to `builds.txt`.
