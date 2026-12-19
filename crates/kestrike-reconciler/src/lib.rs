@@ -2,14 +2,17 @@
 //! configuration ([`config`]) and the fleet directory file ([`directory`]), builds its AWS clients ([`aws`]), keeps
 //! the store client's durable watermark in a locked state directory ([`state`]), and runs the loop ([`run`]) over
 //! the zone's read sources ([`sources`]) until a stop signal ([`signal`]), publishing each tick's status
-//! ([`status`]). The operator's guide is `docs/agents/reconciler.md`.
+//! ([`status`]). Beside the service, one command makes reads only and writes nothing: [`verdict`] calls the zone's
+//! volume listing once and prints the loop's verdict for each listed volume. The operator's guide is
+//! `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a
 //! build under the lab cfg, which this crate names nowhere. [`run`] moves its
 //! `Reconciler` into `ZoneLoop::new` and calls only `ZoneLoop::tick` and `ZoneLoop::deadline`, the survey makes
-//! reads only, and the binary constructs the store table and the zone listings alone. Naming the gate's constructor
-//! here fails to compile:
+//! reads only, and the binary constructs the store table and the zone listings alone. [`verdict`] takes no gate: it
+//! calls the volume source and the loop's volume memory, and no step of the reconciler. Naming the gate's
+//! constructor here fails to compile:
 //!
 //! ```compile_fail,E0599
 //! let _ = kestrike::failover::reconcile::StandbyGate::qualified();
@@ -31,6 +34,7 @@ pub mod signal;
 pub mod sources;
 pub mod state;
 pub mod status;
+pub mod verdict;
 
 #[cfg(test)]
 mod fixture;
