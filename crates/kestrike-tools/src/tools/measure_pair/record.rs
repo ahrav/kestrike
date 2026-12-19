@@ -4,7 +4,13 @@
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
 //! the workload file the command was given, which a driver's header names and the hit gate's
 //! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
-//! their kind, and its large row its size, from that file; `seed`;
+//! their kind, and its large row its size, from that file; `samples_sha256`, the SHA-256 of the
+//! samples file's bytes as the command read them, in either form; for a driver's file `run`,
+//! the header's name of the run, and `members`, the header's members, each as the header states
+//! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
+//! the run and the members a reader joins a record to the one file its counts were taken from
+//! and to the records that the run's own programs keep of it, which the command leaves unread;
+//! `seed`;
 //! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
 //! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
 //! takes as its run starts, just behind the start of its sample clock);
@@ -83,7 +89,8 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
     )
 }
 
-pub(super) fn text(workload: &Workload, run: &Run) -> String {
+/// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`.
+pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> String {
     let staged = |stage: Stage| {
         run.requests
             .iter()
@@ -171,9 +178,22 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
             ];
             ((*name).to_owned(), object(counts))
         });
+    // The name and the members that a driver's header states of its run.
+    let stated = run.name.iter().flat_map(|name| {
+        let members = run.members.iter();
+        let members = members.map(|(name, number)| (name.clone(), number.to_string()));
+        [
+            ("run".to_owned(), quoted(name)),
+            ("members".to_owned(), object(members)),
+        ]
+    });
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
+        ("samples_sha256".to_owned(), quoted(samples_sha256)),
+    ];
+    members.extend(stated);
+    members.extend([
         ("seed".to_owned(), run.seed.to_string()),
         ("zero_unix_us".to_owned(), run.zero_unix_us.to_string()),
         ("outcomes".to_owned(), object(outcomes)),
@@ -189,7 +209,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         ),
         ("rates".to_owned(), object(rates)),
         ("in_flight".to_owned(), by_stage(&flown)),
-    ];
+    ]);
     match run.form {
         Form::Driven => members.push(("in_flight_most".to_owned(), by_stage(&most))),
         Form::Gate { slots } => {

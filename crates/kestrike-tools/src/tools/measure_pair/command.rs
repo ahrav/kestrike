@@ -16,15 +16,18 @@ use super::run::object;
 use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
+use crate::python::hexdigest;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
-const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [--targets FILE]
-                           [--record FILE] [--member NAME=NUMBER]...
+const USAGE: &str =
+    "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
+                           [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -89,12 +92,18 @@ A file of either form in which a latency row counts more than 33,554,432 samples
 whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
 and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
 most 4,096, a line's bytes counted without its line feed.
+--samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
+hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
+another SHA-256 is refused by its path, with both digests in the refusal, ahead of every reading
+of its content. The flag is optional, and a samples file reads without it as well.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row and its closed-loop
-rates; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+rates; an entry at FILE is refused. The record names the SHA-256 of the samples file's bytes as
+samples_sha256 and, for a driver's file, its header's run and members. Where the write or its
+sync fails, the command removes the
 entry at FILE only where it is still the file it created; another file found there stays, and a
 removal that fails or an entry that cannot be read is named in the refusal. The comparison and
 the removal are two steps, so a file put at FILE between the two is removed in the created
@@ -118,6 +127,8 @@ and lines are the allocations whose refusal the tool detects, as exit 1.";
 struct Asked {
     workload: PathBuf,
     samples: PathBuf,
+    /// The SHA-256 that the run stated of its samples file, where the words give one.
+    samples_sha256: Option<String>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
     members: Vec<(String, u64)>,
@@ -213,11 +224,23 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         }
         members.push(named);
     }
-    let names = ["--workload", "--samples", "--targets", "--record"];
-    let [workload, samples, targets, record] = input::flags(&others, names)?;
+    let names = [
+        "--workload",
+        "--samples",
+        "--samples-sha256",
+        "--targets",
+        "--record",
+    ];
+    let [workload, samples, stated, targets, record] = input::flags(&others, names)?;
+    let digest = |word: &OsString| {
+        let digest = word.to_str().filter(|digest| sha256::is_hex(digest));
+        let digest = digest.map(str::to_owned);
+        digest.ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits")
+    };
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
+        samples_sha256: stated.map(digest).transpose()?,
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -246,6 +269,19 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     };
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
+    // The digest is of the bytes as read, ahead of every reading of their content, so a file
+    // of other bytes than the run stated is refused whatever it holds. `hexdigest` hashes with
+    // the `sha2` crate, which the workspace's manifest builds optimized in the dev profile,
+    // the profile the launcher builds the tools in, so the pass over a samples file of up to
+    // 8 GiB runs at the hasher's optimized speed.
+    let digest = hexdigest(&bytes);
+    if let Some(stated) = &asked.samples_sha256
+        && *stated != digest
+    {
+        return Err(refused(format!(
+            "the SHA-256 of its bytes is {digest}, and --samples-sha256 gives {stated}"
+        )));
+    }
     let first = bytes.split(|&byte| byte == b'\n').next();
     let first = first.unwrap_or_default();
     if first.len() > driven::HEADER_MAX_BYTES {
@@ -281,7 +317,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run);
+        let text = record::text(&workload, &run, &digest);
         created(path, |file| {
             file.write_all(text.as_bytes())?;
             file.sync_all()

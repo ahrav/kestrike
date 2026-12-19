@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStringExt;
 
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
@@ -983,6 +984,198 @@ fn the_hit_gate_s_record_gives_its_start_in_exact_microseconds() {
     assert!(text.contains(zero), "{text}");
 }
 
+/// The SHA-256 of `text`'s bytes as 64 lowercase hexadecimal digits, from the measuring
+/// programs' own implementation of the digest, which the command does not take its digest from.
+fn sha256(text: &str) -> String {
+    crate::measure::sha256::hex(text.as_bytes())
+}
+
+/// The record names the SHA-256 of the samples file's bytes under `samples_sha256`, for a
+/// driver's file and for the hit gate's, and for a second file of each form, whose bytes
+/// differ, that file's own digest. The hit gate's record names no run and no members, with a
+/// `--member` word as without one.
+#[test]
+fn the_record_names_the_sha_256_of_the_samples_file_s_bytes_for_both_forms() {
+    let desk = Desk::new();
+    let (mut renamed, mut chained) = (driver(), gate());
+    renamed[0] = renamed[0].replace(r#""run":"fixture""#, r#""run":"another""#);
+    let previous = format!("\"previous\":\"{}\"", "5".repeat(64));
+    chained[0] = chained[0].replace(r#""previous":"none""#, &previous);
+    let files = [driver(), renamed, gate(), chained];
+    let mut named = Vec::new();
+    for (at, lines) in files.iter().enumerate() {
+        let (_, record) = recorded(&desk, lines, &format!("record-{at}.json"));
+        let digest = format!("\"{}\"", sha256(&text(lines)));
+        assert_eq!(held(&record, &["samples_sha256"]), digest, "file {at}");
+        named.push(digest);
+    }
+    named.sort_unstable();
+    named.dedup();
+    assert_eq!(named.len(), files.len(), "each file has its own digest");
+
+    let path = desk.path("membered.json");
+    let words = ["--member", "warm=1", "--record"];
+    let ended = desk.lines(
+        &gate(),
+        &[&words[..], &[path.to_str().expect("UTF-8")]].concat(),
+    );
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let record = fs::read_to_string(&path).expect("the record stands");
+    let Ok(Value::Object(record)) = json::parse(&record) else {
+        panic!("{record} is no JSON object");
+    };
+    let stated = ["run", "members"].map(|name| record.get(name).is_some());
+    assert_eq!(
+        stated,
+        [false, false],
+        "the hit gate's header names neither"
+    );
+}
+
+/// The digest of the bytes read, given as `--samples-sha256`, changes nothing: for each form's
+/// fixture the exit status, the lines and the notes are those without the word, and the record
+/// under the word holds the bytes of the record without it. A file that the command refuses
+/// for its content is refused in the same words under its own digest.
+#[test]
+fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
+    let desk = Desk::new();
+    for (form, lines) in [("driver", driver()), ("gate", gate())] {
+        let stated = sha256(&text(&lines));
+        let plain = desk.lines(&lines, &[]);
+        assert_eq!(plain.code, 0, "{form}: {:?}", plain.err);
+        let (bare, under) = (desk.path(form), desk.path(&format!("{form}-stated")));
+        let record = ["--record", bare.to_str().expect("UTF-8")];
+        assert_eq!(desk.lines(&lines, &record), plain, "{form}");
+        let record = ["--record", under.to_str().expect("UTF-8")];
+        let words = [&["--samples-sha256", &stated][..], &record[..]].concat();
+        assert_eq!(desk.lines(&lines, &words), plain, "{form}");
+        let read = |path| fs::read_to_string(path).expect("the record stands");
+        assert_eq!(read(&under), read(&bare), "{form}");
+    }
+    let mut unformed = driver();
+    unformed[0] = unformed[0].replace("\"form\":2", "\"form\":1");
+    let refused = desk.lines(&unformed, &[]);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let stated = sha256(&text(&unformed));
+    assert_eq!(
+        desk.lines(&unformed, &["--samples-sha256", &stated]),
+        refused
+    );
+}
+
+/// Under `--samples-sha256` a samples file of other bytes than the digest's is refused at exit
+/// 1 by its path, with the digest of its bytes and the digest given, prints no line and creates
+/// no record. Two driver's files differ from the fixture in the header's run alone, which no
+/// line reads, one in one byte and one in two bytes exchanged: without the word each ends as
+/// the fixture does, so the digest alone refuses it. The hit gate's file with one digit of its
+/// last line's end changed, which reads without the word, is refused the same way.
+#[test]
+fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_and_no_record() {
+    let desk = Desk::new();
+    let (samples, record) = (desk.path("samples.jsonl"), desk.path("refused.json"));
+    let refused = |other: &str, stated: &str| {
+        let record = record.to_str().expect("UTF-8");
+        let ended = desk.file(other, &["--samples-sha256", stated, "--record", record]);
+        let read = sha256(other);
+        let refusal = format!(
+            "measure-pair: {samples:?}: the SHA-256 of its bytes is {read}, and \
+             --samples-sha256 gives {stated}"
+        );
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        assert_eq!(ended.err, [refusal]);
+        let entry = fs::symlink_metadata(record).expect_err("a refused input creates no record");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    };
+
+    let driver = text(&driver());
+    let read = desk.file(&driver, &[]);
+    assert_eq!(read.code, 0, "{:?}", read.err);
+    for run in ["fixturf", "fixtrue"] {
+        let other = driver.replacen("\"run\":\"fixture\"", &format!("\"run\":\"{run}\""), 1);
+        assert_eq!(other.len(), driver.len(), "{run}");
+        assert_eq!(desk.file(&other, &[]), read, "{run} reads without the word");
+        refused(&other, &sha256(&driver));
+    }
+
+    let gate = gate();
+    let mut later = gate.clone();
+    let last = later.len() - 1;
+    let end = number(&later[last], 3);
+    // One digit changes and no other byte, whatever the digit.
+    let moved = if end % 10 == 9 { end - 1 } else { end + 1 };
+    later[last] = with(&later[last], 3, moved);
+    let read = desk.lines(&later, &[]);
+    assert_eq!(read.code, 0, "{:?}", read.err);
+    refused(&text(&later), &sha256(&text(&gate)));
+}
+
+/// The refusal of other bytes stands ahead of every refusal of the file's content. A first
+/// line longer than its bound, a first line that is no JSON object, a header of neither form
+/// and a driver's file with no closing line are each refused for that content without the
+/// word, and under the digest of the fixture's bytes for their bytes, in the words that name
+/// both digests.
+#[test]
+fn the_refusal_of_other_bytes_stands_ahead_of_every_refusal_of_the_file_s_content() {
+    let desk = Desk::new();
+    let driver = driver();
+    let stated = sha256(&text(&driver));
+    let headed = |first: String| {
+        let mut lines = driver.clone();
+        lines[0] = first;
+        lines
+    };
+    for (lines, content) in [
+        (
+            headed(" ".repeat(65_537)),
+            "line 1 is longer than 65536 bytes",
+        ),
+        (headed(driver[2].clone()), "line 1 is no JSON object"),
+        (
+            headed(driver[0].replace("\"form\":2", "\"form\":1")),
+            "line 1 is no header of a samples form",
+        ),
+        (
+            driver[..driver.len() - 1].to_vec(),
+            "the file holds no closing line",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{content}");
+        assert!(ended.err[0].ends_with(content), "{:?}", ended.err);
+        let ended = desk.lines(&lines, &["--samples-sha256", &stated]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{content}");
+        let read = sha256(&text(&lines));
+        let refusal =
+            format!("the SHA-256 of its bytes is {read}, and --samples-sha256 gives {stated}");
+        assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+    }
+}
+
+/// Two driver's files that differ in the header's `run` alone print the same lines and notes
+/// and give records that differ: each record names its own file's run, a name with a quote
+/// and a backslash as the header states it, beside the digest of its own file's bytes. Both
+/// name the header's members in the header's order.
+#[test]
+fn two_driver_s_files_that_differ_in_run_alone_give_records_that_differ() {
+    let desk = Desk::new();
+    let mut first = driver();
+    first[0] = first[0].replace(r#""members":{}"#, r#""members":{"warm":1,"depth":8}"#);
+    let mut second = first.clone();
+    let quoted = r#""run":"a \"second\" \\ run""#;
+    second[0] = second[0].replace(r#""run":"fixture""#, quoted);
+    assert_ne!(second[0], first[0]);
+    let (ended, record) = recorded(&desk, &first, "first.json");
+    let (again, other) = recorded(&desk, &second, "second.json");
+    assert_eq!(again, ended, "no line and no note reads the run");
+    assert_ne!(other, record);
+    assert_eq!(held(&record, &["run"]), r#""fixture""#);
+    assert_eq!(held(&other, &["run"]), r#""a \"second\" \\ run""#);
+    for record in [&record, &other] {
+        let members = r#"{"warm": 1, "depth": 8}"#;
+        assert_eq!(held(record, &["members"]), members);
+    }
+}
+
 /// A record whose write fails leaves no entry: `created` removes the entry it made and names
 /// the cause, so the same path is free for the next run. An entry that stands is refused and
 /// stays as it is.
@@ -1081,9 +1274,18 @@ fn a_failed_record_write_whose_entry_is_unread_says_that_the_entry_may_stay() {
     assert_eq!(stands.expect("the created file stands"), "{\"form\"");
 }
 
-/// A command line outside the usage exits 2 with the usage and prints no line.
+/// A command line outside the usage exits 2 with the usage and prints no line. A value of
+/// `--samples-sha256` is outside it unless it is 64 lowercase hexadecimal digits: an empty
+/// value, 63 digits, 65 digits, upper case, a letter past `f`, a prefix `0x` and bytes that are
+/// no UTF-8.
 #[test]
 fn a_command_line_outside_the_usage_exits_2() {
+    fn stated(value: &str) -> Vec<&str> {
+        let words = ["lines", "--workload", "w", "--samples", "s"];
+        [&words[..], &["--samples-sha256", value]].concat()
+    }
+    let digest = "0123456789abcdef".repeat(4);
+    let outside = "--samples-sha256 takes 64 lowercase hexadecimal digits";
     for (words, reason) in [
         (&[][..], "the word is missing"),
         (&["judge"], "unknown word"),
@@ -1110,6 +1312,26 @@ fn a_command_line_outside_the_usage_exits_2() {
             &["lines", "--member", "a=1", "--member", "a=2"],
             "--member names \"a\" twice",
         ),
+        (
+            &["lines", "--samples-sha256"],
+            "\"--samples-sha256\" takes a value",
+        ),
+        (
+            &[
+                "lines",
+                "--samples-sha256",
+                &digest,
+                "--samples-sha256",
+                &digest,
+            ],
+            "\"--samples-sha256\" repeats",
+        ),
+        (&stated(""), outside),
+        (&stated(&digest[1..]), outside),
+        (&stated(&format!("{digest}0")), outside),
+        (&stated(&digest.to_uppercase()), outside),
+        (&stated(&digest.replace('f', "g")), outside),
+        (&stated(&format!("0x{}", &digest[2..])), outside),
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let ended = ended(&args);
@@ -1120,6 +1342,12 @@ fn a_command_line_outside_the_usage_exits_2() {
             "{words:?}"
         );
     }
+    let mut args: Vec<OsString> = stated("").into_iter().map(OsString::from).collect();
+    args.pop();
+    args.push(OsString::from_vec(vec![0xff; 64]));
+    let ended = ended(&args);
+    assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{args:?}");
+    assert!(ended.err[0].contains(outside), "{:?}", ended.err);
 }
 
 /// A samples file whose first line names neither form prints no line and exits 1, as an absent

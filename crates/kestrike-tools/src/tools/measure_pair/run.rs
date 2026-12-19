@@ -80,6 +80,9 @@ pub(super) enum Form {
 #[derive(Debug)]
 pub(super) struct Run {
     pub(super) form: Form,
+    /// The name of the run that a driver's header states as its `run`, and `None` for the hit
+    /// gate's form, whose header names no run. The record names it, and no figure reads it.
+    pub(super) name: Option<String>,
     pub(super) seed: u64,
     /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
     /// starts: a driver's `zero_unix_us`, read as that clock reads 0, and for the hit gate's

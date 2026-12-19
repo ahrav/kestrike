@@ -7,7 +7,9 @@
 //! ...},"zero_unix_us":Z}`. Every stamp of the file is on the driver's sample clock, which reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
 //! microseconds since the Unix epoch: it places an event of another host among the requests. No
-//! figure reads it, and the reader holds it to a whole number alone.
+//! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
+//! a text, which no figure reads either: the record of `--record` names it and the members as
+//! the header states them.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
 //! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
@@ -95,6 +97,8 @@ pub(super) struct Driven {
     pub(super) kind: String,
     pub(super) seed: u64,
     pub(super) workload_sha256: String,
+    /// The header's `run`, the name of the run.
+    pub(super) name: String,
     pub(super) members: Vec<(String, u64)>,
     pub(super) zero_unix_us: u64,
     pub(super) spans: Vec<Span>,
@@ -123,6 +127,7 @@ impl Driven {
         }));
         Run {
             form: Form::Driven,
+            name: Some(self.name.clone()),
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
             members: self.members.clone(),
@@ -277,11 +282,12 @@ fn headed(value: &Value) -> Option<Driven> {
     let named = named.iter();
     let named = named.map(|(name, number)| Some((name.clone(), integer(number)?)));
     let digest = text(digest).filter(|digest| sha256::is_hex(digest))?;
-    (integer(form) == Some(FORM) && text(run).is_some()).then_some(())?;
+    (integer(form) == Some(FORM)).then_some(())?;
     Some(Driven {
         kind: text(kind)?.to_owned(),
         seed: integer(seed)?,
         workload_sha256: digest.to_owned(),
+        name: text(run)?.to_owned(),
         members: named.collect::<Option<_>>()?,
         zero_unix_us: integer(zero)?,
         spans: Vec::new(),
