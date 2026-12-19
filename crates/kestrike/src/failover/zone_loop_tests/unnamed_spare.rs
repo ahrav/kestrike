@@ -11,13 +11,11 @@ use crate::failover::zone_loop::evidence::loss_run;
 use crate::failover::zone_loop::plan::complete_loss;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
-use std::rc::Rc;
 
 use super::actuate::{Cell, plant_record, plant_stored, shard};
 use super::deploy::surveyed_as;
 use super::observe::{error, in_use};
 use super::rejection::{lost_on_this_tick, spent_writes, step_of};
-use super::replace::fence::{before_read, reads_of};
 use super::replace::{
     fail_next_write_to, fenced, flipped, lost_zone, named, peer, queue_handoff, receipt, record_of,
 };
@@ -205,11 +203,11 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
     records_stand(&cell, spare, slot);
 }
 
-/// Provisions a volume under shard 2 that shard 2's record names in no role, stores its record as active, and
+/// Provisions `name` under shard 2, a volume shard 2's record names in no role, stores its record as active, and
 /// enters its retirement in the loop's `displaced` map with no failed attempt, so the retirement's turn comes
 /// behind the unmarked planned steps of the next tick.
-fn queued_retirement(cell: &mut Cell) -> VolumeId {
-    let volume = VolumeId::new("vol-0d2").unwrap();
+fn queued_retirement(cell: &mut Cell, name: &str) -> VolumeId {
+    let volume = VolumeId::new(name).unwrap();
     let layout = cell.bounds.config().replacement;
     let provisioned = peer(cell).provision_for(shard(2), volume, layout);
     assert!(provisioned.is_ok(), "{provisioned:?}");
@@ -218,55 +216,62 @@ fn queued_retirement(cell: &mut Cell) -> VolumeId {
     volume
 }
 
-/// FLIP-ENTRY at a budget of one write a tick. Shard 1's `Replace` step reaches its flip with that write, and the
-/// retirement of a shard 2 volume follows the `Replace` step. The witness refuses a spare whose record has
-/// `shard = None` before the step. The flip refuses a spare whose record loses its shard after the witness's read
-/// and returns its write. In both cases the retirement runs on the same tick and the volume reads retired. A flip
-/// whose shard write times out uncommitted has written its fence, one new version of the spare's record: the
-/// retirement stays queued and the volume reads active at the end of the tick.
+/// FLIP-ENTRY at a budget of one write a tick, with two retirements of shard 2 volumes queued behind shard 1's
+/// `Replace` step, which reaches its flip with that write. The witness refuses a spare whose record has
+/// `shard = None` before the step's spend. The flip refuses a spare whose record loses its shard behind the
+/// fence's listing, after the witness's read, returns its one write and takes back the retirement of shard 1's
+/// active volume it queued. In both cases exactly one of the two retirements runs on the same tick. A flip whose
+/// shard write times out uncommitted has written its fence, one new version of the spare's record: both
+/// retirements stay queued with their volumes active, and so does the retirement of shard 1's active volume.
 #[test]
 fn a_refused_flip_leaves_its_write_to_a_later_retirement_and_a_flip_failed_behind_its_fence_keeps_it()
  {
+    use super::world::ListingHook;
     let mut rows = Vec::new();
     for arm in [Unnamed::Ahead, Unnamed::Behind, Unnamed::Kept] {
         let (mut cell, lost) = lost_zone();
         let spare = fenced(&mut cell);
         let key = Key::Volume(spare);
-        let queued = queued_retirement(&mut cell);
+        let queued = ["vol-0d2", "vol-0d3"].map(|name| queued_retirement(&mut cell, name));
         spent_writes(&mut cell, 1);
         match arm {
             Unnamed::Ahead => plant_record(&cell, spare, |held| held.shard = None),
             Unnamed::Behind => {
                 let store = cell.store().clone();
                 let unname = move || plant_stored(&store, spare, |held| held.shard = None);
-                before_read(&cell.faults, key, flip_reads(spare) - 1, Box::new(unname));
+                let hook = ListingHook(lost.active, Box::new(unname));
+                cell.fixture.world.faults.listed = Some(hook);
             }
             Unnamed::Kept => fail_next_write_to(&cell, Key::Shard(shard(1)), None),
         }
         let before = cell.store().0.borrow().versions(&key).len();
         let step = step_of(&mut cell, 1);
         assert!(
-            cell.faults.borrow().before.is_none(),
+            cell.fixture.world.faults.listed.is_none(),
             "{arm:?}: the hook ran"
         );
         assert!(!flipped(&cell, &lost), "{arm:?}: shard 1 flips");
         let planted = usize::from(arm == Unnamed::Behind);
+        let retired = queued.map(|volume| record_of(&cell, volume).state == VolumeState::Retired);
+        let owed = queued.map(|volume| cell.zone.displaced.contains_key(&(shard(2), volume)));
         rows.push((
             step,
             cell.store().0.borrow().versions(&key).len() - before - planted,
-            record_of(&cell, queued).state,
-            cell.zone.displaced.contains_key(&(shard(2), queued)),
+            retired.iter().filter(|retired| **retired).count(),
+            owed.iter().filter(|owed| **owed).count(),
+            cell.zone.displaced.contains_key(&(shard(1), lost.active)),
         ));
     }
     let unknown = (Verdict::Wait(Reason::Unknown), None);
     assert_eq!(
         rows,
         [
-            (REFUSED, 0, VolumeState::Retired, false),
-            (REFUSED, 0, VolumeState::Retired, false),
-            (unknown, 1, VolumeState::Active, true)
+            (REFUSED, 0, 1, 1, false),
+            (REFUSED, 0, 1, 1, false),
+            (unknown, 1, 0, 2, true)
         ],
-        "the step, the loop's writes of the spare's record, the queued volume's state and whether its retirement stays queued"
+        "the step, the loop's writes of the spare's record, the queued volumes retired and still queued, and \
+         whether shard 1's active volume owes its retirement"
     );
 }
 
@@ -275,28 +280,4 @@ enum Unnamed {
     Ahead,
     Behind,
     Kept,
-}
-
-fn flip_reads(spare: VolumeId) -> usize {
-    let (mut cell, lost) = lost_zone();
-    assert_eq!(fenced(&mut cell), spare);
-    queued_retirement(&mut cell);
-    spent_writes(&mut cell, 1);
-    let count = Rc::new(std::cell::Cell::new(0));
-    reads_of(
-        &cell.faults,
-        cell.store().clone(),
-        Key::Volume(spare),
-        count.clone(),
-    );
-    let step = step_of(&mut cell, 1);
-    cell.faults.borrow_mut().before = None;
-    assert_eq!(step.1, Some(Replaced::Flipped));
-    assert!(flipped(&cell, &lost));
-    let reads = count.get();
-    assert!(
-        reads >= 2,
-        "the witness and the flip read the spare: {reads}"
-    );
-    reads
 }

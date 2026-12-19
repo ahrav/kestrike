@@ -64,6 +64,17 @@ pub(crate) struct Faults {
     /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
     /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
+    /// A callback the double runs once, behind its next attachment listing of the hook's volume.
+    pub(crate) listed: Option<ListingHook>,
+}
+
+/// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
+pub(crate) struct ListingHook(pub(crate) VolumeId, pub(crate) Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for ListingHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ListingHook").field(&self.0).finish()
+    }
 }
 
 /// A scripted detach reply: an unknown reply after a detach that `detached` says landed or did not, or an accepted
@@ -166,6 +177,15 @@ impl World {
 
     /// One attachment listing of `volume`, logged at the end of `log`.
     fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        let listed = self.listed_now(volume);
+        let due = matches!(&self.faults.listed, Some(ListingHook(at, _)) if *at == volume);
+        if let Some(ListingHook(_, then)) = self.faults.listed.take_if(|_| due) {
+            then();
+        }
+        listed
+    }
+
+    fn listed_now(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
         if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
