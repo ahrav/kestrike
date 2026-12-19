@@ -13,14 +13,16 @@
 //! what it holds for one record stays under [`SCRATCH`] bytes whatever the
 //! table another process registered.
 //!
-//! Through Linux 6.13 procfs names a registered file by the name of the
-//! file's own directory entry and by nothing else. From Linux 6.14, by the
-//! kernel's source, it prints the file's path as the reader's root shows
-//! it. The pass matches the last component of that text on every kernel,
-//! so it reports names, not nodes: a device registered through a node
-//! under another name is not reported, and a file elsewhere whose name is
-//! a device's is. A device's node bound over a file of another name and
-//! opened there prints the node's name through Linux 6.13 and is reported.
+//! Through Linux 6.13 procfs prints for a registered file the inline name
+//! buffer of the file's own directory entry: the file's name where the
+//! name fits the buffer, and not its name where it is longer. From Linux
+//! 6.14, by the kernel's source, it prints the file's path as the reader's
+//! root shows it. The pass matches the last component of that text on
+//! every kernel, so it reports names, not nodes: a device registered
+//! through a node under another name is not reported, and a file elsewhere
+//! whose name is a device's is. A device's node bound over a file of
+//! another name and opened there prints the node's name through Linux
+//! 6.13, where that name fits the buffer, and is reported.
 //! A kernel that prints paths prints that file's path while the mount
 //! stays attached, and the pass does not report the node. Beside the pass,
 //! the count of the namespace's open files
