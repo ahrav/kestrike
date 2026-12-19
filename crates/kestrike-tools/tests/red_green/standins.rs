@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::truthy;
 use kestrike_tools::text::Text;
+use rustix::process::{
+    DumpableBehavior, dumpable_behavior, getppid, getsid, set_dumpable_behavior,
+};
 
 use super::support::{
     BINARY, Done, EXPECT, FAILED, Fixture, PASSED, append, chmod, code_of, executable, members,
@@ -307,25 +310,16 @@ fn snapshot(tree: &Path) -> Value {
 /// `crash` ends this process by SIGSEGV. It first makes the process undumpable: such a process dies of
 /// the signal with no core dump, so its end waits on no dump helper of the host and the watchdog counts
 /// none. `flag` then holds what the kernel reads as the flag, ahead of the signal. The signal takes its
-/// default action, where the Rust runtime's handler for it would return and let the process run on,
-/// and it goes to this thread, so the process ends before the call returns: a signal sent to the
-/// process can go to another of its threads, and this one would run on until that thread took it.
+/// default action, where the Rust runtime's handler for it would return and let the process run on;
+/// this thread no longer blocks it, where a start may have handed a mask that does; and it goes to
+/// this thread, so the process ends before the call returns: a signal sent to the process can go to
+/// another of its threads, and this one would run on until that thread took it.
 fn crash(flag: &Path) -> ! {
-    let (off, unused): (libc::c_ulong, libc::c_ulong) = (0, 0);
-    // SAFETY: `prctl` with `PR_SET_DUMPABLE` or `PR_GET_DUMPABLE` reads its four variadic operands as
-    // `unsigned long`, which each one is, and touches no memory of the caller.
-    let set = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, unused, unused, unused) };
-    assert_eq!(set, 0, "the process becomes undumpable");
-    // SAFETY: as for the call above.
-    let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, unused, unused, unused, unused) };
-    write(flag, dumpable.to_string());
-    // SAFETY: `signal` takes an integer and the default disposition, which every signal takes, and
-    // `raise` an integer; the signal goes to this thread alone.
-    unsafe {
-        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
-        libc::raise(libc::SIGSEGV);
-    }
-    panic!("SIGSEGV at its default action left the process running");
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).expect("the process becomes undumpable");
+    let dumpable = dumpable_behavior().expect("the kernel names the flag");
+    write(flag, (dumpable as i32).to_string());
+    let raised = signal_hook::low_level::emulate_default_handler(libc::SIGSEGV);
+    panic!("SIGSEGV at its default action left the process running: {raised:?}");
 }
 
 /// `plant` puts an entry at the run's `receipt.json`, which the run then cannot write: a directory for
@@ -491,9 +485,9 @@ fn build(leg: &Leg, words: &[String], held: bool) -> Value {
     input()
         .read_to_end(&mut input_bytes)
         .expect("the build's standard input reads");
-    // SAFETY: `getppid` takes no argument and `getsid` an integer; neither touches memory.
-    let session = unsafe { libc::getsid(libc::getppid()) };
-    let session = u64::try_from(session).expect("the runner has a session");
+    let session = getsid(getppid()).expect("the runner has a session");
+    let session =
+        u64::try_from(session.as_raw_nonzero().get()).expect("a session's id is positive");
     object(vec![
         ("leg", Value::String(Text::from_os(&leg.name))),
         (
@@ -804,6 +798,36 @@ fn a_stand_in_refuses_a_word_outside_printable_ascii() {
             assert_eq!(starts.count(), 0, "{shown}");
         }
     }
+}
+
+/// A `crash` attempt ends by SIGSEGV where its start hands it a mask that blocks the signal, with its
+/// first line alone on its output and the undumpable flag recorded. A role that set the default action
+/// and raised the signal under that mask would run on, into the failure of the role with exit 1.
+#[test]
+fn a_crash_attempt_dies_of_sigsegv_where_its_start_blocks_the_signal() {
+    let fx = Fixture::new();
+    fx.plan(r#"{"repo": {"attempt": "crash"}}"#);
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--block-signal=SEGV")
+        .arg(fx.state.join("kestrike"))
+        .args(["--exact", "a::test"])
+        .current_dir(&fx.repo)
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let done = ended(command);
+    assert_eq!(done.code, -libc::SIGSEGV, "{}", done.shown());
+    assert_eq!(
+        [done.stdout.as_str(), done.stderr.as_str()],
+        ["running 1 test\n", ""],
+        "{}",
+        done.shown()
+    );
+    assert_eq!(read(&fx.state.join("repo.dumpable")), "0");
 }
 
 /// An attempt that plants a receipt replaces no entry: where a file or a link stands at the run's
