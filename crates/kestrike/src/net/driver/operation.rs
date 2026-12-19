@@ -20,6 +20,7 @@ use crate::net::upload::UploadOutcome;
 use crate::storage::CacheVersion;
 
 use super::policy::Signal;
+use super::sent::Asked;
 use super::{ENDPOINT, SLOTS};
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
@@ -404,9 +405,12 @@ impl Operation {
         self.waiting() && matches!(self.request, Request::Invalidate { .. })
     }
 
-    /// Whether this operation is a pending sent invalidate of the key and the interval of `other`, an invalidate no engine call has sent, which then waits unoffered. The owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged.
-    pub(super) fn defers(&self, other: &Self) -> bool {
-        self.invalidation().is_some() && self.key == other.key && self.request == other.request
+    /// What an invalidate asks, its key and its interval, whatever its state; `None` for a get and for a put. The owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two invalidates that ask the same out at once the earlier would never be acknowledged: the driver offers one only while no sent one that asks the same is pending.
+    pub(super) fn asked(&self) -> Option<Asked> {
+        match self.request {
+            Request::Invalidate { low, high } => Some((self.key, low, high)),
+            Request::Get | Request::Put { .. } => None,
+        }
     }
 
     /// Marks a pending operation cancelled, for its next turn to act on, and returns whether this call did.

@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, its waiting queue and its index of sent invalidates are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
@@ -36,6 +36,7 @@ use super::fetch::FetchReport;
 mod config;
 mod operation;
 mod policy;
+mod sent;
 pub mod table;
 #[cfg(test)]
 mod table_tests;
@@ -53,6 +54,7 @@ pub use policy::SessionPolicy;
 pub(super) use policy::{Action, Bounds, Record, Signal};
 #[cfg(test)]
 pub(super) use policy::{Standing, decide};
+use sent::Sent;
 
 /// Slots this driver serves.
 const SLOTS: u32 = 1;
@@ -89,6 +91,8 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
+    /// The entries whose invalidates are sent and pending, by key and interval: what a turn matches an INVALIDATED against and what holds a waiting invalidate of the same key and interval back.
+    sent: Sent,
     bounds: Bounds,
     /// The session policy's record of the one peer, which holds the session generation.
     record: Record,
@@ -126,9 +130,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let bounds = Bounds::new(config.policy, &config.client)?;
         let entries = config.entries as usize;
         let mut staged = *budget;
-        // The table, and each entry's place in the waiting queue.
+        // The table, and each entry's place in the waiting queue and in the index of sent invalidates.
         let table = Records::<Operation>::metadata_bytes(config.entries)
-            .saturating_add(entries.saturating_mul(size_of::<u32>()));
+            .saturating_add(entries.saturating_mul(size_of::<u32>()))
+            .saturating_add(Sent::bytes(entries));
         staged.charge(table).map_err(DriverError::Budget)?;
         let requests = (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
         let memory = ClientMemory {
@@ -155,6 +160,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
+            sent: Sent::new(entries),
             bounds,
             record: Record::START,
             accepted: 0,
@@ -246,16 +252,22 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         };
         // Every entry at or above the table's high-water mark has always been free.
         let high = self.operations.high_water();
-        // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
-        let (mut sent, mut unsent) = (false, false);
+        // Whether an INVALIDATE this turn offered stayed unsent.
+        let mut unsent = false;
         for at in 0..high {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
                 continue;
             };
+            let sent = operation.invalidation().is_some();
             let (dropped, shown) = operation.advance(&mut self.client, turn);
             self.late_results += u64::from(dropped);
-            sent |= operation.invalidation().is_some();
-            if operation.released() {
+            // A sent invalidate its step ended leaves the index while its operation still stands in the table.
+            let ended = sent && operation.invalidation().is_none();
+            let released = operation.released();
+            if ended {
+                self.sent.remove(&self.operations, at);
+            }
+            if released {
                 self.operations.remove(at);
             }
             if let Some(shown) = shown {
@@ -263,9 +275,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
         self.acknowledge(now_us);
-        // The acknowledgments come first, the offers last: every invalidate still sent and pending here went out before the READY this poll took, and no INVALIDATED the engine admitted ahead of that READY named it.
+        // The acknowledgments come first, the offers last: every invalidate still sent and pending here went out before the READY this poll took, and no INVALIDATED the engine admitted ahead of that READY named it. The index holds exactly those, and each ends.
         if activated {
-            for at in 0..high {
+            for at in self.sent.drain() {
                 if let Some((_, operation)) = self.operations.slot_mut(at) {
                     operation.outlive(now_us);
                 }
@@ -274,26 +286,36 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it.
         self.waiting.retain(|&at| {
             let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
-            let deferred = sent
-                && live(at).is_some_and(|new| {
-                    new.unsent() && (0..high).filter_map(live).any(|out| out.defers(new))
-                });
-            deferred
-                || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
-                    let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
-                    unsent |= operation.unsent();
-                    sent |= operation.invalidation().is_some();
-                    if let Some(shown) = shown {
-                        opened |= signal(
-                            &self.bounds,
-                            &mut self.record,
-                            &mut self.client,
-                            shown,
-                            now_us,
-                        );
-                    }
-                    waits
-                })
+            let asked = live(at)
+                .filter(|new| new.unsent())
+                .and_then(Operation::asked);
+            let deferred = asked
+                .is_some_and(|asked| (self.sent.asking(&self.operations, asked)).next().is_some());
+            if deferred {
+                return true;
+            }
+            // Whether this offer sent the entry's INVALIDATE, which then joins the index.
+            let mut joins = false;
+            let waits = (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
+                let sent = operation.invalidation().is_some();
+                let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
+                unsent |= operation.unsent();
+                joins = !sent && operation.invalidation().is_some();
+                if let Some(shown) = shown {
+                    opened |= signal(
+                        &self.bounds,
+                        &mut self.record,
+                        &mut self.client,
+                        shown,
+                        now_us,
+                    );
+                }
+                waits
+            });
+            if joins {
+                self.sent.insert(&self.operations, at);
+            }
+            waits
         });
         // An INVALIDATE the engine did not send may have spent the session's send sequence, which ends the session's gets and puts inside the engine behind this turn's step: each is read once more, and what its ending shows the session policy with it.
         if unsent {
@@ -383,6 +405,20 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.operations.start_slot_at(entry, generation);
     }
 
+    /// Whether the index of sent invalidates holds the entries of the table's pending sent invalidates, each once and in the order of key, interval and entry, and no other entry.
+    #[cfg(test)]
+    pub(super) fn sent_is_exact(&self) -> bool {
+        let mut pending: Vec<_> = (0..self.operations.high_water())
+            .filter_map(|at| {
+                let operation = (self.operations).get(at, self.operations.generation_of(at)?)?;
+                let asked = operation.invalidation().and(operation.asked())?;
+                Some((asked, at))
+            })
+            .collect();
+        pending.sort_unstable();
+        (pending.iter().map(|&(_, at)| at)).eq(self.sent.entries().iter().copied())
+    }
+
     /// The operations in entry order.
     fn each(&self) -> impl Iterator<Item = &Operation> {
         (0..self.operations.high_water()).filter_map(|at| {
@@ -402,13 +438,17 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     .unwrap_or(invalidated.request),
                 ..invalidated
             };
-            let named = (0..self.operations.high_water()).find_map(|at| {
-                let generation = self.operations.generation_of(at)?;
-                let operation = self.operations.get(at, generation)?;
-                (operation.acknowledged_by(&invalidated)).then_some((at, generation))
-            });
-            match named.and_then(|(at, generation)| self.operations.get_mut(at, generation)) {
-                Some(operation) => operation.acknowledge(now_us),
+            let asked = (invalidated.key, invalidated.low, invalidated.high);
+            let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
+            let named = (self.sent.asking(&self.operations, asked))
+                .find(|&at| live(at).is_some_and(|held| held.acknowledged_by(&invalidated)));
+            match named {
+                Some(at) => {
+                    if let Some((_, operation)) = self.operations.slot_mut(at) {
+                        operation.acknowledge(now_us);
+                    }
+                    self.sent.remove(&self.operations, at);
+                }
                 None => self.late_results += 1,
             }
         }

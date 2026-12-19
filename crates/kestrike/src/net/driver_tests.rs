@@ -449,6 +449,10 @@ impl<'m> Scene<'_, 'm> {
             let before = crate::instrument::allocations();
             next = driver.turn(now);
             *allocated += crate::instrument::allocations() - before;
+            assert!(
+                driver.sent_is_exact(),
+                "behind the turn at {now} the index holds the pending sent invalidates, in order"
+            );
             let lent = driver.client().sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
             // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
@@ -1574,6 +1578,54 @@ fn invalidates_of_one_key_and_interval_are_each_acknowledged_in_turn() {
                 "an INVALIDATE leaves in the turn that ends the invalidate before it"
             );
         }
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "each INVALIDATED named a pending invalidate");
+        scene.drain();
+    });
+}
+
+/// Sixteen invalidates of four keys and four intervals each, sent in one turn from the highest key and interval down, each end `Acknowledged` by their own INVALIDATED. The driver keeps its sent invalidates in the order of key and interval, whatever order they left in, and finds the one an INVALIDATED names by that order: each round's check of the index, in [`Scene::round`], fails an index that stood in send order, and an INVALIDATED that found no invalidate would count as a late result and leave its invalidate pending to its deadline. A seventeenth, of the first one's key and interval, waits unoffered behind it and leaves in the turn that acknowledges it.
+#[test]
+fn sent_invalidates_are_found_by_key_and_interval_whatever_order_they_left_in() {
+    let sizes = Sizes {
+        batch: 32,
+        entries: 17,
+        ..SIZES
+    };
+    scene_sized(0x1AB, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let asked: Vec<_> = (0..16u64)
+            .rev()
+            .map(|at| (key(1 + (at / 4) as u8), 3 - at % 4, 10 + at % 4))
+            .collect();
+        let ids: Vec<_> = (asked.iter())
+            .map(|&(key, low, high)| {
+                scene.submit(key, Request::Invalidate { low, high }, &[], 20_000)
+            })
+            .collect();
+        let (key, low, high) = asked[0];
+        let behind = scene.submit(key, Request::Invalidate { low, high }, &[], 20_000);
+        let left_us = scene.now();
+        scene.round();
+        assert_eq!(
+            scene.take(behind),
+            Taken::Pending,
+            "the seventeenth waits behind the first"
+        );
+        let ended: Vec<_> = ids.into_iter().map(|id| scene.end(id, 300)).collect();
+        for terminal in &ended {
+            assert_eq!(
+                (terminal.outcome, terminal.endpoint, terminal.admitted_us),
+                (Outcome::Acknowledged, Some(0), Some(left_us)),
+                "an invalidate left behind the first turn, or an INVALIDATED found no invalidate of its key and interval"
+            );
+        }
+        let last = scene.end(behind, 300);
+        assert_eq!(
+            (last.outcome, last.admitted_us),
+            (Outcome::Acknowledged, Some(ended[0].decided_us)),
+            "the invalidate that waited leaves in the turn that ends the one ahead of it"
+        );
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 0, "each INVALIDATED named a pending invalidate");
         scene.drain();
