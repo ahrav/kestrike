@@ -364,6 +364,11 @@ impl Operation {
         self.pending() && self.admitted_us.is_none()
     }
 
+    /// Whether the operation is at rest: its terminal is written and the engine holds no request of it, so every later turn leaves it as it stands.
+    pub(super) fn rests(&self) -> bool {
+        !self.pending() && matches!(self.engine, Engine::Idle)
+    }
+
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.
     pub(super) fn released(&self) -> bool {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)

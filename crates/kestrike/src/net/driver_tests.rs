@@ -76,6 +76,8 @@ pub(super) enum Plant {
     OldestAcknowledged,
     /// A cancelled put ends `NotStarted` whether or not a send call was offered a frame of it.
     CancelledPutNotStarted,
+    /// The step keeps an entry in the active set once its operation is at rest or the entry is free.
+    RestingStepped,
 }
 
 thread_local! {
@@ -2524,4 +2526,91 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
         assert_eq!(late, 0, "each INVALIDATED named its invalidate");
         scene.drain();
     });
+}
+
+/// Routes a key whose first byte is 2 to slot 1, which the driver does not serve, and every other key to slot 0.
+fn second_key_elsewhere(key: &[u8; 32], _: u32) -> u32 {
+    u32::from(key[0] == 2)
+}
+
+/// Rounds until a turn steps no operation, at most 400.
+fn rest(scene: &mut Scene<'_, '_>) {
+    for _ in 0..400 {
+        scene.round();
+        if scene.driver.stepped() == 0 {
+            return;
+        }
+    }
+    panic!("a table at rest steps no operation");
+}
+
+/// The body of the active set's case: a table filled once, with five entries freed and one terminal left in its entry, then one get, then an operation that ends in the offers and is taken before the next turn.
+fn steps_follow_the_active_set() {
+    let stored = payload(100, 9);
+    let published = [(key(1), 0, stored.as_slice())];
+    scene_with(0xAC7, second_key_elsewhere, &published, |mut scene| {
+        scene.open(1);
+        let ids: Vec<_> = (0..ENTRIES)
+            .map(|_| scene.submit(key(1), Request::Get, &[], 40_000))
+            .collect();
+        for id in &ids[1..] {
+            let _ = scene.end(*id, 400);
+        }
+        rest(&mut scene);
+        assert_eq!(
+            scene.driver.counters().entries_in_use,
+            1,
+            "one terminal stays"
+        );
+
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        scene.round();
+        assert_eq!(scene.driver.stepped(), 1, "the get is stepped alone");
+        let terminal = scene.end(id, 400);
+        assert_eq!(
+            (terminal.outcome, terminal.bytes()),
+            (Outcome::Complete, stored.as_slice())
+        );
+        rest(&mut scene);
+
+        // The offers end this get behind the turn's step, and the take frees its entry with its bit set.
+        let unserved = scene.submit(key(2), Request::Get, &[], 40_000);
+        scene.round();
+        let Taken::Done(terminal) = scene.take(unserved) else {
+            panic!("the offers ended the get");
+        };
+        assert_eq!(terminal.outcome, Outcome::OwnerUnavailable);
+        scene.round();
+        assert_eq!(
+            scene.driver.stepped(),
+            0,
+            "a freed entry is stepped by no turn"
+        );
+        let again = scene.submit(key(1), Request::Get, &[], 40_000);
+        assert_eq!(scene.end(again, 400).outcome, Outcome::Complete);
+
+        let Taken::Done(kept) = scene.take(ids[0]) else {
+            panic!("the first get's terminal stayed in its entry");
+        };
+        assert_eq!(
+            (kept.outcome, kept.bytes()),
+            (Outcome::Complete, stored.as_slice()),
+            "an operation at rest keeps its terminal"
+        );
+        scene.drain();
+    });
+}
+
+/// A turn steps the operations of the active set alone. Behind six gets of which five terminals are taken, a turn steps no operation while one terminal stays in its entry and five entries are free below the high-water mark; a further get is stepped alone and leaves the set once it is at rest; an entry that a take freed behind the offers is stepped by no turn and takes the next operation; and the terminal that stayed carries its object.
+#[test]
+fn a_turn_steps_the_operations_of_the_active_set_alone() {
+    steps_follow_the_active_set();
+}
+
+/// The control of the active set's case: with an entry kept in the set once its operation is at rest, every turn steps the resting operation, and the case fails where it waits for a turn that steps none.
+#[test]
+#[should_panic(expected = "a table at rest steps no operation")]
+fn negative_control_a_resting_operation_kept_in_the_active_set_is_stepped_every_turn() {
+    let _planted = plant(Plant::RestingStepped);
+    steps_follow_the_active_set();
 }
