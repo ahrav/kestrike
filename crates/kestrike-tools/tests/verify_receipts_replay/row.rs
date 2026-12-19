@@ -174,6 +174,9 @@ const BINDER: &str = "binder-unlink-only-after-restores-model";
 const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
 const HANDSHAKE: &str = "q1-handshake-reachable-actions-and-outcomes";
 const CATALOG: &str = "verification/obligations.json";
+/// The Quint lane's declaration of pins and blocked cases, which the lane's judge and the
+/// admission read by this path in the checkout.
+const EXPECTED: &str = "verification/quint/expected.json";
 /// The project file the rows of the Quint lane name, which freezes the models' directory.
 const MODELS: &str = "verification/models.yaml";
 /// The replacement of the binder's control `binder-mutant-release-skips-network`, and a
@@ -768,8 +771,9 @@ struct Case {
     /// lane leaves one at its end, and `quint-stopped` the exit of such a runner that a
     /// deadline stopped, with no results. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
-    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
-    /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
+    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Five change
+    /// the judged commit, by [`built`]: `untracked-catalog`, `untracked-pins`, `linked-lane`,
+    /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
@@ -861,8 +865,7 @@ fn modelled(top: &Path) {
             write(&path, &own(&path));
         }
     }
-    let expected = "verification/quint/expected.json";
-    write(expected, &own(expected));
+    write(EXPECTED, &own(EXPECTED));
     let read = |text: &str| json::parse(text).expect("a catalog is JSON");
     let (mut catalog, real) = (read(&stands(CATALOG)), read(&own(CATALOG)));
     let Value::Array(records) = member(&real, "records") else {
@@ -939,6 +942,10 @@ fn built(
     }
     if MODELLED.contains(&case.row) {
         modelled(top);
+    } else if case.standin == "untracked-pins" {
+        // A row of another lane holds a file of the Quint lane's declaration's name, which its
+        // lane's judge does not read.
+        write(EXPECTED, "{}\n");
     }
     if ODD.contains(&case.standin) {
         let odd = beneath(top, ODD_DIRECTORY, true);
@@ -970,13 +977,16 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    // Three values of the stand-in leave the judged commit without one of its declared inputs as
-    // a regular file: the catalog, which stays in the checkout as a file that no commit holds,
-    // and the lane's script and the lock file, each of which the commit then holds as a link
-    // to the file's text.
-    if case.standin == "untracked-catalog" {
-        run(&["rm", "-q", "--cached", "verification/obligations.json"]);
-        run(&["commit", "-q", "-m", "a commit without the catalog"]);
+    // Five values of the stand-in leave the judged commit without one of its declared inputs as
+    // a regular file: the catalog and the Quint lane's declaration, each of which stays in the
+    // checkout as a file that the judged commit does not hold, and the lane's script, the lock
+    // file and the Quint lane's declaration, each of which the commit then holds as a link to
+    // the file's text.
+    for (standin, path) in [("untracked-catalog", CATALOG), ("untracked-pins", EXPECTED)] {
+        if case.standin == standin {
+            run(&["rm", "-q", "--cached", path]);
+            run(&["commit", "-q", "-m", "a commit without a declared input"]);
+        }
     }
     // A commit that lists a submodule's entry, over a directory that holds nothing: Git's
     // status of the checkout shows no change there.
@@ -989,6 +999,7 @@ fn built(
     for (standin, path, aside) in [
         ("linked-lane", script, "scripts/lane.sh"),
         ("linked-lock", "Cargo.lock", "Cargo.lock.aside"),
+        ("linked-pins", EXPECTED, "verification/quint/expected.aside"),
     ] {
         if case.standin == standin {
             let (named, moved) = (beneath(top, path, true), beneath(top, aside, true));
@@ -1846,6 +1857,9 @@ const CASES: &[Case] = &[
         shows: "one full commit: the declared inputs are the judged commit's own regular files; a catalog that the checkout holds and no commit names judges nothing; exit 2",
         standin: "untracked-catalog",
         said: "verification/obligations.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a row of the workspace lane at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
+        shows: "one interface a lane: the workspace arm declares no file beside the command's six, so its row is held to no file of the Quint lane; a file of that declaration's name that the checkout holds and the judged commit lacks changes nothing of the row's judgment; exit 0",
+        standin: "untracked-pins", said: CREDITED, ..GOOD },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -2172,7 +2186,8 @@ const SCRATCH: &[Case] = &[
 /// records of the catalog, which the built tool lists its runner's cases over. The table's
 /// fixture holds no run of the Quint lane, which the lane's own judge credits only with a
 /// result of every case of the runner, so each row ends at exit 2: ahead of the lane's
-/// judgment, where the arm refuses the row or a stored run that states no revision, or by
+/// judgment, where the arm refuses the row or a stored run that states no revision, or where
+/// the judged commit does not hold the lane's declaration as a regular file, or by
 /// that judgment of a stored run of another lane, which holds a `results.json` and no more
 /// of a Quint lane's run. The outcomes of a row over
 /// a judged lane run stand in the arm's unit cases.
@@ -2223,6 +2238,14 @@ const QUINT: &[Case] = &[
         shows: "one full commit, under --mutant: the plan stands, and the run that states no revision is refused as the live run is; exit 2 and no receipt",
         row: MODEL_ROW, standin: "quint-stopped",
         said: "the stored lane run states no revision: it holds no results.json there", ..UNJUDGED },
+    Case { name: "a declaration of the Quint lane that the judged commit lacks and the checkout holds",
+        shows: "one full commit: every declared input of a row is a regular file of the judged commit, the file of pins and blocked cases that the arm declares among them; the comparison of the checkout passes over a file that the commit does not name, so a copy that the checkout holds and the judged commit lacks would supply the pins to the admission, to the lane's judge and to the credit; exit 2 ahead of the checkout's read, and no receipt",
+        row: MODEL_ROW, standin: "untracked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a declaration of the Quint lane that the judged commit holds as a link",
+        shows: "one full commit: a link at the declaration's path compares equal by its text, and a read of the admission or of the lane's judge would follow it; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt",
+        row: MODEL_ROW, standin: "linked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

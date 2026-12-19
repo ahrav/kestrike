@@ -27,8 +27,8 @@
 //! each entry of a detail line and chooses the mutant's control, and the read-only path of
 //! `credit` derives the stored run's lane receipt by the judge compiled into the same image.
 //! The checkout supplies the models, which the compiled declarations read to make their
-//! cases, the catalog and the evidence; it supplies no declaration. So a row is judged at a
-//! commit whose Quint lane sources are the
+//! cases, the catalog and the evidence; it supplies no declaration of a case. So a row is
+//! judged at a commit whose Quint lane sources are the
 //! image's: the judge's hashed files under `crates/kestrike-tools/src/judge_quint/` and the
 //! runner's declarations under `crates/kestrike-tools/src/quint_check/`. The commit the image
 //! was built from is one such commit. At a commit where they conflict in what the lane's
@@ -36,6 +36,15 @@
 //! judge's digest, the command ends at exit 2, writes no receipt and credits nothing. That
 //! exit is the tool's refusal and no verdict on the row or on the evidence, and an exit 0
 //! shows that those checks passed, not that every source of the lane is the image's.
+//!
+//! Beside the models and the catalog, the checkout supplies the lane's pins: the file in which
+//! the lane declares the outcome each case is held to and the cases an external gate withholds
+//! from credit, `verification/quint/expected.json`, is no part of the image. The admission,
+//! the lane's judge that the read-only path of `credit` starts and `credit` itself read it by
+//! its path in the checkout. The arm names that file by [`Arm::declared`], under the path by
+//! which the lane's checker holds it, so the command holds it to the judged commit with its
+//! own declared inputs: a row of the lane is refused at a commit that lacks the file or holds
+//! a link there, and a copy in the checkout that no commit holds supplies the pins of no row.
 //!
 //! A stored run states the commit it was made at in the `results.json` that the lane's runner
 //! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
@@ -73,7 +82,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::admit::{CATALOG, Checkout};
-use super::checker::QUINT;
+use super::checker::{Checker, QUINT};
 use super::credit::Refused;
 use super::fault::Fault;
 use super::pointer::family_model;
@@ -195,6 +204,16 @@ fn rejection(run: &Run<'_>) -> Result<String, Fault> {
 impl Arm for Quint {
     fn jobs(&self) -> &'static [&'static str] {
         &[QUINT]
+    }
+
+    /// The one file is the lane's declaration of pins and blocked cases, by the path under
+    /// which the lane's checker reads it: the outcome that the lane's judge holds each case
+    /// to, and the cases that `credit` withholds, stand in it.
+    fn declared(&self) -> Vec<&'static str> {
+        // The table of the checkers is a constant with an item for the job this arm serves,
+        // so the lookup finds that item in every build.
+        let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
+        vec![checker.declaration()]
     }
 
     /// The entry is `<case>: <declared outcome>`, the outcome that the lane pins for the case:

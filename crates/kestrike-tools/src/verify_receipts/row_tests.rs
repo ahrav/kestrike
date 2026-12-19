@@ -1,10 +1,10 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
-//! comparison does not read, and the arms' list.
+//! comparison does not read, the arms' list and the files each arm declares.
 
 use std::fs;
 
-use super::super::checker::QUINT;
+use super::super::checker::{Checker, QUINT};
 use super::super::pointer::WORKSPACE;
 use super::{ARMS, commit, reported};
 use crate::json::{self, Value};
@@ -116,6 +116,32 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
     }
+}
+
+/// Beside the command's six declared inputs, an arm names the files of the judged commit that
+/// its lane's judge reads by their paths in the checkout, and the command holds each to that
+/// commit as it holds the six. The Quint arm names its lane's declaration of pins and blocked
+/// cases, under the path by which the lane's checker reads it, so no other file stands for
+/// the one the judge reads. The workspace arm names none: a row of the workspace lane is held
+/// to the six alone, at a commit that holds no file of the Quint lane as at any other.
+#[test]
+fn the_quint_arm_declares_its_lane_s_pins_and_the_workspace_arm_no_file() {
+    let declared = |job: &str| {
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        arm.expect("the job has an arm").declared()
+    };
+    assert_eq!(declared(QUINT), ["verification/quint/expected.json"]);
+    let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
+    assert_eq!(
+        declared(QUINT),
+        [checker.declaration()],
+        "the path under which the lane's checker reads its declaration"
+    );
+    assert!(
+        declared(WORKSPACE).is_empty(),
+        "the workspace arm declares {:?}",
+        declared(WORKSPACE)
+    );
 }
 
 /// A commit that lists a submodule's entry is one the command compares nothing of at that

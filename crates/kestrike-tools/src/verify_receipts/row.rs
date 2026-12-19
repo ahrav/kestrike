@@ -16,7 +16,10 @@
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
 //! change, and the ledger, the project file and the row's two files are read as that commit
-//! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
+//! holds them; each declared input that the run reads by its path in the checkout, the
+//! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
+//! regular file of that commit; the one write of a run is the receipt at the place `--receipt`
+//! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
 //! the run: no place is known then and no file is touched, so a receipt of an earlier run
@@ -162,7 +165,8 @@ impl Verdict {
 /// evidence is [`verdict`]'s for every arm, from `credit`'s refusals and, for exact tests, the
 /// names the run passed under the judge's own target, and the pointer
 /// rule holds the lane's comparison. No method of an arm gives a verdict on a lane run: an arm
-/// says which stored run it cannot bind to the judged commit and how its own run stopped, and
+/// says which files of the judged commit its lane's judge reads beside the command's own,
+/// which stored run it cannot bind to the judged commit and how its own run stopped, and
 /// its own verdict is the mutant's.
 /// [`Arm::passed_over`] names the refusals a lane-run mismatch causes.
 pub(super) trait Arm {
@@ -173,6 +177,15 @@ pub(super) trait Arm {
     /// alone.
     fn exact(&self) -> bool {
         false
+    }
+
+    /// `declared` names the files of the judged commit that the arm's checker job reads by
+    /// their paths in the checkout, beside the command's six declared inputs. The command
+    /// holds each to the judged commit as it holds the six, ahead of the checkout's read and
+    /// of the admission: a file that the commit lacks, or holds as a link, judges no row. The
+    /// default names none: it stands for a lane whose judge reads no such file.
+    fn declared(&self) -> Vec<&'static str> {
+        Vec::new()
     }
 
     /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
@@ -770,7 +783,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
-/// and the lane's script) or the lock file that
+/// and the lane's script), the lock file or a file that the arm declares beside them, as the
+/// Quint lane's declaration of pins and blocked cases, that
 /// the commit lacks as a regular file; a temporary directory of the process that stands inside
 /// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
@@ -861,8 +875,12 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // judged commit's entries and to nothing the commit does not name: each is a regular file
     // of that commit, so none is a file that no commit holds or a link that a read or a child
     // of the lane would follow. So is the lock file: a link there compares equal by its text,
-    // and the Cargo of a copy follows it.
-    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK] {
+    // and the Cargo of a copy follows it. So is each file that the arm declares beside the
+    // six, which the admission and the lane's judge read by its path as well: the comparison
+    // of the checkout with the commit passes over a file that the commit does not name, so a
+    // copy of such a file that no commit holds would supply what the row is judged by.
+    let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
+    for declared in six.into_iter().chain(arm.declared()) {
         filed(declared)?;
     }
     // The admission's census makes a directory of its own under the process's temporary
