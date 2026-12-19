@@ -349,6 +349,15 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
         }
         let lane = case.root.join("lane.sh");
         create(&lane, ": > \"${0%/*}/launched\"\n");
+        // The witness is live: started as the supervisor starts a lane,
+        // the text leaves `launched` in the case's root.
+        let started = Command::new("bash")
+            .arg(&lane)
+            .args(["hardware-lane", "fleet"])
+            .status()
+            .unwrap();
+        assert!(started.success(), "{row}");
+        fs::remove_file(case.root.join("launched")).expect("the lane's text leaves its witness");
         let mut command = if alone {
             case.options(&every_option)
         } else {

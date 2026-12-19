@@ -11,10 +11,10 @@ pub(super) fn limit_file_size(command: &mut Command, soft: libc::rlim_t, hard: l
         rlim_max: hard,
     };
     // SAFETY: the hook runs in the forked child ahead of its exec. It
-    // calls `setrlimit` on `limit`, a value the closure owns; the C
-    // library makes one system call for it, takes no lock and allocates
-    // nothing. On failure the hook builds its `io::Error` from `errno`,
-    // which stores the number inline.
+    // calls `setrlimit` on `limit`, a value the closure owns; glibc and
+    // musl each make one `prlimit64` system call for it, take no lock
+    // and allocate nothing. On failure the hook builds its `io::Error`
+    // from `errno`, which stores the number inline.
     unsafe {
         command.pre_exec(move || {
             if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
@@ -420,9 +420,15 @@ fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
 fn hardware_state_initialization_and_dispose_raise_small_soft_limits() {
     let case = Case::new("early-file-limit");
     let mut run = case.command();
-    run.env("FAKE_MODE", "marker");
+    run.env("FAKE_MODE", "marker").env("FAKE_EXIT", "0");
     limit_file_size(&mut run, 1, 65_536);
-    assert_eq!(result(&run.output().unwrap(), 4)["class"], "held");
+    let row = result(&run.output().unwrap(), 4);
+    assert_eq!(row["class"], "held");
+    // The hold is the controller's marker: a process below the supervisor
+    // that died by SIGXFSZ under the limit would read as held as well,
+    // with a signal and no exit.
+    assert_eq!(row["exit"], 0);
+    assert_eq!(row["signal"], Value::Null);
     let mut dispose = Command::new(env!("CARGO_BIN_EXE_campaign"));
     dispose
         .args(["hardware", "dispose", "--state"])

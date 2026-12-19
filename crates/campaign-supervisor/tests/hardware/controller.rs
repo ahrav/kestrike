@@ -17,7 +17,9 @@
 //!   and ahead of `main`. A role case runs on a thread the harness starts,
 //!   and a thread reads its own setting, which is 0 from its start.
 //! - The SIGTERM handler makes async-signal-safe calls alone and creates
-//!   its file at the first signal.
+//!   its file at the first signal. A signal whose line cannot be written
+//!   ends the process with status 101: a lost line would read as no
+//!   signal.
 //! - A failed check of a role ends the process with status 101, the
 //!   harness's status for a failed case. SIGXFSZ is ignored, so a write
 //!   past a file-size limit is such a failure: the supervisor classes a
@@ -46,6 +48,12 @@ use serde_json::Value;
 /// text sets it to `controller`, the controller sets it to `member` for
 /// its member, and the harness's own run holds neither value.
 pub(super) const ROLE: &str = "FAKE_ROLE";
+
+/// Whether this process was started again at a role: [`ROLE`] holds
+/// `controller` or `member`. Any other value starts no role.
+pub(super) fn in_role() -> bool {
+    started_as("controller") || started_as("member")
+}
 
 /// The controller's role case, by the name the harness lists it under.
 pub(super) const CONTROLLER: &str = "controller::a_lane_starts_this_case_as_the_controller";
@@ -102,15 +110,16 @@ extern "C" fn on_sigterm(_signal: libc::c_int) {
     // async-signal-safe, and the handler loads two atomics beside them.
     // `record` is null or a NUL-terminated string that `record_sigterm`
     // leaked, and the handler opens it only where it is a string. `LINE`
-    // is a constant. The handler restores the error number of the thread
-    // it interrupts.
+    // is a constant. The handler closes only a descriptor it opened, and
+    // it restores the error number of the thread it interrupts.
     unsafe {
         let error = *libc::__errno_location();
         if !record.is_null() {
             let file = libc::open(record, flags, mode);
-            if file >= 0 {
-                libc::write(file, LINE.as_ptr().cast(), LINE.len());
-                libc::close(file);
+            let written = file >= 0
+                && libc::write(file, LINE.as_ptr().cast(), LINE.len()) == LINE.len().cast_signed();
+            if !written || libc::close(file) != 0 {
+                libc::_exit(101);
             }
         }
         if EXITS.load(Ordering::SeqCst) {
@@ -122,7 +131,8 @@ extern "C" fn on_sigterm(_signal: libc::c_int) {
 
 /// Installs a SIGTERM handler that appends the signal's number as one
 /// line to `path`, a file the first signal creates. Where `exits`, the
-/// handler ends the process with status 3 behind the line.
+/// handler ends the process with status 3 behind the line. Where the line
+/// cannot be written whole, the handler ends the process with status 101.
 fn record_sigterm(path: &Path, exits: bool) {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     RECORD.store(path.into_raw(), Ordering::SeqCst);
@@ -180,7 +190,8 @@ fn words(case: &str) -> Vec<String> {
     let mut words = std::env::args().skip(1);
     let selection: Vec<String> = words.by_ref().take_while(|word| word != "--").collect();
     if selection != ["--exact", case, "--nocapture"] {
-        let told = format!("a role's start selects its case alone: {selection:?}\n");
+        let told =
+            format!("a role's start selects its case alone ({ROLE} is set): {selection:?}\n");
         let _ = std::io::stderr().write_all(told.as_bytes());
         std::process::exit(101);
     }
@@ -193,13 +204,6 @@ fn variable(name: &str, default: &str) -> String {
         || default.to_owned(),
         |value| value.into_string().expect("a role's variable is UTF-8"),
     )
-}
-
-/// Waits, with no bound, until `path` exists.
-fn until(path: &Path) {
-    while !path.exists() {
-        std::thread::sleep(PAUSE);
-    }
 }
 
 /// Leaves a custody marker in the directory `custody`, which it creates
@@ -223,14 +227,56 @@ fn reap(mut member: Child) {
     }
 }
 
-/// What the controller does between its `ready` file and its exit, by
-/// the `mode` that `FAKE_MODE` names. `exit` and any word outside the
-/// list do nothing. `flag` gives the path behind one of the controller's
-/// options.
-fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<Child>) {
+/// What the controller does between its `ready` file and its exit: the
+/// word `FAKE_MODE` holds, and `exit` where the variable is unset.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Exit,
+    Linger,
+    TermExit,
+    LingerMarker,
+    Marker,
+    Transient,
+    Chmod,
+    ReplaceCustody,
+    RemoveCustody,
+    ControllerRecords,
+    Signal,
+}
+
+impl Mode {
+    /// The mode that `FAKE_MODE` names.
+    ///
+    /// # Panics
+    ///
+    /// For a word that names no mode. The role reads its mode ahead of
+    /// its first file, so a misspelled mode fails its case with no
+    /// `ready` file.
+    fn read() -> Self {
+        match variable("FAKE_MODE", "exit").as_str() {
+            "exit" => Self::Exit,
+            "linger" => Self::Linger,
+            "term-exit" => Self::TermExit,
+            "linger-marker" => Self::LingerMarker,
+            "marker" => Self::Marker,
+            "transient" => Self::Transient,
+            "change-mode" => Self::Chmod,
+            "replace-custody" => Self::ReplaceCustody,
+            "remove-custody" => Self::RemoveCustody,
+            "controller-records" => Self::ControllerRecords,
+            "signal" => Self::Signal,
+            other => panic!("the controller has no mode {other}"),
+        }
+    }
+}
+
+/// Does what `mode` names between the controller's `ready` file and its
+/// exit. `flag` gives the path behind one of the controller's options.
+fn act(mode: Mode, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<Child>) {
     match mode {
-        "linger" | "term-exit" | "linger-marker" => {
-            if mode == "linger-marker" {
+        Mode::Exit => {}
+        Mode::Linger | Mode::TermExit | Mode::LingerMarker => {
+            if mode == Mode::LingerMarker {
                 hold(&flag("--custody"));
             }
             let began = Instant::now();
@@ -243,26 +289,26 @@ fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
             }
             fs::write(root.join("exit-marker"), "controller released itself").unwrap();
         }
-        "marker" | "transient" => {
+        Mode::Marker | Mode::Transient => {
             let marker = hold(&flag("--custody"));
-            if mode == "transient" {
+            if mode == Mode::Transient {
                 std::thread::sleep(Duration::from_millis(150));
                 fs::remove_file(marker).unwrap();
             }
         }
-        "change-mode" => {
+        Mode::Chmod => {
             let custody = flag("--custody");
             fs::create_dir_all(&custody).unwrap();
             let bits = u32::from_str_radix(&variable("FAKE_CUSTODY_MODE", "777"), 8).unwrap();
             fs::set_permissions(&custody, fs::Permissions::from_mode(bits)).unwrap();
         }
-        "replace-custody" => {
+        Mode::ReplaceCustody => {
             let custody = flag("--custody");
             fs::rename(&custody, custody.with_file_name("custody-old")).unwrap();
             fs::DirBuilder::new().mode(0o700).create(&custody).unwrap();
         }
-        "remove-custody" => fs::remove_dir(flag("--custody")).unwrap(),
-        "controller-records" => {
+        Mode::RemoveCustody => fs::remove_dir(flag("--custody")).unwrap(),
+        Mode::ControllerRecords => {
             let artifacts = flag("--artifacts");
             fs::create_dir(&artifacts).unwrap();
             let pipe = CString::new(artifacts.join("close.pipe").as_os_str().as_bytes()).unwrap();
@@ -272,11 +318,11 @@ fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
             let receipt = b"{\"controller\":\"authoritative\"}\n";
             fs::write(artifacts.join("receipt.json"), receipt).unwrap();
         }
-        "signal" => {
+        Mode::Signal => {
             // SAFETY: `raise` takes the signal by value.
-            unsafe { libc::raise(libc::SIGUSR1) };
+            let raised = unsafe { libc::raise(libc::SIGUSR1) };
+            assert_eq!(raised, 0, "the controller raises SIGUSR1");
         }
-        _ => {}
     }
 }
 
@@ -291,8 +337,10 @@ fn a_lane_starts_this_case_as_the_controller() {
     // classes a death by any signal as held.
     // SAFETY: `signal` takes its arguments by value, and `SIG_IGN`
     // installs no handler.
-    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let ignored = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    assert_ne!(ignored, libc::SIG_ERR, "the controller ignores SIGXFSZ");
     let words = words(CONTROLLER);
+    let mode = Mode::read();
     let flag = |name: &str| {
         let at = words.iter().position(|word| word == name);
         let at = at.unwrap_or_else(|| panic!("the controller's arguments hold {name}"));
@@ -319,21 +367,30 @@ fn a_lane_starts_this_case_as_the_controller() {
     fs::write(root.join("cwd"), directory.as_os_str().as_bytes()).unwrap();
     let platform = variable("KESTRIKE_HARDWARE_PLATFORM", "");
     fs::write(root.join("platform"), platform).unwrap();
-    let mode = variable("FAKE_MODE", "exit");
-    record_sigterm(&root.join("signals"), mode == "term-exit");
+    record_sigterm(&root.join("signals"), mode == Mode::TermExit);
     assert_eq!(
         PARENT_DEATH.load(Ordering::SeqCst),
         0,
         "the controller starts with no parent-death signal"
     );
     let member = (!variable("FAKE_MEMBER", "").is_empty()).then(|| {
-        let member = Command::new(std::env::current_exe().unwrap())
+        let mut member = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", MEMBER, "--nocapture", "--"])
             .arg(root)
             .env(ROLE, "member")
             .spawn()
             .unwrap();
-        until(&root.join("member-ready"));
+        let ready = root.join("member-ready");
+        while !ready.exists() {
+            if let Some(status) = member.try_wait().unwrap() {
+                assert!(
+                    ready.exists(),
+                    "the member ended ahead of member-ready: {status}"
+                );
+                break;
+            }
+            std::thread::sleep(PAUSE);
+        }
         member
     });
     let argv = serde_json::to_string(&words).unwrap();
@@ -341,7 +398,7 @@ fn a_lane_starts_this_case_as_the_controller() {
     let roles = variable("KESTRIKE_HARDWARE_ROLES", "");
     fs::write(root.join("roles"), roles).unwrap();
     fs::write(root.join("ready"), std::process::id().to_string()).unwrap();
-    act(&mode, root, &flag, member);
+    act(mode, root, &flag, member);
     std::process::exit(variable("FAKE_EXIT", "0").parse().unwrap());
 }
 
@@ -353,7 +410,9 @@ fn the_controller_starts_this_case_as_its_member() {
     let root = PathBuf::from(&words(MEMBER)[0]);
     record_sigterm(&root.join("member-signals"), false);
     fs::write(root.join("member-ready"), "ready").unwrap();
-    until(&root.join("release"));
+    while !root.join("release").exists() {
+        std::thread::sleep(PAUSE);
+    }
     fs::write(root.join("member-exit"), "ended").unwrap();
     std::process::exit(0);
 }
