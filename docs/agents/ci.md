@@ -127,8 +127,9 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name; and
    `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
-   the measurement cell and `warm_cycle`, which the hardware lane runs and
-   whose release build is the executable each measurement runs, and the
+   the measurement cell and `warm_cycle`, which the hardware lane runs, and
+   whose commands the binary `kestrike-measure` runs in each measurement once
+   the recipe's later block builds it, and the
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
@@ -824,7 +825,7 @@ when the step's test selection or the nightly pin changes.
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
   CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
-  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  `cargo kani -p kestrike --lib --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
   `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`

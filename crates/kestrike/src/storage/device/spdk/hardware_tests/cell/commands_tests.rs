@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::binding::{Check, OwnerLock, Record, Recorded};
 use super::binding_tests::{
-    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, renew,
-    stated,
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
+    on_driver, planted, renew, stated,
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
@@ -1261,15 +1261,27 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         ),
         ("an end already passed", Some(1), false, Ended::Failed, 0),
         ("a zero end", Some(0), false, Ended::Failed, 0),
+        (
+            "a zero end behind the release's own bind",
+            Some(0),
+            false,
+            Ended::Failed,
+            0,
+        ),
         ("an unread end", None, false, Ended::Failed, 0),
     ];
     for (row, until, expires_on_open, ended, reads) in rows {
+        let own_bind = row == "a zero end behind the release's own bind";
         let bound = Bound::on("nvme");
         let (base, binding) = parting_on(&bound);
         let state = bound.state.as_path();
         let (_, boot) = bound.mappings.pair();
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        if own_bind {
+            let pci = binder.host().sys().join("bus/pci/devices");
+            std::fs::remove_file(pci.join(binding.bdf()).join("driver")).unwrap();
+        }
         let rdev = planted_ebs_block(&binder, &binding);
         let (now, reads_started) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(0)));
         let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, ahead: Ahead<'_>| {
@@ -1302,10 +1314,22 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             stop_asked: &|| false,
             pause: &|_, _| {},
         };
-        let exit = owned(&base, 1, |lock| {
-            taken(state, 1, boot, false).unwrap();
-            hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
-        });
+        let parted = || {
+            owned(&base, 1, |lock| {
+                taken(state, 1, boot, false).unwrap();
+                hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
+            })
+        };
+        let (exit, bind) = match own_bind {
+            true => beside_a_kernel_bind(&bound, parted),
+            false => (parted(), None),
+        };
+        let own = own_bind.then_some(binding.bdf());
+        assert_eq!(bind.as_deref(), own, "{row}: the release's own bind");
+        if own_bind {
+            let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+            assert_eq!(bound.overrides(), restored, "{row}: the saved override");
+        }
         assert_eq!(exit, i32::from(ended == Ended::Failed), "{row}");
         let end = state::read(state, &record_name("end", 1)).unwrap();
         assert_eq!(
@@ -4066,7 +4090,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by, start_by};
     use super::owner::{Shape, Storages, clean_stop, open, stop};
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -8820,8 +8844,13 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let launch = (&[][..], &[][..]);
-        let words =
-            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
+        let words = super::units::cased_words(
+            "unit",
+            1,
+            launch,
+            executable.to_str().unwrap(),
+            (case, super::subcommands::Started::Case),
+        );
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -11224,7 +11253,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11299,7 +11328,7 @@ fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -12049,7 +12078,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
@@ -18453,7 +18482,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
@@ -19232,7 +19261,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             pause: &|delay, _| std::thread::sleep(delay),
         };
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();

@@ -32,6 +32,7 @@ const OPENING: &str = "This `Scratch` stays apart from the tools crate's checked
 const EXCEPTIONS: &[&str] = &[
     "crates/kept-threads/src/descriptor_tests.rs",
     "crates/kestrike-reconciler/src/fixture.rs",
+    "crates/kestrike-tools/src/verify_receipts/row_copy.rs",
     "crates/kestrike-tools/tests/process_support/mod.rs",
     "crates/kestrike/src/bind/changes_absent_tests.rs",
     "crates/kestrike/src/host/config_tests.rs",
