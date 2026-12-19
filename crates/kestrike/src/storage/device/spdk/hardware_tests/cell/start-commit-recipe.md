@@ -259,13 +259,25 @@ A later build runs `cargo clean --locked --release -p kestrike` ahead of `compil
 both of the crate's units and prints both compiler lines, and then builds the binary with
 `cargo build -v --locked --release -p kestrike --features measure --bin kestrike-measure --message-format=json-render-diagnostics`.
 Cargo prints the compiler lines on standard error and the artifact records on standard output; the block hands
-the first stream to its own `units` and the second to `emitted`. That `units` ends the block unless the stream
-holds exactly one running line of `--crate-name kestrike` and one of `--crate-name kestrike_measure`, each
-opening with the program `compiler` checked, each naming the option once in the spellings above, as
-`-C codegen-units=1`, and holding `--cfg 'feature="measure"'`, and neither holding `--test`. It refuses a line
-that holds either crate name argument and opens as no running line, and a running line that holds a control
-byte, as the first block's does; its refusal names the counts of the two compiler lines and of those at one
-unit with the feature, and on a pass it prints nothing. `emitted` reads the binary's path from the bin target's
+the first stream to its own `units` and the second to `emitted`. That `units` reads the command of each running
+line, between its backticks, as the words of Cargo's shell quoting: a space outside quotes ends a word, a
+single quote opens and closes a quoted part, and a backslash outside quotes takes the next character as written,
+as Cargo writes `'\''` for a quote and `'\!'` for an exclamation mark. It ends the block where a running line
+does not end at the backtick that closes its command or holds a quote that does not close, and it reads the
+word behind a line's first `--crate-name` word as the line's crate. It ends the block unless the stream holds
+exactly one running line of the crate `kestrike` and one of `kestrike_measure`, each opening with the program
+`compiler` checked, the word `--crate-name` and the crate, each naming the option once, read as words in the
+spellings above, as the words `-C` and `codegen-units=1`, and holding the words `--cfg` and `feature="measure"`,
+and neither holding the word `--test`. A quoted path's text is part of that path's word and counts as none of
+these words. It refuses a line that holds either crate name argument and opens as no running line, and a running
+line that holds a control byte, as the first block's does; its refusal names the counts of the two compiler
+lines and of those at one unit with the feature, and on a pass it prints nothing. It reads the crate of each
+`--extern` word of the two lines, the text ahead of its first `=`: each line links the product build's
+dependencies of the crate's manifest, `kept_threads`, `libc`, `memchr`, `polyval`, `sha2`, `spdk_sys` and
+`subtle`, and the feature `measure`'s entries, `serde` and `serde_json`, and the binary's line links `kestrike`
+beside them. It ends the block naming each other crate that a line links and each crate of that set that a line
+does not link. The kind's listing reads the crate's resolution under its default features, and this read holds
+the direct dependencies of the measure build's own selection. `emitted` reads the binary's path from the bin target's
 artifact record, as `bound` reads the binder's, and ends the block where it reads none or more than one, or a
 path that the record writes with an escape or that does not begin with `/`. The clean removes the release
 artifacts of the crate that the block's release test pass built ahead of it; that pass ran and was probed first.
@@ -855,19 +867,43 @@ built() {
     END { exit n != 1 }'
 }
 units() {
-  awk 'BEGIN { program = ARGV[1]; delete ARGV[1] } { print > "/dev/stderr" }
+  awk 'BEGIN { program = ARGV[1]; delete ARGV[1]
+      split("kept_threads libc memchr polyval sha2 spdk_sys subtle", product, " "); split("serde serde_json", feature, " ")
+      for (i in product) reviewed[product[i]] = 1
+      for (i in feature) reviewed[feature[i]] = 1 } { print > "/dev/stderr" }
     / --crate-name kestrike(_measure)? / && !/^ *Running `/ { print "units: line " NR " holds a crate name argument and does not open as a running line: " $0 > "/dev/stderr"; bad++ }
-    /^ *Running `/ && /[\001-\037\177]/ { print "units: line " NR " is a running line that holds a control byte" > "/dev/stderr"; bad++ }
-    /^ *Running `/ && / --crate-name kestrike(_measure)? / { a = $0; c = 0
-      crate = (a ~ / --crate-name kestrike_measure /) ? "kestrike_measure" : "kestrike"
-      t = a; sub(/^ */, "", t)
-      if (index(t, "Running `" program " --crate-name " crate " ") != 1) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
-      if (a ~ / --test[ `]/) { print "units: line " NR " builds a test target: " $0 > "/dev/stderr"; bad++ }
+    /^ *Running `/ && /[\001-\037\177]/ { print "units: line " NR " is a running line that holds a control byte" > "/dev/stderr"; bad++; next }
+    /^ *Running `/ { t = $0; sub(/^ *Running `/, "", t); closed = t ~ /`$/; t = substr(t, 1, length(t) - 1)
+      split("", w); k = 0; word = ""; open = 0; quoted = 0
+      for (i = 1; closed && i <= length(t); i++) { ch = substr(t, i, 1)
+        if (quoted) { if (ch == "\047") quoted = 0; else word = word ch; continue }
+        if (ch == "\047") { quoted = 1; open = 1 }
+        else if (ch == "\\") { if (i == length(t)) closed = 0; else { word = word substr(t, ++i, 1); open = 1 } }
+        else if (ch == " ") { if (open) w[++k] = word; word = ""; open = 0 }
+        else { word = word ch; open = 1 } }
+      if (!closed || quoted) {
+        print "units: line " NR " is a running line whose command does not close: " $0 > "/dev/stderr"; bad++; next }
+      if (open) w[++k] = word
+      c = 0; crate = ""
+      for (i = 1; i <= k; i++) if (w[i] == "--crate-name" && ++c == 1 && i < k) crate = w[i + 1]
+      if (crate != "kestrike" && crate != "kestrike_measure") next
+      if (w[1] != program || w[2] != "--crate-name" || w[3] != crate) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
+      u = 0; unit = 0; featured = 0; tested = 0
+      for (i = 1; i <= k; i++) { if (w[i] == "--test") tested = 1
+        if (w[i] == "--cfg" && i < k && w[i + 1] == "feature=\"measure\"") featured = 1
+        if (w[i] ~ /^(-[A-Za-z]*C|--C|--codegen)$/ && i < k && w[i + 1] ~ /^codegen[-_]units=/) {
+          u++; unit = (w[i] == "-C" && w[i + 1] == "codegen-units=1"); i++ }
+        else if (w[i] ~ /^((-[A-Za-z]*C|--C|--codegen)=|-[A-Za-z]*C)codegen[-_]units=/) u++ }
+      if (tested) { print "units: line " NR " builds a test target: " $0 > "/dev/stderr"; bad++ }
+      split("", linked)
+      for (i = 1; i < k; i++) if (w[i] == "--extern") { name = w[i + 1]; sub(/=.*/, "", name); linked[name] = 1 }
+      if (crate == "kestrike_measure") reviewed["kestrike"] = 1
+      for (name in linked) if (!(name in reviewed)) {
+        print "units: line " NR " links the crate " name ", which is no dependency of the product build and no entry of the feature measure" > "/dev/stderr"; bad++ }
+      for (name in reviewed) if (!(name in linked)) { print "units: line " NR " links no crate " name > "/dev/stderr"; bad++ }
+      delete reviewed["kestrike"]
       if (crate == "kestrike") n++; else m++
-      for (t = a; (i = index(t, " --crate-name ")) > 0; t = substr(t, i + 1)) c++
-      if (c == 1 && sub(/^.* --crate-name kestrike(_measure)? /, " ", a) == 1) { s = a
-        if (gsub(/ ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=/, "", s) == 1 && a ~ / -C codegen-units=1[ `]/ &&
-          a ~ / --cfg \047feature="measure"\047[ `]/) { if (crate == "kestrike") one++; else other++ } } }
+      if (c == 1 && u == 1 && unit && featured) { if (crate == "kestrike") one++; else other++ } }
     END { ok = n == 1 && m == 1 && one == 1 && other == 1 && !bad
       if (!ok) printf "units: read %d compiler lines of the library and %d of the binary, %d and %d of them at one codegen unit with the feature measure\n", n, m, one, other > "/dev/stderr"
       exit !ok }' "$program"
@@ -1108,7 +1144,7 @@ exec 4< /dev/fd/4
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
 ln -T -- "$staged" "$copy"
-rm -f -- "$staged"; staged=
+if owned "$staged" "$made"; then rm -f -- "$staged"; fi; staged=
 mv -f -T "$paired" "$kept"; paired=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$vetted" "$copy.symbols"; vetted=
@@ -1957,7 +1993,10 @@ as no pair.
   of its count and symbols files and the line that ignores the twelve signals, and ahead of any rename, it ends,
   with a line that names the final name, where an entry stands there, a link included: it keeps no earlier copy
   aside and puts none back. It then puts the copy at the final name by a hard link from its staging name, which
-  ends the block where an entry has come to stand at that name behind the check, and removes the staging name.
+  ends the block where an entry has come to stand at that name behind the check. It then removes the staging
+  name only where a read of it, without following a link, finds the file it staged there, by the device and
+  inode it recorded, and leaves another entry or none at that name as it stands; an entry that another party
+  puts there between that read and the removal is removed with it.
   Where the block ends with the copy's final name holding the file it wrote, by the device and inode it recorded,
   and the binder's final name holding another entry or none, the `EXIT` trap removes the copy, so the two final
   names hold the copies of one build or the entries that stood; a copy that stood ahead of the block stands as it

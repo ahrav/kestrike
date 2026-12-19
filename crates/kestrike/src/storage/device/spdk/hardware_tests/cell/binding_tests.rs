@@ -3035,7 +3035,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             IGNORED,
             REFUSE,
             r#"ln -T -- "$staged" "$copy""#,
-            r#"rm -f -- "$staged"; staged="#,
+            r#"if owned "$staged" "$made"; then rm -f -- "$staged"; fi; staged="#,
             r#"mv -f -T "$paired" "$kept"; paired="#,
             r#"mv -f -T "$counted" "$copy.units"; counted="#,
             r#"mv -f -T "$vetted" "$copy.symbols"; vetted="#,
@@ -15683,6 +15683,21 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
     let dir = scratch.path();
     let library = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --crate-type lib";
     let binary = "     Running `rustc --crate-name kestrike_measure --edition=2024 crates/kestrike/src/bin/kestrike-measure.rs --crate-type bin";
+    let linked: String = [
+        "kept_threads",
+        "libc",
+        "memchr",
+        "polyval",
+        "serde",
+        "serde_json",
+        "sha2",
+        "spdk_sys",
+        "subtle",
+    ]
+    .map(|name| format!(" --extern {name}=/w/deps/lib{name}-0a.rlib"))
+    .concat();
+    let library = format!("{library}{linked}");
+    let binary = format!("{binary} --extern kestrike=/w/deps/libkestrike-0a.rlib{linked}");
     let featured =
         " -C opt-level=3 -C codegen-units=1 --cfg 'feature=\"measure\"' --check-cfg 'cfg(kani)'`\n";
     let lib = format!("{library}{featured}");
@@ -15760,6 +15775,105 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
             "rustc",
             Some(
                 "units: line 3 holds a crate name argument and does not open as a running line: "
+                    .to_owned(),
+            ),
+        ),
+        (
+            "the one-unit option inside a quoted path of a line that names none",
+            format!(
+                "{library} -C opt-level=3 --out-dir '/w/a -C codegen-units=1 b' --cfg 'feature=\"measure\"'`\n{bin}"
+            ),
+            "rustc",
+            Some(counts(1, 1, 0, 1)),
+        ),
+        (
+            "the test option inside a quoted path",
+            format!("{library} --out-dir '/w/a --test b'{featured}{bin}"),
+            "rustc",
+            None,
+        ),
+        (
+            "a crate name argument inside a quoted path",
+            format!("{library} --out-dir '/w/a --crate-name kestrike b'{featured}{bin}"),
+            "rustc",
+            None,
+        ),
+        (
+            "a quote and an exclamation mark in a path, as Cargo writes them",
+            format!("{library} --out-dir '/w/q'\\''t '\\!'x/deps'{featured}{bin}"),
+            "rustc",
+            None,
+        ),
+        (
+            "the checked program quoted where its path holds a space",
+            format!(
+                "{}{}",
+                lib.replacen("`rustc ", "`'/opt/a rustc/rustc' ", 1),
+                bin.replacen("`rustc ", "`'/opt/a rustc/rustc' ", 1)
+            ),
+            "/opt/a rustc/rustc",
+            None,
+        ),
+        (
+            "a running line whose quote does not close",
+            format!("{library} --out-dir '/w/a{featured}{bin}"),
+            "rustc",
+            Some("units: line 1 is a running line whose command does not close: ".to_owned()),
+        ),
+        (
+            "a running line with no closing backtick",
+            format!("{}{bin}", lib.replacen("`\n", "\n", 1)),
+            "rustc",
+            Some("units: line 1 is a running line whose command does not close: ".to_owned()),
+        ),
+        (
+            "a crate beside the product build's dependencies and the feature's entries",
+            format!(
+                "{lib}{}",
+                bin.replacen(" --extern subtle=", " --extern libfuzzer_sys=/w/x.rlib --extern subtle=", 1)
+            ),
+            "rustc",
+            Some(
+                "units: line 2 links the crate libfuzzer_sys, which is no dependency of the product build and no entry of the feature measure\n"
+                    .to_owned(),
+            ),
+        ),
+        (
+            "a feature entry that the library's line does not link",
+            format!(
+                "{}{bin}",
+                lib.replacen(" --extern serde_json=/w/deps/libserde_json-0a.rlib", "", 1)
+            ),
+            "rustc",
+            Some("units: line 1 links no crate serde_json\n".to_owned()),
+        ),
+        (
+            "a product dependency that the binary's line does not link",
+            format!(
+                "{lib}{}",
+                bin.replacen(" --extern spdk_sys=/w/deps/libspdk_sys-0a.rlib", "", 1)
+            ),
+            "rustc",
+            Some("units: line 2 links no crate spdk_sys\n".to_owned()),
+        ),
+        (
+            "a binary's line that does not link the library",
+            format!(
+                "{lib}{}",
+                bin.replacen(" --extern kestrike=/w/deps/libkestrike-0a.rlib", "", 1)
+            ),
+            "rustc",
+            Some("units: line 2 links no crate kestrike\n".to_owned()),
+        ),
+        (
+            "the library's line linking the library",
+            format!(
+                "{}{bin}",
+                lib.replacen(" --extern libc=", " --extern kestrike=/w/k.rlib --extern libc=", 1)
+            ),
+            "rustc",
+            Some(
+                "units: line 1 links the crate kestrike, which is no dependency of the product build and no entry of the feature measure\n"
                     .to_owned(),
             ),
         ),
@@ -15897,6 +16011,46 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
         let read = output.contains(&format!("measured {path}\n"));
         assert_eq!((code == Some(0), read), (passes, passes), "{row}: {output}");
     }
+}
+
+#[test]
+fn a_later_build_s_units_lists_the_manifest_s_product_dependencies_and_the_measure_feature_s_entries()
+ {
+    let [_, later] = blocks();
+    let units = function(later, "units");
+    let listed = |array: &str| -> Vec<String> {
+        let end = (units.find(&format!("\", {array}, \" \")")))
+            .unwrap_or_else(|| panic!("the list {array}"));
+        let start = units[..end].rfind("split(\"").expect("the list's opening") + 7;
+        let mut names: Vec<String> = units[start..end].split(' ').map(str::to_owned).collect();
+        names.sort();
+        names
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = std::fs::read_to_string(path).unwrap();
+    let normal: std::collections::BTreeSet<String> =
+        (crate::oracle::guard_tests::manifest_dependencies(&manifest).into_iter())
+            .filter(|(kind, _)| kind == "dependencies")
+            .map(|(_, key)| key.replace('-', "_"))
+            .collect();
+    let feature_line = (manifest.lines())
+        .find(|line| line.starts_with("measure = ["))
+        .expect("the feature measure");
+    let mut entries: Vec<String> = (feature_line.split('"'))
+        .filter_map(|word| word.strip_prefix("dep:"))
+        .map(|name| name.replace('-', "_"))
+        .collect();
+    entries.sort();
+    assert_eq!(listed("feature"), entries, "{feature_line}");
+    let product: Vec<String> = (normal.iter())
+        .filter(|name| !entries.contains(name))
+        .cloned()
+        .collect();
+    assert_eq!(listed("product"), product);
+    assert!(
+        entries.iter().all(|name| normal.contains(name)),
+        "each entry of the feature is a dependency of the manifest: {normal:?}"
+    );
 }
 
 #[test]
@@ -16142,6 +16296,31 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
         left,
         [".publish.lock", "closure.txt"],
         "{row}: no staged file stays"
+    );
+
+    fresh();
+    let replaced = concat!(
+        "ln() { command ln \"$@\" || return; ",
+        "command rm -f -- \"$staged\"; echo other > \"$staged\"; }"
+    );
+    let (code, output) = published("replaced", replaced);
+    let row = "another file put at the staging name behind the copy's link";
+    assert_eq!(code, Some(0), "{row}: {output}");
+    let held = held_by(&kind);
+    let at_staging: Vec<&str> = (held.iter())
+        .filter(|(name, _)| name.starts_with("measure."))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(
+        at_staging,
+        ["other"],
+        "{row}: the entry at the staging name stands"
+    );
+    let copy = held.iter().find(|(name, _)| *name == measure);
+    assert_eq!(
+        copy.map(|(_, text)| text.as_str()),
+        Some("replaced-measure"),
+        "{row}: the copy stands at its final name"
     );
 
     fresh();
