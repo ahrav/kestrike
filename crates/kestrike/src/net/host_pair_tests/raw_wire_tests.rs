@@ -896,7 +896,8 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// and the state of an uncertain post: `1` makes the next send take nothing and leave the transport
 /// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
 /// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
-/// transport one datagram to take at its next send and none at the sends behind it.
+/// transport one datagram to take at its next send and none at the three sends behind that one; a rate
+/// part's turn makes no more, since a request the transport does not take ends the turn's starts.
 #[derive(Clone, Default)]
 struct Probe {
     sent: Rc<RefCell<Vec<usize>>>,
@@ -1001,7 +1002,16 @@ type Ends = (
 /// with its own receive pool and source buffer, each end's probe, and the link's own state, by which a case
 /// reads and drops what is on the way to an end: end 0 is the pinger's.
 fn wired(capacity: usize) -> (Ends, [Probe; 2], Rc<RefCell<Net<'static>>>) {
-    let (near, far, net) = network(capacity, 8384, 0, [Faults::default(); 2]);
+    seeded(capacity, 0, Faults::default())
+}
+
+/// The ends of [`wired`] over a link that draws `faults` toward each end from the root `seed`.
+fn seeded(
+    capacity: usize,
+    seed: u64,
+    faults: Faults,
+) -> (Ends, [Probe; 2], Rc<RefCell<Net<'static>>>) {
+    let (near, far, net) = network(capacity, 8384, seed, [faults; 2]);
     let arena = Box::leak(Box::new(arena_on(TestPlatform::heap(4096), 16, 8)));
     let probes = [Probe::default(), Probe::default()];
     let end = |under, at: usize| {
@@ -4539,6 +4549,51 @@ fn a_lost_receipt_is_covered_by_the_exchange_s_next_one() {
     );
     assert_eq!(took_of(&probes[1], DATA), 30);
     assert_eq!((pinger.rows[0].lost, pinger.live), (false, 0));
+}
+
+/// EXCHANGE and SPAN over the link's seeded faults, toward both ends: a datagram lost, a second copy,
+/// another order and an earlier datagram again. Over each seed a rate part of held hits, of the 30-datagram
+/// object and of one datagram by turns, ends within its duration, a second and the turns of its last starts
+/// and of the loss scan, and a row is complete only where the link carried each DATA place of its exchange
+/// toward the pinger: a copy counts for no place the link lost. The sweep holds complete rows and lost ones.
+#[test]
+fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
+    let faults = Faults {
+        loss: 2,
+        duplicate: 5,
+        reorder: 20,
+        stale: 2,
+        ..Faults::default()
+    };
+    let (mut whole, mut lost) = (0, 0);
+    for (depth, seed) in (1..=16).map(|seed| (2, seed)).chain([(32, 17), (32, 18)]) {
+        let ((mut near, far), _probes, net) = seeded(1024, seed, faults);
+        let far = RefCell::new(far);
+        // The DATA places the link carried toward the pinger, a bit each, by their exchange's sequence.
+        let carried = RefCell::new(vec![0_u64; 4097]);
+        let clock = stepped(|now_us| {
+            assert!(now_us < 200_000 + LOST_US + 64_000, "seed {seed}: {now_us}");
+            far.borrow_mut().answer();
+            net.borrow_mut().retain(0, |datagram| {
+                let read = stamped(datagram).expect("a raw header");
+                carried.borrow_mut()[read.sequence as usize] |= 1 << read.place;
+                true
+            });
+        });
+        let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(4096));
+        pinger.closed(&[row(0, 0, 0), row(0, 1, 1)], false, depth, 200_000, &clock);
+        assert!(net.borrow().draw_error().is_none(), "seed {seed}");
+        for (at, row) in pinger.rows.iter().enumerate() {
+            let places = [(1 << 30) - 1, 1][usize::from(row.class)];
+            let all = carried.borrow()[at + 1] == places;
+            assert!(
+                row.lost || all,
+                "seed {seed}, depth {depth}, row {at}: {row:?}"
+            );
+            (whole, lost) = (whole + u32::from(!row.lost), lost + u32::from(row.lost));
+        }
+    }
+    assert!(whole > 0 && lost > 0, "{whole} rows complete, {lost} lost");
 }
 
 /// EXCHANGE at a pinger whose transport takes one datagram between two of its receives: a rate part of hits
