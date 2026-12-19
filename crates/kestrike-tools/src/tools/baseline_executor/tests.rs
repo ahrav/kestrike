@@ -859,7 +859,11 @@ fn overlaid_in(fixture: &Fixture) -> Result<(), String> {
 /// that leads to a directory outside the tree is refused, and a file there under the name of a file
 /// of the module keeps its bytes and its mode; a directory and a file at that path are refused as
 /// well. A directory above the module that is a link is refused, and no module directory is made
-/// behind it. A file of test modules that is a link is refused, and its target keeps its bytes.
+/// behind it. A file of test modules that is a link is refused, and its target keeps its bytes. A
+/// file of test modules with a second name outside the tree is refused, and that name keeps its
+/// bytes. A tree's root that is a link is refused, and the directory it leads to gains no entry. A
+/// directory above the module that cannot be read is refused by its own path, ahead of the
+/// module's.
 #[test]
 fn a_link_on_a_path_the_overlay_writes_is_refused_ahead_of_its_first_write() {
     let fixture = with_start_tree();
@@ -939,6 +943,73 @@ fn a_link_on_a_path_the_overlay_writes_is_refused_ahead_of_its_first_write() {
         refused,
         Err(irregular),
         "a file of test modules that is a link"
+    );
+
+    let fixture = with_start_tree();
+    let second = fixture.root.join("second-name.rs");
+    fs::hard_link(fixture.tree.join("src/tests.rs"), &second).unwrap();
+    let refused = overlaid_in(&fixture);
+    assert_eq!(
+        fs::read_to_string(&second).unwrap(),
+        TESTS,
+        "the second name's bytes"
+    );
+    assert!(
+        fs::symlink_metadata(fixture.tree.join("src/kind")).is_err(),
+        "no file of the module is written"
+    );
+    let named_twice = "src/tests.rs has a second name".to_owned();
+    assert_eq!(
+        refused,
+        Err(named_twice),
+        "a file of test modules with a second name outside the tree"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(overlaid_in(&fixture), Ok(()), "the second name removed");
+
+    let fixture = with_start_tree();
+    let moved = fixture.root.join("moved-tree");
+    fs::rename(&fixture.tree, &moved).unwrap();
+    symlink(&moved, &fixture.tree).unwrap();
+    let held = names_in(&moved.join("src"));
+    let refused = overlaid_in(&fixture);
+    assert_eq!(
+        names_in(&moved.join("src")),
+        held,
+        "no module directory behind a root that is a link"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.join("src/tests.rs")).unwrap(),
+        TESTS,
+        "and the file of test modules there keeps its bytes"
+    );
+    let rootless = format!("{} is no directory", fixture.tree.display());
+    assert_eq!(refused, Err(rootless), "a root that is a link");
+
+    // A directory above the module whose lookup fails otherwise than as absent: the path leads through a regular file.
+    let fixture = with_start_tree();
+    let through = Kind {
+        module: "src/tests.rs/deep/kind",
+        ..fixture.kind()
+    };
+    let environ = children(&fixture.caller);
+    let refused = overlaid(
+        &through,
+        &fixture.top,
+        &fixture.head,
+        &fixture.tree,
+        &environ,
+    );
+    let unread = fixture.tree.join("src/tests.rs/deep");
+    assert_eq!(
+        refused,
+        Err(format!("{}: NotADirectory", unread.display())),
+        "a directory above the module that cannot be read, by its own path"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.tree.join("src/tests.rs")).unwrap(),
+        TESTS,
+        "and nothing is written"
     );
 }
 

@@ -3145,8 +3145,8 @@ writes each file that `HEAD` holds under the kind's module into it from its blob
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
 and each file of the module as a regular file that holds `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
-no regular file, of a start tree that holds an entry at the module's path, a link above it or a file of
-test modules that is no regular file, and of each of the four checks, come behind the worktree's making and leave the start
+no regular file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or a
+directory above it that cannot be read, or whose file of test modules is no regular file or has a second name, and of each of the four checks, come behind the worktree's making and leave the start
 tree where it stands. It then starts `cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
 `KESTRIKE_MEASURE_INSTALL_RUN=shipped`, reads Cargo's standard error for one compiler line of the
 library's test target that sets the codegen units once, to 1, and for one `Executable` line, stages that
@@ -3193,7 +3193,8 @@ with its line, its copy and its start tree, what the build's Cargo is started wi
 the first write, the refusal of a Git older than 2.32 and of a version that cannot be read among them,
 with a stand-in Git that prints the version and hands every other command to the host's Git, the four checks of the overlay, an ignored file among them, a link at a file's path whose target holds the
 file's bytes, the refusal ahead of the overlay's first write of a start tree with an entry at the
-module's path, a link above it or a linked file of test modules, over a worktree the case made and
+module's path, a link above it, a directory above it that cannot be read, a root that is a link, or a
+file of test modules that is a link or has a second name, over a worktree the case made and
 prepared, the start tree's making with
 no hook run and with no configuration and no attributes file under the caller's home read, the tool's reads of a stale index entry with
 no hook run and no index of the checkout written, the reader of the compiler's line and the

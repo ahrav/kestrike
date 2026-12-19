@@ -20,7 +20,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::kind::Kind;
@@ -215,22 +215,40 @@ pub(super) fn laid(
 /// an entry the overlay did not make, ahead of the first write. Each entry is read with
 /// `fs::symlink_metadata`, so no link is followed at its name. The kind's module is new behind the
 /// start commit, so nothing stands at its path and the overlay makes the module's directory itself:
-/// every file of the module is then written into a directory the overlay made.
+/// every file of the module is then written into a directory the overlay made. The overlay rewrites
+/// the file of test modules where it stands, so a second name of that file, inside the tree or
+/// outside it, would read the rewritten bytes: the file is held to one name. These are reads by
+/// name of the tree as it stands when they are made, and hold out no writer that changes the tree
+/// behind them.
 ///
 /// # Errors
 ///
+/// `TREE is no directory` for a tree's root that is a link or another entry than a directory;
 /// `PATH is a link in the start tree` for a directory between the tree and the module's parent that
 /// is a link; `PATH stands in the start tree` for an entry of any kind at the module's path; `PATH is
 /// no regular file of the start tree` for a file of test modules that is a link or another entry
-/// than a regular file; and the path with the error's kind for an entry that cannot be read.
+/// than a regular file, or that cannot be read; `PATH has a second name` for a file of test modules
+/// that is a regular file with another count of names than one; and the path with the error's kind
+/// for the tree's root, a directory above the module or the module's path where it cannot be read,
+/// but for a directory above the module that is absent, which the overlay makes.
 fn unlinked(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(tree) {
+        Ok(root) if root.file_type().is_dir() => {}
+        Ok(_) => return Err(format!("{} is no directory", tree.display())),
+        Err(error) => return Err(failed(tree, &error)),
+    }
     let module = Path::new(kind.module);
     let mut above = std::path::PathBuf::new();
     for part in module.parent().into_iter().flat_map(Path::components) {
         above.push(part);
-        let linked = fs::symlink_metadata(tree.join(&above));
-        if linked.is_ok_and(|entry| entry.file_type().is_symlink()) {
-            return Err(format!("{} is a link in the start tree", above.display()));
+        let at = tree.join(&above);
+        match fs::symlink_metadata(&at) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(&at, &error)),
+            Ok(entry) if entry.file_type().is_symlink() => {
+                return Err(format!("{} is a link in the start tree", above.display()));
+            }
+            Ok(_) => {}
         }
     }
     let at = tree.join(module);
@@ -239,10 +257,12 @@ fn unlinked(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
         Err(error) => return Err(failed(&at, &error)),
         Ok(_) => return Err(format!("{} stands in the start tree", kind.module)),
     }
-    let tests = fs::symlink_metadata(tree.join(kind.tests));
-    match tests.is_ok_and(|entry| entry.file_type().is_file()) {
-        true => Ok(()),
-        false => Err(format!(
+    match fs::symlink_metadata(tree.join(kind.tests)) {
+        Ok(entry) if entry.file_type().is_file() && entry.nlink() == 1 => Ok(()),
+        Ok(entry) if entry.file_type().is_file() => {
+            Err(format!("{} has a second name", kind.tests))
+        }
+        _ => Err(format!(
             "{} is no regular file of the start tree",
             kind.tests
         )),
