@@ -90,8 +90,9 @@
 //!    a range under a stripped `cfg` inside the input of a macro another file defines, so a module or a
 //!    provider there passes. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
-//!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
-//!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
+//!    the fixture clock's module once, out of line, under
+//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute. What a build with neither
+//!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
 //!    provider, the lab clock's, and the functions [`PROVIDED`] lists alone, in any order, with `lab_clock`
@@ -354,9 +355,11 @@ const DOOR: &str = "crates/kestrike/src/host/lab.rs";
 const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;";
 
 /// The declaration of the fixture clock's module in [`PORTABLE`], the names of the scripted fixture, which
-/// the test build alone compiles, and the functions a build without `test` compiles of the fixture's file,
-/// sorted by name: the lab clock's constructor and the two methods of the provider's clock implementation.
-const FIXTURE_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;";
+/// the test build and a build under the feature `measure` compile, and the functions a build with neither
+/// `test` nor the feature `measure` compiles of the fixture's file, sorted by name: the lab clock's
+/// constructor and the two methods of the provider's clock implementation.
+const FIXTURE_DECLARED: &str =
+    "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;";
 const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
 const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 
@@ -1846,9 +1849,10 @@ fn in_macro(tokens: &[&str], at: usize) -> bool {
 /// another set of names than the listed items without [`PROVIDER`], or one under another name; a door or a
 /// fixture module that its file declares otherwise than once, out of line, under the one attribute the rule
 /// lists, read by tokens, so a declaration inside a comment is none; a name of [`FIXTURE`] in what a build
-/// without `test` compiles of the fixture's file, the first such name, where that build leaves out each range
-/// under a `cfg` that holds in no build without `test`, as the chaos guard reads one
-/// ([`excludes_non_test`]), `all(test, unix)` among them and `any(test, kestrike_lab)` not; a module there,
+/// with neither `test` nor the feature `measure` compiles of the fixture's file, the first such name, where
+/// that build leaves out each range under a `cfg` that holds in no such build, as the chaos guard reads one
+/// ([`excludes_non_test`]), `all(test, unix)` and `any(test, feature = "measure")` among them and
+/// `any(test, kestrike_lab)` not; a module there,
 /// or an `include!`, read as the word `include` directly ahead of `!` or of the `as` of an import that gives
 /// the macro another name, or anywhere inside a macro's input ([`in_macro`]), where a macro can take the
 /// name and call it, whose
@@ -1976,13 +1980,13 @@ fn item_findings(files: &Files) -> Vec<String> {
     }
     if !once(PORTABLE, FIXTURE_DECLARED, "scripted") {
         found.push(format!(
-            "clause 7: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+            "clause 7: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", {LAB})) as its one attribute"
         ));
     }
     let untested = without(&files[SCRIPTED], excludes_non_test);
     if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
         found.push(format!(
-            "clause 7: {SCRIPTED}: a build without test compiles the fixture's {name}"
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles the fixture's {name}"
         ));
     }
     let included = |at: usize| {
@@ -1991,7 +1995,7 @@ fn item_findings(files: &Files) -> Vec<String> {
     };
     if untested.contains(&"mod") || (0..untested.len()).any(included) {
         found.push(format!(
-            "clause 7: {SCRIPTED}: a build without test compiles a module or an include of the fixture's file"
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles a module or an include of the fixture's file"
         ));
     }
     let provided = |window: &&[&str]| window[..2] == ["PhysicalClock", "for"];
@@ -2000,7 +2004,7 @@ fn item_findings(files: &Files) -> Vec<String> {
         .collect();
     if providers != [PROVIDER] {
         found.push(format!(
-            "clause 7: {SCRIPTED}: a build without test compiles another provider than the lab clock's"
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another provider than the lab clock's"
         ));
     }
     let behind = |keyword: &str| {
@@ -2014,7 +2018,7 @@ fn item_findings(files: &Files) -> Vec<String> {
     let spelled = count(PROVIDER) != 4 || count("Self") != 0 || count("lab_clock") != 1;
     if held != PROVIDED || public != 1 || spelled {
         found.push(format!(
-            "clause 7: {SCRIPTED}: a build without test compiles another constructor of the lab clock than lab_clock"
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock"
         ));
     }
     found
@@ -2202,12 +2206,12 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
     const DOOR_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
-    const FIXTURE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
+    const FIXTURE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", kestrike_lab)) as its one attribute";
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
-    const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
-    const CONSTRUCTOR_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
+    const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
+    const CONSTRUCTOR_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock";
     let plants: [(&str, &str, &str, &str); 151] = [
         (
             STORE,
@@ -2247,26 +2251,26 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SCRIPTED,
-            "#[cfg(test)]\npub(crate) struct ScriptedClock(",
+            "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
             "pub(crate) struct ScriptedClock(",
-            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles the fixture's ScriptedClock",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles the fixture's ScriptedClock",
         ),
         (
             SCRIPTED,
-            "#[cfg(test)]\npub(crate) struct ScriptedClock(",
-            "#[cfg(any(test, kestrike_lab))]\npub(crate) struct ScriptedClock(",
-            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles the fixture's ScriptedClock",
+            "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) struct ScriptedClock(",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles the fixture's ScriptedClock",
         ),
         (
             SCRIPTED,
             PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
-            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another provider than the lab clock's",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another provider than the lab clock's",
         ),
         (
             PORTABLE,
             FIXTURE_DECLARED,
-            "// #[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            "// #[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
@@ -2290,25 +2294,25 @@ fn each_planted_opening_fails_its_own_clause() {
         (
             PORTABLE,
             FIXTURE_DECLARED,
-            "#[cfg(any(test, kestrike_lab, fuzzing))]\npub(crate) mod scripted;",
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab, fuzzing))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
             FIXTURE_DECLARED,
-            "#[cfg(target_os = \"linux\")]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            "#[cfg(target_os = \"linux\")]\n#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
             FIXTURE_DECLARED,
-            "#[path = \"scripted.rs\"]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            "#[path = \"scripted.rs\"]\n#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
             FIXTURE_DECLARED,
-            "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;\n#[cfg(not(any(test, kestrike_lab)))]\nmod scripted {}",
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;\n#[cfg(not(any(test, feature = \"measure\", kestrike_lab)))]\nmod scripted {}",
             FIXTURE_FINDING,
         ),
         (HOST_MOD, DOOR_DECLARED, "pub mod lab;", DOOR_FINDING),
@@ -2346,7 +2350,7 @@ fn each_planted_opening_fails_its_own_clause() {
             SCRIPTED,
             PROVIDER_DECLARED,
             "struct Above {\n    #[cfg(test)]\n    fixture: u8,\n}\n\n#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
-            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another provider than the lab clock's",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another provider than the lab clock's",
         ),
         (
             SCRIPTED,
@@ -3181,14 +3185,16 @@ fn each_planted_opening_fails_its_own_clause() {
 /// the body's braces; and a lab-only function, a lab-only `impl` and a test-only type, each with a `where`
 /// clause of one bound as rustfmt writes it, are left out through the close of their bodies, which name a lab
 /// item or the fixture; and in the fixture's file a child module and a helper function under `all(test, ..)`,
-/// and a child module under an `any` of two such predicates, stand in no build without `test`; and a local
+/// and a child module under an `any` of two such predicates, stand in no build that sets neither `test` nor
+/// the feature `measure`; and a local
 /// value named `include` in a method of the provider is no `include!`; and the provider's two methods in the
 /// other order are the same set of functions; and a statement under a `cfg` of its own in the body of a listed
 /// function narrows the statement and not the function.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
     const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
-    const FIXTURE_CLOCK: &str = "#[cfg(test)]\npub(crate) struct ScriptedClock(";
+    const FIXTURE_CLOCK: &str =
+        "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(";
     let forms = [
         (
             STORE,
@@ -3208,22 +3214,22 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
         (
             SCRIPTED,
             FIXTURE_CLOCK,
-            "#[cfg(test)]\nstruct Held<T>\nwhere\n    T: Send,\n{\n    clock: ScriptedClock,\n    held: T,\n}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+            "#[cfg(test)]\nstruct Held<T>\nwhere\n    T: Send,\n{\n    clock: ScriptedClock,\n    held: T,\n}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
         ),
         (
             SCRIPTED,
             FIXTURE_CLOCK,
-            "#[cfg(all(test, target_os = \"linux\"))]\nmod platform_tests {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+            "#[cfg(all(test, target_os = \"linux\"))]\nmod platform_tests {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
         ),
         (
             SCRIPTED,
             FIXTURE_CLOCK,
-            "#[cfg(all(test, unix))]\nfn helper() {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+            "#[cfg(all(test, unix))]\nfn helper() {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
         ),
         (
             SCRIPTED,
             FIXTURE_CLOCK,
-            "#[cfg(any(all(test, unix), all(test, windows)))]\nmod either {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+            "#[cfg(any(all(test, unix), all(test, windows)))]\nmod either {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
         ),
         (
             SCRIPTED,
