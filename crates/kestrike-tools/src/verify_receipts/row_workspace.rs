@@ -8,7 +8,9 @@
 //! and the lane's values of the dev profile. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
-//! outside the lines the test harness prints around a failure.
+//! outside the lines the test harness prints around a failure and, where the attempt reports
+//! a second test, inside the one block that the header of the selected test's captured output
+//! opens.
 //!
 //! Limits: the image that runs `row` derives the workspace lane's receipt from the run's
 //! evidence by the code compiled into it, the verifier's derivation and the selection judge,
@@ -512,11 +514,14 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 }
 
 /// `own` is `output`, a stream of an attempt that reports the tests `others` beside `test`,
-/// with each line emptied that is not shown to be the selected test's. Where the stream holds
-/// the header that libtest writes ahead of the captured output of `test`, the lines kept are
-/// those from that header up to the header of one of `others` or the stream's end. Where it
-/// holds none, as on the standard error and in the output of a harness that captures nothing,
-/// every line is kept. Of the lines so kept, each is emptied that the parser of test outcomes
+/// with each line emptied that is not shown to be the selected test's. The lines kept are
+/// those of the one block of `test`: from the header that libtest writes ahead of the
+/// captured output of `test` up to the header of one of `others` or the stream's end, where
+/// the stream holds that header in one line. A stream that holds it in no line, as the
+/// standard error does and the output of a harness that captures nothing, or in more than
+/// one, shows no one block, and each of its lines is emptied: a line under no header is one
+/// that either test can have printed. Of the lines of the block, each is emptied that the
+/// parser of test outcomes
 /// gives a test other than `test`, read by that parser's own rules, through [`Line::read`]
 /// on the line less the white space at its ends: the line that states such a test's outcome,
 /// with or without the note of a test that should panic or of a documentation test; the line
@@ -524,20 +529,21 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 /// parser ends a started test (an outcome line, a start, a target's header, a summary line),
 /// a lone verdict among them.
 ///
-/// What is still kept: a line that a test other than `test` prints itself, in none of those
-/// forms and behind no start of its own, where the stream holds no header of `test`; and each
-/// line behind the first line that equals the header of `test`, whoever printed that line.
+/// What is still kept: each line of the block, whoever printed it. A test other than `test`
+/// that prints the header of `test` itself, in a stream that holds that header in no other
+/// line, opens the block with it, and its lines behind that header count; and a harness that
+/// writes another test's lines behind the header of `test`, in none of the parser's forms and
+/// ahead of no header of that test, gives them to the block.
 fn own(output: &str, test: &str, others: &[String]) -> String {
     let heads = |line: &str, test: &str| heads(line.as_bytes(), test.as_bytes());
-    let headed = output.split('\n').any(|line| heads(line, test));
-    let mut inside = !headed;
+    let headers = output.split('\n').filter(|line| heads(line, test));
+    let one = headers.count() == 1;
+    let mut inside = false;
     // The test that the parser holds as started behind the lines read so far.
     let mut started: Option<&str> = None;
     let lines = output.split('\n').map(|line| {
-        if headed {
-            let left = others.iter().any(|other| heads(line, other));
-            inside = (inside || heads(line, test)) && !left;
-        }
+        let left = others.iter().any(|other| heads(line, other));
+        inside = one && (inside || heads(line, test)) && !left;
         let named = match Line::read(strip_str(line), started.is_some()) {
             Line::Outcome(name, _) => {
                 started = None;
@@ -572,7 +578,9 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// parser's own, in both streams. Where the attempt reports the selected test alone, every line of
 /// each stream is searched; where a stream read so far reports another test beside it, by
 /// [`beside`], the lines
-/// of [`own`] alone are. The standard output is the one that `attempt` holds, the reading
+/// of [`own`] alone are: the one block that the header of the selected test's captured
+/// output opens. A line of the standard error then counts in no case that libtest writes,
+/// which sends its headers to the standard output. The standard output is the one that `attempt` holds, the reading
 /// that [`failed`] judged, and the standard error is read by [`stream`] only where the
 /// standard output holds no such line: through the
 /// verifier's bounded reader, by its name with no link followed and no wait for a writer.
@@ -584,7 +592,8 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// The refusal of [`stream`] for the standard error; the line that holds the row's text
 /// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds; or, in
 /// an attempt that reports another test, the text stands in a stream outside the lines of
-/// [`own`] alone, where it is not shown to be the selected test's. The
+/// [`own`] alone, where it is not shown to be the selected test's: the refusal names the
+/// selected test and says that the text stands outside its block. The
 /// run leaves no receipt.
 fn stored(
     attempt: &Attempt<'_>,
@@ -629,7 +638,7 @@ fn stored(
             Some(line) => return Ok(Some(line)),
             None if own.is_some() && found(output, name).is_some() => {
                 return Err(refusal(format!(
-                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own lines, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
+                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own block, the lines behind the one header of its captured output, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
                     others.join(", ")
                 )));
             }

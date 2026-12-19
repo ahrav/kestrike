@@ -529,7 +529,10 @@ esac
 /// the first unit's test on the standard error, and the id of the second test stands only in
 /// the lines by which the harness reports that test as passed: at 24 its outcome line behind
 /// a next-line character, at 25 that line behind a space, and at 26 the line that starts the
-/// test, with the verdict on the next line.
+/// test, with the verdict on the next line. At 27 it is that harness again, and the second
+/// test, which passes, prints the row's text in a line of its own on the standard output,
+/// under no header. At 28 the first unit's test is the one test the output reports, in a
+/// harness that captures no output: it fails with the row's text on the standard error.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -603,6 +606,12 @@ case "$step:$id" in
   24:unit::one) uncaptured '\0302\0205test unit::other ... ok' "$id saw another step" ;;
   25:unit::one) uncaptured ' test unit::other ... ok' "$id saw another step" ;;
   26:unit::one) uncaptured 'test unit::other ...\nok' "$id saw another step" ;;
+  27:unit::one) uncaptured 'the counter moved by 2\ntest unit::other ... ok' "$id saw another step" ;;
+  28:unit::one)
+    printf '\nrunning 1 test\ntest %s ... FAILED\n\n' "$id"
+    printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
+    printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
+    exit 101 ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -2000,26 +2009,34 @@ const SCRATCH: &[Case] = &[
     Case { name: "a row's text that stands in the outcome line of another test alone",
         shows: "the rejection is the row's own check's: a rejection from another test's line: the selected test alone failed in a harness that ran a second test, and the row's text stands only in the line by which the harness reports that the other test passed; where the attempt reports another test, the text counts inside the selected test's captured output alone; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
+        said: "outside that test's own block", ..UNJUDGED },
     Case { name: "a row's text in another test's outcome line of a harness that captures no output",
         shows: "the rejection is the row's own check's: a rejection from another test's line: with no captured output of the selected test to search, the line by which the harness reports another test is passed over; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
+        said: "outside that test's own block", ..UNJUDGED },
     Case { name: "a row's text in another test's outcome line behind a next-line character",
         shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads the line behind a next-line character as the other test's outcome, and a search that parts the output at line feeds reads it as a line that opens with that character and no outcome; the search reads the parser's lines; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(24, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
+        said: "outside that test's own block", ..UNJUDGED },
     Case { name: "a row's text in another test's outcome line behind a space",
         shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads a line less the white space at its ends, so an outcome line behind a space reports the other test as passed; the search knows another test's line by that reading; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(25, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
+        said: "outside that test's own block", ..UNJUDGED },
     Case { name: "a row's text in the line that starts another test, whose verdict stands on the next line",
         shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads a line that starts a test and a lone verdict behind it as that test's outcome; the search knows both lines as the other test's by that reading; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(26, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
-    Case { name: "a row's text on the standard error of a harness that captures no output",
-        shows: "the mutant: where a harness that ran a second test captures no output, the failed test's own line on the standard error is its rejection as before",
+        said: "outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text on the standard error of a harness that ran a second test and captures no output",
+        shows: "the rejection is the row's own check's: a rejection from a line that no header gives the selected test: where the attempt reports a second test, a line under no header of the selected test's captured output is one that either test can have printed, so it holds no rejection; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
+        said: "the row's expected text stands in the stderr of the rerun of unit::one outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text that another test prints in a harness that captures no output",
+        shows: "the rejection is the row's own check's: a rejection from another test's line: the selected test alone failed, with another text, in a harness that ran a second test, which passed and printed the row's text in a line of its own under no header; where the attempt reports a second test, the text counts only inside the one block that the header of the selected test's captured output opens; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(27, Ordering::Relaxed)"],
+        said: "the row's expected text stands in the stdout of the rerun of unit::one outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text on the standard error of a harness that ran the selected test alone and captures no output",
+        shows: "the mutant: where the attempt reports the selected test alone, each line of its output is that test's, and its own line on the standard error, under no header, is its rejection",
+        mutant: [OLD, "fetch_add(28, Ordering::Relaxed)"],
         said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
 ];
 

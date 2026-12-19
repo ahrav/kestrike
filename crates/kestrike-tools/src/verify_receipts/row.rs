@@ -566,8 +566,8 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// `unexpected` says why `expect`, the expected text of a row's mutant, is none by which the
 /// command takes a rejection, in the words that follow "a mutant", and `None` for a text it
 /// takes: one that holds a character other than white space, no control character, neither
-/// of the two line separators, at which the reader of a quoted output parts a line and the
-/// arm's own parting of a stream does not, no white space at its ends and no replacement
+/// of the two line separators, at which the reader of a quoted output and the arm's own
+/// parting of a stream end a line, no white space at its ends and no replacement
 /// character, so that a line of a test's output holds it as the detail publishes that line.
 /// [`stated`] refuses a row by it, and the pointer rule of the admission holds a row's
 /// `mutant.expect` to it, so that no row is admitted on which the command ends at exit 2 for
