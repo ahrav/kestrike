@@ -3607,9 +3607,7 @@ fn marked(
             continue;
         }
         if next.events.len() >= MAX_EVENTS {
-            let Some(shed) = next.removable_gone(host).next() else {
-                continue;
-            };
+            let shed = next.removable_gone(host).next()?;
             next.events.remove(shed);
         }
         next.push(EventKind::Detach, host, era)?;

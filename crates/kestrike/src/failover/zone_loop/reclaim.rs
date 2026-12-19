@@ -865,13 +865,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
+        let fencing = self.fences.get(&shard);
+        fencing.is_some_and(|fencing| fencing.stands(held)) && self.fence_past(tick, shard)
+    }
+
+    pub(super) fn fence_past(&self, tick: &Tick<'_>, shard: Shard) -> bool {
         let config = self.bounds.config();
         let floor = tick.started_us.saturating_add(config.tick_us);
-        let fencing = self
-            .fences
-            .get(&shard)
-            .filter(|fencing| fencing.stands(held));
-        fencing.is_some_and(|fencing| {
+        (self.fences.get(&shard)).is_some_and(|fencing| {
             fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us)
         })
     }

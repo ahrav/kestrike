@@ -1096,7 +1096,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.fences.remove(&shard);
                 return (Verdict::Wait(Reason::Moved), None);
             }
-            Err(error) => return (self.failed(error), None),
+            Err(error) => {
+                let verdict = self.failed(error);
+                return match self.fence_past(tick, shard) {
+                    true => (Verdict::Alarm(Reason::Fence), None),
+                    false => (verdict, None),
+                };
+            }
         }
         match self.reconciler.retire(shard, displaced) {
             Ok(_) => {
