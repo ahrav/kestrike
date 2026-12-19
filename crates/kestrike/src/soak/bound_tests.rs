@@ -150,6 +150,55 @@ fn refuse_standard_error() {
     assert_eq!(unsafe { libc::dup2(full.as_raw_fd(), 2) }, 2);
 }
 
+#[test]
+fn a_sigterm_ends_the_run_interrupted_when_standard_error_takes_no_byte_of_the_notice() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_ends_the_run_interrupted_when_standard_error_takes_no_byte_of_the_notice",
+        Duration::from_secs(60),
+        || {
+            let _serving = crate::net::serving::Serving::start(Duration::from_secs(600));
+            let _reader = stall_standard_error();
+            // SAFETY: `libc::raise` delivers `SIGTERM` to the calling thread after `Serving::start` installs the signal handler.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            assert_eq!(
+                silent_gate_outcome(PATIENT),
+                Ok(Some(SoakFailure::Interrupted))
+            );
+        },
+    );
+}
+
+/// The returned read end keeps the pipe open; descriptor 2 is its write end, filled to capacity.
+fn stall_standard_error() -> std::fs::File {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` holds two descriptors for `pipe2` to fill.
+    assert_eq!(
+        unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
+        0
+    );
+    // SAFETY: `pipe2` returned both descriptors open, and each `File` owns one.
+    let (reader, writer) = unsafe {
+        (
+            std::fs::File::from_raw_fd(ends[0]),
+            std::fs::File::from_raw_fd(ends[1]),
+        )
+    };
+    let block = [b'.'; 4096];
+    for length in [block.len(), 1] {
+        // SAFETY: `block` holds `length` readable bytes, and the write end does not wait.
+        while unsafe { libc::write(writer.as_raw_fd(), block.as_ptr().cast(), length) } > 0 {}
+    }
+    // SAFETY: `writer` keeps the descriptor open across `fcntl`, which clears `O_NONBLOCK` on its open file description.
+    assert_eq!(
+        unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, 0) },
+        0
+    );
+    // SAFETY: `writer` keeps the source descriptor open across `dup2`.
+    assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
+    reader
+}
+
 /// A stop that stays unproven parks the run with the controller attached
 /// even when the hold notice cannot be written: the child's standard error
 /// refuses every write, its run's volume close stays unproven within the

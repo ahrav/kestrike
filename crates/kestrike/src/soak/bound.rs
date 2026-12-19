@@ -260,12 +260,15 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// stopped it before it ran.
 type Outcome = Result<Option<SoakFailure>, String>;
 
-/// Writes one `soak: ` line to standard error and ignores a failed write. A
-/// run may close after its notice, so a standard error that refuses the line
-/// must not unwind past the close, as `eprintln!` would; a park writes its own
-/// line through [`hold`].
+const NOTICE: Duration = Duration::from_secs(2);
+
 fn notice(line: std::fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
+    use std::os::fd::AsFd;
+    let _ = said(
+        std::io::stderr().as_fd(),
+        &format_args!("soak: {line}"),
+        NOTICE,
+    );
 }
 
 pub fn complain(line: impl std::fmt::Display) {
