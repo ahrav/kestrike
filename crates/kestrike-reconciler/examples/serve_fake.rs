@@ -2,7 +2,8 @@
 //! with an in-memory table and empty zone listings. The table holds the record of shard 1, owned by host 11. The
 //! volume listing of tick `ticks + 1` raises SIGTERM, and the run exits 0 after that tick's status. The exit code
 //! is the service's, or 2 for a refused configuration. `SERVE_FAKE_LISTING_MS` makes each volume listing take that
-//! many milliseconds.
+//! many milliseconds, `SERVE_FAKE_GET_US` makes each store read take that many microseconds, and
+//! `SERVE_FAKE_RECORDS` gives the table the records of shards 1 to that number.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,11 +36,13 @@ type Log = Rc<RefCell<Counts>>;
 struct Table {
     log: Log,
     items: BTreeMap<String, Item>,
+    delay: std::time::Duration,
 }
 
 impl Exchange for Table {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().gets += 1;
+        std::thread::sleep(self.delay);
         Ok(self.items.get(key).cloned())
     }
 
@@ -80,11 +83,11 @@ impl VolumeSource for Volumes {
     }
 }
 
-fn shard_record() -> ShardRecord {
+fn shard_record(number: u32) -> ShardRecord {
     ShardRecord {
-        shard: Shard::new(1).unwrap(),
+        shard: Shard::new(number).unwrap(),
         generation: ShardGeneration::new(1).unwrap(),
-        active: VolumeId::new("vol-0a").unwrap(),
+        active: VolumeId::new(&format!("vol-{:08x}", 0x0a + number - 1)).unwrap(),
         owner: Host::new(11).unwrap(),
         attempts: 1,
         spare: None,
@@ -99,6 +102,10 @@ fn shard_record() -> ShardRecord {
         label: None,
         binding: None,
     }
+}
+
+fn knob(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|text| text.parse().ok())
 }
 
 fn main() -> ExitCode {
@@ -119,20 +126,22 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let delay = std::env::var("SERVE_FAKE_LISTING_MS")
-        .ok()
-        .and_then(|text| text.parse().ok())
+    let delay = knob("SERVE_FAKE_LISTING_MS")
         .map_or(std::time::Duration::ZERO, std::time::Duration::from_millis);
     let log = Log::default();
     let mut table = Table {
         log: log.clone(),
         items: BTreeMap::new(),
+        delay: knob("SERVE_FAKE_GET_US")
+            .map_or(std::time::Duration::ZERO, std::time::Duration::from_micros),
     };
-    let record = Item {
-        version: Version::FIRST,
-        value: shard_record().encode(),
-    };
-    table.items.insert("shard#1".to_owned(), record);
+    for number in 1..=knob("SERVE_FAKE_RECORDS").map_or(1, |count| count as u32) {
+        let record = Item {
+            version: Version::FIRST,
+            value: shard_record(number).encode(),
+        };
+        table.items.insert(format!("shard#{number}"), record);
+    }
     let volumes = Volumes {
         log: log.clone(),
         ticks,
