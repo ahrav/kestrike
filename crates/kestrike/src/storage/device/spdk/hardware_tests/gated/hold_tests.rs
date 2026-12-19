@@ -1039,7 +1039,11 @@ unsafe impl Disk for Unwinding {
 fn the_unwinding_double_keeps_the_default_loss_answers() {
     let (disk, _control) = attached(config_for(7));
     let armed = Rc::new(Cell::new(false));
-    unlatched::<Unwinding>(&Unwinding { disk, armed });
+    unlatched::<Unwinding>(&Unwinding {
+        disk,
+        armed,
+        submits: Rc::default(),
+    });
 }
 
 /// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the
