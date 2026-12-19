@@ -76,20 +76,35 @@
    "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
    "quint/window.qnt": "3c0ed3e76c7c788db5d8e61f54493f69d9b61e3e"
   },
-  "again": {
-   "commit": "238fcde27c5899b05b180f89d83d75b48062ef71",
-   "paths": [
-    "quint/tenure.qnt"
-   ],
-   "blobs": {
-    "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a"
+  "again": [
+   {
+    "commit": "238fcde27c5899b05b180f89d83d75b48062ef71",
+    "paths": [
+     "quint/tenure.qnt"
+    ],
+    "blobs": {
+     "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a"
+    },
+    "rows": [
+     "the-workers-option",
+     "the-tenure-family-runs-a-case"
+    ],
+    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before"
    },
-   "rows": [
-    "the-workers-option",
-    "the-tenure-family-runs-a-case"
-   ],
-   "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before"
-  },
+   {
+    "commit": "ed1048c057f8034f5f35000759686c047e54a3df",
+    "paths": [
+     "quint/standbys.qnt"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "2f77a044b4bfa67bd2ad0bc06c7071a5a8f2558f"
+    },
+    "rows": [
+     "the-standbys-family-runs-a-case"
+    ],
+    "command": "the row's start as the recorder makes it, in a worktree of the head's commit with quint/standbys.qnt taken from commit, over the row's stand-ins; models names that blob for quint/standbys.qnt, and the start differs from the record of the head's commit in the SHA-256 and the byte length of its copy of standbys.qnt and in that digest in its results.json, and in nothing else"
+   }
+  ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. Every other row, and every other blob of models, is the record of this commit."
  },
  "rows": [
@@ -2086,7 +2101,7 @@
     },
     "out/standbys-typecheck/standbys.qnt": {
      "sha256": "74ad07018e26958b31df73d4406f7aca6eef547cf9d4c777e2cf04f42e40c8f2",
-     "bytes": 53739
+     "bytes": 54529
     },
     "out/standbys-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"
