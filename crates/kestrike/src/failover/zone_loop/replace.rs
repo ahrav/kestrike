@@ -129,7 +129,9 @@
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. It refuses
 //!   `ForeignVolume`, before any write, a spare whose record names another shard or none and a displaced volume
 //!   whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`); the step then raises
-//!   `Reason::Step` and returns its write to the tick's budget. A shard record that names another spare raises
+//!   `Reason::Step` and returns its write to the tick's budget, as the step does for a `Past` and for every other
+//!   refusal of `flip_to` ahead of its first write, a `Stale` or a `Conflict` of its first reads among them. A
+//!   shard record that names another spare raises
 //!   `Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its
 //!   fence (FLIP-FENCE in `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence`
 //!   kept for the receipt's attempt. Once a standing fence is past its bound (`ZoneBounds::fence_us` after its
@@ -1028,9 +1030,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The witness's own shard read decides a displacement by another flip: where it holds another tenure and names
     /// another active volume, the step queues the retirement of `displaced` from that read. The step queues the
     /// retirement ahead of the flip's write, and takes it back where `Reconciler::flip_to` refuses ahead of every
-    /// write (`Unflipped::unwritten`), which leaves `displaced` active; its `ForeignVolume` (FLIP-ENTRY) also returns
-    /// the write the step spent. A retirement this loop queued earlier, a `Past`, a refusal that can follow a write,
-    /// an unknown reply and an unwind keep it.
+    /// write (`Unflipped::unwritten`), which leaves `displaced` active. Such a refusal and a `Past`, which writes
+    /// nothing either, return the write the step spent to the tick's budget, `ForeignVolume` (FLIP-ENTRY) among them.
+    /// A retirement this loop queued earlier, a `Past`, a refusal that can follow a write, an unknown reply and an
+    /// unwind keep the queued retirement.
     fn promote(
         &mut self,
         gate: &StandbyGate,
@@ -1128,16 +1131,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.fences.remove(&shard);
             }
             Ok(Flip::Past) => {
+                // A later generation's flip stands: this flip wrote nothing, and the displaced volume stays owed.
+                budget.return_write();
                 self.fences.remove(&shard);
                 return (Verdict::Wait(Reason::Moved), None);
             }
             Err(Unflipped { error, unwritten }) => {
                 // A refusal ahead of every write leaves the displaced volume active and this flip unwritten.
-                if unwritten && queued {
-                    self.displaced.remove(&(shard, displaced));
-                }
-                if error == ReconcileError::ForeignVolume {
+                if unwritten {
                     budget.return_write();
+                    if queued {
+                        self.displaced.remove(&(shard, displaced));
+                    }
                 }
                 return (self.failed(error), None);
             }

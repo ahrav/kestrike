@@ -208,7 +208,7 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
 /// Provisions `name` under shard 2, a volume shard 2's record names in no role, stores its record as active, and
 /// enters its retirement in the loop's `displaced` map with no failed attempt, so the retirement's turn comes
 /// behind the unmarked planned steps of the next tick.
-fn queued_retirement(cell: &mut Cell, name: &str) -> VolumeId {
+pub(super) fn queued_retirement(cell: &mut Cell, name: &str) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = cell.bounds.config().replacement;
     let provisioned = peer(cell).provision_for(shard(2), volume, layout);

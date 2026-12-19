@@ -2004,28 +2004,72 @@ fn bumped(store: Shared) -> Box<dyn FnOnce()> {
     })
 }
 
-/// A same-generation change of the shard's tenure that lands ahead of `flip_to`'s shard read refuses the flip
-/// `Stale` ahead of every write, so the step takes back the retirement it queued: the volume stays the shard's
-/// active volume, and through the ticks of a directory that then omits the shard no entry owes its retirement.
+/// A refusal of the flip that the step meets ahead of every write of the flip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// A same-generation change of the shard's tenure: `flip_to` refuses `Stale`.
+    Stale,
+    /// A peer's flip: `flip_to` reads `Past`.
+    Past,
+    /// A receipt of another attempt: `flip_to`'s first receipt read refuses `Conflict`.
+    Receipt,
+    /// A binding the displaced record gains: `flip_over`'s entries check refuses `Conflict`.
+    Binding,
+}
+
+/// Each refusal that the step meets ahead of every write of the flip, planted behind the fence's own listing of
+/// the displaced volume (after the witness's reads and ahead of `flip_to`'s), returns the step's write to the
+/// tick's budget, so a queued retirement of another shard's volume runs on the same tick of one write. A refusal
+/// takes back the retirement of the shard's own active volume that its step queued, while a `Past` keeps it, and
+/// through the ticks of a directory that then omits the shard a refused flip owes none.
 #[test]
-fn a_flip_refused_stale_ahead_of_every_write_takes_back_its_retirement() {
-    let reads = shard_reads_to_flip();
-    let (mut cell, lost) = flip_tick();
-    let key = Key::Shard(shard(1));
-    before_read(&cell.faults, key, reads - 1, bumped(cell.store().clone()));
-    let stale = turn(&mut cell);
-    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
-    assert_eq!(verdict(&stale), Some(Verdict::Wait(Reason::Moved)));
-    assert!(!flipped(&cell, &lost));
-    assert!(cell.store().0.borrow().flips.is_empty());
-    assert!(cell.zone.displaced.is_empty(), "{:?}", cell.zone.displaced);
-    super::list_shard_1(&mut cell, false);
-    for _ in 0..3 {
-        let omitted = turn(&mut cell);
-        assert!(cell.zone.displaced.is_empty(), "{}", omitted.at);
+fn a_flip_refused_ahead_of_every_write_returns_its_write_and_takes_back_its_retirement() {
+    use super::super::rejection::spent_writes;
+    use super::super::unnamed_spare::queued_retirement;
+    use super::super::world::ListingHook;
+    for ahead in [Ahead::Stale, Ahead::Past, Ahead::Receipt, Ahead::Binding] {
+        let (mut cell, lost) = flip_tick();
+        let queued = queued_retirement(&mut cell, "vol-0d2");
+        spent_writes(&mut cell, 1);
+        let store = cell.store().clone();
+        let plant: Box<dyn FnOnce()> = match ahead {
+            Ahead::Stale => bumped(store),
+            Ahead::Past => peer_fenced_flip(store, StandbyGate::qualified()),
+            Ahead::Receipt => moved_receipt(store, |planted| planted.attempt += 1),
+            Ahead::Binding => rebound(store, lost.active),
+        };
+        cell.fixture.world.faults.listed = Some(ListingHook(lost.active, plant));
+        let refused = turn(&mut cell);
+        assert!(
+            cell.fixture.world.faults.listed.is_none(),
+            "{ahead:?}: the hook ran"
+        );
+        assert_eq!(
+            verdict(&refused),
+            Some(Verdict::Wait(Reason::Moved)),
+            "{ahead:?}"
+        );
+        let flips = cell.store().0.borrow().flips.clone();
+        let peer = usize::from(ahead == Ahead::Past);
+        assert_eq!(flips.len(), peer, "{ahead:?}: the step writes no flip");
+        let state = record_of(&cell, queued).state;
+        assert_eq!(
+            state,
+            VolumeState::Retired,
+            "{ahead:?}: the queued retirement runs"
+        );
+        let owed = cell.zone.displaced.contains_key(&(shard(1), lost.active));
+        assert_eq!(owed, ahead == Ahead::Past, "{ahead:?}");
+        if ahead == Ahead::Stale {
+            super::list_shard_1(&mut cell, false);
+            for _ in 0..3 {
+                let omitted = turn(&mut cell);
+                assert!(cell.zone.displaced.is_empty(), "{}", omitted.at);
+            }
+            assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
+            assert_eq!(cell.shard(1).active, lost.active);
+        }
     }
-    assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
-    assert_eq!(cell.shard(1).active, lost.active);
 }
 
 #[test]
