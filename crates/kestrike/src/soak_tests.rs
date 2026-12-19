@@ -1201,7 +1201,7 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
     use crate::storage::{MetadataOutcome, Slot};
     const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
     const STALE_SESSION: &str = "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
-    const OCCUPIED: &str = "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote nothing to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what it holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, and run again under this state directory: the next run formats it. Where it is another volume, bind the volume meant under a state directory of its own";
+    const OCCUPIED: &str = "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote no byte to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what its namespace holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, bind it again under this state directory and run again: that run formats it. Where it is another volume, bind the volume meant under a state directory of its own";
     let shared = |failure: SoakFailure| failure.remedy(Reach::Shared);
     let outcomes = [
         (MetadataOutcome::FormatMismatch, Some(FORMAT_MISMATCH)),
@@ -1209,7 +1209,6 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
         (MetadataOutcome::BlankDevice, None),
         (MetadataOutcome::OtherDevice, None),
         (MetadataOutcome::Bootstrapping, None),
-        (MetadataOutcome::Unformatted, Some(OCCUPIED)),
         (MetadataOutcome::Open, None),
         (MetadataOutcome::SlotUnreadable { slot: Slot::A }, None),
         (MetadataOutcome::TiedRoots, None),
@@ -1221,6 +1220,15 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
         let failure = SoakFailure::Metadata { outcome };
         assert_eq!(shared(failure), expected, "{outcome:?}");
     }
+    let occupied = shared(SoakFailure::Metadata {
+        outcome: MetadataOutcome::Unformatted,
+    });
+    assert_eq!(
+        occupied.and_then(|text| text.strip_prefix(OCCUPIED)),
+        Some(
+            ". This run's registration and its reservation stand on the volume's controller, as behind every run on a volume the soak reserves"
+        )
+    );
     for failure in [
         SoakFailure::Untracked,
         SoakFailure::Receipt,

@@ -328,6 +328,15 @@ pub enum SoakFailure {
     Label,
 }
 
+macro_rules! occupied {
+    ($($tail:literal)?) => {
+        concat!(
+            "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote no byte to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what its namespace holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, bind it again under this state directory and run again: that run formats it. Where it is another volume, bind the volume meant under a state directory of its own"
+            $(, $tail)?
+        )
+    };
+}
+
 macro_rules! format_mismatch {
     ($($tail:literal)?) => {
         concat!(
@@ -391,9 +400,12 @@ impl SoakFailure {
             ),
             Self::Metadata {
                 outcome: MetadataOutcome::Unformatted,
-            } => Some(
-                "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote nothing to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what it holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, and run again under this state directory: the next run formats it. Where it is another volume, bind the volume meant under a state directory of its own",
-            ),
+            } if single => Some(occupied!()),
+            Self::Metadata {
+                outcome: MetadataOutcome::Unformatted,
+            } => Some(occupied!(
+                ". This run's registration and its reservation stand on the volume's controller, as behind every run on a volume the soak reserves"
+            )),
             Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
             } => Some(
