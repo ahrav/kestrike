@@ -281,6 +281,16 @@
 //!   `Zone::unwinds` run under both. Under either hold a `Replace` runs only when its one write is the correlated
 //!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
 //!   operator hold of the last admitted directory.
+//! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
+//!   holds for it carries its nomination (`Zone::nominated`): an entry with no tenure, role `Standby`, the shard and
+//!   its active volume, whose last recovery attempt is a takeover that is running or ended in refusal, at a known age
+//!   no older than the zone's silent window. The same nomination requirement applies to `Live`, `Conflict`, `Unknown`
+//!   and `Lost` owners. The `Detach` and the mark follow the ended entry. A deposed host stays out of the shard's
+//!   standby designation while its entry on the active volume reads ended, behind the mark included: `Attach::of`
+//!   reads it `Closed` with `OwnEntry` until reclaim marks it gone, so a shard whose only candidate it is reads
+//!   `Closed` with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop detaches a predecessor only at its named
+//!   standby's nomination, so a routine designation leaves every serving owner attached, and a running, paused,
+//!   stalled, isolated or lost predecessor reaches the fence once its standby nominates.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -295,8 +305,8 @@ use crate::failover::records::{
     VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
-    RecoveryKind, VolumeEntry, Withdrawal,
+    Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
+    RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
@@ -454,9 +464,6 @@ pub struct Context<'a> {
     pub warming: bool,
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
-    /// The shards whose owner has reported a takeover fence's hold (`fence_hold`) at one tenure for `HOLD_GRACE_US`
-    /// or more.
-    pub held: &'a BTreeSet<Shard>,
     pub stuck: &'a BTreeSet<(VolumeId, u32)>,
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
@@ -649,18 +656,19 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
-/// The span an owner's hold stands on the loop's clock before the takeover fence starts on it, the host agent's
-/// restart grace.
-pub(crate) const HOLD_GRACE_US: u64 = crate::host::agent::RESTART_GRACE_US;
-
-/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump or a
-/// device-failure hold. A lost or impaired active volume takes the replacement's path.
-fn fence_hold(records: &ShardRecords) -> bool {
-    let hold = owner_side(records, Zone::owner_entry(records));
-    matches!(
-        hold,
-        Some(Blocker::RestartHeld | Blocker::DeviceFailureHold)
-    )
+fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64) -> bool {
+    let attempt = &entry.recovery;
+    let current = matches!(
+        attempt.outcome,
+        Some(RecoveryOutcome::Running | RecoveryOutcome::Refused)
+    );
+    entry.shard == record.shard
+        && entry.volume == record.active
+        && entry.tenure.is_none()
+        && entry.role == Some(RecordedRole::Standby)
+        && attempt.kind == Some(RecoveryKind::Takeover)
+        && current
+        && attempt.age_us.is_some_and(|age_us| age_us <= bound_us)
 }
 
 fn serving(entry: &VolumeEntry) -> bool {
@@ -822,7 +830,6 @@ struct Zone<'a> {
     now_us: u64,
     /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
     unrecalled: bool,
-    held: &'a BTreeSet<Shard>,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
@@ -892,7 +899,6 @@ impl<'a> Zone<'a> {
             debts: context.debts,
             now_us: context.now_us,
             unrecalled: context.debts.unread(),
-            held: context.held,
             stuck: context.stuck,
             overdue: context.overdue,
             units: context.units,
@@ -929,6 +935,17 @@ impl<'a> Zone<'a> {
 
     fn lost(&self, host: Host) -> bool {
         self.verdict(host) == HostEvidence::Lost
+    }
+
+    /// The zone's silent window bounds the age of a qualifying nomination.
+    fn nominated(&self, record: &ShardRecord, standby: Host) -> bool {
+        let bound_us = self.bounds.silent_us();
+        let report = self
+            .hosts
+            .get(&standby)
+            .and_then(|view| view.report.as_ref());
+        let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
+        entries.any(|entry| nominates(entry, record, bound_us))
     }
 
     fn unconfirmed(&self, record: &ShardRecord, host: Host) -> bool {
@@ -1758,7 +1775,7 @@ impl<'a> Zone<'a> {
         }
         let (seq, event) = volume.latest(owner)?;
         let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = (self.lost(owner) || self.held.contains(&shard)) && live;
+        let deposes = live && self.nominated(record, standby);
         let listed = || self.view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
@@ -2904,9 +2921,6 @@ pub(crate) struct Memory {
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
-    /// The first survey time of each owner hold `fence_hold` reads, by shard and `(g, owner, E)`, while every survey
-    /// since reads it.
-    holds: BTreeMap<(Shard, u64, u64, u32), u64>,
     pub(super) exposure: Exposure,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
@@ -3143,33 +3157,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let read = |volume: &VolumeId| memory.debts.holds(*volume);
         let unread = memory.due.is_none() || !memory.unread.iter().all(read);
         memory.debts.unread = recent && unread;
-        if let Ok(view) = &observation.zone {
-            let read = view
-                .shards
-                .iter()
-                .filter_map(|held| held.records.as_ref().ok()?.as_ref());
-            let tenure = |record: &ShardRecord| {
-                (
-                    record.shard,
-                    record.generation.get(),
-                    record.owner.get(),
-                    record.attempts,
-                )
-            };
-            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read
-                .filter(|records| fence_hold(records)))
-            .map(|records| tenure(&records.record))
-            .collect();
-            memory.holds.retain(|key, _| holding.contains(key));
-            for key in holding {
-                memory.holds.entry(key).or_insert(now_us);
-            }
-        }
-        let past = |since: &u64| now_us.saturating_sub(*since) >= HOLD_GRACE_US;
-        let held: BTreeSet<Shard> = (memory.holds.iter())
-            .filter(|(_, since)| past(since))
-            .map(|((shard, ..), _)| *shard)
-            .collect();
         let context = Context {
             bounds: &self.bounds,
             now_us,
@@ -3177,7 +3164,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             warming,
             starts: &memory.starts,
             exposure: &memory.exposure,
-            held: &held,
             stuck: &stuck,
             overdue: &overdue,
             units: &memory.units,

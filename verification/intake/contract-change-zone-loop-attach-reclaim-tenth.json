@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-tenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim adds that the loss flip's fence keeps, in its stored settle origin, the return of a reclaim detach of an instance the displaced record bound when the fence read it, after the record drops that binding. The record had the fence's settle read reclaim's per-volume, per-instance request map through the current witness's bindings alone, so a reclaim detach of an instance whose binding the record dropped between listings fell out of the settle. Fencing keeps the latest return it read (failover/zone_loop/reclaim.rs), and the settle counts from it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause \"and the fence's stored settle origin keeps the return of a reclaim detach\". failover::zone_loop::tests::replace::barrier::the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_drops plants a returned reclaim detach of a bound third host's instance, drops the binding from the displaced record and asserts the flip at least two settle periods behind that return; the fence's settle that read the current witness alone flips a settle period sooner."
+  }
+}

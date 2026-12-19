@@ -2062,13 +2062,19 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
+    let shard = crate::storage::store_tests::shard();
+    let nomination = super::takeover_fence::nominating(shard, volume_id(), Some(S));
     for _ in 0..80 {
         let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
         if held.deposed(a).is_some() {
             break;
         }
         for (writer, h) in writers.iter_mut().zip(&live) {
-            let sealed = writer.seal(&state, &[], now_us, now_us).unwrap();
+            let entries = match *h == d {
+                true => std::slice::from_ref(&nomination),
+                false => &[],
+            };
+            let sealed = writer.seal(&state, entries, now_us, now_us).unwrap();
             world.reports.insert(*h, sealed);
         }
         let survey = zone.survey(Ok(directory()), &mut world, now_us);
