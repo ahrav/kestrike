@@ -232,11 +232,11 @@ fn assert_count_alone(short: &[&str], whole: &[&str]) {
 /// the kernel listed short. At patch level 0 every text behind `6.15.0`
 /// reads so, whatever the candidate's number and however a distribution
 /// spells it. At a patch level above 0 the text names a candidate where
-/// `rc` stands directly ahead of a digit, alone or inside a
+/// `rc` stands directly ahead of an ASCII digit, alone or inside a
 /// distribution's spelling, and the three rows of patch level 3 rest on
 /// that rule alone. The same record is a whole, empty table on a 6.15 of
-/// a patch level above 0 whose text holds `rc` ahead of no digit, and on
-/// every later release, a candidate among them.
+/// a patch level above 0 whose text holds `rc` ahead of no such digit,
+/// and on every later release, a candidate among them.
 #[test]
 fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
     assert_count_alone(
