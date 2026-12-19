@@ -1279,13 +1279,17 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
 
 /// Closing the volume, losing the device, or withdrawing authority while the slot reads are in flight leaves zero
 /// resident entries and preserves the media, and a later attach over the same media loads warm. Over four maintenance
-/// buffers, with both slot reads at the device, each cut yields the same `(metadata_outcome, readiness)` as with one
-/// buffer: a close `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell
-/// empty, and a withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
+/// buffers each cut yields the same `(metadata_outcome, readiness)` as with one buffer: a close
+/// `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell empty, and a
+/// withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
 #[test]
 fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
     use crate::failover::serving::{Cause, Event};
-    let (store, entries, named, layout, _, writer) = checkpointed(3);
+    let objects = (1..=200u16).map(|n| (wide_key(n), vec![n as u8; 40]));
+    let (store, entries, named, layout, _, writer) =
+        checkpointed_on(&wide(|_| {}), WIDE_LAYOUT, objects);
+    assert!(named.units > 4, "the slot spans {} reads", named.units);
     let before = store.borrow().clone();
     let source = |session: &crate::storage::Session| {
         WarmSource::new(
@@ -1295,6 +1299,16 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
             &fenced(&[]),
         )
     };
+    let roomy = || {
+        wide(|limits| {
+            limits.input_bytes = 16 * IO_UNIT;
+            limits.output_bytes = 16 * IO_UNIT * super::super::helpers::OUTPUT_PER_BYTE;
+        })
+    };
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
     let ends = [
         (Cut::Close, State::Closed),
         (Cut::Gone, State::Withheld),
@@ -1302,47 +1316,73 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
     ];
     for (cut, readiness) in ends {
         for maintenance in [1, 4] {
-            let depth = maintenance.min(named.units) as usize;
-            relaunch_sourced(&store, maintenance, source, |storage, volume, control| {
-                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                assert_eq!(
-                    prefix_reads(control).len(),
-                    depth,
-                    "{cut:?}: {depth} slot reads are at the device"
-                );
-                match cut {
-                    Cut::Close => _ = volume.close(),
-                    Cut::Gone => control.set_gone(),
-                    _ => _ = volume.authority_event(Event::Withdraw(Cause::Planned)),
-                }
-                let submitted = control.accepted(Operation::Read);
-                load(volume, control);
-                assert_eq!(
-                    (volume.metadata_outcome(), volume.readiness()),
-                    (MetadataOutcome::Bootstrapping, readiness),
-                    "{cut:?} over {maintenance} buffers"
-                );
-                if cut == Cut::Withdraw {
-                    assert_eq!(control.accepted(Operation::Read), submitted, "{cut:?}");
-                } else {
-                    let cells = volume.metadata.commands.iter();
-                    assert!(
-                        cells.flatten().next().is_none(),
-                        "{cut:?}: a cell holds a read"
+            let (flight, staged) = if maintenance == 1 { (1, 0) } else { (2, 2) };
+            relaunch_sourced_on(
+                roomy(),
+                &store,
+                maintenance,
+                source,
+                |storage, volume, control| {
+                    for _ in 0..staged {
+                        control.refuse_next(full);
+                    }
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    assert_eq!(
+                        (
+                            prefix_reads(control).len(),
+                            control.outstanding(),
+                            volume.metadata.staged as usize
+                        ),
+                        (flight, flight, staged),
+                        "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
-                }
-                assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
-                assert_eq!(writes(control), 0, "{cut:?}");
-                let peak = volume.recovery_report().warm_reads_peak as usize;
-                assert_eq!(peak, depth, "{cut:?}");
-            });
+                    match cut {
+                        Cut::Close => _ = volume.close(),
+                        Cut::Gone => control.set_gone(),
+                        _ => _ = volume.authority_event(Event::Withdraw(Cause::Planned)),
+                    }
+                    let submitted = control.accepted(Operation::Read);
+                    load(volume, control);
+                    for _ in 0..32 {
+                        super::tests::tick(volume, control);
+                    }
+                    assert_eq!(
+                        (volume.metadata_outcome(), volume.readiness()),
+                        (MetadataOutcome::Bootstrapping, readiness),
+                        "{cut:?} over {maintenance} buffers"
+                    );
+                    assert_eq!(
+                        control.accepted(Operation::Read),
+                        submitted,
+                        "{cut:?}: no read reaches the device behind the cut"
+                    );
+                    if cut != Cut::Withdraw {
+                        let cells = volume.metadata.commands.iter();
+                        assert!(
+                            cells.flatten().next().is_none(),
+                            "{cut:?}: a cell holds a read"
+                        );
+                    }
+                    assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
+                    assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
+                    assert_eq!(writes(control), 0, "{cut:?}");
+                    let peak = volume.recovery_report().warm_reads_peak as usize;
+                    assert_eq!(peak, flight, "{cut:?}");
+                },
+            );
             assert!(*store.borrow() == before, "{cut:?}: the media is unchanged");
-            relaunch_sourced(&store, maintenance, source, |storage, volume, control| {
-                load(volume, control);
-                assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{cut:?}");
-                assert_eq!(units(storage), writer);
-                assert_eq!(resident(storage), entries.len());
-            });
+            relaunch_sourced_on(
+                roomy(),
+                &store,
+                maintenance,
+                source,
+                |storage, volume, control| {
+                    load(volume, control);
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{cut:?}");
+                    assert_eq!(units(storage), writer);
+                    assert_eq!(resident(storage), entries.len());
+                },
+            );
         }
     }
 }
