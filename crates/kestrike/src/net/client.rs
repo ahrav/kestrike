@@ -83,7 +83,7 @@ pub struct ClientConfig {
     pub caps: Caps,
     pub fetch: FetchConfig,
     pub upload: UploadConfig,
-    /// Microseconds between bootstrap resends.
+    /// Microseconds between bootstrap resends. The interval must be at or above the slowest time from a bootstrap frame's send to this client's read of its reply, the owner's answering turn within it: a poll receives ahead of its own bootstrap resend, so a reply read in the poll at which that resend falls due still answers the frame it echoes, and a CHALLENGE or an activating READY that a poll reads behind the draw of the next bootstrap frame cannot change the handshake. The module text of the request driver's session policy (`net/driver/policy.rs`) states that limit and what a service reads beyond it.
     pub bootstrap_retry_us: u64,
     /// Bootstrap resends per opening or accepted CHALLENGE before the opening fails. The first [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) resends after a CHALLENGE repeat its CONFIRM and later ones send a fresh HELLO, so a restart needs a limit above that bound.
     pub bootstrap_attempts: u32,
@@ -125,7 +125,7 @@ pub enum SessionState {
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
     Active,
-    /// The last opening spent its resends, or the session table refused its HELLO or a resend; an active session, if any, still serves GETs while the shard route admits it, and a late CHALLENGE reopens the handshake.
+    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it. A late CHALLENGE reopens the handshake behind spent resends alone: a refusal of the session table means a retired peer, which takes no reply, and an abandonment draws a bootstrap sequence that no CHALLENGE to the ended opening echoes.
     Failed,
 }
 
@@ -170,6 +170,8 @@ pub enum PutRefused {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
+    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
+    pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
     /// Datagrams dropped as from another peer, truncated, unparseable, unauthenticated, of an unexpected kind, failing the body crc, refused by the session table, the upload core or the shard route, or ownership frames for a shard the full route table does not hold; and frames left unsent because their session ended or its send sequence ran out.
@@ -406,6 +408,17 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             }
             Err(_) => self.state = SessionState::Failed,
         }
+    }
+
+    /// Ends a pending opening and leaves the active session; a client with no opening pending is left as it is. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own. At the session table's last bootstrap sequence that draw retires the peer, which ends the active session too, as the next opening's own draw would.
+    pub fn abandon_opening(&mut self) {
+        if self.state != SessionState::Opening {
+            return;
+        }
+        self.bootstrap = None;
+        self.state = SessionState::Failed;
+        // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either. At the table's last bootstrap sequence the draw itself retires the peer, which ends the active session too, as the next opening's own draw would.
+        let _unsent = self.sessions.hello(OWNER);
     }
 
     /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.
@@ -669,6 +682,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.terminal(&self.requests, id)
     }
 
+    /// Whether the transport took GET `id`'s first GET frame, for a GET whose outcome is decided and which has not retired; `None` for any other request. A GET that ended before a send call took one of its GET frames reads `Some(false)`: the owner never saw it.
+    pub fn first_taken(&self, id: RequestId) -> Option<bool> {
+        self.fetch.first_taken(&self.requests, id)
+    }
+
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);
@@ -822,6 +840,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                     }
                     None => false,
                 };
+                report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
@@ -835,6 +854,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                     }
                     None => false,
                 };
+                report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
@@ -851,6 +871,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 }
                 Err(_) => false,
             };
+            report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
                 Ok(frame) => {
@@ -859,6 +880,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 }
                 Err(_) => false,
             };
+            report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
