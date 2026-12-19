@@ -16,7 +16,10 @@
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
 //! change, and the ledger, the project file and the row's two files are read as that commit
-//! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
+//! holds them; each declared input that the run reads by its path in the checkout, the
+//! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
+//! regular file of that commit; the one write of a run is the receipt at the place `--receipt`
+//! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
 //! the run: no place is known then and no file is touched, so a receipt of an earlier run
@@ -44,6 +47,7 @@ use super::pointer_links::{
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
+use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
@@ -161,7 +165,10 @@ impl Verdict {
 /// evidence is [`verdict`]'s for every arm, from `credit`'s refusals and, for exact tests, the
 /// names the run passed under the judge's own target, and the pointer
 /// rule holds the lane's comparison. No method of an arm gives a verdict on a lane run: an arm
-/// says how its run stopped, and its own verdict is the mutant's.
+/// says which files of the judged commit its lane's judge reads beside the command's own,
+/// which stored run it cannot bind to the judged commit and how its own run stopped, and
+/// its own verdict is the mutant's.
+/// [`Arm::passed_over`] names the refusals a lane-run mismatch causes.
 pub(super) trait Arm {
     /// The jobs the arm serves.
     fn jobs(&self) -> &'static [&'static str];
@@ -170,6 +177,36 @@ pub(super) trait Arm {
     /// alone.
     fn exact(&self) -> bool {
         false
+    }
+
+    /// `declared` names the files of the judged commit that the arm's checker job reads by
+    /// their paths in the checkout, beside the command's six declared inputs. The command
+    /// holds each to the judged commit as it holds the six, ahead of the checkout's read and
+    /// of the admission: a file that the commit lacks, or holds as a link, judges no row. The
+    /// default names none: it stands for a lane whose judge reads no such file.
+    fn declared(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
+    /// its own, so that no receipt names the judged commit for a run that nothing holds to it.
+    /// The default refuses none: it stands for a lane whose judge holds a run of every ending
+    /// to the judged revision.
+    fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
+    /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
+    /// uncredited.
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        false
+    }
+
+    /// Implementations can override `unstored` to reject a row before [`live`] creates the
+    /// scratch copy for [`Arm::recipe`].
+    fn unstored(&self) -> Result<(), Fault> {
+        Ok(())
     }
 
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
@@ -201,7 +238,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 1] = [&Workspace];
+const ARMS: [&dyn Arm; 2] = [&Workspace, &Quint];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -399,7 +436,7 @@ pub(super) fn reported(
 /// behind `credited at <revision>` and ahead of each record of `assumed`. Where the run is
 /// `mutated`, one under `--mutant`, what is a mismatch otherwise is a tool failure: the
 /// mutant is applied behind a credited judgment alone, so the run gives no verdict on it.
-fn verdict(
+pub(super) fn verdict(
     run: &Run<'_>,
     arm: &dyn Arm,
     lane: &Judged,
@@ -418,7 +455,8 @@ fn verdict(
         _ => false,
     };
     let stands = |refused: &&Refused| {
-        !PASSED_OVER.contains(&refused.code) && (refused.record == Value::Null || names(refused))
+        let passed = PASSED_OVER.contains(&refused.code) || arm.passed_over(refused, &lane.receipt);
+        !passed && (refused.record == Value::Null || names(refused))
     };
     if let Some(decides) = lane.refusals.iter().find(stands) {
         let outcome = match decides.code {
@@ -492,7 +530,8 @@ fn verdict(
 
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
-/// `stored` names, or a run of the lane's own recipe in a clean scratch copy of the judged
+/// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
+/// own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
@@ -512,8 +551,10 @@ fn live(
         verdict(run, arm, &lane, assumed, mutated)
     };
     if let Some(evidence) = stored {
+        arm.bound(evidence)?;
         return judged_from(evidence);
     }
+    arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
@@ -742,7 +783,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
-/// and the lane's script) or the lock file that
+/// and the lane's script), the lock file or a file that the arm declares beside them, as the
+/// Quint lane's declaration of pins and blocked cases, that
 /// the commit lacks as a regular file; a temporary directory of the process that stands inside
 /// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
@@ -772,13 +814,16 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
     // A caller's environment, a hook of Git among the callers, can name another repository,
     // work tree, index or object store than the checkout's own. The command's Git calls and
-    // its children run without those variables: the check that the checkout holds no tracked
-    // change reads the files and the index of the checkout that the command judges, and the
-    // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for the
-    // tree's status and revision, read the repository of the scratch copy they run in. The
-    // names of a shell's start-up files go with them, ahead of the command's first Git call:
-    // a shell that Git starts, for a filter or a hook of the repository's configuration,
-    // would run the caller's file, as a child of the arm would.
+    // the children it starts in its own copy of the environment run without those variables:
+    // the check that the checkout holds no tracked change reads the files and the index of
+    // the checkout that the command judges, and the lane, the reading of a package's targets
+    // and a rerun, whose reproducer asks Git for the tree's status and revision, read the
+    // repository of the scratch copy they run in. The names of a shell's start-up files go
+    // with them, ahead of the command's first Git call: a shell that Git starts, for a filter
+    // or a hook of the repository's configuration, would run the caller's file, as a child
+    // of the arm would. A judge that the read-only path of `credit` starts holds this
+    // process's environment, and each of its Git starts removes the variables that name a
+    // repository.
     for name in REPOSITORY_VARIABLES.iter().chain(&STARTUP_FILES) {
         environ::remove(&mut environ, name);
     }
@@ -830,8 +875,12 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // judged commit's entries and to nothing the commit does not name: each is a regular file
     // of that commit, so none is a file that no commit holds or a link that a read or a child
     // of the lane would follow. So is the lock file: a link there compares equal by its text,
-    // and the Cargo of a copy follows it.
-    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK] {
+    // and the Cargo of a copy follows it. So is each file that the arm declares beside the
+    // six, which the admission and the lane's judge read by its path as well: the comparison
+    // of the checkout with the commit passes over a file that the commit does not name, so a
+    // copy of such a file that no commit holds would supply what the row is judged by.
+    let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
+    for declared in six.into_iter().chain(arm.declared()) {
         filed(declared)?;
     }
     // The admission's census makes a directory of its own under the process's temporary

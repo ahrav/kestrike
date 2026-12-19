@@ -252,6 +252,15 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
     Ok(Some(Gap::Refused(LINK, reason)))
 }
 
+/// `family_model` is the model file that the Quint cases of `family` name: the file of the
+/// family, `quint/<family>.qnt`, and the one file of the joined model for the family of its
+/// projections. A case's replacements are made in that file's text, a join case's in the text
+/// of its projection's module there.
+pub(super) fn family_model(family: &str) -> String {
+    let stem = if family == JOIN { JOINS } else { family };
+    format!("{MODELS}/{stem}.qnt")
+}
+
 /// What [`record_models`] reads of a record's cases.
 struct Cited<'a> {
     /// Each model file that the family of one of the cases names, once.
@@ -299,12 +308,7 @@ fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a
             Err(reason) => return Ok(Err(reason)),
         };
         exhaustive |= at < count && found.exhaustive;
-        let stem = if found.family == JOIN {
-            JOINS
-        } else {
-            &found.family
-        };
-        let model = format!("{MODELS}/{stem}.qnt");
+        let model = family_model(&found.family);
         if !models.contains(&model) {
             models.push(model);
         }
