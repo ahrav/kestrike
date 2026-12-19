@@ -5406,9 +5406,18 @@ A pull request that cites a report gives its `report.json` path and its result
 line, which reads `on aarch64` and ends `complete`. A report that lists no
 mutant prints `mutants: 0 listed` in place of the result line; the pull
 request cites that line and the report's `base` and `head` commit ids,
-`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run) and
-`complete` (`true`). Such a report holds no survivor and
-shows that no test ran. The pull request gives each survivor exactly one
+`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run),
+`diff_files` and `complete` (`true`). Such a report holds no survivor and
+shows that no test ran. Its `diff_files` is the count of files the range
+changes under `crates/kestrike/src`, which the run also prints on standard
+error. A count of 0 is a range with no kestrike change. A count above 0 is a
+change the run's scope leaves out, a change that holds no code the tool
+mutates, or a shard whose slice is empty. `.cargo/mutants.toml` leaves out,
+among others, the test, oracle and simulation files and the hardware and
+host-tool modules (`bind`, `native`, `soak`, `storage/device/spdk` and
+`bin`), so a change there lists no mutant. The run judges the head commit, so
+a change that stands in the working tree alone is in no count.
+The pull request gives each survivor exactly one
 class, with what the class cites, and lists each timeout, which `report.json`
 records with `"outcome": "timeout"`, without a class:
 

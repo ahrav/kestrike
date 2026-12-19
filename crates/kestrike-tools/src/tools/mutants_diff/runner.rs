@@ -94,6 +94,7 @@ pub struct Run {
     tree: Option<PathBuf>,
     listed: Vec<Listed>,
     diff_sha256: Option<String>,
+    diff_files: Option<usize>,
     config_sha256: Option<String>,
     debug_assertions: Option<String>,
     tool_exit: Option<i32>,
@@ -130,6 +131,29 @@ fn os_args<'a>(args: &'a [&'a str]) -> impl Iterator<Item = &'a OsStr> {
     args.iter().map(OsStr::new)
 }
 
+/// `files_of` counts the lines of `patch` that begin `diff --git `, one for each file the patch names.
+/// A content line of a unified diff begins with a space, `+`, `-` or `\`.
+fn files_of(patch: &[u8]) -> usize {
+    patch
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.starts_with(b"diff --git "))
+        .count()
+}
+
+fn unlisted(files: usize) -> String {
+    match files {
+        0 => format!("mutants: the range changes no file under {SOURCE}"),
+        1 => format!(
+            "mutants: the range changes 1 file under {SOURCE} and the listing holds no mutant; \
+             {CONFIG} names the files a run leaves out"
+        ),
+        files => format!(
+            "mutants: the range changes {files} files under {SOURCE} and the listing holds no mutant; \
+             {CONFIG} names the files a run leaves out"
+        ),
+    }
+}
+
 impl Run {
     pub fn new(prepared: Prepared) -> Self {
         Self {
@@ -139,6 +163,7 @@ impl Run {
             tree: None,
             listed: Vec::new(),
             diff_sha256: None,
+            diff_files: None,
             config_sha256: None,
             debug_assertions: None,
             tool_exit: None,
@@ -208,6 +233,7 @@ impl Run {
             .map_err(failed(&diff))?;
         file.write_all(&patch).map_err(failed(&diff))?;
         self.diff_sha256 = Some(hexdigest(&patch));
+        self.diff_files = Some(files_of(&patch));
         Ok(diff)
     }
 
@@ -486,6 +512,10 @@ impl Run {
         let tests = prepared.tests.iter().cloned().map(Value::String);
         report.insert("tests", Value::Array(tests.collect()));
         report.insert("diff_sha256", string(self.diff_sha256.as_deref()));
+        let files = self
+            .diff_files
+            .map_or(Value::Null, |files| Value::Integer(Integer::from(files)));
+        report.insert("diff_files", files);
         report.insert("config_sha256", string(self.config_sha256.as_deref()));
         report.insert("debug_assertions", string(self.debug_assertions.as_deref()));
         let exit = self.tool_exit.map_or(Value::Null, |exit| {
@@ -611,6 +641,9 @@ impl Run {
     fn print_result(&mut self, judgment: &Judgment) -> u8 {
         if judgment.mutants.is_empty() && judgment.complete() {
             self.streams.out(&Text::from("mutants: 0 listed"));
+            if let Some(files) = self.diff_files {
+                self.streams.err(&Text::from(unlisted(files)));
+            }
             return self.streams.code(COMPLETE);
         }
         let line = self.result_line(judgment);

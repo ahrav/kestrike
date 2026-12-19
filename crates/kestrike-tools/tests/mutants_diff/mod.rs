@@ -514,8 +514,22 @@ fn an_empty_diff_and_an_excluded_only_diff_list_nothing_and_build_nothing() {
     let docs = fx.commit("docs");
     fx.write(&format!("{SOURCE}/bind/host.rs"), "pub fn host() {}\n");
     let excluded = fx.commit("excluded");
+    fx.write(
+        &format!("{SOURCE}/bind/host.rs"),
+        "pub fn host() -> u8 { 1 }\n",
+    );
+    fx.write(&format!("{SOURCE}/soak/stop.rs"), "pub fn stop() {}\n");
+    let two = fx.commit("two excluded");
     fx.plan(&Plan::default());
-    for (base, head, listings) in [(&fx.head, &docs, 0), (&docs, &excluded, 1)] {
+    let unlisted = "mutants: the range changes 1 file under crates/kestrike/src and the listing holds no \
+                    mutant; .cargo/mutants.toml names the files a run leaves out";
+    let several = unlisted.replace("1 file ", "2 files ");
+    let unchanged = "mutants: the range changes no file under crates/kestrike/src";
+    for (base, head, listings, files, line) in [
+        (&fx.head, &docs, 0, "0", unchanged),
+        (&docs, &excluded, 1, "1", unlisted),
+        (&excluded, &two, 2, "2", several.as_str()),
+    ] {
         for stale in fx.reports() {
             fs::remove_file(stale).expect("a stale report is removed");
         }
@@ -526,10 +540,12 @@ fn an_empty_diff_and_an_excluded_only_diff_list_nothing_and_build_nothing() {
             "{}",
             out.all()
         );
+        assert_eq!(out.stderr.lines().last(), Some(line), "{}", out.all());
         let report = fx.report(Some(&out));
         assert!(complete(&report));
         assert!(outcomes_of(&report).is_empty());
         assert_eq!(counts(&report)[0], "0");
+        assert_eq!(integer(get(&report, "diff_files")), files);
         assert_eq!(fx.listings().len(), listings);
     }
     assert!(fx.builds().is_empty());

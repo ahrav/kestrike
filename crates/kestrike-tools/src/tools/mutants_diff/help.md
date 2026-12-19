@@ -124,7 +124,8 @@ cannot remove and down to 512 levels below the worktree; a directory deeper
 than that stays with everything under it, and so does the worktree.
 
 `report.json` holds `base` and `head` (full commit ids), `diff_sha256` (of
-the bytes the runner wrote to `diff.patch`), `tool_version`, `config_sha256`
+the bytes the runner wrote to `diff.patch`), `diff_files` (the count of files
+that patch names, or null when the run wrote none), `tool_version`, `config_sha256`
 (the worktree's `.cargo/mutants.toml`, or null when it has none), `tests` (the
 words the runner passes after the tool's first `--`, as the shell split gave
 them: a byte of `--tests=ARGS` that is no UTF-8 is recorded as the escape
@@ -151,7 +152,13 @@ the first 12 characters of the commit ids, with `, shard K/N` after the
 machine for a sharded run. An incomplete run ends it with `incomplete` and
 prints the reason on the next line. An empty diff or an empty listing prints
 `mutants: 0 listed`, writes a complete report with no mutant and starts no
-build.
+build. Behind that line, standard error states which of the two it was:
+`mutants: the range changes no file under crates/kestrike/src` for an empty
+diff, and for an empty listing `mutants: the range changes N files under
+crates/kestrike/src and the listing holds no mutant; .cargo/mutants.toml names
+the files a run leaves out`, with `1 file` for one. The range is the base
+commit to the head commit: a change that stands in the working tree alone is
+outside it.
 
 Each printed line stays one line: a control character, a line break included,
 is printed escaped, and a lone surrogate of a name or a path that is not UTF-8
