@@ -1,10 +1,14 @@
 use super::super::super::ledger::EngineBudget;
 use super::super::disk::{Completion, CompletionSink, Disk, QuiesceStatus};
+use super::super::identify_tests::SERIAL;
 use super::super::{
     CommandTable, DeviceRange, Operation, PoolKind, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
+use super::attach_tests::{configure, script};
 use super::disk::{PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, count, limits, refuse_submit_as_gone};
+use super::disk_tests::{
+    Call, SCRIPT, Scripted, calls, count, device_handle, limits, refuse_submit_as_gone,
+};
 use super::stop_tests::unproven_registers;
 use crate::native::{Environment, registration_tests};
 use crate::storage::ControllerEvent;
@@ -24,14 +28,18 @@ fn request() {
     SCRIPT.with_borrow_mut(|script| script.requested = true);
 }
 
-fn handles_of_flag_reads() -> Vec<usize> {
+fn handles_of(named: Call) -> Vec<usize> {
     let calls = calls();
     SCRIPT.with_borrow(|script| {
         (calls.iter().zip(&script.handles))
-            .filter(|(call, _)| **call == Call::Requested)
+            .filter(|(call, _)| **call == named)
             .map(|(_, handle)| *handle)
             .collect()
     })
+}
+
+fn handles_of_flag_reads() -> Vec<usize> {
+    handles_of(Call::Requested)
 }
 
 /// When the driver reads the set removal flag, it records `DeviceRequest` as the cause of device loss.
@@ -277,4 +285,48 @@ fn the_scripted_driver_s_word_reads_the_loss_a_device_request_latches_behind_its
             |disk| disk.quiesce(),
         )
     });
+}
+
+#[test]
+fn an_attached_driver_reads_the_flag_of_the_device_its_attach_read() {
+    const BDF: &str = "0000:5e:00.0";
+    SCRIPT.take();
+    script(BDF, SERIAL, 9);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk =
+        configure(BDF, &mut registration).expect("premise: the scripted controller attaches");
+    let controllers = handles_of(Call::Pci);
+    assert_eq!(
+        controllers.len(),
+        1,
+        "premise: the attach reads the controller's PCI device once"
+    );
+    let attached_calls = calls().len();
+    assert_eq!(pick_with_room(&mut disk, PICKS), 0);
+    assert_eq!(
+        (calls()[attached_calls..].to_vec(), handles_of_flag_reads()),
+        (vec![Call::Requested], vec![device_handle(controllers[0])]),
+        "the read names the device the attach's PCI read returned"
+    );
+    assert_ne!(
+        device_handle(controllers[0]),
+        SCRIPTED_DEVICE,
+        "premise: the attach's device differs from the handle of a driver built with no attach"
+    );
+    assert_eq!(
+        (disk.quiesce(), disk.quiesce()),
+        (QuiesceStatus::Pending, QuiesceStatus::Stopped)
+    );
+    registration
+        .device_stopped(
+            disk.stop_proof()
+                .expect("the stopped driver gives its proof"),
+        )
+        .unwrap();
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
+    assert!(!attached().contains(BDF));
 }

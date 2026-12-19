@@ -294,6 +294,10 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
     usize::try_from(nsid).unwrap() << 32
 }
 
+pub(super) fn device_handle(ctrlr: usize) -> usize {
+    SCRIPTED_DEVICE + ctrlr
+}
+
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
 fn record(call: Call, handle: usize) {
     SCRIPT.with_borrow_mut(|script| {
@@ -618,7 +622,9 @@ unsafe impl Native for Scripted {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
     ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         record(Call::Pci, ctrlr.addr());
-        let device = NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE))?;
+        let device = NonNull::new(std::ptr::without_provenance_mut(device_handle(
+            ctrlr.addr(),
+        )))?;
         SCRIPT.with_borrow(|script| script.pci.map(|ids| (device, ids)))
     }
 
