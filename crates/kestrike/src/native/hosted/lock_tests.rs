@@ -1,13 +1,16 @@
 //! The handle's lock over real threads and the production timer: callers on several threads each read their own terminals from one polling thread, a wait returns at its deadline while no polling thread runs, a stop and a cancel wake every waiter, a cancel wakes the polling thread, the instants a turn publishes stand in order, and one request's path through the lock leaves its thread's allocation count unchanged.
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
+//!
+//! Two further timers stand in for the production one where it cannot show a clause. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock.
 
-use std::sync::{Arc, Condvar, MutexGuard, mpsc};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::lock::{Monotonic, Refused, Report, Shared, Timer};
-use crate::net::driver::table::{Done, Table, Taken, Ticket, Work};
+use crate::net::driver::table::{Done, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
 const LIMITS: Limits = Limits {
@@ -144,12 +147,15 @@ fn four_threads_each_read_their_own_terminals_from_one_polling_thread() {
 #[test]
 fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
     let lock = lock(3);
+    let (returned, returns) = mpsc::channel();
     let waiters: Vec<_> = (0..3u64)
         .map(|marker| {
-            let lock = Arc::clone(&lock);
+            let (lock, returned) = (Arc::clone(&lock), returned.clone());
             thread::spawn(move || {
                 let (ticket, deadline_us) = get_due(&lock, marker, 20_000);
-                let expired = done(lock.wait(ticket));
+                let expired = lock.wait(ticket);
+                returned.send(()).expect("the case counts each return");
+                let expired = done(expired);
                 // The caller's own clock, read right behind the wait's return: it bounds when the wait came back, where the stamps are the lock's own.
                 let returned_us = lock.now_us();
                 let terminal = expired.terminal();
@@ -172,6 +178,13 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
             })
         })
         .collect();
+    // A wait that its request's deadline does not bring back fails the case's time bound: a stop then wakes it, so that its thread ends and the case does not hang.
+    for _ in 0..3 {
+        if returns.recv_timeout(PROMPT).is_err() {
+            lock.stop();
+            panic!("a wait returned by its request's deadline with no polling side");
+        }
+    }
     for waiter in waiters {
         waiter.join().unwrap();
     }
@@ -288,7 +301,7 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
         panic!("the turn starts the request");
     };
     let home = submit.buffer.as_ptr();
-    let stale = crate::net::driver::table::Started {
+    let stale = Started {
         generation: started.generation + 1,
         ..started
     };
@@ -525,6 +538,21 @@ fn a_put_through_a_lent_buffer_carries_the_lend_s_attempt_and_the_written_bytes(
         }
     );
 
+    // A put refused ahead of its queueing carries the lend's attempt as well, read off the loan and not off the clock at the refusal, and returns its entry.
+    let lent = lock.lend().expect("the refused put returned its entry");
+    let lent_us = lent.attempted_us();
+    while lock.now_us() <= lent_us {
+        std::hint::spin_loop();
+    }
+    assert_eq!(
+        lock.refuse(lent),
+        Refused {
+            cause: Refusal::Invalid,
+            attempted_us: lent_us
+        },
+        "the clock has moved past the lend, and the refusal still names the lend's attempt"
+    );
+
     let mut lent = lock.lend().expect("the refused put returned its entry");
     let lent_us = lent.attempted_us();
     lent.buffer()[..3].copy_from_slice(b"abc");
@@ -737,4 +765,290 @@ fn a_wait_on_the_all_zero_ticket_returns_gone_without_parking() {
     let expired = done(lock.wait(late));
     assert_eq!(expired.terminal().outcome, Outcome::Expired);
     names_nothing("expired");
+}
+
+/// What a case that moves the clock by hand shares with its timer: the time, and the count of the waits that began.
+#[derive(Default)]
+struct Hand {
+    now_us: AtomicU64,
+    parked: AtomicUsize,
+}
+
+/// A clock its case moves by hand, over a wait that returns at a signal alone: no deadline comes by itself, so a waiter that no call wakes stays parked and fails its case's time bound. Each wait is counted where it begins, under the table's lock.
+struct Signalled(Arc<Hand>);
+
+impl Timer for Signalled {
+    fn now_us(&self) -> u64 {
+        self.0.now_us.load(Ordering::SeqCst)
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        _until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        self.0.parked.fetch_add(1, Ordering::SeqCst);
+        wake.wait(table).unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The waiters of one case's ticket, three of them, and what each read once it returned: its request's outcome, or `None` for `Gone`.
+const WAITERS: usize = 3;
+type Parked = (mpsc::Receiver<Option<Outcome>>, Vec<JoinHandle<()>>);
+
+/// A lock over one entry whose clock reads zero and moves by hand, with one get queued whose deadline is `DUE_US`.
+const DUE_US: u64 = 10;
+fn signalled() -> (Arc<Shared<Signalled>>, Arc<Hand>, Ticket) {
+    let hand = Arc::new(Hand::default());
+    let table = Table::new(1, LIMITS);
+    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+    let queued = lock.submit(KEY, Request::Get, 1, DUE_US);
+    let ticket = queued.expect("the free entry takes the get").ticket;
+    (lock, hand, ticket)
+}
+
+/// Starts [`WAITERS`] waiters of `ticket` and returns once each is parked on its entry's condition. Each wait began under the table's lock, and the lock this call takes last is free only once the last of them released it into its wait. A waiter returns its terminal and sends what it read.
+fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) -> Parked {
+    let (read, reads) = mpsc::channel();
+    let began = hand.parked.load(Ordering::SeqCst);
+    let waiters = (0..WAITERS)
+        .map(|_| {
+            let (lock, read) = (Arc::clone(lock), read.clone());
+            thread::spawn(move || {
+                let outcome = match lock.wait(ticket) {
+                    Taken::Done(done) => {
+                        let outcome = done.terminal().outcome;
+                        lock.release(done);
+                        Some(outcome)
+                    }
+                    Taken::Gone => None,
+                    Taken::Pending { .. } => panic!("a wait never answers pending"),
+                };
+                read.send(outcome).expect("the case reads each waiter");
+            })
+        })
+        .collect();
+    let clock = Instant::now();
+    while hand.parked.load(Ordering::SeqCst) < began + WAITERS {
+        assert!(clock.elapsed() < PROMPT, "each waiter reaches its wait");
+        thread::yield_now();
+    }
+    let _ = lock.counters();
+    (reads, waiters)
+}
+
+/// What the parked waiters read, each within the case's time bound: how many read `Gone`, and the outcomes the others read. A waiter that no call woke fails the case, behind a stop that wakes it so that its thread ends.
+fn woken(lock: &Shared<Signalled>, parked: Parked, woke: &str) -> (usize, Vec<Outcome>) {
+    let (reads, waiters) = parked;
+    let read: Vec<_> = (0..WAITERS)
+        .map_while(|_| reads.recv_timeout(PROMPT).ok())
+        .collect();
+    if read.len() < WAITERS {
+        lock.stop();
+    }
+    for waiter in waiters {
+        waiter.join().unwrap();
+    }
+    assert_eq!(read.len(), WAITERS, "{woke}");
+    let gone = read.iter().filter(|read| read.is_none()).count();
+    (gone, read.into_iter().flatten().collect())
+}
+
+/// NO LOST WAKE for a removed terminal, past two waiters: with three waiters parked on one ticket and no deadline that comes by itself, a take at the deadline writes the expiry and removes it, and every waiter wakes and reads `Gone`. A take that signalled one waiter, or none, leaves the others parked.
+#[test]
+fn a_take_that_removes_a_terminal_wakes_every_parked_waiter_of_its_ticket() {
+    let (lock, hand, ticket) = signalled();
+    let parked = parked_waiters(&lock, &hand, ticket);
+    hand.now_us.store(DUE_US, Ordering::SeqCst);
+    let expired = done(lock.take(ticket));
+    assert_eq!(
+        (expired.terminal().outcome, expired.terminal().decided_us),
+        (Outcome::Expired, DUE_US)
+    );
+    let read = woken(&lock, parked, "the take woke every waiter of its ticket");
+    assert_eq!(read, (WAITERS, vec![]), "each waiter reads gone");
+    lock.release(expired);
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// NO LOST WAKE for a terminal a turn writes: with three waiters parked on a queued request and no deadline that comes by itself, the turn that finds the request at its deadline wakes them; one reads the expiry and the others `Gone`.
+#[test]
+fn a_turn_that_expires_a_queued_request_wakes_its_parked_waiters() {
+    let (lock, hand, ticket) = signalled();
+    let parked = parked_waiters(&lock, &hand, ticket);
+    hand.now_us.store(DUE_US, Ordering::SeqCst);
+    let mut work = Vec::new();
+    assert_eq!(lock.drain(&mut work), (DUE_US, false));
+    assert!(work.is_empty(), "the request at its deadline never starts");
+    let read = woken(&lock, parked, "the turn woke the waiters of the expiry");
+    assert_eq!(read, (WAITERS - 1, vec![Outcome::Expired]));
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// NO LOST WAKE for a published terminal: with three waiters parked on a driven request and no deadline that comes by itself, the publication of its terminal wakes them; one reads it and the others `Gone`.
+#[test]
+fn a_published_terminal_wakes_its_request_s_parked_waiters() {
+    let (lock, hand, ticket) = signalled();
+    let parked = parked_waiters(&lock, &hand, ticket);
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    let mut reports = vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ];
+    assert_eq!(lock.publish(&mut reports), 0);
+    let read = woken(&lock, parked, "the publication woke the waiters");
+    assert_eq!(read, (WAITERS - 1, vec![Outcome::Complete]));
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// NO LOST WAKE for the stop: with three waiters parked on a queued request and no deadline that comes by itself, the stop wakes them; one reads `Stopped` and the others `Gone`.
+#[test]
+fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
+    let (lock, hand, ticket) = signalled();
+    let parked = parked_waiters(&lock, &hand, ticket);
+    lock.close();
+    lock.stop();
+    let read = woken(&lock, parked, "the stop woke the waiters");
+    assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
+}
+
+/// How long a probe waits for the table's lock where its case expects the lock held: behind this bound the probe reads the lock as held.
+const HELD: Duration = Duration::from_millis(100);
+
+/// What a probing clock shares with its case: how long the next read's probe waits, the lock it probes, what each probe found, and the probes' threads.
+#[derive(Default)]
+struct Probe {
+    /// The bound of the next read's probe, in microseconds; zero while no read is to be probed.
+    armed_us: AtomicU64,
+    lock: OnceLock<Weak<Shared<Probing>>>,
+    free: Mutex<Vec<bool>>,
+    probers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. The case arms [`HELD`] where it expects the lock held and [`PROMPT`] where it expects it free, so a prober that a stalled host holds back can let a wrong read pass and fails no right one.
+struct Probing(Monotonic, Arc<Probe>);
+
+impl Timer for Probing {
+    fn now_us(&self) -> u64 {
+        let probe = &self.1;
+        let bound_us = probe.armed_us.swap(0, Ordering::SeqCst);
+        if bound_us != 0 {
+            let lock = probe.lock.get().and_then(Weak::upgrade);
+            let lock = lock.expect("the case names the lock it probes");
+            let (came, comes) = mpsc::channel();
+            let prober = thread::spawn(move || {
+                let _ = lock.counters();
+                // The read may have gone on: its end of the channel is closed then.
+                let _ = came.send(());
+            });
+            let bound = Duration::from_micros(bound_us);
+            let free = comes.recv_timeout(bound).is_ok();
+            probe.free.lock().unwrap().push(free);
+            probe.probers.lock().unwrap().push(prober);
+        }
+        self.0.now_us()
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        self.0.wait(table, wake, until_us)
+    }
+}
+
+/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile.
+#[test]
+fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
+    let probe = Arc::new(Probe::default());
+    let clock = Probing(Monotonic::start(), Arc::clone(&probe));
+    let lock = Arc::new(Shared::new(Table::new(2, LIMITS), clock));
+    assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
+    // Whether the table's lock was free while the one clock read of `call` stood, asked for `bound`.
+    let free_at = |bound: Duration, call: &mut dyn FnMut()| {
+        let bound_us = u64::try_from(bound.as_micros()).expect("a bound of microseconds");
+        probe.armed_us.store(bound_us, Ordering::SeqCst);
+        call();
+        let read = probe.armed_us.load(Ordering::SeqCst) == 0;
+        assert!(read, "the call read the clock");
+        let free = probe.free.lock().unwrap().pop();
+        free.expect("the call's clock read was probed")
+    };
+    let ahead = |call: &mut dyn FnMut()| free_at(PROMPT, call);
+    let inside = |call: &mut dyn FnMut()| !free_at(HELD, call);
+    let far_us = lock.now_us() + FAR_US;
+
+    let mut first = None;
+    let submit = &mut || first = Some(lock.submit(KEY, Request::Get, 1, far_us));
+    assert!(
+        ahead(submit),
+        "a submit reads its attempt ahead of the lock"
+    );
+    let first = first.unwrap().expect("a free entry takes the get").ticket;
+    let mut lent = None;
+    let lend = &mut || lent = Some(lock.lend());
+    assert!(ahead(lend), "a lend reads its attempt ahead of the lock");
+    let mut lent = lent.unwrap().ok();
+    let mut second = None;
+    let put = &mut || {
+        let lent = lent.take().expect("the other entry is lent");
+        second = Some(lock.put(lent, KEY, Request::Get, 2, far_us));
+    };
+    assert!(ahead(put), "a put reads its time ahead of the lock");
+    let second = second
+        .unwrap()
+        .expect("the lent entry takes the get")
+        .ticket;
+
+    let mut work = Vec::with_capacity(4);
+    let mut turned = None;
+    let turn = &mut || turned = Some(lock.drain(&mut work));
+    assert!(inside(turn), "a turn reads its time inside its section");
+    assert!(matches!(turned, Some((_, false))), "admission is open");
+    let mut starts = work.into_iter().map(|work| match work {
+        Work::Start { started, submit } => (started, submit),
+        other => panic!("the turn starts both requests: {other:?}"),
+    });
+    let (Some((started, submit)), Some(_driven)) = (starts.next(), starts.next()) else {
+        panic!("the turn starts both requests");
+    };
+    let terminal = Terminal::of(submit, Outcome::Complete, lock.now_us());
+    let mut reports = vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ];
+    let mut refused = None;
+    let publish = &mut || refused = Some(lock.publish(&mut reports));
+    assert!(
+        inside(publish),
+        "a publication reads its end inside its section"
+    );
+    assert_eq!(refused, Some(0), "the table took both reports");
+    let mut read = None;
+    let take = &mut || read = Some(lock.take(first));
+    assert!(inside(take), "a take reads its time under the lock");
+    let read = done(read.unwrap());
+    assert_eq!(read.terminal().outcome, Outcome::Complete);
+    lock.release(read);
+    assert!(
+        inside(&mut || lock.stop()),
+        "the stop reads its time under the lock"
+    );
+    let mut stopped = None;
+    let wait = &mut || stopped = Some(lock.wait(second));
+    assert!(inside(wait), "a wait reads its time under the lock");
+    assert_eq!(done(stopped.unwrap()).terminal().outcome, Outcome::Stopped);
+    let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
+    assert_eq!(probers.len(), 8, "each of the eight calls was probed once");
+    for prober in probers {
+        prober.join().unwrap();
+    }
 }
