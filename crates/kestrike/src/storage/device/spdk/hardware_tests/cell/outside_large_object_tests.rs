@@ -537,6 +537,13 @@ impl Run<'_> {
         self.control.clear_capture();
         for event in capture.events {
             if let Captured::Submitted {
+                operation, device, ..
+            } = &event
+            {
+                let write = *operation == Operation::Write;
+                crate::storage::outside_arm::command(write, device.start(), device.end());
+            }
+            if let Captured::Submitted {
                 operation: Operation::Write,
                 device,
                 ..
@@ -612,6 +619,7 @@ impl Run<'_> {
         self.others.append(&mut ended);
         self.captured();
         self.reasons();
+        crate::storage::outside_arm::request();
         outcome
     }
 
@@ -2465,6 +2473,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let control = rig.control().cloned().expect("an attached disk");
     control.clear_capture();
     crate::storage::outside_flash::start(shape.bytes, layout.units * unit);
+    crate::storage::outside_arm::start(shape.bytes, layout.units * unit);
     let storage = tenure.volume().storage();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &set).expect("a reader");
     let mut run = Run {
@@ -2931,6 +2940,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 u8::from(open),
             );
             crate::storage::outside_flash::print(name, at + 1);
+            crate::storage::outside_arm::print(name, at + 1);
             let order = outside_order::standing(storage);
             println!(
                 "RS {name} order at={} members={} visited={} hand={:?}",
@@ -2999,6 +3009,8 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
     crate::storage::outside_flash::print(name, requests.len());
+    crate::storage::outside_arm::print(name, requests.len());
+    crate::storage::outside_arm::finish(name);
     if STOP.with(std::cell::Cell::get) {
         let stood = outside_order::standing(storage);
         outside_order::reopen(storage, true, true, true);
@@ -3105,6 +3117,7 @@ fn outside_probe_replays_a_recorded_stream() {
         return;
     }
     crate::storage::outside_flash::ask(&setting("OUTSIDE_RS_FLASH", String::new()));
+    crate::storage::outside_arm::ask(&setting("OUTSIDE_RS_ARM", String::new()));
     let rates = setting("OUTSIDE_RS_REUSE", String::new());
     let tier: u64 = setting("OUTSIDE_RS_TIER", 0);
     MEMORY.with(|memory| memory.set((tier << 20) / IO_UNIT as u64));

@@ -708,6 +708,10 @@ mod failed_tries_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_extents_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod outside_arm;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod outside_arm_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod outside_deadline;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod outside_flash;
