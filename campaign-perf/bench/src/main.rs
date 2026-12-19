@@ -57,7 +57,7 @@ const NONBLOCK: i32 = 0o4000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    Check(u8),
+    Check(u8, Option<String>),
     Unknown(String),
 }
 
@@ -103,7 +103,12 @@ fn main() -> ExitCode {
     let mut out = io::stdout().lock();
     match driven(&call, &mut out, &mut slow::processor_ns) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Ended::Check(status)) => ExitCode::from(status),
+        Err(Ended::Check(status, fault)) => {
+            if let Some(fault) = fault {
+                let _ = writeln!(io::stderr().lock(), "driver: {fault}");
+            }
+            ExitCode::from(status)
+        }
         Err(Ended::Unknown(reason)) => unknown(&reason),
     }
 }
@@ -241,9 +246,11 @@ pub(crate) fn driven(
     );
     let (status, lines) = ran.map_err(unknown)?;
     if !status.success() {
-        return Err(match status.code().map(u8::try_from) {
-            Some(Ok(code)) => Ended::Check(code),
-            _ => unknown(format!("the check ended with {status}")),
+        let fault = lines.err();
+        return Err(match (status.code().map(u8::try_from), fault) {
+            (Some(Ok(code)), fault) => Ended::Check(code, fault),
+            (_, Some(fault)) => unknown(format!("the check ended with {status}; {fault}")),
+            (_, None) => unknown(format!("the check ended with {status}")),
         });
     }
     let lines = lines.map_err(unknown)?;

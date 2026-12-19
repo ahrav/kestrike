@@ -43,6 +43,7 @@ echo 'MEASURE {"target": "ebs.hit-throughput", "value": 1052000849, "low": 1, "h
 echo 'MEASURE {"target": "ebs.fill-throughput", "value": 880321041, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
 echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":20000}"
 if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
+if [ -n "${STAND_IN_SIGNAL-}" ]; then kill -s "$STAND_IN_SIGNAL" $$; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
 if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
 echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
@@ -270,7 +271,7 @@ fn the_check_s_status_other_than_0_ends_the_driver_with_that_status_and_no_metri
         let rig = Rig::new("status");
         let exit = status.to_string();
         let (ended, out) = rig.driven(&[("CAMPAIGN_SEED", "7"), ("STAND_IN_EXIT", &exit)]);
-        assert_eq!(ended, Err(Ended::Check(status)));
+        assert_eq!(ended, Err(Ended::Check(status, None)));
         assert_eq!(out.lines().count(), 1, "{out}");
     }
 }
@@ -282,15 +283,42 @@ fn the_check_s_status_other_than_0_stands_where_its_output_has_a_fault_or_stays_
     let bytes = ("STAND_IN_BYTES", "1");
     let rig = Rig::new("status-bytes");
     let (ended, out) = rig.driven(&[seed, refused, bytes]);
-    assert_eq!(ended, Err(Ended::Check(101)));
+    assert!(matches!(ended, Err(Ended::Check(101, _))), "{ended:?}");
     assert_eq!(out.lines().count(), 1, "{out}");
     let rig = Rig::new("status-held");
     let mut call = rig.call(&[seed, refused, ("STAND_IN_HOLD", "3")]);
     call.grace = Duration::from_millis(200);
     let (ended, out) = rig.run(&call);
-    assert_eq!(ended, Err(Ended::Check(101)));
+    assert!(matches!(ended, Err(Ended::Check(101, _))), "{ended:?}");
     assert_eq!(out.lines().count(), 1, "{out}");
     unknown(Rig::new("bytes").driven(&[seed, bytes]), "not UTF-8");
+}
+
+#[test]
+fn a_fault_of_the_check_s_output_stands_beside_the_status_the_check_ended_with() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    let refused = ("STAND_IN_EXIT", "101");
+    let bytes = ("STAND_IN_BYTES", "1");
+    let (ended, _) = Rig::new("fault-bytes").driven(&[seed, refused, bytes]);
+    let Err(Ended::Check(101, Some(fault))) = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(fault.contains("not UTF-8"), "{fault}");
+    let rig = Rig::new("fault-held");
+    let mut call = rig.call(&[seed, refused, ("STAND_IN_HOLD", "3")]);
+    call.grace = Duration::from_millis(200);
+    let (ended, _) = rig.run(&call);
+    let Err(Ended::Check(101, Some(fault))) = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(fault.contains("stayed open 0 seconds behind it"), "{fault}");
+    let killed = ("STAND_IN_SIGNAL", "KILL");
+    let (ended, _) = Rig::new("fault-signal").driven(&[seed, bytes, killed]);
+    let Err(Ended::Unknown(reason)) = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(reason.contains("signal: 9"), "{reason}");
+    assert!(reason.contains("not UTF-8"), "{reason}");
 }
 
 #[test]
