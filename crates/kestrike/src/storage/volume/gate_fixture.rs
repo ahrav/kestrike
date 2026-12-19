@@ -383,6 +383,8 @@ pub(crate) struct Registry {
     /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
     pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
+    /// When `gone_at_reach` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.set_gone()` before querying the inner device.
+    pub(crate) gone_at_reach: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
@@ -468,6 +470,7 @@ impl Default for Registry {
             report_check: None,
             gone_at_submit: None,
             gone_at_pick: None,
+            gone_at_reach: None,
             gone_at_service: None,
             gone_at_refusal: None,
             refusals: 0,
@@ -747,6 +750,12 @@ unsafe impl Disk for Reserving {
     }
 
     fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
+        let latch = (self.registry.try_borrow_mut())
+            .ok()
+            .and_then(|mut registry| registry.gone_at_reach.take());
+        if let Some(control) = latch {
+            control.set_gone();
+        }
         self.inner.single_reach()
     }
 

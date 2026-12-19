@@ -589,7 +589,7 @@ pub(crate) fn retire_held(
         return false;
     }
     if tables.step(slot) != 0 {
-        let Ok(mut capture) = pool.capture_membership_lock() else {
+        let Ok(mut capture) = pool.capture_membership_guard() else {
             return false;
         };
         // A panic in the entry copy found the member's tables malformed, and the walk's unwind poisons the capture.

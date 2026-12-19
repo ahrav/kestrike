@@ -701,8 +701,14 @@ fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() 
     assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
+    let name = "the_deadline_kills_the_commands_group_and_no_later_command_starts";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program(
         "id",
@@ -735,8 +741,14 @@ fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
     );
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
+    let name = "a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program(
         "id",
@@ -953,8 +965,14 @@ fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_t
     assert!(!stand.0.0.join("id-ran").exists(), "the command started");
 }
 
+/// Each command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_commands_of_one_probe_share_its_deadline() {
+    let name = "the_commands_of_one_probe_share_its_deadline";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program("id", "/usr/bin/sleep 2; echo tsw");
     stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
@@ -983,8 +1001,14 @@ fn the_commands_of_one_probe_share_its_deadline() {
     );
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
+    let name = "a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program(
         "id",

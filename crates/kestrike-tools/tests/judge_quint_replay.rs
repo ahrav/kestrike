@@ -62,8 +62,8 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::quint_check::{Case, Expected, LoadedCases};
 use kestrike_tools::red_green::tree::blob_id;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::quint_replay_report::swept;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -161,7 +161,7 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "43409dfdd8bae56a59305ebe1e974495962fce1b65438c96422608eaeb27ecb0";
+const REGISTRY_SHA256: &str = "0ef695ee146088465b426f3c664ef86379f616e511cd2db73766231e17cc3091";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
         "quint/tenure_check.py",
@@ -174,6 +174,17 @@ const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
         include_str!("tenure_fixtures_program_recorded.json"),
     ),
 ];
+/// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
+/// from, where it stood beside the paths of `over`.
+const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
+/// `LOSS_CHECK` is the loss check program's path and the blob it held in that tree: the base's
+/// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
+const LOSS_CHECK: (&str, &str) = (
+    "quint/loss_check.py",
+    "b30974d0008761135bb06b9846a52cfd06d1fbcc",
+);
+/// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
+const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -530,6 +541,9 @@ fn invocation(
         .iter()
         .map(|(path, blob)| format!("{path} {blob}"))
         .collect();
+    let (model, model_blob) = LOSS_MODEL;
+    let (check, check_blob) = LOSS_CHECK;
+    let (traces, count) = LOSS_TRACES;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -542,23 +556,29 @@ fn invocation(
          paths of again.paths outside again.changed, `git add --intent-to-add -- {added}` for the \
          paths of again.added, for each path of again.changed the text of the blob again.blobs \
          names written at that path from the lines of its document, each with a line feed behind \
-         it: {programs}, and the registry of SHA-256 {sha256} written at {registry}: the registry of \
-         {second} without the name and the entry of capture-replay. \
+         it: {programs}. Then the loss family's files, which the head's note states: {model} and \
+         each of the {count} traces of {traces} written as the commit that holds these rows holds \
+         them, and at {check} the base's text with the declarations of \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the registry of \
+         SHA-256 {sha256} written at {registry}: the registry of the commit that holds these rows \
+         without the name and the entry of capture-replay. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths and for each path of again.paths outside \
-         again.added, the line ` A PATH` for each path of again.added, and no other line; `git \
-         hash-object PATH` gives the blob over.blobs names for each path: {pinned}, and the blob \
-         again.blobs names for each path: {again_pinned}; `sha256sum {registry}` gives \
-         {sha256}. \
+         {registry}, for each path of over.paths, for each path of again.paths outside \
+         again.added, for {model}, for {check} and for each of the {count} traces of {traces}, \
+         the line ` A PATH` for each path of again.added, and no other line; `git hash-object \
+         PATH` gives the blob over.blobs names for each path: {pinned}, the blob again.blobs \
+         names for each path: {again_pinned}, and for the loss family's two: {model} \
+         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
          the program's assertion of a clean worktree is lifted for the overlay, and the check \
          of step 3 stands in its place. \
-         5. The head the program prints holds neither over nor again, and its normalization ends \
-         ahead of the two entries on incidental data: this step lays over and again behind \
-         commit, sets command to this text and appends those two entries to normalization.",
+         5. The head the program prints holds neither over, again nor note, and its \
+         normalization ends ahead of the two entries on incidental data: this step lays over and \
+         again behind commit and the note behind python, sets command to this text and appends \
+         those two entries to normalization.",
         paths = paths.join(" "),
         pinned = pinned.join(", "),
         second = again.commit,
@@ -1423,14 +1443,6 @@ fn normalized(text: &str, scratch: &Path, row: &Row, digests: &[(String, String)
 /// The most starts one case runs at one time: the smaller of [`STARTS`] and the host's processors.
 fn most() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
-}
-
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 /// The cases the checkout's registry declares, as the judge reads them: the runner's listing held
@@ -2338,11 +2350,7 @@ fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
     let completed = completed(fixture, row, document);
     let (fixture, document) = (&completed.document.fixture, &completed.document);
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-replay");
     let scratch = made.0.as_path();
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
@@ -2868,11 +2876,7 @@ fn text() -> String {
 /// it, which ends a blocked open and the read behind it, and fails.
 #[test]
 fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-snapshot");
     let scratch = made.0.clone();
     put(&scratch.join("file"), "made\n");
     DirBuilder::new()
@@ -3267,10 +3271,7 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
     let unlisted = "a-case-the-runner-does-not-list";
     document.fixture.cases[0].name = unlisted.into();
     let shard = document.fixture.cases[0].shard;
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-cases");
     let path = made.0.join("cases");
     let mut entry = Object::new();
     let shard = u64::try_from(shard).expect("a shard is a small count");
