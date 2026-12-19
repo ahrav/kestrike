@@ -4697,6 +4697,71 @@ fn a_rate_part_s_turn_sends_one_batch_ahead_of_a_hit_s_requests_and_behind_a_fil
     assert!(large.windows(2).any(ahead), "a request, then the batch");
 }
 
+/// A rate part of hits with a free slot hands its waiting receipts on batch by batch, ahead of a further
+/// receive, and starts toward its depth on the first turn on which none waits. At depth 10, of a hit of one
+/// DATA datagram and nine of 30, the case hands the pinger the DATA datagrams itself, a place of a slot at a
+/// time in the order the receipts wait: the single one and a place of seven hits, whose batch of receipts the
+/// transport refuses; a place of the other two, so nine receipts wait beside the free slot; a second place
+/// of the first hit behind the next batch, of which the transport takes one receipt; and from there, each
+/// batch taken whole, eight places whenever none is on the way. A receive behind the batch of eight would
+/// queue eight receipts beside the ninth, turn after turn. The nine receipts leave with no request beside
+/// the refused batch or the one taken in part, whose turn still receives; the first hit's second receipt and
+/// the free slot's request leave right behind them, on the turn behind the whole batch's; and every row is
+/// complete with the clock below a second, so no exchange's expiry let the request start.
+#[test]
+fn a_part_with_a_free_slot_hands_its_waiting_receipts_on_ahead_of_a_further_receive() {
+    let ((mut near, far), probes, net) = wired(1024);
+    let far = RefCell::new(far);
+    // The DATA datagram `at` of the 270 of the nine hits of 30, a place of each slot in turn, and behind them
+    // the one of the free slot's next hit.
+    let hand = |at: u32| match at {
+        270 => bare(&mut far.borrow_mut(), (DATA, 0, 11), (8076, 0)),
+        _ => bare(
+            &mut far.borrow_mut(),
+            (DATA, 1 + at % 9, 2 + at % 9),
+            (241_059, (at / 9) as u8),
+        ),
+    };
+    bare(&mut far.borrow_mut(), (DATA, 0, 1), (8076, 0));
+    (0..7).for_each(hand);
+    let next = Cell::new(7);
+    let clock = stepped(|_| {
+        let from = next.get();
+        if net.borrow().pending(0) == 0 && from < 271 {
+            let wave = match from {
+                7 => 2,
+                9 => 1,
+                _ => 8,
+            };
+            next.set((from + wave).min(271));
+            (from..next.get()).for_each(hand);
+        }
+    });
+    let mut section = [row(0, 0, 0); 10];
+    section[0] = row(0, 1, 1);
+    // The transport takes the ten requests a send each, refuses the send behind them and takes one datagram
+    // of the next.
+    *probes[0].caps.borrow_mut() = VecDeque::from([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]);
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(11));
+    let span = pinger.closed(&section, false, 10, LOST_US, &clock);
+    let sent = probes[0].stamps.borrow();
+    let waited: Vec<(u8, u16, u8)> = (1..=9).map(|slot| (RECEIPT, slot, 1)).collect();
+    assert_eq!(
+        sent[10..19],
+        waited,
+        "one receipt, then the eight behind it"
+    );
+    let last = [(RECEIPT, 1, 2), (HELD, 0, 0)];
+    assert_eq!(sent[19..21], last, "the ninth and the free slot's request");
+    let rows = &pinger.rows;
+    // The clock's reads from the tenth request to the eleventh: a receive and a turn's first read three times,
+    // the first read of the turn whose batch leaves the queue empty, and the request's own.
+    let reads = (rows[10].start_us - rows[9].start_us) / 1000;
+    assert_eq!(reads, 8, "the turn behind the whole batch's");
+    let whole = rows.len() == 11 && rows.iter().all(|row| !row.lost);
+    assert!(whole && span.1 < LOST_US, "each row complete by {}", span.1);
+}
+
 /// One mechanism for both rate parts of a hit: a part at one exchange in flight requests each hit as a held
 /// exchange. Over a clean link each hit of the 30-datagram object sends a receipt for each of its first three
 /// windows, which name 8, 16 and 24, and none at the receive that ends it. That a slot's next request starts

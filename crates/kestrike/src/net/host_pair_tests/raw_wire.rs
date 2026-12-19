@@ -133,7 +133,8 @@
 //!   as many as one call of the transport moves. The bound this gives a rate part of hits at `d` exchanges in
 //!   flight, on the `d` slots it uses, rests on the turns and on a port's ring. One call of the transport
 //!   moves at most [`BATCH`]
-//!   datagrams. A responder's turn makes one receive and at most one send, and a pinger's turn one receive, at
+//!   datagrams. A responder's turn makes one receive and at most one send, and a pinger's turn one receive or,
+//!   where it hands a waiting batch of receipts on ahead of a start, none, at
 //!   most one send of a batch and one send for each request it starts. A port's receive ring on the pair
 //!   surely holds 448
 //!   datagrams: the hardware cases start their port with 1,024 receive buffers, which give a ring of 512
@@ -905,12 +906,14 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// exchange's run at its window offers nothing and keeps its place in the order, and the batch goes on
     /// with the runs behind it. A DATA datagram's header names its place, the object's DATA datagrams less the
     /// ones its run has still to send, and the datagram carries the first bytes of the source, [`DATA_LEN`] of
-    /// them or the run's rest. A receipt's header names the DATA datagrams its slot has counted.
+    /// them or the run's rest. A receipt's header names the DATA datagrams its slot has counted. Returns
+    /// whether the batch offered a datagram and the transport took every datagram it offered: `false` for a
+    /// batch taken in part, for one of which the transport took none and for one that offered nothing.
     ///
     /// # Panics
     ///
     /// When the transport fails the send.
-    fn flush(&mut self) {
+    fn flush(&mut self) -> bool {
         let mut lens = [0; BATCH];
         // The runs of the batch in the sending order, each as its slot and the datagrams it offers.
         let mut offered = [(0, 0); BATCH];
@@ -941,7 +944,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             runs += 1;
         }
         if count == 0 {
-            return;
+            return false;
         }
         let header: &[u8] = &[];
         let mut batch = [Outgoing {
@@ -959,6 +962,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let sent = self.link.send(&batch[..count]);
         let mut taken =
             sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}"));
+        let whole = taken == count;
         let mut ended = 0;
         for &(slot, offers) in &offered[..runs] {
             let run = &mut self.slots[slot as usize];
@@ -985,6 +989,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             let slots = &self.slots;
             self.sending.retain(|slot| slots[*slot as usize].queued);
         }
+        whole
     }
 
     /// One turn of the responder: it receives a batch, queues the answer of each datagram and sends what the
@@ -1239,12 +1244,12 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Ends as lost each exchange whose queued datagrams the next batch would offer, a fill's DATA datagrams
     /// or a held hit's receipt, and whose send stands [`LOST_US`] or more behind `now_us`, then hands the
     /// transport the batch of the runs that are left, so no datagram of an exchange that can no longer count
-    /// takes a place of a batch.
+    /// takes a place of a batch. Returns what [`End::flush`] returns of that batch.
     ///
     /// # Panics
     ///
     /// When the transport fails the send.
-    fn flush(&mut self, now_us: u64) {
+    fn flush(&mut self, now_us: u64) -> bool {
         let (mut at, mut offered) = (0, 0);
         while offered < BATCH as u32 {
             let Some(&slot) = self.end.sending.get(at) else {
@@ -1258,7 +1263,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                 at += 1;
             }
         }
-        self.end.flush();
+        self.end.flush()
     }
 
     /// Ends as lost each exchange, of up to [`SCAN`] slots read in turn over the taken slots, that is in flight
@@ -1392,6 +1397,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// receipts ahead of the turn's requests and starts no exchange while one of them still waits, which
     /// lowers what it has in flight on that turn: no request
     /// takes the place of the transport a receipt needs, and none follows a batch the transport took in part.
+    /// Where a slot is free and receipts still wait behind a batch the transport took whole, the turn ends
+    /// there with no receive, which would queue further receipts beside them: the next turn hands the next
+    /// batch on, and the part starts toward its depth on the first turn on which none waits.
     /// Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
     /// starts no further exchange and returns once its last exchange ended, with the storage full.
@@ -1416,7 +1424,12 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                 break;
             }
             if !fill {
-                self.flush(now_us);
+                let whole = self.flush(now_us);
+                // Receipts that wait behind a whole batch, beside a free slot, leave ahead of a receive.
+                if running && self.live < depth && whole && !self.end.sending.is_empty() {
+                    self.end.link.reclaim();
+                    continue;
+                }
             }
             let clear = fill || self.end.sending.is_empty();
             while running && clear && self.live < depth {
