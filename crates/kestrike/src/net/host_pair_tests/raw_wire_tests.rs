@@ -4564,7 +4564,9 @@ fn a_lost_receipt_is_covered_by_the_exchange_s_next_one() {
 /// toward the pinger: a copy counts for no place the link lost. A row is complete exactly where the pinger's
 /// receives returned every place of its exchange below the second behind its send, and it ends at the
 /// clock's read behind the receive that returned the last of them, so a copy counts for no place that is
-/// still on the way either. The sweep holds complete rows and lost ones.
+/// still on the way either. The sweep holds lost rows and, at each of its two depths, a complete hit of the
+/// 30-datagram object, which needs its receipts; each part lasts its duration at the least; and the link
+/// lost, doubled, put in another order and sent again a datagram toward each end.
 #[test]
 fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
     let faults = Faults {
@@ -4574,7 +4576,9 @@ fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
         stale: 2,
         ..Faults::default()
     };
-    let (mut whole, mut lost) = (0, 0);
+    let (mut whole, mut lost) = ([0, 0], 0);
+    // What the link lost, doubled, put in another order and sent again, toward each end.
+    let mut drawn = [[0; 4]; 2];
     for (depth, seed) in (1..=16).map(|seed| (2, seed)).chain([(32, 17), (32, 18)]) {
         let ((mut near, far), probes, net) = seeded(1024, seed, faults);
         *probes[0].returned.borrow_mut() = Some(Vec::new());
@@ -4599,8 +4603,14 @@ fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
             });
         });
         let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(4096));
-        pinger.closed(&[row(0, 0, 0), row(0, 1, 1)], false, depth, 200_000, &clock);
+        let span = pinger.closed(&[row(0, 0, 0), row(0, 1, 1)], false, depth, 200_000, &clock);
+        assert!(span.1 - span.0 >= 200_000 && !pinger.rows.is_empty());
         assert!(net.borrow().draw_error().is_none(), "seed {seed}");
+        for (side, drawn) in drawn.iter_mut().enumerate() {
+            let did = net.borrow().report(side);
+            let counts = [did.lost, did.duplicated, did.reordered, did.stale];
+            (0..4).for_each(|at| drawn[at] += counts[at]);
+        }
         for (at, row) in pinger.rows.iter().enumerate() {
             let places = [(1 << 30) - 1, 1][usize::from(row.class)];
             let all = carried.borrow()[at + 1] == places;
@@ -4613,10 +4623,13 @@ fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
                 row.lost != in_time && (row.lost || (all && ended)),
                 "seed {seed}, depth {depth}, row {at}: {row:?}"
             );
-            (whole, lost) = (whole + u32::from(!row.lost), lost + u32::from(row.lost));
+            whole[usize::from(depth > 2)] += u32::from(!row.lost && row.class == 0);
+            lost += u32::from(row.lost);
         }
     }
-    assert!(whole > 0 && lost > 0, "{whole} rows complete, {lost} lost");
+    let held = whole[0] > 0 && whole[1] > 0;
+    assert!(held && lost > 0, "{whole:?} whole of 30, {lost} lost");
+    assert!(drawn.iter().flatten().all(|count| *count > 0), "{drawn:?}");
 }
 
 /// EXCHANGE at a pinger whose transport takes one datagram between two of its receives: a rate part of hits
@@ -4633,7 +4646,8 @@ fn a_held_hit_s_receipt_leaves_ahead_of_the_requests_of_its_turn() {
     let mut section = [row(0, 1, 1); 1024];
     section[0] = row(0, 0, 0);
     probes[0].paced.set(true);
-    pinger.closed(&section, false, 3, LOST_US + 200_000, &clock);
+    let span = pinger.closed(&section, false, 3, LOST_US + 200_000, &clock);
+    assert!(span.1 - span.0 >= LOST_US + 200_000, "the part's duration");
     let rows = pinger.rows.len();
     assert!(
         rows > 3 && pinger.rows.iter().all(|row| !row.lost),
