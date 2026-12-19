@@ -10,8 +10,8 @@ use super::shape::{Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{

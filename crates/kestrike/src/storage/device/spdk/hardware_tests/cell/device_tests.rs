@@ -33,7 +33,7 @@ use super::state;
 use super::tape::Tape;
 use crate::failover::evidence::Pair;
 use crate::native::EnvConfig;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
@@ -2116,7 +2116,7 @@ struct Stored<'a, 'b> {
 
 impl<'a, 'b> Stored<'a, 'b> {
     fn new(
-        arena: &'a BufferArena<crate::storage::owner_fixture::TestPlatform>,
+        arena: &'a BufferArena<crate::storage::test_platform::TestPlatform>,
         plan: &Plan,
         lock: &'b mut OwnerLock,
         dir: &'b Path,
