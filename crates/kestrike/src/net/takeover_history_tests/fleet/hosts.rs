@@ -5646,7 +5646,8 @@ impl<'c> Fleet<'c> {
             .saturating_sub(H)
             .max(received);
         // The lapse reads the witness's own deadline at the consumption time, apart from the takeover's acceptance.
-        let retry = self.retries.remove(&(member, at));
+        let queued = self.retries.remove(&(member, at));
+        let retry = queued || self.retry_at_mark(at, member).is_some();
         let fresh = retry || consumed < witness.until_us;
         if !self.addressed(member, volume, witness.shard) {
             self.log.lapsed += 1;

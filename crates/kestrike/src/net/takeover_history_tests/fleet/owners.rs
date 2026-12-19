@@ -1320,7 +1320,7 @@ thread_local! {
 }
 
 impl Fleet<'_> {
-    fn retry_at_mark(
+    pub(super) fn retry_at_mark(
         &self,
         at: usize,
         member: usize,
