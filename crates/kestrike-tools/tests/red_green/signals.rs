@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::standins::{recorder, stub_runner};
+use super::standins::{STANDIN_STARTS, recorder_child, recorder_exec, stub_runner};
 use super::support::{
     Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, PROGRAM, Place, SPAWN, SPAWNED, assert_alive,
     assert_gone, at, keys, pid_in, read, state_of, text, wait_for, write,
@@ -569,8 +569,9 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
 }
 
 /// `Shell::start` launches the shell with SIGTERM's default action, piped stdin and the fixture's
-/// environment, in the fixture's state directory. The guard sends it SIGKILL through a pidfd when
-/// the case ends or unwinds.
+/// environment, in the fixture's state directory. The shell's `$0` is this test executable and its
+/// environment names the fixture's directory of starts in [`STANDIN_STARTS`], which the recorder's
+/// shell texts read. The guard sends it SIGKILL through a pidfd when the case ends or unwinds.
 struct Shell {
     child: Child,
     _guard: Pinned,
@@ -579,10 +580,12 @@ struct Shell {
 impl Shell {
     fn start(fx: &Fixture, script: &str, args: &[&str]) -> Self {
         let child = Command::new("/usr/bin/env")
-            .args(["--default-signal=TERM", "/bin/sh", "-c", script, "sh"])
+            .args(["--default-signal=TERM", "/bin/sh", "-c", script])
+            .arg(std::env::current_exe().expect("the test executable is known"))
             .args(args)
             .env_clear()
             .envs(fx.env.iter().cloned())
+            .env(STANDIN_STARTS, &fx.starts)
             .current_dir(&fx.state)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -619,10 +622,12 @@ impl Shell {
     }
 }
 
-/// A shell runs the recording stand-in `$1` for the leg `$2` as its child and waits for it, then for
-/// a line or EOF on stdin, and exits 0. A shell that a signal ends shows that signal in its status
-/// in place of the exit 0.
-const RECORDING: &str = "python3 -c \"$1\" \"$2\" & wait; read line; exit 0";
+/// A shell runs the recorder for the leg `$1` as its child and waits for it, then for a line or EOF
+/// on stdin, and exits 0. A shell that a signal ends shows that signal in its status in place of the
+/// exit 0.
+fn recording() -> String {
+    format!("{} wait; read line; exit 0", recorder_child())
+}
 
 /// The bystander's id in the record models a stale parent record: the kernel can reassign the
 /// parent's id after the parent exits. The bystander and the `reaped` starter wait in `read` and exit
@@ -633,7 +638,7 @@ const RECORDING: &str = "python3 -c \"$1\" \"$2\" & wait; read line; exit 0";
 #[test]
 fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_other_process() {
     let fx = Fixture::new();
-    let text = recorder();
+    let recording = recording();
     let record = |leg: &str| {
         wait_for(&fx.state.join(format!("{leg}.standin")));
         fx.record(leg).expect("the stand-in's record reads")
@@ -647,7 +652,7 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
         assert!(refused.to_string().contains(text), "{refused}");
     };
 
-    let mut parent = Shell::start(&fx, RECORDING, &[&text, "living"]);
+    let mut parent = Shell::start(&fx, &recording, &["living"]);
     let (standin, recorded) = record("living");
     let _living = held(standin);
     assert_eq!(recorded, parent.id());
@@ -665,7 +670,7 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
     drop(pin);
 
     let mut bystander = Shell::start(&fx, "read line; exit 0", &[]);
-    let mut starter = Shell::start(&fx, RECORDING, &[&text, "other"]);
+    let mut starter = Shell::start(&fx, &recording, &["other"]);
     let (standin, _) = record("other");
     let other = held(standin);
     write(
@@ -682,7 +687,7 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
     let status = starter.let_go("the bystander's starter");
     assert!(status.success(), "the starter ended with {status}");
 
-    let mut starter = Shell::start(&fx, RECORDING, &[&text, "reaped"]);
+    let mut starter = Shell::start(&fx, &recording, &["reaped"]);
     let (standin, _) = record("reaped");
     let ending = held(standin);
     let refused = fx
@@ -699,9 +704,12 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
     let status = starter.let_go("the refused parent");
     assert!(status.success(), "the refused parent ended with {status}");
 
-    let late = "/bin/sh -c 'i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; \
-                i=$((i + 1)); done; exec python3 -c \"$1\" \"$2\"' sh \"$1\" \"$2\" & exit 0";
-    let status = Shell::start(&fx, late, &[&text, "orphan"]).ended("the late starter");
+    let late = format!(
+        "/bin/sh -c 'i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; \
+         i=$((i + 1)); done; {}' \"$0\" \"$1\" & exit 0",
+        recorder_exec()
+    );
+    let status = Shell::start(&fx, &late, &["orphan"]).ended("the late starter");
     assert!(status.success(), "the starter ended with {status}");
     write(&fx.state.join("go"), "");
     let (standin, recorded) = record("orphan");

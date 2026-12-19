@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -72,7 +71,6 @@ fn a_cleanup_git_step_that_cannot_start_leaves_the_later_removals_to_run() {
         let fx = Fixture::new();
         let binaries = fx.root.join("only");
         private_dir(&binaries);
-        symlink("/usr/bin/python3", binaries.join("python3")).expect("python3 is linked");
         let delete = if deleted {
             "/usr/bin/rm -f \"$0\""
         } else {
