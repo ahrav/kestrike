@@ -956,6 +956,70 @@ impl Hold {
     }
 }
 
+/// `refuted` is whether the writes stated ahead of a hold's write prove that the hold of `instant` did
+/// not take the write of `held`, its start and its length, as the first its state names. `ahead` holds,
+/// in the record's order, each write stated ahead of the held one that no driver refused: its range, and
+/// whether a line states its completion. Only a write with a completion's line is one a driver took for
+/// sure: a refused write reached no device and counts for nothing ([`Hold::passed`]), and a write's line
+/// alone does not show that a driver took it. The hold is refuted where such a write is one the state's
+/// rule names ahead of `held` ([`Hold::takes`]). No line of the record states the tenure's layout, so
+/// where the rule needs a region's edge it takes what the held write itself shows of the tenure's
+/// regions:
+///
+/// - The activation record's write and the first root slot's are the first of their shape ([`shaped`]):
+///   an earlier write of that shape refutes the hold.
+/// - The other root slot's write starts elsewhere than the root slots' writes ahead of it, which all
+///   start where the first of them did: one of them at the held start, or two of them at two starts,
+///   refute the hold.
+/// - A segment's hold takes the tenure's first payload write, so the payload begins at or below the held
+///   start: an earlier write at or past that start refutes the hold.
+/// - A header's hold takes the first payload write that starts below the payload write before it. The
+///   earlier writes at or past the held start are payload writes: one of them that starts below the one
+///   before it refutes the hold.
+/// - A suffix's hold takes the first write of one unit in the delta region behind a payload write. The
+///   held range lies in the delta region, and a payload write stands among the writes ahead of the hold,
+///   so the payload begins at or below the furthest start one of them states: an earlier write of the
+///   held range behind a write at that furthest start refutes the hold.
+///
+/// An earlier write below the held start of a fill's state may be a payload write or one of the delta
+/// region, which only the layout tells: it refutes nothing.
+pub(crate) fn refuted(instant: Instant, ahead: &[((u64, u32), bool)], held: (u64, u32)) -> bool {
+    let took = || {
+        let completed = ahead.iter().filter(|(_, completed)| *completed);
+        completed.map(|(range, _)| *range)
+    };
+    match instant {
+        Instant::ActivationWrite | Instant::RootSlotWrite => {
+            took().any(|range| shaped(instant, range))
+        }
+        Instant::RootSlotLanded => {
+            let slots = took().filter(|range| shaped(instant, *range));
+            let mut starts = slots.map(|(start, _)| start);
+            let first = starts.next();
+            first.is_some_and(|first| first == held.0 || starts.any(|start| start != first))
+        }
+        Instant::SegmentWrite | Instant::SegmentLanded => took().any(|(start, _)| start >= held.0),
+        Instant::HeaderWrite | Instant::HeaderLanded => {
+            let payload = took().map(|(start, _)| start);
+            let payload: Vec<u64> = payload.filter(|start| *start >= held.0).collect();
+            payload.windows(2).any(|pair| pair[1] < pair[0])
+        }
+        Instant::SuffixWrite | Instant::SuffixLanded => {
+            let furthest = ahead.iter().map(|((start, _), _)| *start).max();
+            let Some(furthest) = furthest.filter(|furthest| *furthest > held.0) else {
+                return false;
+            };
+            let filled =
+                |((start, _), completed): &((u64, u32), bool)| *completed && *start == furthest;
+            let again = |(range, completed): &((u64, u32), bool)| *completed && *range == held;
+            let (filled, again) = (ahead.iter().position(filled), ahead.iter().rposition(again));
+            filled
+                .zip(again)
+                .is_some_and(|(filled, again)| filled < again)
+        }
+    }
+}
+
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
 /// sequence and their attaches in another.
 pub(crate) struct HoldAt<D> {

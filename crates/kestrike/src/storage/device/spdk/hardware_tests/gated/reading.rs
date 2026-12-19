@@ -140,7 +140,7 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
-use super::hold::{Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, summary};
+use super::hold::{Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, refuted, summary};
 use super::instant::Instant;
 use super::owner::Inside;
 use crate::bind::FreshRecords;
@@ -1047,7 +1047,9 @@ impl Retained {
 /// ([`Retained::take`]), for a record
 /// that
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
-/// which [`settled`] refuses.
+/// which [`settled`] refuses. The reason as well, for a record whose last line states a hold behind a
+/// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
+/// ([`preempted`]): the wrapper's hold takes the first write its state names.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1156,6 +1158,16 @@ pub(crate) fn replay_within(
     let pieces =
         settled(&writes).map_err(|unsettled| format!("{WRITES} states {}", unsettled.stated()))?;
     let unjudged = (pieces.plan.len() - pieces.compared) as u64 - pieces.overlapped;
+    // A hold's write is the first its state names. A write stated ahead of it, with its completion's
+    // line, that the state names ahead of it is one the wrapper's hold would have taken: the record is
+    // no history of a tenure's hold, and no trip record beside it is read as one.
+    let ahead = &writes[..landed.unwrap_or(writes.len())];
+    if parked.as_ref().is_some_and(|hold| preempted(hold, ahead)) {
+        return Err(format!(
+            "{WRITES} states the hold of a write that is not the first its state names: a write \
+             stated ahead of it, with its completion, is one the state names"
+        ));
+    }
     // A landed hold's write is the last the record states at its range: the writes ahead of it state what
     // the range held when the wrapper read it at the hold.
     let stood = landed.map_or_else(Vec::new, |held| stood_under(&writes[..held], &writes[held]));
@@ -1207,6 +1219,25 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
         one.filter(|image| image.len == len).cloned()
     };
     (0..held.digests.len()).map(piece).collect()
+}
+
+/// Whether a write of `ahead`, the writes the record states ahead of the write of `hold`, is one that
+/// the hold's state names ahead of that write ([`refuted`]): the selection rule of the wrapper's hold,
+/// applied to the writes a driver took for sure. A write the driver refused is none of them, and a
+/// write with no terminal counts as stated and not as taken. For a kept hold, whose write has no line,
+/// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
+fn preempted(hold: &Parked, ahead: &[Stated]) -> bool {
+    let stated = |write: &Stated| {
+        // `lined` admitted each write's length as a device range's, which fits.
+        let range = (write.start, write.len as u32);
+        match write.fate {
+            Fate::Refused => None,
+            Fate::Flying => Some((range, false)),
+            Fate::Completed(_) => Some((range, true)),
+        }
+    };
+    let ahead: Vec<_> = ahead.iter().filter_map(stated).collect();
+    refuted(hold.instant, &ahead, (hold.start, hold.len))
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of
