@@ -373,6 +373,62 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
 }
 
 #[test]
+fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write() {
+    use crate::failover::records::MAX_EVENTS;
+    let (cell, lost) = flip_tick();
+    let gate = StandbyGate::qualified();
+    let mut other = reconciler_client(cell.store());
+    let read = other
+        .read::<VolumeRecord>(Key::Volume(lost.active))
+        .unwrap();
+    let mut full = read.value().clone();
+    let era = full.events[0].era;
+    let mut third = 900;
+    while full.events.len() < MAX_EVENTS {
+        full.push(EventKind::Attach, host(third), era).unwrap();
+        full.events.last_mut().unwrap().instance = Some(instance(third));
+        third += 1;
+    }
+    assert!(
+        !full
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::Gone)
+    );
+    other.replace(&read, full).unwrap();
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        let keys: Vec<Key> = store.keys().copied().collect();
+        keys.iter()
+            .map(|key| store.commit_count(key))
+            .sum::<usize>()
+    };
+    let before = commits(&cell);
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    assert_eq!(
+        peer.flip_to(&gate, fence),
+        Err(ReconcileError::Conflict),
+        "a full displaced record with no gone entry takes no unmarked flip"
+    );
+    assert_eq!(commits(&cell), before, "flip_to writes nothing");
+}
+
+#[test]
 fn a_barrier_write_back_that_refuses_or_reads_unknown_sends_no_detach_and_the_next_step_bars_first()
 {
     for refusal in ["unknown", "moved"] {
