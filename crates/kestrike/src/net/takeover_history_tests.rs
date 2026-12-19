@@ -1577,10 +1577,16 @@ impl World {
     ///
     /// In the order the checks run:
     ///
+    /// - Ahead of every verdict and of every other check of this list, when an event other than a read names an
+    ///   object the world does not list, or a read of such an object found a label
+    ///   ([`World::only_missed_or_refused_reads_name_unlisted_objects`], which [`World::judged_history`] runs
+    ///   first).
     /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
     ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
-    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); and a lie the world
-    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]).
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
+    ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
+    ///   witness ahead of that `Publish`.
     /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
     ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
     ///   groups' accounts.
@@ -1604,11 +1610,11 @@ impl World {
         Ok(total)
     }
 
-    /// The key groups of the whole-history judgment: the objects the world lists, in listed order, `MAX_KEYS` a
-    /// group, and one group of no key for a world that lists no object. [`World::judged_history`] judges one
-    /// history for each. The group of no key gives a world of no object its one history, of the rows that name no
-    /// key: the activations, the drop rows, the damage rows and the cut records. The retention rules that need no
-    /// key are judged there.
+    /// The key groups of the whole-history judgment: the objects the world lists, in listed order, at most
+    /// `MAX_KEYS` objects a group, and one group of no key for a world that lists no object.
+    /// [`World::judged_history`] judges one history for each. The group of no key gives a world of no object its
+    /// one history, of the rows that name no key: the activations, the drop rows, the damage rows and the cut
+    /// records. The retention rules that need no key are judged there.
     fn key_groups(&self) -> Vec<Vec<u8>> {
         let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
         if numbers.is_empty() {

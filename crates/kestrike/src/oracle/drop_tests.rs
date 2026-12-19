@@ -438,12 +438,13 @@ fn a_dropped_cut_counts_each_entry_captured_ahead_of_the_activation_and_no_other
 /// are one apart, holds two entries and reads 2: a count that drops only a repeat of the row before it, or that
 /// tells entries apart by either unit or by the distance between the two, reads 3 there. A cut that captured
 /// `(K, A)`, then `(K, B)`, then `(K, A)` again holds the two entries of the first history and reads 2: a
-/// count of the times a key's captured label changes reads 3 there. A cut that captured `(K, A)`, `(K, B)` and
-/// `(J, C)` holds three entries and reads 3: a count capped at two entries, or one over the first two capture
-/// rows alone, reads 2 there. A cut that captured `(K, A)` twice and then `(J, C)` holds two entries and reads
-/// 2: a count that ends at the first repeated entry reads 1 there. A cut that captured `(K, A)` and then
-/// `(K, B)` twice holds two entries and reads 2: a count that tells a repeat by the first label its key was
-/// captured under alone reads 3 there.
+/// count that tells a repeat by the label its key was last captured under alone takes all three rows for new
+/// entries, the first as the first row of `K` and each later one as a change of that label, and reads 3 there.
+/// A cut that captured `(K, A)`, `(K, B)` and `(J, C)` holds three entries and reads 3: a count capped at two
+/// entries, or one over the first two capture rows alone, reads 2 there. A cut that captured `(K, A)` twice and
+/// then `(J, C)` holds two entries and reads 2: a count that ends at the first repeated entry reads 1 there. A
+/// cut that captured `(K, A)` and then `(K, B)` twice holds two entries and reads 2: a count that tells a
+/// repeat by the first label its key was captured under alone reads 3 there.
 #[test]
 fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
     // Each history captures `(K, A)` on row unit 0 and payload unit 1 behind the cut record, then the captures
