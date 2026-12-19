@@ -134,9 +134,10 @@ fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
 /// The lane's pins that are values are the judged commit's: the recipe sets each of them to
 /// what the workflow states, over a caller's value of the name, and leaves the caller's places
 /// as they stand. The checkout's own workflow states each pin in a form the reader takes, with
-/// the two versions quoted and the two commits bare. A workflow that lacks a pin, states it
-/// empty, states it behind its jobs or with an unmatched quote is refused by the pin's name,
-/// so no lane runs under a caller's value in its place.
+/// the two versions quoted and the two commits bare. A workflow that lacks a pin or states it
+/// empty is refused by the pin's name; one that states it with an unmatched quote or as two
+/// words is refused by the pin's name and the line, and one that states it behind its jobs
+/// by the name and that line, so no lane runs under a caller's value in its place.
 #[test]
 fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -187,21 +188,38 @@ fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s
     );
     let without = |line: &str, put: &str| whole.replacen(line, put, 1);
     let version = "  SPDK_VERSION: '25.5.1'\n";
-    for (text, name) in [
-        (without("  DPDK_COMMIT: cf36 # bare\n", ""), "DPDK_COMMIT"),
-        (without("\"1.99.0\"", "\"\""), "STABLE"),
-        (without("nightly-2026", "'nightly-2026"), "NIGHTLY"),
-        (without(version, "") + version, "SPDK_VERSION"),
-        (without("44b2", "44b2 of a fork"), "SPDK_COMMIT"),
+    let unstated = |name: &str| format!("states no {name}, bare or in matched quotes, ");
+    let shown = |name: &str, line: &str| {
+        format!("states no {name} in a form the reader takes: its line {line:?} is neither ")
+    };
+    for (text, name, said) in [
+        (
+            without("  DPDK_COMMIT: cf36 # bare\n", ""),
+            "DPDK_COMMIT",
+            unstated("DPDK_COMMIT"),
+        ),
+        (without("\"1.99.0\"", "\"\""), "STABLE", unstated("STABLE")),
+        (
+            without("nightly-2026", "'nightly-2026"),
+            "NIGHTLY",
+            shown("NIGHTLY", "  NIGHTLY: 'nightly-2026-07-27"),
+        ),
+        (
+            without(version, "") + version,
+            "SPDK_VERSION",
+            "is overridden behind jobs: by the line \"  SPDK_VERSION: '25.5.1'\", which names SPDK_VERSION: ".to_owned(),
+        ),
+        (
+            without("44b2", "44b2 of a fork"),
+            "SPDK_COMMIT",
+            shown("SPDK_COMMIT", "  SPDK_COMMIT: 44b2 of a fork"),
+        ),
     ] {
         assert_ne!(text, whole, "{name}");
         let mut environ = vec![(name.into(), "a caller's value".into())];
         let refused = pinned(&mut environ, &text).expect_err("a pin with no value");
         let reason = refused.reason().to_string();
-        assert!(
-            reason.contains(&format!("states no {name}, ")),
-            "{text:?}: {reason}"
-        );
+        assert!(reason.contains(&said), "{text:?}: {reason}");
     }
 }
 
@@ -270,6 +288,49 @@ fn a_pin_stated_bare_as_a_number_is_refused_by_name_and_the_same_value_in_quotes
     pinned(&mut environ, &workflow("\"25.10\"")).expect("a quoted value is a text");
     let version = environ::get(&environ, "SPDK_VERSION");
     assert_eq!(version, Some(&"25.10".into()));
+}
+
+/// A workflow whose `env` mapping holds a line that is no entry is refused ahead of any child,
+/// by the line: the mapping here is indented by one space and its block-valued `NOTE` holds a
+/// `STABLE` at two spaces, which is the pin to a reader of lines and a part of the note to
+/// the hosted workflow, whose `STABLE` is the quoted one. Neither the environment of the
+/// lane's recipe nor that of the two children the command starts itself is built from such
+/// a workflow, so no lane and no rerun runs under the planted toolchain: both refusals are of
+/// the class of the refusal of a bare number, by which the command ends at exit 2, and no
+/// name is set. So is a workflow whose job states a pin of the lane again behind `jobs:`,
+/// each pin by its name.
+#[test]
+fn a_workflow_whose_env_mapping_holds_a_line_that_is_no_entry_is_refused_ahead_of_any_child() {
+    let planted = "env:\n NOTE: |\n  STABLE: 1.80.0\n  NIGHTLY: nightly-1\n  SPDK_VERSION: a\n  DPDK_VERSION: b\n  SPDK_COMMIT: c\n  DPDK_COMMIT: d\n STABLE: \"1.90.0\"\n\njobs:\n  workspace:\n";
+    let typed = "env:\n  STABLE: 1.90\n\njobs:\n";
+    let class = built(&mut Vec::new(), typed).expect_err("a bare number");
+    let class = class.class();
+    let mut environ = environ::Environ::new();
+    let taken = [
+        pinned(&mut environ, planted).map(|()| "the recipe's pins"),
+        built(&mut environ, planted).map(|()| "the children's toolchain"),
+    ];
+    let set: Vec<_> = environ.iter().map(|(name, value)| (name, value)).collect();
+    assert!(taken.iter().all(Result::is_err), "{taken:?} with {set:?}");
+    for refused in taken {
+        let refused = refused.expect_err("a line that is no entry");
+        let named = format!(
+            "the env block of {WORKFLOW} at the judged commit holds the line \" NOTE: |\", which is neither blank, a comment nor"
+        );
+        let reason = refused.reason().to_string();
+        assert!(reason.starts_with(&named), "{reason}");
+        assert_eq!(refused.class(), class);
+    }
+    assert!(environ.is_empty(), "{environ:?}");
+    for name in PINS {
+        let again = format!(
+            "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n    env:\n      {name}: other\n"
+        );
+        let refused = built(&mut environ, &again).expect_err(name);
+        let reason = refused.reason().to_string();
+        let named = format!(", which names {name}: ");
+        assert!(reason.contains(&named), "{name}: {reason}");
+    }
 }
 
 /// No child of the arm inherits the name of a file that a step of the caller's workflow writes

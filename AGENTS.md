@@ -164,7 +164,15 @@ block device.
   the caller's environment holds under their names: the toolchains `STABLE`
   and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
   `DPDK_COMMIT` of the native install; a workflow that states one of them in
-  no form the reader takes is exit 2. The pins that are places of a host stay
+  no form the reader takes is exit 2, and so is one whose top-level `env`
+  block holds a line that is neither blank, a comment nor an entry at two
+  spaces of a name and one value (bare with no `#`, in single quotes, or in
+  double quotes with no backslash), one that states a value bare where YAML
+  reads a number, a boolean, a null, a block, an alias, an anchor or a tag,
+  and one in which a line behind `jobs:` names one of them, another
+  toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
+  `RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
+  that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone

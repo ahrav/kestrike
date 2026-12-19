@@ -28,12 +28,36 @@ const REQUIRED_PINS: [&str; 3] = ["STABLE", "NIGHTLY", "LOOM"];
 pub(crate) const TERM: [(&str, &str); 2] =
     [("CARGO_TERM_COLOR", "never"), ("CARGO_TERM_QUIET", "false")];
 
+/// A line of the `env` mapping that is an entry: two spaces, a name, a colon, one space and one
+/// value, in double quotes with no backslash, in single quotes, or bare with no quote, no `#`
+/// and no white space, and behind the value nothing but blanks or a comment behind a blank.
 static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r#"(?m)^  ([A-Z0-9_]+): (?:"([^"\n]*)"|'([^'\n]*)'|([^"'#{}]+))[ \t]*(?:#.*)?$"#,
+        r#"^  ([A-Z0-9_]+): (?:"([^"\\\n]*)"|'([^'\n]*)'|([^"'#{}]+))(?:[ \t]+#.*|[ \t]*)$"#,
         &SPACE[1..SPACE.len() - 1]
     ))
 });
+
+/// The names that no line behind `jobs:` may state again: the pins of [`PINS`], the four of the
+/// native install that the command `verify-receipts row` takes from the workflow, and
+/// `RUSTUP_TOOLCHAIN`, by which a job or a step runs under another toolchain than `STABLE`
+/// names. The name stands as a key: at a line's start or behind a character that is no part of
+/// a name and no `$`, bare or in quotes, with its colon and a blank or the line's end behind it.
+static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| {
+    let names = PINS.iter().chain(&NATIVE).copied();
+    let names: Vec<&str> = names.chain([TOOLCHAIN]).collect();
+    compiled(&format!(
+        r#"(?:^|[^A-Za-z0-9_$])({})["']?[ \t]*:(?:[ \t]|$)"#,
+        names.join("|")
+    ))
+});
+/// The pins of the native install, which the command `verify-receipts row` reads beside
+/// `STABLE` and `NIGHTLY`.
+const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_COMMIT"];
+/// The variable by which rustup takes a toolchain over the one a command line names, and the
+/// one entry of it that hands a job the workflow's own `STABLE`.
+const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
+const TOOLCHAIN_OWN: &str = "RUSTUP_TOOLCHAIN: ${{ env.STABLE }}";
 
 /// A bare value that YAML's core schema reads as no text: a null, a boolean, an integer or a
 /// floating-point number, each in the forms that schema gives it.
@@ -55,17 +79,46 @@ pub(crate) type Pins = Vec<(String, String)>;
 /// holds the key `env:` at column 0 with nothing behind it but blanks and a comment, up to the next line
 /// that holds anything but a comment at column 0; a line ends at a line feed or a carriage return. A
 /// line in a pin's form outside the mapping, in a block scalar of another key among them, is none it
-/// reads. A name whose line holds its value in another form, with an unmatched quote or with white space
-/// outside quotes, is none it returns.
+/// reads. Each line of the mapping is blank, a comment or an entry of [`PIN_LINE`], so no line it takes
+/// as an entry is a part of a value that YAML reads over several lines.
+///
+/// It reads lines and no YAML, and refuses what it cannot hold to the hosted reading. What it still
+/// takes where the hosted workflow may read otherwise: a line `env:` at column 0 that a lenient YAML
+/// reader takes as the continuation of an earlier key's quoted value; a bare value that opens with
+/// `[`, `{`, `@`, `%` or a backquote, is `-` or `?` alone or ends in `:`, which YAML reads as a
+/// collection or refuses; a name stated twice,
+/// of which it takes the later; and a workflow that states its jobs under a quoted key, behind which it
+/// scans nothing. A job that sets a pin by a file of the step (`GITHUB_ENV`) or in its script, and a pin
+/// set in a reusable workflow or an action, are no line the scan reads.
 ///
 /// # Errors
+///
+/// Each error opens with a verb, and a caller puts the workflow's name ahead of it.
+///
+/// A line of the mapping is neither blank, a comment nor an entry of [`PIN_LINE`]: an entry at another
+/// indentation than two spaces, a name in other characters, a value that goes on over lines, in
+/// unmatched quotes, of two words or behind more than one space, a double-quoted value with a
+/// backslash, whose escape YAML decodes, and a `#` with no blank ahead of it, which YAML reads as a
+/// part of the value. The error opens with `states no` and the line's name where the line holds a name
+/// and its colon at two spaces, so that a pin in a form the reader does not take is refused by its
+/// name, and with `holds the line` otherwise; it shows the line.
 ///
 /// A line of the mapping holds a bare value that YAML's core schema reads as a null, a boolean or a
 /// number, by [`TYPED`]. The hosted workflow reads a bare value by that schema, so its jobs get what the
 /// value's type prints, which need not be the text written, as for a version written `25.10`. The reader
 /// hands no such value on as its text, and models no type's printing. The error opens with `states`,
-/// names the line's name and its value, and asks for quotes; a caller puts the workflow's name ahead of
-/// it. A value in quotes is a text to both readers, and so is a bare value of any other form.
+/// names the line's name and its value, and asks for quotes. So does the error for a bare value that
+/// opens with `|`, `>`, `*`, `&` or `!`, by which YAML reads a block of the lines below, an alias, an
+/// anchor or a tag. A value in quotes is a text to both readers, and so is a bare value of any other
+/// form.
+///
+/// A line behind the first line that opens with `jobs:` names a key of [`OVERRIDE`]: a job or a step
+/// that sets the name runs under that value and not under the mapping's. One line passes, by its exact
+/// text behind blanks: [`TOOLCHAIN_OWN`], which restates the top-level `STABLE` and overrides nothing;
+/// every other value of that name is refused, the same one in quotes or with a comment among them. The
+/// scan reads lines and no mapping: it passes over a line that is blank or a comment, and refuses the
+/// name as a key in a script's text and behind a value on its line as well. The
+/// error opens with `is overridden` and shows the line and the name.
 pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
     let block = text.split_once("\njobs:").map_or(text, |(block, _)| block);
     let opens = |line: &&str| {
@@ -77,13 +130,40 @@ pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
     let within = |line: &&str| line.is_empty() || line.starts_with([' ', '\t', '#']);
     let mapping = block.split(['\n', '\r']).skip_while(|line| !opens(line));
     let mapping = mapping.skip(1).take_while(within);
+    let entry = |line: &&str| {
+        let said = line.trim_start_matches([' ', '\t']);
+        !said.is_empty() && !said.starts_with('#')
+    };
     let mut pins: Pins = Vec::new();
-    for found in mapping.filter_map(|line| PIN_LINE.captures(line)) {
-        let name = &found[1];
-        if let Some(bare) = found.get(4).filter(|bare| TYPED.is_match(bare.as_str())) {
+    for line in mapping.filter(entry) {
+        let Some(found) = PIN_LINE.captures(line) else {
+            let name = line
+                .strip_prefix("  ")
+                .and_then(|rest| rest.split_once(':'));
+            let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+            let name = name.filter(|(name, _)| !name.is_empty() && name.chars().all(named));
+            let opening = match name {
+                Some((name, _)) => {
+                    format!("states no {name} in a form the reader takes: its line {line:?} is")
+                }
+                None => format!("holds the line {line:?}, which is"),
+            };
             return Err(format!(
-                "states {name} as the bare value {}, which YAML reads as a number, a boolean or a null and not as the text written: write it in quotes",
-                bare.as_str()
+                "{opening} neither blank, a comment nor an entry at two spaces of a name and one value, bare, in single quotes or in double quotes with no backslash, with nothing behind it but a comment behind a blank"
+            ));
+        };
+        let name = &found[1];
+        let bare = found.get(4).map(|bare| bare.as_str());
+        let read = match bare {
+            Some(bare) if TYPED.is_match(bare) => Some("as a number, a boolean or a null"),
+            Some(bare) if bare.starts_with(['|', '>', '*', '&', '!']) => {
+                Some("by its first character as a block, an alias, an anchor or a tag")
+            }
+            _ => None,
+        };
+        if let (Some(bare), Some(read)) = (bare, read) {
+            return Err(format!(
+                "states {name} as the bare value {bare}, which YAML reads {read} and not as the text written: write it in quotes"
             ));
         }
         let value = (2..=4)
@@ -94,6 +174,18 @@ pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
             None => pins.push((name.to_owned(), value.to_owned())),
         }
     }
+    let jobs = text.split(['\n', '\r']);
+    let jobs = jobs
+        .skip_while(|line| !line.starts_with("jobs:"))
+        .filter(entry);
+    for line in jobs.filter(|line| line.trim_matches([' ', '\t']) != TOOLCHAIN_OWN) {
+        if let Some(found) = OVERRIDE.captures(line) {
+            return Err(format!(
+                "is overridden behind jobs: by the line {line:?}, which names {}: a job or a step that sets it runs under that value and not under the mapping's",
+                &found[1]
+            ));
+        }
+    }
     Ok(pins)
 }
 
@@ -102,8 +194,9 @@ pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
 ///
 /// # Errors
 ///
-/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`] and for a bare value that
-/// [`scalars`] refuses, and a failure for a workflow that cannot be read as UTF-8.
+/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`] and for each workflow that
+/// [`scalars`] refuses: a line of the mapping that is no entry, a bare value that YAML reads as no
+/// text, and a pin stated again behind `jobs:`. A failure for a workflow that cannot be read as UTF-8.
 pub(super) fn workflow_pins(copy: &Path) -> Result<Pins, Halt> {
     let path = copy.join(".github/workflows/agent-checks.yml");
     let text =

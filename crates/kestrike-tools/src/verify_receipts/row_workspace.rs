@@ -1068,9 +1068,9 @@ fn workflow(run: &Run<'_>) -> Result<String, Fault> {
 ///
 /// # Errors
 ///
-/// The workflow states the pin in no form that reader takes, bare or in matched quotes, or
-/// states it empty: a lane under a caller's value would judge another toolchain or another
-/// install than the judged commit names.
+/// The workflow states no such pin or states it empty: a lane under a caller's value would
+/// judge another toolchain or another install than the judged commit names. A pin in a form
+/// that reader takes as no entry is the refusal of [`entries`], ahead of this one.
 fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault> {
     match stated.iter().find(|(held, _)| held == name) {
         Some((_, value)) if !value.is_empty() => Ok(value),
@@ -1093,9 +1093,12 @@ fn block() -> String {
 ///
 /// # Errors
 ///
-/// The workflow states a value of its `env` block bare where YAML reads the bare value as a
-/// number, a boolean or a null, which that reader refuses: the hosted workflow gives its jobs
-/// such a value by its type, so a lane under the text written could judge another toolchain
+/// That reader refuses the workflow: a line of its `env` block is neither blank, a comment
+/// nor an entry of a name and one value; a value stands bare where YAML reads a number, a
+/// boolean, a null, a block, an alias, an anchor or a tag; or a line behind `jobs:` names a
+/// pin or `RUSTUP_TOOLCHAIN` again, in another form than the one that restates `STABLE`. The
+/// hosted workflow gives its jobs the value that YAML reads and a job its own override, so a
+/// lane under the text written could judge another toolchain
 /// or install than the hosted lane runs.
 fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
     scalars(workflow).map_err(|reason| refusal(format!("{} {reason}", block())))
