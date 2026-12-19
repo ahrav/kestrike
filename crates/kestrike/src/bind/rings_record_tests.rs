@@ -512,8 +512,11 @@ const PRINTED: &str = "pos:\t0\nflags:\t02000002\nmnt_id:\t17\nino:\t6535860\nSq
 /// the slot `/` alone, as a kernel that prints paths lists a table's one
 /// file; that slot behind empty ones, with the end of a piece of the read
 /// between its `/` and its line end; that slot ahead of one that names the
-/// namespace; the slot `/\040(deleted)` alone; and [`PRINTED`].
-fn roots() -> [(String, &'static str); 5] {
+/// namespace; that slot ahead of a name under a root, whose text begins
+/// as a root's and is none, so that a scan that judged the record by its
+/// last such line would read it whole; the slot `/\040(deleted)` alone;
+/// and [`PRINTED`].
+fn roots() -> [(String, &'static str); 6] {
     let filled = |slots: &[&str]| ring_info_listing(Slots::Filled, slots);
     [
         (filled(&["/"]), "the table's one slot"),
@@ -524,6 +527,10 @@ fn roots() -> [(String, &'static str); 5] {
         (
             filled(&["/", "/dev/nvme1n1"]),
             "the slot ahead of the namespace's",
+        ),
+        (
+            filled(&["/", "/null"]),
+            "the slot ahead of a name under a root",
         ),
         (
             filled(&["/\\040(deleted)"]),
